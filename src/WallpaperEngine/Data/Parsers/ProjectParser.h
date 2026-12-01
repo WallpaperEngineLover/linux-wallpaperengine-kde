@@ -16,6 +16,7 @@ class ProjectParser {
 public:
     static ProjectUniquePtr parse (const JSON& data, AssetLocatorUniquePtr container);
     static std::optional<Project::Type> typeOfFile (const std::string& file);
+    static bool isWebAddress (const std::string& file);
 
 private:
     static Project::Type determineType (const JSON& data, const std::string& file);

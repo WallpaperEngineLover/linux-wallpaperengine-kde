@@ -509,7 +509,6 @@ dpms_check() {
     stop_engine
 }
 
-# behaviour checks, BEHAVIOR=1: hotswap, pause on fullscreen, SIGKILL leaves no helper
 if [ "${BEHAVIOR:-0}" = 1 ] && want behavior; then
     t_behavior=$SECONDS
     A=${HOTSWAP_FROM:-1120596121}
@@ -529,14 +528,12 @@ if [ "${BEHAVIOR:-0}" = 1 ] && want behavior; then
         if kill -0 "$pid" 2>/dev/null; then pass "hotswap: same process still running"; else fail "hotswap: engine exited"; fi
         SHOT_FILE=$OUT/hot-after.png; rm -f "$SHOT_FILE"; take_shot "$SHOT_FILE" "$OUT/hot-after.log"
 
-        # back to the first wallpaper so the CPU numbers are of a scene with particles
         echo "path=$LWE_DIR/wp-$A" > "$ctl"; kill -USR1 "$pid"; sleep 12
         pause_check "fullscreen" "$FULLSCREEN_CMD"
         pause_check "maximized" "$MAXIMIZE_CMD"
         stop_engine
     fi
 
-    # SIGKILL: the web host must not outlive the engine
     # shellcheck disable=SC2086
     (setsid nohup "$ENGINE" --assets-dir "$LWE_DIR/assets" $LWE_ARGS "$LWE_DIR/wp-1078208425" > "$OUT/engine-kill.log" 2>&1 < /dev/null &)
     settle "$OUT/engine-kill.log" 1078208425

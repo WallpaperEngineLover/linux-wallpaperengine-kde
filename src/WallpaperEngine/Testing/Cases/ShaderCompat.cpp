@@ -1,12 +1,22 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <random>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "WallpaperEngine/Assets/AssetLocator.h"
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
 #include "WallpaperEngine/FileSystem/Container.h"
+#include "WallpaperEngine/Render/Objects/Effects/CPass.h"
+#include "WallpaperEngine/Render/Shaders/Shader.h"
 #include "WallpaperEngine/Render/Shaders/ShaderCache.h"
 #include "WallpaperEngine/Render/Shaders/ShaderUnit.h"
 
@@ -76,10 +86,11 @@ TEST_CASE ("LightingV1 writes one block per light kind and shadow variant", "[sh
     CHECK_THAT (text, ContainsSubstring ("spotCookie"));
 }
 
-TEST_CASE ("An extra #endif is commented out", "[shadercompat]") {
+TEST_CASE ("An extra #endif is ignored", "[shadercompat]") {
     Compiled shader ("#if 1\n#endif\n#endif\nvoid main () { }\n");
 
-    CHECK_THAT (shader.text (), ContainsSubstring ("//ndif"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("void main"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("#endif"));
 }
 
 TEST_CASE ("A swizzle on a declaration name and on a scalar is dropped", "[shadercompat]") {
@@ -141,6 +152,52 @@ TEST_CASE ("A vertex varying the fragment stage reads wider is widened", "[shade
     CHECK_THAT (text, ContainsSubstring ("v_Wide = vec4(a_TexCoord.xy, 0.0, 1.0);"));
 }
 
+TEST_CASE (
+    "A vertex varying starts main at zero, the branch the combos pick decides which ones exist", "[shadercompat]"
+) {
+    Compiled vertex (
+	"varying vec4 v_TexCoord;\nvarying float v_Fade;\n#if A\nvarying vec3 v_Only;\n#else\nvarying vec2 "
+	"v_Other;\n#endif\n"
+	"void main () {\n  v_TexCoord.xy = a_TexCoord;\n#if MASK == 1\n  v_TexCoord.zw = a_TexCoord;\n#endif\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    const auto& text = vertex.text ();
+    const auto start = text.find ("void main");
+
+    REQUIRE (start != std::string::npos);
+
+    const auto body = text.substr (start);
+    CHECK (text.find ("void lweZeroVarying (out vec3 v)") < start);
+    const auto zero = body.find ("lweZeroVarying (v_TexCoord);");
+
+    CHECK (zero != std::string::npos);
+    CHECK (zero < body.find ("v_TexCoord.xy = a_TexCoord;"));
+    CHECK_THAT (body, ContainsSubstring ("lweZeroVarying (v_Fade);"));
+    CHECK_THAT (body, ContainsSubstring ("lweZeroVarying (v_Other);"));
+    CHECK_THAT (body, !ContainsSubstring ("v_Only"));
+
+    Compiled fragment ("varying vec4 v_TexCoord;\nvoid main () { gl_FragColor = v_TexCoord; }\n");
+
+    CHECK_THAT (fragment.text (), !ContainsSubstring ("lweZeroVarying"));
+}
+
+TEST_CASE ("A vertex varying the fragment declares with another width is left alone", "[shadercompat]") {
+    Compiled fragment (
+	"varying vec3 v_Rate;\nvarying vec4 v_Same;\nvoid main () { gl_FragColor = vec4 (v_Rate, v_Same.x); }\n"
+    );
+    Compiled vertex (
+	"varying vec2 v_Rate;\nvarying vec4 v_Same;\nvoid main () {\n  v_Rate.x = 1.0;\n  v_Same = vec4 (1.0);\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+    vertex.unit->linkToUnit (fragment.unit.get ());
+
+    const auto& text = vertex.text ();
+
+    CHECK_THAT (text, !ContainsSubstring ("lweZeroVarying (v_Rate);"));
+    CHECK_THAT (text, ContainsSubstring ("lweZeroVarying (v_Same);"));
+}
+
 TEST_CASE ("A fragment varying that is narrower than the vertex one is copied", "[shadercompat]") {
     Compiled vertex (
 	"varying vec4 v_Coord;\nvarying vec3 v_Normal;\nvoid main () { v_Coord = vec4 (1.0); v_Normal = vec3 (1.0); "
@@ -176,15 +233,33 @@ TEST_CASE ("A fragment varying the shader writes goes through a copy", "[shaderc
     CHECK_THAT (shader.text (), ContainsSubstring ("wpeVar_v_Fade"));
 }
 
-TEST_CASE ("Directive semicolons and HLSL attributes are dropped", "[shadercompat]") {
+TEST_CASE ("HLSL attributes are dropped and a stray semicolon in an #if is ignored", "[shadercompat]") {
     Compiled shader (
-	"#if 1 ;\n#elif 0 ;\n#endif\nvoid main () { [unroll] for (int i = 0; i < 2; i++) { } [loop(4)] while (false) { "
-	"}"
+	"#if 1 ;\nint taken;\n#elif 0 ;\nint other;\n#endif\nvoid main () { [unroll] for (int i = 0; i < 2; i++) { } "
+	"[loop(4)] while (false) { }"
 	" [branch] if (true) { } }\n"
     );
 
-    CHECK_THAT (shader.text (), ContainsSubstring ("#if 1\n"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("int taken;"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("int other;"));
     CHECK_THAT (shader.text (), !ContainsSubstring ("[unroll]"));
+}
+
+TEST_CASE ("An HLSL attribute with any name and an expression argument is dropped", "[shadercompat]") {
+    Compiled shader (
+	"void main () {\n"
+	"  int radius = 2;\n"
+	"  [ unpack(radius + 1) ] for (int x = 0; x <= radius; ++x) {\n"
+	"    [ unpack(radius + 1) ] for (int y = 0; y <= radius; ++y) { }\n"
+	"  }\n"
+	"  float v[2];\n"
+	"  v[1] = 1.0;\n"
+	"}\n"
+    );
+
+    CHECK_THAT (shader.text (), !ContainsSubstring ("unpack"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("for (int y = 0; y <= radius; ++y)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("v[1] = 1.0;"));
 }
 
 TEST_CASE ("A packed float array indexed twice is flattened", "[shadercompat]") {
@@ -204,6 +279,317 @@ TEST_CASE ("A packed float array indexed twice is flattened", "[shadercompat]") 
 
     CHECK_THAT (shader.text (), ContainsSubstring ("g_Spectrum[int(2) * 4 + int(1)]"));
     CHECK_THAT (shader.text (), ContainsSubstring ("fmod(float(j ), float( 4))"));
+}
+
+TEST_CASE ("A vector initialised with a brace list becomes a constructor call", "[shadercompat]") {
+    Compiled shader (
+	"varying vec2 v_TexCoord;\n"
+	"void main () {\n"
+	"  vec4 albedo = {0.0,0.0,0.0,1.0};\n"
+	"  ivec2 cell = {1, 2};\n"
+	"  float plain = 1.0;\n"
+	"  gl_FragColor = albedo * plain;\n"
+	"}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec4 albedo = vec4 (0.0,0.0,0.0,1.0);"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("ivec2 cell = ivec2 (1, 2);"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("float plain = 1.0;"));
+}
+
+TEST_CASE ("step takes a scalar second argument next to a vector edge", "[shadercompat]") {
+    Compiled shader (
+	"void main () {\n  float d = 0.5;\n  float a = 1.0 - step (0, d);\n  vec2 v = step (abs (vec2 (0.5)) + 0.001, "
+	"1);\n  gl_FragColor = vec4 (v, a, 1.0);\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec2 step(vec2 edge, float x)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("float step(int edge, float x)"));
+}
+
+TEST_CASE ("A varying array is cut to the elements the vertex shader writes", "[shadercompat]") {
+    Compiled vertex (
+	"varying vec3 v_Colors[NCOLORS];\nvarying vec3 v_Settings[NCOLORS];\nvarying vec3 v_Small[4];\n"
+	"void main () {\n"
+	"  for (int i = 0; i < int(float(NCOLORS) * 0.25); ++i) v_Settings[i] = vec3 (0.0);\n"
+	"  v_Colors[0] = vec3 (1.0), v_Colors[1] = vec3 (2.0);\n"
+	"  v_Small[3] = vec3 (0.0);\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex, { { "NCOLORS", 24 } }
+    );
+    Compiled fragment (
+	"varying vec3 v_Colors[NCOLORS];\nvarying vec3 v_Settings[NCOLORS];\nvarying vec3 v_Small[4];\n"
+	"void main () { for (int i = 0; i < 2; ++i) gl_FragColor = vec4 (v_Colors[i] + v_Settings[i], 1.0); }\n",
+	GLSLContext::UnitType_Fragment, { { "NCOLORS", 24 } }
+    );
+    std::ignore = vertex.text ();
+    std::ignore = fragment.text ();
+    fragment.unit->applyVaryingLengths (vertex.unit->getTrimmedVaryingArrays ());
+
+    CHECK_THAT (vertex.text (), ContainsSubstring ("varying vec3 v_Colors[2];"));
+    CHECK_THAT (vertex.text (), ContainsSubstring ("varying vec3 v_Settings[6];"));
+    CHECK_THAT (vertex.text (), ContainsSubstring ("varying vec3 v_Small[4];"));
+    CHECK_THAT (fragment.text (), ContainsSubstring ("varying vec3 v_Colors[2];"));
+    CHECK_THAT (fragment.text (), ContainsSubstring ("varying vec3 v_Settings[6];"));
+}
+
+TEST_CASE ("A varying array keeps its length when a loop variable is used after its loop", "[shadercompat]") {
+    Compiled vertex (
+	"varying vec3 v_Colors[24];\n"
+	"void write (int i);\n"
+	"void main () {\n"
+	"  for (int i = 0; i < 2; ++i) { v_Colors[i] = vec3 (0.0); }\n"
+	"  write (20);\n"
+	"}\n"
+	"void write (int i) { v_Colors[i] = vec3 (1.0); }\n",
+	GLSLContext::UnitType_Vertex
+    );
+    std::ignore = vertex.text ();
+
+    CHECK_THAT (vertex.text (), ContainsSubstring ("varying vec3 v_Colors[24];"));
+    CHECK (vertex.unit->getTrimmedVaryingArrays ().count ("v_Colors") == 0);
+}
+
+TEST_CASE ("A uniform the shader assigns to becomes a plain global", "[shadercompat]") {
+    Compiled shader (
+	"uniform float g_AudioSpectrum16Left[16];\nuniform float al[16];\nuniform float amount; // "
+	"{\"material\":\"amount\",\"default\":1.0}\n"
+	"uniform float fixed;\n"
+	"void main () {\n"
+	"  for (int k = 0; k < 16; k++) { al[k] = g_AudioSpectrum16Left[k] * amount; }\n"
+	"  gl_FragColor = vec4 (al[1] * fixed);\n"
+	"}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("float al[16];"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("uniform float al"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("uniform float amount;"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("uniform float fixed;"));
+}
+
+TEST_CASE ("A vector initialised with a scalar gets a constructor", "[shadercompat]") {
+    Compiled shader (
+	"void main () {\n  vec4 albedo = 0;\n  vec3 tint = 0.5;\n  float plain = 1.0;\n  gl_FragColor = albedo;\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec4 albedo = vec4(0);"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec3 tint = vec3(0.5);"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("float plain = 1.0;"));
+}
+
+TEST_CASE ("A negated float is made boolean, comparisons and directives are left alone", "[shadercompat]") {
+    Compiled shader (
+	"#define ALIGNMENT 1\n#if !ALIGNMENT\n#endif\n"
+	"void main () {\n"
+	"  float horizontal = step (1.0, 2.0);\n"
+	"  bool flag = horizontal != 0.0;\n"
+	"  float chosen = ALIGNMENT == 1 ? !horizontal : horizontal;\n"
+	"  if (!flag) { chosen = 0.0; }\n"
+	"  gl_FragColor = vec4 (chosen);\n"
+	"}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("!bool(horizontal)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("horizontal != 0.0"));
+}
+
+TEST_CASE ("The booleans of comparisons that are multiplied become numbers", "[shadercompat]") {
+    Compiled shader (
+	"float in01 (float f) { return (f >=0) * (f < 1); }\n"
+	"void main () {\n  float a = in01 (0.5);\n  if (a < 1.0) { a = 2.0; }\n  float b = 3.0 * (a > 1.0);\n  "
+	"gl_FragColor = vec4 (a * b);\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("float(f >=0) * float(f < 1)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("3.0 * float(a > 1.0)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("if (a < 1.0)"));
+
+    Compiled cast (
+	"float s (float x) { return step (0.5, x) * float(x >= 0.) * float (x <= 1.); }\nvoid main () { }\n"
+    );
+
+    CHECK_THAT (cast.text (), ContainsSubstring ("float(x >= 0.) * float (x <= 1.)"));
+    CHECK_THAT (cast.text (), !ContainsSubstring ("floatfloat"));
+}
+
+TEST_CASE ("A vec4 next to vec3 operands is narrowed", "[shadercompat]") {
+    Compiled shader (
+	"uniform vec3 u_min;\nuniform vec3 u_max;\nuniform vec3 u_border;\n"
+	"void main () {\n"
+	"  vec4 col = vec4 (0.5);\n  vec3 rgb;\n"
+	"  rgb = mix (u_border, col * (u_max - u_min) + u_min, 0.5);\n"
+	"  vec3 same = u_max * (u_max - u_min);\n"
+	"  gl_FragColor = vec4 (rgb + same, 1.0);\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("col.xyz * (u_max - u_min) + u_min"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("u_max * (u_max - u_min)"));
+}
+
+TEST_CASE ("A combo in parentheses after #if keeps its branch", "[shadercompat]") {
+    Compiled shader (
+	"#if (MASK)\nuniform float g_Kept;\n#else\nuniform float g_Dropped;\n#endif\n"
+	"void main () { gl_FragColor = vec4 (1.0); }\n",
+	GLSLContext::UnitType_Fragment, { { "MASK", 1 } }
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("g_Kept"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("g_Dropped"));
+}
+
+TEST_CASE ("A float compared with a vector in a condition takes the first component", "[shadercompat]") {
+    Compiled shader (
+	"float run () {\n  float minimum_dist = 2.0, dist = 0.5;\n  if (dist < minimum_dist) { dist = 0.0; }\n  return "
+	"dist;\n}\n"
+	"void main () {\n"
+	"  float dist = 0.2;\n  vec2 neighbor, minimum_dist = vec2 (1.0);\n"
+	"  if (dist < minimum_dist) { dist = 0.0; }\n"
+	"  if (minimum_dist > dist) { dist = 1.0; }\n"
+	"  gl_FragColor = vec4 (run () + dist);\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("if (dist < minimum_dist) { dist = 0.0; }\n  return"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("if (dist < minimum_dist.x)"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("if (minimum_dist.x > dist)"));
+}
+
+TEST_CASE ("A macro defined twice is undefined before its second definition", "[shadercompat]") {
+    Compiled shader (
+	"#define M_PI_2 1.5707963267948966\n#define M_PI_2 1.57079632679\n"
+	"void main () { gl_FragColor = vec4 (M_PI_2); }\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("#undef M_PI_2"));
+}
+
+TEST_CASE ("A combo used as a condition becomes boolean", "[shadercompat]") {
+    Compiled shader (
+	"void main () {\n  float v = 1.0;\n  if (LIGHT_RADIUS) { v = 2.0; }\n  gl_FragColor = vec4 (v);\n}\n",
+	GLSLContext::UnitType_Fragment, { { "LIGHT_RADIUS", 0 } }
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("if (bool(LIGHT_RADIUS))"));
+}
+
+TEST_CASE ("A vertex shader that moves the vertex gets WE's y direction of a_Position", "[shadercompat]") {
+    Compiled moved (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nuniform vec2 g_Offset;\nattribute vec3 a_Position;\nattribute vec2 "
+	"a_TexCoord;\nvarying vec2 v_TexCoord;\n"
+	"void main () {\n"
+	"  vec3 position = a_Position;\n"
+	"  position.xy = (position.xy + g_Offset) * 2.0;\n"
+	"  gl_Position = mul (vec4 (position, 1.0), g_ModelViewProjectionMatrix);\n"
+	"  v_TexCoord = a_TexCoord;\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (moved.text (), ContainsSubstring ("vec3 position = vec3 (a_Position.x, -a_Position.y, a_Position.z);"));
+    CHECK_THAT (
+	moved.text (),
+	ContainsSubstring ("mul (vec4 (position.x, -position.y, position.z, 1.0), g_ModelViewProjectionMatrix)")
+    );
+
+    Compiled added (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\n"
+	"void main () {\n"
+	"  vec3 p = a_Position;\n"
+	"  p.y += 3.0;\n"
+	"  gl_Position = mul (vec4 (p, 1), g_ModelViewProjectionMatrix);\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (added.text (), ContainsSubstring ("vec3 p = vec3 (a_Position.x, -a_Position.y, a_Position.z);"));
+    CHECK_THAT (added.text (), ContainsSubstring ("mul (vec4 (p.x, -p.y, p.z, 1.0), g_ModelViewProjectionMatrix)"));
+
+    Compiled untouched (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\n"
+	"void main () {\n"
+	"  vec3 position = a_Position;\n"
+	"  gl_Position = mul (vec4 (position, 1.0), g_ModelViewProjectionMatrix);\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (untouched.text (), ContainsSubstring ("vec3 position = a_Position;"));
+    CHECK_THAT (untouched.text (), !ContainsSubstring ("-position.y"));
+
+    Compiled direct (
+	"attribute vec3 a_Position;\nvoid main () {\n  vec3 p = a_Position;\n  p.y = p.y * 2.0;\n  gl_Position = vec4 "
+	"(p, 1.0);\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (direct.text (), !ContainsSubstring ("-a_Position.y"));
+}
+
+TEST_CASE ("The HLSL flip after a read of the effect matrix is taken", "[shadercompat]") {
+    Compiled shader (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nuniform mat4 g_EffectModelViewProjectionMatrix;\nattribute vec3 "
+	"a_Position;\n"
+	"varying vec3 v_ScreenCoord;\n"
+	"void main () {\n"
+	"  gl_Position = mul (vec4 (a_Position, 1.0), g_ModelViewProjectionMatrix);\n"
+	"  v_ScreenCoord = mul (vec4 (a_Position, 1.0), g_EffectModelViewProjectionMatrix).xyw;\n"
+	"#if HLSL //windows\n"
+	"  v_ScreenCoord.y = -v_ScreenCoord.y;\n"
+	"#endif\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("v_ScreenCoord.y = -v_ScreenCoord.y;"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("HLSL"));
+
+    Compiled other (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvarying vec3 v_Coord;\n"
+	"void main () {\n"
+	"  gl_Position = mul (vec4 (a_Position, 1.0), g_ModelViewProjectionMatrix);\n"
+	"  v_Coord = a_Position;\n"
+	"#if HLSL\n"
+	"  v_Coord.y = -v_Coord.y;\n"
+	"#endif\n"
+	"}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (other.text (), !ContainsSubstring ("v_Coord.y = -v_Coord.y;"));
+}
+
+TEST_CASE ("A fragment shader reading gl_Position gets the fragment position", "[shadercompat]") {
+    Compiled fragment (
+	"varying vec2 v_TexCoord;\nvoid main () {\n  vec2 p = gl_Position.xy;\n  gl_FragColor = vec4 (p, 0.0, "
+	"1.0);\n}\n"
+    );
+
+    CHECK_THAT (fragment.text (), ContainsSubstring ("vec2 p = gl_FragCoord.xy;"));
+    CHECK_THAT (fragment.text (), !ContainsSubstring ("gl_Position"));
+
+    Compiled vertex (
+	"attribute vec3 a_Position;\nvoid main () {\n  gl_Position = vec4 (a_Position, 1.0);\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (vertex.text (), ContainsSubstring ("gl_Position = vec4"));
+}
+
+TEST_CASE ("A const on a function return type is dropped", "[shadercompat]") {
+    Compiled shader (
+	"varying vec2 v_TexCoord;\n"
+	"const float fract(float x) {\n"
+	"  return x - floor(x);\n"
+	"}\n"
+	"const float PI = 3.14159;\n"
+	"const vec2 offset = vec2(1.0, 2.0);\n"
+	"void main () {\n"
+	"  float a = fract(v_TexCoord.x) * PI;\n"
+	"}\n"
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("\nfloat fract(float x) {"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("const float PI = 3.14159;"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("const vec2 offset = vec2(1.0, 2.0);"));
 }
 
 TEST_CASE ("A const initialised from a runtime value loses its const", "[shadercompat]") {
@@ -473,4 +859,350 @@ TEST_CASE ("A max reached through an alias macro still gets the argument swap", 
     Compiled unrelated ("#define LIMIT 4\nvoid main () { float maximum = 1.0; }\n");
 
     CHECK_THAT (unrelated.text (), !ContainsSubstring ("wpe_max"));
+}
+
+TEST_CASE ("WE's sampler argument and texel fetch macros translate", "[shadercompat]") {
+    Compiled vertex (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nattribute vec2 a_TexCoord;\n"
+	"varying vec2 v_TexCoord;\nvoid main () { gl_Position = mul (vec4 (a_Position, 1.0), "
+	"g_ModelViewProjectionMatrix);"
+	" v_TexCoord = a_TexCoord; }\n",
+	GLSLContext::UnitType_Vertex
+    );
+    Compiled fragment (
+	"uniform sampler2D g_Texture0;\nuniform sampler2D g_Texture1;\nuniform vec4 g_Texture1Resolution;\n"
+	"varying vec2 v_TexCoord;\n"
+	"vec4 fetch (DECLARE_SAMPLER2D_PARAMETER (t), vec2 uv) { return texSample2D (t, uv); }\n"
+	"void main () {\n"
+	"  vec4 a = fetch (MAKE_SAMPLER2D_ARGUMENT (g_Texture0), v_TexCoord);\n"
+	"  vec4 b = texLoad2D (g_Texture1, v_TexCoord, g_Texture1Resolution.xy);\n"
+	"  vec4 c = texSample2DBackBuffer (g_Texture1, v_TexCoord, g_Texture1Resolution.xy);\n"
+	"  clip (v_TexCoord.x - 0.5);\n  clip (vec3 (v_TexCoord, 1.0));\n  gl_FragColor = a + b + c;\n}\n"
+    );
+
+    const auto translated = GLSLContext::toGlsl (vertex.text (), fragment.text (), "sampler-macros");
+
+    CHECK_THAT (translated.fragment, ContainsSubstring ("texelFetch"));
+    CHECK_THAT (translated.fragment, ContainsSubstring ("discard"));
+}
+
+// Not part of the default run: LWE_ASSETS_DIR=<assets> tests "[.assetshaders]" translates every shader of the assets
+// that has both stages, with its default combos, and lists the ones glslang refuses
+TEST_CASE ("Every vertex and fragment shader pair of the assets translates", "[.assetshaders]") {
+    const char* assets = std::getenv ("LWE_ASSETS_DIR");
+
+    if (assets == nullptr) {
+	SKIP ("LWE_ASSETS_DIR is not set");
+    }
+
+    auto container = std::make_unique<FileSystem::Container> ();
+    container->mount (assets, "/");
+
+    std::vector<std::pair<std::filesystem::path, std::string>> candidates;
+    const auto collect = [&candidates] (const std::filesystem::path& root) {
+	for (const auto& shader : std::filesystem::recursive_directory_iterator (root)) {
+	    if (shader.path ().extension () == ".frag") {
+		auto name = std::filesystem::relative (shader.path (), root);
+		name.replace_extension ();
+		candidates.emplace_back (shader.path (), name.string ());
+	    }
+	}
+    };
+
+    collect (std::filesystem::path (assets) / "shaders");
+
+    for (const auto& entry : std::filesystem::directory_iterator (std::filesystem::path (assets) / "effects")) {
+	if (std::filesystem::is_directory (entry.path () / "shaders")) {
+	    container->mount (entry.path (), "/");
+	    collect (entry.path () / "shaders");
+	}
+    }
+
+    const Assets::AssetLocator locator (std::move (container));
+    ShaderConstantMap constants;
+    TextureMap textures, overrideTextures;
+    ComboMap combos, overrideCombos;
+    const bool cacheWasEnabled = ShaderCache::get ().enabled ();
+    ShaderCache::get ().setEnabled (false);
+
+    std::vector<std::string> failures;
+    int checked = 0;
+
+    for (const auto& [path, name] : candidates) {
+	if (!std::filesystem::exists (std::filesystem::path (path).replace_extension (".vert"))) {
+	    continue;
+	}
+
+	checked++;
+
+	try {
+	    Shaders::Shader shader (locator, name, combos, overrideCombos, textures, overrideTextures, constants);
+	    std::ignore = GLSLContext::toGlsl (shader.vertex (), shader.fragment (), name);
+	} catch (const std::exception& e) {
+	    const std::string message = e.what ();
+	    failures.push_back (name + ": " + message.substr (0, message.find ('\n', message.find ("ERROR"))));
+	}
+    }
+
+    ShaderCache::get ().setEnabled (cacheWasEnabled);
+
+    for (const auto& failure : failures) {
+	WARN (failure);
+    }
+
+    INFO (checked << " pairs checked");
+    CHECK (failures.empty ());
+}
+
+// Not part of the default run: writes what every shader of the assets (and of the folders `tools/shader_corpus.py`
+// makes out of the Workshop) turns into, with six combo sets each, so two builds can be compared with diff.
+// LWE_ASSETS_DIR=<assets> LWE_SHADER_OUT=<dir> [LWE_SHADER_CORPUS=<dir>] tests "[.shaderdump]"
+TEST_CASE ("Dump what every shader turns into", "[.shaderdump]") {
+    const char* assets = std::getenv ("LWE_ASSETS_DIR");
+    const char* outDir = std::getenv ("LWE_SHADER_OUT");
+
+    if (assets == nullptr || outDir == nullptr) {
+	SKIP ("LWE_ASSETS_DIR or LWE_SHADER_OUT is not set");
+    }
+
+    struct Group {
+	std::string name;
+	std::vector<std::filesystem::path> mounts;
+	std::vector<std::filesystem::path> shaderRoots;
+    };
+
+    std::vector<Group> groups;
+    Group base { "assets", { assets }, { std::filesystem::path (assets) / "shaders" } };
+
+    for (const auto& entry : std::filesystem::directory_iterator (std::filesystem::path (assets) / "effects")) {
+	if (std::filesystem::is_directory (entry.path () / "shaders")) {
+	    base.mounts.push_back (entry.path ());
+	    base.shaderRoots.push_back (entry.path () / "shaders");
+	}
+    }
+
+    groups.push_back (std::move (base));
+
+    if (const char* corpus = std::getenv ("LWE_SHADER_CORPUS")) {
+	std::vector<std::filesystem::path> items;
+
+	for (const auto& entry : std::filesystem::directory_iterator (corpus)) {
+	    items.push_back (entry.path ());
+	}
+
+	std::ranges::sort (items);
+
+	for (const auto& item : items) {
+	    groups.push_back ({ item.filename ().string (), { item, assets }, { item / "shaders" } });
+	}
+    }
+
+    const bool cacheWasEnabled = ShaderCache::get ().enabled ();
+    ShaderCache::get ().setEnabled (false);
+    std::filesystem::create_directories (outDir);
+    std::ofstream out (std::filesystem::path (outDir) / "shaders.txt");
+    size_t pairs = 0;
+
+    for (const auto& group : groups) {
+	auto container = std::make_unique<FileSystem::Container> ();
+
+	for (const auto& mount : group.mounts) {
+	    try {
+		container->mount (mount, "/");
+	    } catch (const std::exception&) { }
+	}
+
+	const Assets::AssetLocator locator (std::move (container));
+	std::vector<std::string> names;
+
+	for (const auto& root : group.shaderRoots) {
+	    if (!std::filesystem::is_directory (root)) {
+		continue;
+	    }
+
+	    for (const auto& shader : std::filesystem::recursive_directory_iterator (root)) {
+		if (shader.path ().extension () == ".frag"
+		    && std::filesystem::exists (std::filesystem::path (shader.path ()).replace_extension (".vert"))) {
+		    auto name = std::filesystem::relative (shader.path (), root);
+		    name.replace_extension ();
+		    names.push_back (name.string ());
+		}
+	    }
+	}
+
+	std::ranges::sort (names);
+	names.erase (std::unique (names.begin (), names.end ()), names.end ());
+
+	for (const auto& name : names) {
+	    pairs++;
+
+	    std::vector<std::string> comboNames;
+
+	    try {
+		ShaderConstantMap constants;
+		TextureMap textures, overrideTextures;
+		ComboMap combos, overrideCombos;
+		Shaders::Shader probe (locator, name, combos, overrideCombos, textures, overrideTextures, constants);
+		std::ignore = probe.vertex ();
+		std::ignore = probe.fragment ();
+
+		for (const auto* unit : { &probe.getVertex (), &probe.getFragment () }) {
+		    for (const auto& [combo, value] : unit->getDiscoveredCombos ()) {
+			comboNames.push_back (combo);
+		    }
+		}
+	    } catch (const std::exception&) { }
+
+	    std::ranges::sort (comboNames);
+	    comboNames.erase (std::unique (comboNames.begin (), comboNames.end ()), comboNames.end ());
+
+	    for (int variant = 0; variant < 6; variant++) {
+		ComboMap combos, overrideCombos;
+		std::mt19937 random (
+		    static_cast<uint32_t> (Data::Utils::fnv1a (name) + static_cast<uint64_t> (variant))
+		);
+
+		for (const auto& combo : comboNames) {
+		    if (variant >= 1 && variant <= 3) {
+			combos[combo] = variant - 1;
+		    } else if (variant >= 4) {
+			combos[combo] = static_cast<int> (random () % 3);
+		    }
+		}
+
+		out << "=== " << group.name << " " << name << " variant " << variant << "\n";
+
+		try {
+		    ShaderConstantMap constants;
+		    TextureMap textures, overrideTextures;
+		    Shaders::Shader shader (
+			locator, name, combos, overrideCombos, textures, overrideTextures, constants
+		    );
+		    const std::string vertex = shader.vertex ();
+		    const std::string fragment = shader.fragment ();
+		    const std::string geometry = shader.geometry ();
+
+		    out << "--- vertex\n" << vertex << "--- fragment\n" << fragment << "--- geometry\n" << geometry;
+
+		    try {
+			std::ignore = GLSLContext::toGlsl (vertex, fragment, name, geometry);
+			out << "--- translate: ok\n";
+		    } catch (const std::exception& e) {
+			const std::string message = e.what ();
+			out << "--- translate: " << message.substr (0, message.find ('\n', message.find ("ERROR")))
+			    << "\n";
+		    }
+		} catch (const std::exception& e) {
+		    out << "--- exception: " << e.what () << "\n";
+		}
+	    }
+	}
+    }
+
+    ShaderCache::get ().setEnabled (cacheWasEnabled);
+    INFO (pairs << " shader pairs dumped");
+    CHECK (pairs > 0);
+}
+
+TEST_CASE ("A shader defining its own float mod translates", "[shadercompat]") {
+    Compiled vertex (
+	"uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nattribute vec2 a_TexCoord;\n"
+	"varying vec2 v_TexCoord;\nvoid main () { gl_Position = mul (vec4 (a_Position, 1.0), "
+	"g_ModelViewProjectionMatrix);"
+	" v_TexCoord = a_TexCoord; }\n",
+	GLSLContext::UnitType_Vertex
+    );
+    Compiled fragment (
+	"varying vec2 v_TexCoord;\n"
+	"float mod (float x, float y) { return x - y * floor (x / y); }\n"
+	"void main () { gl_FragColor = vec4 (mod (v_TexCoord.x * 3.0, 2.0), mod (v_TexCoord.y, 0.5), 0.0, 1.0); }\n"
+    );
+
+    CHECK_NOTHROW (GLSLContext::toGlsl (vertex.text (), fragment.text (), "own-mod"));
+}
+
+// genericimage2.vert: Direct3D mirrors the screen position and the tangent frame in y, here only the frame needs it
+// (live WE, tools/wecompare/probes/reflection_probe.py)
+TEST_CASE (
+    "The HLSL only mirror of the tangent frame stays and the one of the screen position goes", "[shadercompat]"
+) {
+    Compiled shader (
+	"varying vec3 v_Tangent;\nvarying vec3 v_Bitangent;\nvarying vec3 v_ScreenPos;\nvoid main () {\n#ifdef "
+	"HLSL\n\tv_ScreenPos.y = "
+	"-v_ScreenPos.y;\n\tv_Tangent.y = -v_Tangent.y;\n\tv_Bitangent.y = -v_Bitangent.y;\n#endif\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("v_Tangent.y = -v_Tangent.y"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("v_Bitangent.y = -v_Bitangent.y"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("v_ScreenPos.y = -v_ScreenPos.y"));
+}
+
+// genericparticle.frag: the refraction offset is mirrored in y unless HLSL is defined; live WE (the HLSL build) is only
+// matched without it (tools/wecompare/probes/refract_probe.py)
+TEST_CASE ("The refraction offset of a particle is not mirrored in y") {
+    Compiled shader (
+	"varying vec2 v_TexCoord;\nvoid main () {\n\tvec2 screenRefractionOffset = v_TexCoord;\n#ifndef "
+	"HLSL\n\tscreenRefractionOffset.y = "
+	"-screenRefractionOffset.y;\n#endif\n\tscreenRefractionOffset *= 2.0;\n}\n"
+    );
+
+    CHECK_THAT (shader.text (), !ContainsSubstring ("screenRefractionOffset.y = -screenRefractionOffset.y"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("screenRefractionOffset *= 2.0"));
+}
+
+// lit puppets: the skinned normal and tangent come in as attributes (live WE rotates the constants in the vertex
+// shader, tools/wecompare probes with the Knight puppet held at a frame)
+TEST_CASE ("A puppet's constant normal and tangent can be replaced by skinned attributes") {
+    Compiled shader (
+	"varying vec3 v_Tangent;\nvoid main () {\n\tvec3 normal = vec3(0, 0, 1.0);\n\tvec3 tangent = vec3(1.0, 0, "
+	"0);\n\tv_Tangent = tangent + normal;\n}\n",
+	GLSLContext::UnitType_Vertex, { { "LWE_SKINNED_FRAME", 1 } }
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("attribute vec3 a_LweNormal"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec3 normal = a_LweNormal"));
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec3 tangent = a_LweTangent"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("vec3 normal = vec3(0, 0, 1.0)"));
+}
+
+TEST_CASE ("Without LWE_SKINNED_FRAME a puppet's normal and tangent stay constant") {
+    Compiled shader (
+	"varying vec3 v_Tangent;\nvoid main () {\n\tvec3 normal = vec3(0, 0, 1.0);\n\tvec3 tangent = vec3(1.0, 0, "
+	"0);\n\tv_Tangent = tangent + normal;\n}\n",
+	GLSLContext::UnitType_Vertex
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("vec3 normal = vec3(0, 0, 1.0)"));
+    CHECK_THAT (shader.text (), !ContainsSubstring ("a_LweNormal;"));
+}
+
+// live WE: the object's alpha and brightness reach g_UserAlpha / g_Brightness only through the shader's version branch
+TEST_CASE ("genericimage layers keep alpha and brightness as material constants unless the version combo is on") {
+    using WallpaperEngine::Render::Objects::Effects::CPass;
+    const ComboMap none;
+
+    CHECK (CPass::imageAlphaIsMaterialConstant ("genericimage", none, none));
+    CHECK (CPass::imageAlphaIsMaterialConstant ("genericimage2", none, none));
+    CHECK (CPass::imageAlphaIsMaterialConstant ("genericimage2", none, { { "LIGHTING", 0 } }));
+    CHECK (CPass::imageAlphaIsMaterialConstant ("genericimage2", none, { { "version", 0 } }));
+    CHECK_FALSE (CPass::imageAlphaIsMaterialConstant ("genericimage2", none, { { "version", 2 } }));
+    CHECK_FALSE (CPass::imageAlphaIsMaterialConstant ("genericimage2", none, { { "VERSION", 2 } }));
+    CHECK_FALSE (CPass::imageAlphaIsMaterialConstant ("genericimage2", { { "version", 2 } }, { { "version", 0 } }));
+    CHECK (CPass::imageAlphaIsMaterialConstant ("genericimage2", { { "version", 0 } }, { { "version", 2 } }));
+    CHECK_FALSE (CPass::imageAlphaIsMaterialConstant ("genericimage4", none, none));
+    CHECK_FALSE (CPass::imageAlphaIsMaterialConstant ("generic4", none, none));
+}
+
+TEST_CASE ("A formatcombo slot without a known format reads as the plain format", "[shadercompat]") {
+    const std::string source
+	= "uniform sampler2D g_Texture8; // {\"material\":\"fur\",\"default\":\"util/fur\",\"formatcombo\":true}\n"
+	  "varying vec2 v_TexCoord;\nvoid main () { int format = TEX8FORMAT; }\n";
+
+    Compiled plain (source);
+    CHECK_THAT (plain.text (), ContainsSubstring ("#define TEX8FORMAT 0\n"));
+
+    Compiled known (source, GLSLContext::UnitType_Fragment, { { "TEX8FORMAT", 9 } });
+    CHECK_THAT (known.text (), ContainsSubstring ("#define TEX8FORMAT 9\n"));
+    CHECK_THAT (known.text (), !ContainsSubstring ("#define TEX8FORMAT 0\n"));
 }

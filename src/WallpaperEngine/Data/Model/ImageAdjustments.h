@@ -7,7 +7,6 @@ namespace WallpaperEngine::Data::Model {
 // WE's per-wallpaper image settings in its slider units (0-100, 50 neutral; filter strength 0-100)
 // unset fields fall through: command line, preset, WE's defaults
 struct ImageAdjustments {
-    /** wec_e, the color options only apply while this is on */
     std::optional<bool> colorEnabled;
     std::optional<float> brightness;
     std::optional<float> contrast;

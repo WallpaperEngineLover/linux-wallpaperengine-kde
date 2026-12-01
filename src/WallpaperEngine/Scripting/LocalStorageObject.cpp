@@ -121,19 +121,14 @@ void localstorage_clear (const v8::FunctionCallbackInfo<v8::Value>& info) {
 LocalStorageObject::LocalStorageObject (v8::Isolate* isolate, v8::Local<v8::Context> context, Host host) :
     m_isolate (isolate), m_host (std::move (host)) {
     const v8::Local<v8::Object> instance = v8::Object::New (isolate);
-    const auto constant = static_cast<v8::PropertyAttribute> (v8::ReadOnly | v8::DontEnum | v8::DontDelete);
     const v8::Local<v8::External> self = v8::External::New (isolate, this);
 
     JS::set (context, instance, "set", JS::function (context, localstorage_set, self));
     JS::set (context, instance, "get", JS::function (context, localstorage_get, self));
     JS::set (context, instance, "delete", JS::function (context, localstorage_delete, self));
     JS::set (context, instance, "clear", JS::function (context, localstorage_clear, self));
-    instance
-	->DefineOwnProperty (context, JS::name (isolate, "LOCATION_GLOBAL"), JS::string (isolate, "global"), constant)
-	.Check ();
-    instance
-	->DefineOwnProperty (context, JS::name (isolate, "LOCATION_SCREEN"), JS::string (isolate, "screen"), constant)
-	.Check ();
+    JS::defineConstant (context, instance, "LOCATION_GLOBAL", JS::string (isolate, "global"));
+    JS::defineConstant (context, instance, "LOCATION_SCREEN", JS::string (isolate, "screen"));
 
     this->m_instance.Reset (isolate, instance);
 }

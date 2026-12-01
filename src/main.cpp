@@ -129,7 +129,6 @@ int main (int argc, char* argv[]) {
 	    return 0;
 	}
 
-	// disposable CEF host for one Web wallpaper, quits over shared memory
 	if (appContext.settings.general.webHost) {
 	    app->runWebHost ();
 	    return 0;
@@ -138,12 +137,10 @@ int main (int argc, char* argv[]) {
 	std::signal (SIGINT, signalhandler);
 	std::signal (SIGTERM, signalhandler);
 	std::signal (SIGKILL, signalhandler);
-	// SIGUSR1 triggers a wallpaper hotswap without stopping the process
 	std::signal (SIGUSR1, signalhandler);
 
 	app->show ();
 
-	// remove signal handlers before destroying app
 	std::signal (SIGINT, SIG_DFL);
 	std::signal (SIGTERM, SIG_DFL);
 	std::signal (SIGKILL, SIG_DFL);

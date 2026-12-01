@@ -2,6 +2,8 @@
 
 #include <GL/glew.h>
 #include <glm/glm.hpp>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace WallpaperEngine::Render::Wallpapers {
@@ -23,9 +25,7 @@ public:
      *  +784 atlas transform and +800 point projection, all three written by sub_140190C80) */
     struct Shadow {
 	glm::mat4 matrix {};
-	/** (x, y, size, size) / atlas size of its tile, filled in when the atlas is laid out */
 	const glm::vec4* atlasTransform = nullptr;
-	/** (m22, m32, m23, m33) of a point light's cube face projection */
 	glm::vec4 pointProjection {};
     };
 
@@ -63,6 +63,31 @@ private:
     void allocate (glm::ivec2 size);
     void release ();
     void copySceneDepth (GLint framebuffer);
+    struct LightVolume {
+	glm::mat4 volume;
+	glm::mat4 lightViewProjection;
+	bool inside;
+    };
+    struct LightDraw {
+	const Data::Model::Light& light;
+	const glm::mat4& world;
+	const glm::mat4& viewProjection;
+	const Shadow* shadow;
+	const Mesh& mesh;
+	LightVolume geometry;
+	glm::ivec2 size;
+	glm::vec3 origin;
+	float radius;
+	bool spot;
+	bool cookie;
+	bool shadowed;
+    };
+    static LightVolume measureLightVolume (
+	const Data::Model::Light& light, const glm::mat4& world, bool spot, bool cookie, float radius,
+	const glm::vec3& probe, const glm::vec3& eye, const glm::vec3& forward, bool orthographic
+    );
+    void drawBackSide (const LightDraw& draw, bool nearIsFront);
+    void drawFrontSide (const LightDraw& draw, bool nearIsFront);
 
     Wallpapers::CScene& m_scene;
     int m_quality;
@@ -78,8 +103,12 @@ private:
     Mesh m_cone;
     Mesh m_box;
     Mesh m_fullscreen;
+    // the uniform locations of the programs below by program and name (the names are string literals: the pointer
+    // is the key), asked of the driver once
+    std::map<std::pair<GLuint, uintptr_t>, GLint> m_locations;
+    GLint locate (GLuint program, const char* name);
+
     GLuint m_backProgram = GL_NONE;
-    /** [point, spot, cookie spot][shadow][fullscreen] */
     GLuint m_frontPrograms[3][2][2] = {};
     GLuint m_blurProgram = GL_NONE;
     GLuint m_compositeProgram = GL_NONE;

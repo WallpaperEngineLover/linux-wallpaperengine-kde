@@ -1040,6 +1040,182 @@ bool TextLayout::takeColorAtlasChanged () {
     return changed;
 }
 
+std::vector<std::u32string> TextLayout::splitLines (const std::u32string& text, const TextLayoutParams& params) {
+    std::vector<std::u32string> lines;
+
+    for (size_t start = 0; start < text.size ();) {
+	const size_t newline = text.find (U'\n', start);
+
+	if (params.maxRows > 0 && lines.size () >= static_cast<size_t> (params.maxRows)) {
+	    finishLastRow (lines.back (), params.ellipsis);
+	    break;
+	}
+
+	lines.push_back (text.substr (start, newline == std::u32string::npos ? newline : newline - start));
+
+	if (newline == std::u32string::npos) {
+	    break;
+	}
+
+	start = newline + 1;
+    }
+
+    return lines;
+}
+
+TextLayout::LineExtent TextLayout::measureLine (
+    std::vector<ShapedGlyph>& kept, const std::u32string& line, const bool wrapped, const TextLayoutParams& params
+) {
+    float lineMinX = 0.0f;
+    float lineMinY = 0.0f;
+    float lineMaxX = 0.0f;
+    float lineMaxY = 0.0f;
+    float penX = 0.0f;
+    float penY = 0.0f;
+
+    for (const auto& glyph : kept) {
+	lineMinX = std::min (lineMinX, penX + glyph.x0);
+	lineMinY = std::min (lineMinY, penY + glyph.y0);
+	lineMaxX = std::max (lineMaxX, penX + glyph.x1);
+	lineMaxY = std::max (lineMaxY, penY + glyph.y1);
+	penX += glyph.advance;
+	penY += glyph.yAdvance;
+    }
+
+    // blockalign stretches the spaces of wrapped lines until they fill maxwidth
+    if (params.blockAlign && wrapped) {
+	const auto spaces = std::ranges::count_if (line, isBreakSpace);
+
+	if (spaces > 0) {
+	    const float extra = (params.maxWidth - (lineMaxX - lineMinX)) / static_cast<float> (spaces);
+
+	    for (auto& glyph : kept) {
+		if (isBreakSpace (glyph.codepoint)) {
+		    glyph.advance += extra;
+		}
+	    }
+
+	    lineMaxX = lineMinX + params.maxWidth;
+	}
+    }
+
+    return { lineMinX, lineMinY, lineMaxX, lineMaxY };
+}
+
+TextLayout::Overflow TextLayout::wrapAtOverflow (
+    std::vector<std::u32string>& lines, std::vector<bool>& wrapped, std::vector<ShapedGlyph>& kept, const size_t i,
+    const ShapedGlyph& glyph, const size_t finishedRows, const TextLayoutParams& params
+) {
+    bool reshape = false;
+    bool lastLine = false;
+
+    std::u32string& line = lines[i];
+
+    if (params.maxRows <= 0 || finishedRows + 1 < static_cast<size_t> (params.maxRows)) {
+	// back to the last whitespace before the overflowing character, or break inside the word
+	size_t breakAt = glyph.cluster;
+
+	while (breakAt > 1 && isBreakSpace (line[breakAt])) {
+	    breakAt--;
+	}
+
+	for (size_t j = breakAt; j-- > 0;) {
+	    if (isBreakSpace (line[j])) {
+		breakAt = j;
+		break;
+	    }
+	}
+
+	std::u32string rest = line.substr (breakAt);
+	rest.erase (0, std::min (rest.size (), rest.find_first_not_of (U"\t\r ")));
+	line.resize (breakAt);
+	trimTrailingSpaces (line);
+	wrapped[i] = true;
+
+	std::erase_if (kept, [breakAt] (const ShapedGlyph& g) { return g.cluster >= breakAt; });
+	lines.insert (lines.begin () + static_cast<long> (i) + 1, std::move (rest));
+	wrapped.insert (wrapped.begin () + static_cast<long> (i) + 1, false);
+    } else {
+	wrapped[i] = false;
+	lines.resize (i + 1);
+	wrapped.resize (i + 1);
+
+	if (params.ellipsis) {
+	    // the longest start of the line that still fits with the ellipsis after it
+	    size_t length = glyph.cluster;
+
+	    while (true) {
+		std::u32string candidate = line.substr (0, std::min (length, line.size ()));
+		candidate.push_back (kEllipsis);
+
+		if (this->measureRight (candidate) <= params.maxWidth || length == 0) {
+		    break;
+		}
+
+		length--;
+	    }
+
+	    line.resize (std::min (length, line.size ()));
+
+	    if (line.empty () || line.back () != kEllipsis) {
+		trimTrailingSpaces (line);
+		line.push_back (kEllipsis);
+	    }
+
+	    reshape = true;
+	} else {
+	    finishLastRow (line, false);
+	    lastLine = true;
+	}
+    }
+
+    return { reshape, lastLine };
+}
+
+void TextLayout::placeQuads (
+    const std::vector<LayoutLine>& finished, const float widest, const float pitch, const TextLayoutParams& params,
+    TextLayoutResult& result
+) {
+    float lineY = 0.0f;
+
+    for (const auto& line : finished) {
+	float shift = 0.0f;
+
+	if (params.align == TextAlign::Center) {
+	    shift = (widest - line.width) * 0.5f;
+	} else if (params.align == TextAlign::Right) {
+	    shift = widest - line.width;
+	}
+
+	float pen = 0.0f;
+
+	for (const auto& glyph : line.glyphs) {
+	    const auto it = m_glyphs.find (glyph.key);
+
+	    if (it != m_glyphs.end () && it->second.x >= 0) {
+		const AtlasGlyph& entry = it->second;
+		// sub_1401B0410 puts colour glyphs into a vertex buffer of their own
+		const auto atlasSize = static_cast<float> (entry.color ? m_colorAtlas.size : m_atlas.size);
+
+		(entry.color ? result.colorQuads : result.quads)
+		    .push_back (
+			{
+			    .rect = { pen + glyph.x0 - glyph.pad + shift, lineY + glyph.y0 - glyph.pad,
+				      pen + glyph.x1 + glyph.pad + shift, lineY + glyph.y1 + glyph.pad },
+			    .uv = { static_cast<float> (entry.x) / atlasSize, static_cast<float> (entry.y) / atlasSize,
+				    static_cast<float> (entry.x + entry.width) / atlasSize,
+				    static_cast<float> (entry.y + entry.height) / atlasSize },
+			}
+		    );
+	    }
+
+	    pen += glyph.advance;
+	}
+
+	lineY -= pitch;
+    }
+}
+
 TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutParams& params) {
     TextLayoutResult result;
 
@@ -1062,33 +1238,11 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
     for (int attempt = 0; attempt < 2; attempt++) {
 	m_atlasFull = false;
 
-	std::vector<std::u32string> lines;
-
-	for (size_t start = 0; start < text.size ();) {
-	    const size_t newline = text.find (U'\n', start);
-
-	    if (params.maxRows > 0 && lines.size () >= static_cast<size_t> (params.maxRows)) {
-		finishLastRow (lines.back (), params.ellipsis);
-		break;
-	    }
-
-	    lines.push_back (text.substr (start, newline == std::u32string::npos ? newline : newline - start));
-
-	    if (newline == std::u32string::npos) {
-		break;
-	    }
-
-	    start = newline + 1;
-	}
+	std::vector<std::u32string> lines = splitLines (text, params);
 
 	std::vector<bool> wrapped (lines.size (), false);
 
-	struct Line {
-	    std::vector<ShapedGlyph> glyphs;
-	    float width;
-	};
-
-	std::vector<Line> finished;
+	std::vector<LayoutLine> finished;
 	size_t glyphCount = 0;
 	float minX = 0.0f;
 	float maxX = 0.0f;
@@ -1117,66 +1271,10 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 		    continue;
 		}
 
-		std::u32string& line = lines[i];
+		const auto overflow = this->wrapAtOverflow (lines, wrapped, kept, i, glyph, finished.size (), params);
 
-		if (params.maxRows <= 0 || finished.size () + 1 < static_cast<size_t> (params.maxRows)) {
-		    // back to the last whitespace before the overflowing character, or break inside the word
-		    size_t breakAt = glyph.cluster;
-
-		    while (breakAt > 1 && isBreakSpace (line[breakAt])) {
-			breakAt--;
-		    }
-
-		    for (size_t j = breakAt; j-- > 0;) {
-			if (isBreakSpace (line[j])) {
-			    breakAt = j;
-			    break;
-			}
-		    }
-
-		    std::u32string rest = line.substr (breakAt);
-		    rest.erase (0, std::min (rest.size (), rest.find_first_not_of (U"\t\r ")));
-		    line.resize (breakAt);
-		    trimTrailingSpaces (line);
-		    wrapped[i] = true;
-
-		    std::erase_if (kept, [breakAt] (const ShapedGlyph& g) { return g.cluster >= breakAt; });
-		    lines.insert (lines.begin () + static_cast<long> (i) + 1, std::move (rest));
-		    wrapped.insert (wrapped.begin () + static_cast<long> (i) + 1, false);
-		} else {
-		    wrapped[i] = false;
-		    lines.resize (i + 1);
-		    wrapped.resize (i + 1);
-
-		    if (params.ellipsis) {
-			// the longest start of the line that still fits with the ellipsis after it
-			size_t length = glyph.cluster;
-
-			while (true) {
-			    std::u32string candidate = line.substr (0, std::min (length, line.size ()));
-			    candidate.push_back (kEllipsis);
-
-			    if (this->measureRight (candidate) <= params.maxWidth || length == 0) {
-				break;
-			    }
-
-			    length--;
-			}
-
-			line.resize (std::min (length, line.size ()));
-
-			if (line.empty () || line.back () != kEllipsis) {
-			    trimTrailingSpaces (line);
-			    line.push_back (kEllipsis);
-			}
-
-			reshape = true;
-		    } else {
-			finishLastRow (line, false);
-			lastLine = true;
-		    }
-		}
-
+		reshape = overflow.reshape;
+		lastLine = overflow.lastLine;
 		break;
 	    }
 
@@ -1184,39 +1282,7 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 		continue;
 	    }
 
-	    float lineMinX = 0.0f;
-	    float lineMinY = 0.0f;
-	    float lineMaxX = 0.0f;
-	    float lineMaxY = 0.0f;
-	    float penX = 0.0f;
-	    float penY = 0.0f;
-
-	    for (const auto& glyph : kept) {
-		lineMinX = std::min (lineMinX, penX + glyph.x0);
-		lineMinY = std::min (lineMinY, penY + glyph.y0);
-		lineMaxX = std::max (lineMaxX, penX + glyph.x1);
-		lineMaxY = std::max (lineMaxY, penY + glyph.y1);
-		penX += glyph.advance;
-		penY += glyph.yAdvance;
-	    }
-
-	    // blockalign stretches the spaces of wrapped lines until they fill maxwidth
-	    if (params.blockAlign && wrapped[i]) {
-		const auto spaces = std::ranges::count_if (lines[i], isBreakSpace);
-
-		if (spaces > 0) {
-		    const float extra = (params.maxWidth - (lineMaxX - lineMinX)) / static_cast<float> (spaces);
-
-		    for (auto& glyph : kept) {
-			if (isBreakSpace (glyph.codepoint)) {
-			    glyph.advance += extra;
-			}
-		    }
-
-		    lineMaxX = lineMinX + params.maxWidth;
-		}
-	    }
-
+	    const auto [lineMinX, lineMinY, lineMaxX, lineMaxY] = measureLine (kept, lines[i], wrapped[i], params);
 	    const float width = lineMaxX - lineMinX;
 	    const float lineY = static_cast<float> (finished.size ()) * -pitch;
 
@@ -1256,45 +1322,7 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 	result.ascender = ascender;
 	result.descender = static_cast<float> (metrics.descender >> 6);
 
-	float lineY = 0.0f;
-
-	for (const auto& line : finished) {
-	    float shift = 0.0f;
-
-	    if (params.align == TextAlign::Center) {
-		shift = (widest - line.width) * 0.5f;
-	    } else if (params.align == TextAlign::Right) {
-		shift = widest - line.width;
-	    }
-
-	    float pen = 0.0f;
-
-	    for (const auto& glyph : line.glyphs) {
-		const auto it = m_glyphs.find (glyph.key);
-
-		if (it != m_glyphs.end () && it->second.x >= 0) {
-		    const AtlasGlyph& entry = it->second;
-		    // sub_1401B0410 puts colour glyphs into a vertex buffer of their own
-		    const auto atlasSize = static_cast<float> (entry.color ? m_colorAtlas.size : m_atlas.size);
-
-		    (entry.color ? result.colorQuads : result.quads)
-			.push_back (
-			    {
-				.rect = { pen + glyph.x0 - glyph.pad + shift, lineY + glyph.y0 - glyph.pad,
-					  pen + glyph.x1 + glyph.pad + shift, lineY + glyph.y1 + glyph.pad },
-				.uv
-				= { static_cast<float> (entry.x) / atlasSize, static_cast<float> (entry.y) / atlasSize,
-				    static_cast<float> (entry.x + entry.width) / atlasSize,
-				    static_cast<float> (entry.y + entry.height) / atlasSize },
-			    }
-			);
-		}
-
-		pen += glyph.advance;
-	    }
-
-	    lineY -= pitch;
-	}
+	this->placeQuads (finished, widest, pitch, params, result);
 
 	result.valid = true;
 	break;

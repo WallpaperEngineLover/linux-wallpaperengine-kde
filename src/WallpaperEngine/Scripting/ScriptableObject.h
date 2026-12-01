@@ -3,6 +3,7 @@
 #include "WallpaperEngine/Render/CObject.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,28 +22,27 @@ public:
     ScriptableObject (Wallpapers::CScene& scene, const Object& object);
     ~ScriptableObject () override = default;
 
-    // nullptr instead of logging and throwing, scripts probe unbacked properties (horizontalalign, size, ...)
     DynamicValue* tryGetProperty (const std::string& name);
 
     [[nodiscard]] const std::map<std::string, PropertyEntry>& getProperties () const;
 
     enum class Playback { Playing, Paused, Stopped };
 
-    /** thisLayer.play()/pause()/stop() from scripts, kept here since init() can call it before the derived object
-     * exists */
     void setPlayback (Playback playback) { this->m_playback = playback; }
     virtual void applyPlayback (Playback playback) { this->m_playback = playback; }
     [[nodiscard]] Playback getPlayback () const { return this->m_playback; }
+
+    /** layer.size = Vec2 writes the object's size field (offset 752, no change callback, sub_1401A4200); what a script
+     * last wrote is what it reads back */
+    void setScriptSize (const glm::vec2& size) { this->m_scriptSize = size; }
+    [[nodiscard]] const std::optional<glm::vec2>& getScriptSize () const { return this->m_scriptSize; }
     [[nodiscard]] virtual bool isPlaying () const { return this->m_playback == Playback::Playing; }
 
     /** thisObject is the IAnimationLayer (sub_1401730D0, sub_14026C980) */
     void registerAnimationLayerProperties (size_t serial, const ImageAnimationLayer& layer);
     void unregisterAnimationLayerProperties (size_t serial);
-    /** drops a registered property with its animation and script, for values that are about to be freed */
     void unregisterProperty (const std::string& name);
 
-    /** Frees the script text of every registered property, for an object that is being deleted: its modules are gone,
-     * the model the values live in stays */
     void dropScriptSources ();
 
 protected:
@@ -56,8 +56,6 @@ protected:
     /** Effect pass constants (Radius, Area, ...) only matter to the script engine when they carry a script or animation
      */
     void registerEffectConstants (const std::vector<ImageEffectUniquePtr>& effects);
-    /** The constants of one pass that carry a script or an animation, as "<prefix><name>" in the pass's own animation
-     * group; returns the property names, configure runs for each */
     std::vector<std::string> registerPassConstants (
 	const std::string& prefix, const ShaderConstantMap& constants,
 	const std::function<void (const std::string& property)>& configure = {}
@@ -65,8 +63,8 @@ protected:
 
 private:
     Playback m_playback = Playback::Playing;
+    std::optional<glm::vec2> m_scriptSize;
     std::map<std::string, PropertyEntry> m_properties;
-    // values a later registration of the same name replaced, their script text goes with the rest in dropScriptSources
     std::vector<DynamicValue*> m_replacedValues;
 };
 }

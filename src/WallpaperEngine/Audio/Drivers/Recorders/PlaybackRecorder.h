@@ -19,7 +19,6 @@ public:
 
     virtual void update (float dt);
 
-    /** Guards the captured spectrum for recorders that fill it from a background capture thread; no-op by default */
     virtual void lock () const { }
     virtual void unlock () const { }
 

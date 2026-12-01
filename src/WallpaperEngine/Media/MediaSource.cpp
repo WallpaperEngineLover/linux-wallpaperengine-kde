@@ -112,7 +112,7 @@ void MediaSource::resolveCover () {
 
     const auto& url = *this->m_mediaInfo.url;
 
-    if (url.starts_with ("http://") || url.starts_with ("https://")) {
+    if (url.starts_with ("http://") || url.starts_with ("https://") || url.starts_with ("data:")) {
 	if (!this->m_covers) {
 	    this->m_covers = std::make_unique<CoverDownloader> ();
 	}

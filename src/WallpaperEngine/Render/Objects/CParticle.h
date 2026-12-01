@@ -122,6 +122,8 @@ public:
     CParticle (Wallpapers::CScene& scene, const Particle& particle);
     ~CParticle () override;
 
+    void noteStats (double milliseconds) const;
+
     void setup () override;
     void render () override;
     /** sub_140230650, before scripts */
@@ -159,6 +161,11 @@ protected:
     EmitterFunc createBoxEmitter (const ParticleEmitter& emitter);
     EmitterFunc createSphereEmitter (const ParticleEmitter& emitter);
     uint32_t emitCount (EmitterClock& clock, const ParticleEmitter& emitter, float dt);
+    void advanceEmitterPeriod (EmitterClock& clock, const ParticleEmitter& emitter, float dt, float& emitRate);
+    static uint32_t accumulateEmission (
+	EmitterClock& clock, const ParticleEmitter& emitter, float emitRate, float dt, uint32_t toEmit, int maxPerPeriod
+    );
+    static void advanceEmitterLifetime (EmitterClock& clock, const ParticleEmitter& emitter, float rate, float dt);
     [[nodiscard]] int emitterControlPoint (const ParticleEmitter& emitter) const;
     [[nodiscard]] const ControlPointData* controlPointAt (int index) const;
     void startSpawn (ParticleInstance& p, const glm::vec3& color, float lifetime);
@@ -188,6 +195,10 @@ protected:
     InitializerFunc
     createMapSequenceBetweenControlPointsInitializer (const MapSequenceBetweenControlPointsInitializer& init);
     InitializerFunc createRemapInitialValueInitializer (const RemapInitialValueInitializer& init);
+    [[nodiscard]] glm::vec3 remapInitialValue (
+	const ParticleRemap& remap, const glm::vec3& inputRange, const glm::vec3& outputRange, ParticleInstance& p
+    );
+    void remapStoreInitial (const ParticleRemap& remap, ParticleInstance& p, const glm::vec3& value);
 
     OperatorFunc createMovementOperator (const MovementOperator& op);
     OperatorFunc createAngularMovementOperator (const AngularMovementOperator& op);
@@ -224,8 +235,12 @@ protected:
 
     void renderSprites ();
     void renderRope ();
-    /** REFRACT: fills the _rt_FullFrameBuffer copy right before drawing, like WE's copy of the bound target */
+    /** REFRACT: fills the _rt_FullFrameBuffer copy, like WE's copy of the bound target */
     void copyRefractSource () const;
+    /** The copies of this system and of its children, taken before anything of the object is drawn (a refract child
+     * never sees what its parent drew first: in live WE the dripping water preset's refract ribbons cover the parent's)
+     */
+    void copyRefractSources () const;
     void buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset);
     void buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset);
 
@@ -239,18 +254,15 @@ protected:
     [[nodiscard]] glm::mat4 worldToParticles () const;
     [[nodiscard]] const CObject* componentDependency (const char* type, int index) const;
 
-    /** A layerimage pixel: its colour and its place in layer units around the layer's center, y down */
     struct ImagePixel {
 	uint8_t r = 0, g = 0, b = 0;
 	int16_t x = 0, y = 0;
-	/** puppet layers, 0xFF none */
 	uint8_t bone = 0xFF;
     };
     /** sub_1401D3AE0 */
     struct ImageEmitter {
 	int index = 0;
 	std::vector<ImagePixel> pixels;
-	/** first call only sets layer flags 0x1010 */
 	bool flagged { false };
 	bool requested { false };
 	uint32_t requestFrame { 0 };
@@ -262,23 +274,30 @@ protected:
 	float refreshTimer { 0.0f };
 	glm::mat4 world { 1.0f };
 	glm::mat4 previousWorld { 1.0f };
-	/** only if already loaded at setup */
 	std::shared_ptr<const TextureProvider> mask;
 	std::vector<glm::mat4> boneInverseBind;
     };
     std::vector<ImageEmitter> m_imageEmitters;
     EmitterFunc createImageEmitter (const ParticleEmitter& emitter);
     bool readImagePixels (ImageEmitter& state, const CObject& layer);
+    // flag 0x20000 re-reads the picture every second
+    static void tickImageRefresh (ImageEmitter& state, const ParticleEmitter& emitter, float dt);
+    void emitImagePixels (
+	ImageEmitter& state, const ParticleEmitter& emitter, uint32_t toEmit, const CImage* image,
+	std::vector<ParticleInstance>& particles, uint32_t& count
+    );
     static void downsampleLayerBuffer (ImageEmitter& state, const CFBO& buffer);
     static void assignImagePixelBones (ImageEmitter& state, const PuppetRig& rig);
     OperatorFunc createCollisionModelOperator (const CollisionOperator& op);
-    /** collisionmodel components set up so far, each one reads the dependency record with its index */
     int m_collisionModels { 0 };
     [[nodiscard]] float ropeUVScale () const;
     void setupPass ();
+    void setupPassCombos ();
+    void setupRefractCopy ();
+    static void setupRopeAttributes (GLuint program);
     void setupGeometryCallbacks ();
     void setupTrailPass (const MaterialPass& firstPass);
-    void setupSpriteAttributes (GLuint program) const;
+    static void setupSpriteAttributes (GLuint program);
     void setupParticleUniforms ();
     void addParticleUniforms (Effects::CPass& pass, const glm::vec4* renderVar0);
     void updateMatrices ();
@@ -288,7 +307,6 @@ protected:
     void updateParticleRenderVars ();
 
     void prewarm (double now);
-    /** base is the matrix the parent leaves for its children, identity for top level systems */
     void draw (const glm::mat4& base);
 
     /** The object's transform (origin, parallax, angles, scale), what WE keeps at +928 for top level systems */
@@ -303,6 +321,11 @@ protected:
     [[nodiscard]] DynamicValue* emitterCountOverride () const;
     /** wallpaper64.exe sub_14022BD40 / sub_14022F890: whether the instanceoverride color applies, and how */
     void refreshColorOverride ();
+    void ageAndCompactParticles (float dt);
+    void moveControlPoints (float dt);
+    void resetFromSpawnValues ();
+    void updateSpriteFrames ();
+    void pushTrailHistory (float dt);
     /** wallpaper64.exe sub_14022A360: where an event child sits for one of this system's particles */
     [[nodiscard]] glm::mat4 eventPlacement (const ParticleChild& child, const glm::vec3& position) const;
 
@@ -350,7 +373,6 @@ private:
     TextureMap m_passBinds;
     GLsizei m_activeIndexCount { 0 };
 
-    // REFRACT: copy of the scene FBO, it can't be read while drawn into
     bool m_hasRefract { false };
     std::shared_ptr<CFBO> m_refractFBO;
 
@@ -371,7 +393,6 @@ private:
     float m_extraTrailMaxLength { 10.0f };
     float m_extraTrailMinLength { 0.0f };
 
-    // m_worldModelMatrix in sceneMatrix () space, CPass points at these
     glm::mat4 m_modelMatrix { 1.0f };
     glm::mat4 m_worldModelMatrix { 1.0f };
     glm::mat4 m_modelMatrixInverse { 1.0f };
@@ -388,6 +409,12 @@ private:
     glm::vec4 m_renderVar1 { 0.0f };
 
     int m_spritesheetFrames { 0 };
+    bool m_randomFrame = false;
+    [[nodiscard]] float dayFraction () const;
+    mutable uint32_t m_dayFractionFrame = ~0u;
+    mutable float m_dayFraction = 0.0f;
+    std::vector<ParticleInstance*> m_boidSlots;
+    std::vector<uint8_t> m_boidAlive;
 
     float m_overbright { 1.0f };
     float m_refractAmount { 0.05f };
@@ -404,7 +431,6 @@ private:
     uint32_t m_ropeDeaths { 0 };
     bool m_trailFadeAlpha { false };
     bool m_trailFadeSize { false };
-    /** ropetrail: m_ropeSegments past positions per particle slot, newest first, compacted with the particles */
     std::vector<glm::vec3> m_trailHistory;
     std::vector<uint16_t> m_trailCount;
     std::vector<uint16_t> m_trailScroll;
@@ -486,8 +512,7 @@ private:
     /** wallpaper64.exe +1008: simulated time since the system started, the remapinitialvalue particlesystemtime */
     float m_systemTime { 0.0f };
     float m_layerTime { 0.0f };
-    float m_frameDelta { 0.0f };
-    float m_lastRealTime { 0.0f };
+    FrameClock m_realClock;
     struct ColorOverride {
 	/** override color given and further than 0.9/255 from the particle file's reference color */
 	bool active = false;

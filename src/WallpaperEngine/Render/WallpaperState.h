@@ -21,7 +21,6 @@ public:
 	FreeUVs,
     };
 
-    /** WE's alignment settings (alignmentposition, alignmentx/y/z) as fractions, their UI values divided by 100 */
     struct Alignment {
 	float position = 0.5f;
 	float x = 0.5f;
@@ -49,7 +48,6 @@ public:
     void setMargins (const glm::vec4& margins);
 
     [[nodiscard]] auto getTextureUVs () const { return m_UVs; };
-    /** Whether the texture's first row is the top of the screen (the UVs' v runs top down then) */
     [[nodiscard]] bool isVFlipped () const { return m_vflip; }
 
     template <WallpaperState::TextureUVsScaling> void updateTextureUVs ();
@@ -75,7 +73,6 @@ public:
 
     void setOffset (float offsetX, float offsetY);
 
-    [[nodiscard]] const Alignment& getAlignment () const;
     void setAlignment (const Alignment& alignment);
 
     [[nodiscard]] int getViewportWidth () const;

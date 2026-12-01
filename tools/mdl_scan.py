@@ -10,19 +10,11 @@ ranges, MDLV 23 clipping records, and every section after the meshes (MDLS/MDLA/
 MDLS hit boxes / hit order / draw order).
 """
 import struct, os, glob, collections, sys
+import unpack_pkg
 roots=[sys.argv[1] if len(sys.argv) > 1 else os.environ.get('LWE_WORKSHOP_DIR', '/workspace/SteamLibrary/steamapps/workshop/content/431960')]
 assets=os.environ.get('LWE_ASSETS_DIR', '/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets')
 def pkg_entries(pkg):
-    with open(pkg,'rb') as f:
-        n=struct.unpack('<I',f.read(4))[0]; f.read(n)
-        c=struct.unpack('<I',f.read(4))[0]; ents=[]
-        for _ in range(c):
-            n=struct.unpack('<I',f.read(4))[0]; name=f.read(n).decode('utf-8','replace')
-            o,l=struct.unpack('<II',f.read(8)); ents.append((name,o,l))
-        base=f.tell()
-        for name,o,l in ents:
-            if name.endswith('.mdl'):
-                f.seek(base+o); yield name,f.read(l)
+    return unpack_pkg.entries(pkg,('.mdl',))
 def files():
     for item in sorted(os.listdir(roots[0])):
         d=os.path.join(roots[0],item)
@@ -42,7 +34,6 @@ class R:
 def note(stats,ex,key,item,n=1):
     if n: stats[key]+=n; ex[key].add(item)
 
-# MDLS like PuppetRig::parsePuppetBones: bones, then (v2+) extra records, rest pose, constraints
 def mdls(d,o,ver,stats,ex,item):
     r=R(d,o+13); bones=r.u32()
     for _ in range(bones):
@@ -58,7 +49,6 @@ def mdls(d,o,ver,stats,ex,item):
         r.skip(12); fl=r.u32() if ver>=4 else 0
         if fl&2: r.skip(8)
     rig.update(extras=extras,constraints=cons)
-    # IK groups and chains, per bone hit boxes, the cursor's hit order and (v3+) the draw order
     u16=lambda: (struct.unpack_from('<H',d,r.o)[0], r.skip(2))[0]
     groups=u16(); r.skip(4*groups)
     for _ in range(groups): r.skip(16*u16())
@@ -72,7 +62,6 @@ def mdls(d,o,ver,stats,ex,item):
     if ver>=3 and r.u8(): r.skip(4*bones); note(stats,ex,'MDLS draw order',item)
     return rig
 
-# MDLA like PuppetRig::parsePuppetAnimationClips, counting the tracks we skip
 def mdla(d,o,ver,rig,meshes,stats,ex,item):
     r=R(d,o+13); clips=r.u32()
     for _ in range(clips):

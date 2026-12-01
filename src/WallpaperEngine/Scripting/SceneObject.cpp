@@ -2,11 +2,15 @@
 
 #include "Adapters/ScriptableObjectAdapter.h"
 #include "JS.h"
+#include "SceneSettings.h"
 #include "ScriptEngine.h"
 #include "ScriptableObject.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 #include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <map>
 #include <optional>
 
@@ -18,95 +22,26 @@ SceneObject& sceneOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
     return ScriptEngine::from (info.GetIsolate ()).getSceneObject ();
 }
 
-// the index of the property in the order SceneObject's constructor defines them
-UserSetting* scene_setting (const Scene& scene, int index) {
-    switch (index) {
-	case 0:
-	    return scene.camera.bloom.enabled.get ();
-	case 1:
-	    return scene.camera.bloom.strength.get ();
-	case 2:
-	    return scene.camera.bloom.threshold.get ();
-	case 4:
-	    return scene.colors.clear.get ();
-	case 5:
-	    return scene.colors.ambient.get ();
-	case 6:
-	    return scene.colors.skylight.get ();
-	case 7:
-	    return scene.camera.projection.fov.get ();
-	case 8:
-	    return scene.camera.projection.nearz.get ();
-	case 9:
-	    return scene.camera.projection.farz.get ();
-	case 10:
-	    return scene.camera.fade.get ();
-	case 11:
-	    return scene.camera.shake.enabled.get ();
-	case 12:
-	    return scene.camera.shake.speed.get ();
-	case 13:
-	    return scene.camera.shake.amplitude.get ();
-	case 14:
-	    return scene.camera.shake.roughness.get ();
-	case 15:
-	    return scene.camera.parallax.enabled.get ();
-	case 16:
-	    return scene.camera.parallax.amount.get ();
-	case 17:
-	    return scene.camera.parallax.delay.get ();
-	case 18:
-	    return scene.camera.parallax.mouseInfluence.get ();
-	default:
-	    return nullptr;
-    }
-}
-
-constexpr const char* SceneSettings[] = {
-    "bloom",
-    "bloomstrength",
-    "bloomthreshold",
-    "clearenabled",
-    "clearcolor",
-    "ambientcolor",
-    "skylightcolor",
-    "fov",
-    "nearz",
-    "farz",
-    "camerafade",
-    "camerashake",
-    "camerashakespeed",
-    "camerashakeamplitude",
-    "camerashakeroughness",
-    "cameraparallax",
-    "cameraparallaxamount",
-    "cameraparallaxdelay",
-    "cameraparallaxmouseinfluence",
-};
-
 void scene_get_value (const v8::FunctionCallbackInfo<v8::Value>& info, int index) {
     auto& container = sceneOf (info);
-    // clearenabled has no backing value, it reads bloom's
-    const auto* setting = scene_setting (container.getScene ().getScene (), index == 3 ? 0 : index);
+    const auto& entry = SCENE_SETTINGS[index];
+    const auto* setting = entry.get (container.getScene ().getScene ());
 
     if (setting == nullptr) {
 	return;
     }
 
-    switch (index) {
-	case 0:
-	case 3:
-	case 10:
-	case 11:
-	case 15:
+    switch (entry.kind) {
+	case SceneSettingKind::Bool:
 	    info.GetReturnValue ().Set (setting->value->getBool ());
 	    return;
-	case 4:
-	case 5:
-	case 6:
+	case SceneSettingKind::Vec3:
 	    info.GetReturnValue ().Set (container.getEngine ().getAdapters ().vec3->instantiate (*setting->value));
 	    return;
-	default:
+	case SceneSettingKind::Int:
+	    info.GetReturnValue ().Set (static_cast<double> (setting->value->getInt ()));
+	    return;
+	case SceneSettingKind::Float:
 	    info.GetReturnValue ().Set (static_cast<double> (setting->value->getFloat ()));
 	    return;
     }
@@ -114,14 +49,17 @@ void scene_get_value (const v8::FunctionCallbackInfo<v8::Value>& info, int index
 
 void scene_set_value (const v8::FunctionCallbackInfo<v8::Value>& info, int index) {
     auto& container = sceneOf (info);
-    auto* setting = scene_setting (container.getScene ().getScene (), index);
+    const auto& entry = SCENE_SETTINGS[index];
+    auto* setting = entry.get (container.getScene ().getScene ());
 
     // clearenabled has no backing value, the write is dropped like any other unsupported scene setting
-    if (info.Length () < 1 || setting == nullptr || setting->value == nullptr) {
+    if (info.Length () < 1 || entry.readOnly || setting == nullptr || setting->value == nullptr) {
 	return;
     }
 
-    container.getEngine ().assignJsValue (info[0], *setting->value);
+    // the same descriptors as a layer's: a boolean setting takes only a boolean, a number only a number (live probe
+    // api_cases.py sceneset)
+    container.getEngine ().assignPropertyJsValue (info[0], *setting->value, entry.name);
 }
 
 template <int index> void bindSceneSetting (SceneObject& scene, v8::Local<v8::Object> instance) {
@@ -129,7 +67,7 @@ template <int index> void bindSceneSetting (SceneObject& scene, v8::Local<v8::Ob
     const auto context = scene.getEngine ().getContext ();
 
     instance->SetAccessorProperty (
-	JS::name (isolate, SceneSettings[index]), JS::function (context, JS::bind<scene_get_value, index>),
+	JS::name (isolate, SCENE_SETTINGS[index].name), JS::function (context, JS::bind<scene_get_value, index>),
 	JS::function (context, JS::bind<scene_set_value, index>, {}, 1)
     );
 }
@@ -188,35 +126,76 @@ v8::Local<v8::Value> instantiate_layer (ScriptEngine& engine, WallpaperEngine::R
     return engine.getAdapters ().object->instantiate (*object->as<ScriptableObject> ());
 }
 
-v8::Local<v8::Value> get_layer_by_id (SceneObject& container, int id) {
-    return instantiate_layer (container.getEngine (), container.getScene ().getObject (id));
+// scenescript64 sub_1816372D0 takes the text as C's strtol (base 10) does: leading blanks, a sign and the digits it
+// finds, the rest is ignored. The id is a 64 bit number there, so one that does not fit in 32 bits matches nothing
+WallpaperEngine::Render::CObject* layer_by_id_text (SceneObject& container, const std::string& text) {
+    const long long id = std::strtoll (text.c_str (), nullptr, 10);
+
+    if (id < std::numeric_limits<int>::min () || id > std::numeric_limits<int>::max ()) {
+	return nullptr;
+    }
+
+    auto* object = container.getScene ().getObject (static_cast<int> (id));
+
+    return object != nullptr && object->is<ScriptableObject> () ? object : nullptr;
+}
+
+void return_layer (const v8::FunctionCallbackInfo<v8::Value>& info, WallpaperEngine::Render::CObject* object) {
+    if (object != nullptr) {
+	info.GetReturnValue ().Set (instantiate_layer (sceneOf (info).getEngine (), object));
+    } else {
+	info.GetReturnValue ().SetNull ();
+    }
+}
+
+// what getLayer, getLayerIndex and sortLayer accept for a layer (sub_1816372D0): a layer object, a number (render order
+// index, cut to 32 bits) or a string (a name, else an id)
+WallpaperEngine::Render::CObject* layer_from_argument (SceneObject& container, v8::Local<v8::Value> value) {
+    auto& engine = container.getEngine ();
+    const auto& scene = container.getScene ();
+
+    if (value->IsNumber ()) {
+	const int index = value->Int32Value (engine.getContext ()).FromMaybe (0);
+	const auto& layers = scene.getObjectsByRenderOrder ();
+
+	if (index < 0 || index >= static_cast<int> (layers.size ()) || scene.isPendingDestroy (*layers[index])) {
+	    return nullptr;
+	}
+
+	return layers[index];
+    }
+
+    if (value->IsString ()) {
+	const std::string name = JS::toString (engine.getIsolate (), value);
+
+	for (auto* object : scene.getObjectsByRenderOrder ()) {
+	    if (object->getName () == name && object->is<ScriptableObject> () && !scene.isPendingDestroy (*object)) {
+		return object;
+	    }
+	}
+
+	return layer_by_id_text (container, name);
+    }
+
+    return engine.getAdapters ().object->getObject (value);
 }
 
 // real WE: a number is a render-order index, a string is a name and falls back to an id,
 // a layer is handed back as is, anything else is undefined
 void get_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    info.GetReturnValue ().SetNull ();
+    if (JS::rejectInModuleBody (info, "getLayer", "called")) {
+	return;
+    }
 
     if (info.Length () < 1) {
 	return;
     }
 
+    info.GetReturnValue ().SetNull ();
+
     auto& container = sceneOf (info);
     auto& engine = container.getEngine ();
     const auto layer = info[0];
-
-    if (layer->IsNumber ()) {
-	const int index = layer->Int32Value (engine.getContext ()).FromMaybe (0);
-	const auto layers = container.getScene ().getLayers ();
-
-	if (index < 0 || index >= static_cast<int> (layers.size ())
-	    || container.getScene ().isPendingDestroy (*layers[index])) {
-	    return;
-	}
-
-	info.GetReturnValue ().Set (instantiate_layer (engine, layers[index]));
-	return;
-    }
 
     if (layer->IsString ()) {
 	const std::string name = JS::toString (info.GetIsolate (), layer);
@@ -233,22 +212,10 @@ void get_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
 		return;
 	    }
 	}
+    }
 
-	for (auto* object : container.getScene ().getObjectsByRenderOrder ()) {
-	    if (object->getObject ().name == name && object->is<ScriptableObject> ()
-		&& !container.getScene ().isPendingDestroy (*object)) {
-		info.GetReturnValue ().Set (instantiate_layer (engine, object));
-		return;
-	    }
-	}
-
-	char* end = nullptr;
-	const long id = std::strtol (name.c_str (), &end, 10);
-
-	if (end != name.c_str () && *end == '\0') {
-	    info.GetReturnValue ().Set (get_layer_by_id (container, static_cast<int> (id)));
-	}
-
+    if (layer->IsNumber () || layer->IsString ()) {
+	return_layer (info, layer_from_argument (container, layer));
 	return;
     }
 
@@ -257,34 +224,53 @@ void get_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
     }
 }
 
+// sub_181632620: only a string works (a number, an array or a String object gives null), read like strtol, no name
+// lookup. Its global scope error says "getLayer", WE's own text
 void get_layer_by_id_call (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "getLayer", "called")) {
+	return;
+    }
+
     if (info.Length () < 1) {
 	return;
     }
 
-    int id = 0;
+    info.GetReturnValue ().SetNull ();
 
-    if (!info[0]->Int32Value (info.GetIsolate ()->GetCurrentContext ()).To (&id)) {
+    if (!info[0]->IsString ()) {
 	return;
     }
 
-    info.GetReturnValue ().Set (get_layer_by_id (sceneOf (info), id));
+    auto& container = sceneOf (info);
+
+    return_layer (info, layer_by_id_text (container, JS::toString (info.GetIsolate (), info[0])));
 }
 
 void get_layer_count (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "getLayerCount", "called")) {
+	return;
+    }
+
     // pending ones are already off the count (sub_14018B730)
     const auto& scene = sceneOf (info).getScene ();
-    info.GetReturnValue ().Set (static_cast<int32_t> (scene.getLayers ().size () - scene.getPendingDestroyCount ()));
+    info.GetReturnValue ().Set (
+	static_cast<int32_t> (scene.getObjectsByRenderOrder ().size () - scene.getPendingDestroyCount ())
+    );
 }
 
 void enumerate_layers (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "enumerateLayers", "called")) {
+	return;
+    }
+
     auto& container = sceneOf (info);
     const auto context = info.GetIsolate ()->GetCurrentContext ();
     const v8::Local<v8::Array> result = v8::Array::New (info.GetIsolate ());
     uint32_t count = 0;
 
     for (auto* object : container.getScene ().getLayers ()) {
-	if (object->is<ScriptableObject> ()) {
+	// a layer queued for destruction is already gone for the list (sub_14018B570 skips the pending set)
+	if (object->is<ScriptableObject> () && !container.getScene ().isPendingDestroy (*object)) {
 	    result->Set (context, count++, instantiate_layer (container.getEngine (), object)).Check ();
 	}
     }
@@ -293,8 +279,12 @@ void enumerate_layers (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void get_layer_index (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "getLayerIndex", "called")) {
+	return;
+    }
+
     auto& container = sceneOf (info);
-    auto* layer = info.Length () == 1 ? container.getEngine ().getAdapters ().object->getObject (info[0]) : nullptr;
+    auto* layer = info.Length () >= 1 ? layer_from_argument (container, info[0]) : nullptr;
 
     info.GetReturnValue ().Set (layer == nullptr ? -1 : container.getScene ().getObjectIndex (layer));
 }
@@ -342,7 +332,6 @@ namespace ModelDataScript {
 	return true;
     }
 
-    /** false with a pending exception */
     bool parseShape (v8::Isolate* isolate, v8::Local<v8::Value> value, bool create, ModelData::ShapeConfig& shape) {
 	static const std::map<std::string, uint32_t> formats = {
 	    { "position", ModelData::FORMAT_POSITION },
@@ -399,7 +388,6 @@ namespace ModelDataScript {
 	}
 
 	if (const auto material = JS::get (context, value, "material"); material->IsString ()) {
-	    // written into a 256 byte buffer
 	    shape.material = JS::toString (isolate, material).substr (0, 255);
 	} else if (create) {
 	    JS::throwSyntaxError (isolate, "Material missing.");
@@ -441,7 +429,6 @@ namespace ModelDataScript {
 	const auto shapes = JS::get (context, value, "shapes");
 	bool ok = true;
 
-	// an object without a shapes array is a single shape
 	if (shapes->IsArray ()) {
 	    const auto array = shapes.As<v8::Array> ();
 
@@ -509,13 +496,13 @@ namespace ModelDataScript {
 // number is an index, a layer object is itself
 WallpaperEngine::Render::CObject* resolve_layer_object_any (SceneObject& container, v8::Local<v8::Value> value) {
     auto* isolate = container.getEngine ().getIsolate ();
-    const auto layers = container.getScene ().getLayers ();
+    const auto& layers = container.getScene ().getObjectsByRenderOrder ();
 
     if (value->IsString ()) {
 	const std::string text = JS::toString (isolate, value);
 
 	for (auto* layer : layers) {
-	    if (layer->getObject ().name == text) {
+	    if (layer->getName () == text) {
 		return layer;
 	    }
 	}
@@ -547,22 +534,11 @@ WallpaperEngine::Render::CObject* resolve_layer_object (SceneObject& container, 
     return object != nullptr && container.getScene ().isPendingDestroy (*object) ? nullptr : object;
 }
 
-// both functions below name destroyLayer in the message, like WE
-bool rejectGlobalScope (SceneObject& container, v8::Isolate* isolate) {
-    if (!container.getEngine ().isEvaluatingModuleBody ()) {
-	return false;
-    }
-
-    JS::throwSyntaxError (isolate, "destroyLayer cannot be called from global scope.");
-    return true;
-}
-
 // sub_181632FC0: removed after this frame's scripts, not from a module's top level
 void destroy_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (rejectGlobalScope (container, isolate)) {
+    if (JS::rejectInModuleBody (info, "destroyLayer", "called")) {
 	return;
     }
 
@@ -577,7 +553,8 @@ void get_initial_layer_config (const v8::FunctionCallbackInfo<v8::Value>& info) 
     auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (rejectGlobalScope (container, isolate)) {
+    // WE really names destroyLayer in this one's message
+    if (JS::rejectInModuleBody (info, "destroyLayer", "called")) {
 	return;
     }
 
@@ -603,8 +580,7 @@ void get_camera_transforms (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (container.getEngine ().isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (isolate, "getCameraTransforms cannot be called from global scope.");
+    if (JS::rejectInModuleBody (info, "getCameraTransforms", "called")) {
 	return;
     }
 
@@ -627,8 +603,7 @@ void get_animation (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (container.getEngine ().isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (isolate, "getAnimation cannot be called from global scope.");
+    if (JS::rejectInModuleBody (info, "getAnimation", "called")) {
 	return;
     }
 
@@ -650,8 +625,7 @@ void set_camera_transforms (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (container.getEngine ().isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (isolate, "setCameraTransforms cannot be called from global scope.");
+    if (JS::rejectInModuleBody (info, "setCameraTransforms", "called")) {
 	return;
     }
 
@@ -681,8 +655,7 @@ void create_model_data (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* isolate = info.GetIsolate ();
     auto& container = sceneOf (info);
 
-    if (container.getEngine ().isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (isolate, "createModelData cannot be called from global scope.");
+    if (JS::rejectInModuleBody (info, "createModelData", "called")) {
 	return;
     }
 
@@ -714,8 +687,7 @@ void create_model_data (const v8::FunctionCallbackInfo<v8::Value>& info) {
 void destroy_model_data (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& container = sceneOf (info);
 
-    if (container.getEngine ().isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (info.GetIsolate (), "destroyModelData cannot be called from global scope.");
+    if (JS::rejectInModuleBody (info, "destroyModelData", "called")) {
 	return;
     }
 
@@ -727,6 +699,10 @@ void destroy_model_data (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void create_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "createLayer", "called")) {
+	return;
+    }
+
     if (info.Length () != 1) {
 	return;
     }
@@ -771,21 +747,31 @@ void create_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
     }
 }
 
+// sub_181634EB0: a layer in any form getLayerIndex takes and a number, true when the layer was moved. The host
+// (sub_14018BBD0) reads the index as unsigned, so a negative one or one past the end puts the layer last
 void sort_layer (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    if (info.Length () != 2) {
+    if (JS::rejectInModuleBody (info, "sortLayer", "called")) {
 	return;
     }
 
     auto& container = sceneOf (info);
-    auto* layer = container.getEngine ().getAdapters ().object->getObject (info[0]);
 
-    if (layer == nullptr) {
+    if (info.Length () < 2 || !info[1]->IsNumber ()) {
+	info.GetReturnValue ().Set (false);
 	return;
     }
 
-    container.getScene ().sortLayer (
-	layer, info[1]->Int32Value (info.GetIsolate ()->GetCurrentContext ()).FromMaybe (0)
-    );
+    auto* layer = layer_from_argument (container, info[0]);
+
+    if (layer == nullptr) {
+	info.GetReturnValue ().Set (false);
+	return;
+    }
+
+    const auto index
+	= static_cast<uint32_t> (info[1]->Int32Value (info.GetIsolate ()->GetCurrentContext ()).FromMaybe (0));
+
+    info.GetReturnValue ().Set (container.getScene ().sortLayer (layer, index));
 }
 }
 
@@ -798,7 +784,7 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
 	JS::define (context, instance, name, JS::function (context, callback, {}, length));
     };
 
-    bindSceneSettings (*this, instance, std::make_integer_sequence<int, std::size (SceneSettings)> ());
+    bindSceneSettings (*this, instance, std::make_integer_sequence<int, SCENE_SETTINGS.size ()> ());
     method ("getLayer", get_layer, 1);
     method ("getLayerByID", get_layer_by_id_call, 1);
     method ("getLayerCount", get_layer_count, 0);
@@ -839,12 +825,7 @@ v8::Local<v8::Object> SceneObject::newModelData (uint32_t token) {
     JS::define (
 	context, object, "replaceData", JS::function (context, JS::bind<ModelDataScript::applyOrReplace, 1>, {}, 1)
     );
-    object
-	->DefineOwnProperty (
-	    context, JS::name (isolate, "__modelDataToken"), v8::Integer::NewFromUnsigned (isolate, token),
-	    static_cast<v8::PropertyAttribute> (v8::ReadOnly | v8::DontEnum | v8::DontDelete)
-	)
-	.Check ();
+    JS::defineConstant (context, object, "__modelDataToken", v8::Integer::NewFromUnsigned (isolate, token));
 
     return object;
 }

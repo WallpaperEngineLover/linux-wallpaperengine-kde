@@ -43,7 +43,6 @@ TEST_CASE ("Spectrum analyzer uses WE's FFT and block sizes") {
 TEST_CASE ("A low tone lands in the band of its bin, one bin per band at the bottom") {
     SpectrumAnalyzer analyzer (44100);
     float bands[128];
-    // bin 10 of a 1920 point FFT at 44.1kHz, bins 1-30 get a band each (bin - 1)
     const auto samples = stereoTone (1280, 10.0f * 44100.0f / 1920.0f, 44100, 0.5f, 0.0f);
 
     REQUIRE (analyzer.feed (samples.data (), 1280, 2, bands));
@@ -159,7 +158,6 @@ TEST_CASE ("The first frame only moves part of the way") {
     std::fill_n (raw, 128, 0.5f);
     processor.update (raw, 1.0f / 60.0f);
 
-    // the level starts at 1 and has moved down by dt / 2, then 20 * dt of the way to raw / level
     const float level = 1.0f - 0.5f / 60.0f;
 
     CHECK_THAT (processor.audio64[0], Catch::Matchers::WithinRel (0.5f / level * (20.0f / 60.0f), 1.2e-5f));

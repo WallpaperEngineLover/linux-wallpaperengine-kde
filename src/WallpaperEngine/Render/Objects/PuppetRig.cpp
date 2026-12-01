@@ -118,7 +118,7 @@ void stepPuppetClock (
 // sub_14026C8B0: blend, faded in over the first min(duration / 2, blendtime) seconds and out over the last ones. A
 // clip that doesn't stop on its end drops the fade in once it is done
 float puppetLayerWeight (PuppetActiveAnimation& layer, float duration) {
-    const float blendTime = layer.layer->blendTime;
+    const float blendTime = layer.blendTime;
     const float ramp = std::min (duration * 0.5f, blendTime);
     const bool canFade = std::min (duration, blendTime) > std::numeric_limits<float>::epsilon ();
     float weight = layer.layer->blend->value->getFloat ();
@@ -154,30 +154,28 @@ struct PuppetBoneSet {
 
 void parsePuppetCapsules (const BinaryReader& reader, PuppetBoneSet& result, size_t nextSectionOffset);
 
-// MDLS bones (bind pose, parents, physics JSON) and the record counts sizing the MDLA tracks; inverse binds come from
-// the bind pose, the file's copy is skipped
-PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
-    reader.base ().seekg (static_cast<std::streamoff> (mdlsOffset), std::ios::beg);
-
-    char header[10] = {};
-    reader.next (header, sizeof (header) - 1);
-
-    const uint32_t nextSectionOffset = reader.nextUInt32 ();
-    const uint32_t boneCount = reader.nextUInt32 ();
-
-    // only a garbage read gives this many
-    constexpr uint32_t maxPlausibleBoneCount = 512;
-    if (boneCount > maxPlausibleBoneCount) {
-	sLog.error ("Puppet bone count (", boneCount, ") looks implausible, skipping puppet mesh skinning");
-	return {};
+// a 4x4 matrix in the file's row-vector, row-major layout: glm's column-major constructor transposes it into the
+// column-vector matrix
+glm::mat4 readPuppetMatrix (const BinaryReader& reader) {
+    float m[16];
+    for (float& value : m) {
+	value = reader.nextFloat ();
     }
 
-    PuppetBoneSet result;
-    result.nextSectionOffset = nextSectionOffset;
-    result.bones.reserve (boneCount);
+    return glm::mat4 (
+	m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]
+    );
+}
 
+uint16_t readPuppetUInt16 (const BinaryReader& reader) {
+    uint16_t value = 0;
+    reader.next (reinterpret_cast<char*> (&value), sizeof (value));
+
+    return value;
+}
+
+void readPuppetBoneRecords (const BinaryReader& reader, uint32_t boneCount, PuppetBoneSet& result) {
     for (uint32_t i = 0; i < boneCount; i++) {
-	// records start with a null-terminated name, empty for most rigs
 	std::string name = reader.nextNullTerminatedString ();
 	const uint32_t type = reader.nextUInt32 ();
 	const int parent = reader.nextInt ();
@@ -185,15 +183,7 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 
 	glm::mat4 bindLocal (1.0f);
 	if (matrixBytes == sizeof (float) * 16) {
-	    float m[16];
-	    for (float& value : m) {
-		value = reader.nextFloat ();
-	    }
-	    // row-vector row-major in the file, glm's column-major constructor transposes it into the column-vector
-	    // matrix
-	    bindLocal = glm::mat4 (
-		m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]
-	    );
+	    bindLocal = readPuppetMatrix (reader);
 	} else {
 	    // a bad decode, don't seek by an untrusted amount
 	    constexpr uint32_t maxPlausibleMatrixBytes = 4096;
@@ -207,7 +197,6 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	    reader.base ().seekg (static_cast<std::streamoff> (matrixBytes), std::ios::cur);
 	}
 
-	// trailing per-bone string, jiggle/physics JSON for some rigs
 	const std::string physics = reader.nextNullTerminatedString ();
 
 	result.bones.push_back (
@@ -220,65 +209,37 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 			 .ik = PuppetBoneIK::parse (physics) }
 	);
     }
+}
 
-    // the reader returns garbage past the end instead of failing
-    if (!reader.base ().good ()) {
-	throw std::runtime_error ("the skeleton is cut short");
-    }
-
-    // the rest of MDLS as 2.8.42 reads it (sub_140261880), only the two counts matter here
-    const int version = static_cast<int> (std::strtol (header + 4, nullptr, 10));
-
-    if (version < 2 || result.bones.size () != boneCount) {
-	return result;
-    }
-
-    uint16_t extraCount = 0;
-    reader.next (reinterpret_cast<char*> (&extraCount), sizeof (extraCount));
-
-    // name, bone, type (float, 0 target 1 pole), model space matrix
-    const auto readMatrix = [&reader] () {
-	float m[16];
-	for (float& value : m) {
-	    value = reader.nextFloat ();
-	}
-	return glm::mat4 (
-	    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]
-	);
-    };
-
+void readPuppetExtras (const BinaryReader& reader, uint16_t extraCount, PuppetBoneSet& result) {
     for (uint16_t i = 0; i < extraCount; i++) {
 	reader.skipNullTerminatedString ();
 	PuppetExtra extra;
 	extra.bone = reader.nextUInt32 ();
 	extra.type = reader.nextUInt32 ();
-	extra.restLocal = readMatrix ();
+	extra.restLocal = readPuppetMatrix (reader);
 	result.extras.push_back (extra);
     }
+}
 
-    // a flag byte and then a matrix per bone and per extra record: the rest pose. The vertices and the inverse bind
-    // matrices stay in the bone records' space (sub_1401FBAE0), the pose starts from these when they are there
-    // (sub_1401FDF90), so a puppet whose parts sit apart in its texture's layout (3227072870) gets put together
-    if (reader.next () != 0) {
-	for (auto& bone : result.bones) {
-	    float m[16];
-	    for (float& value : m) {
-		value = reader.nextFloat ();
-	    }
-	    bone.restLocal = glm::mat4 (
-		m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]
-	    );
-	}
-
-	for (auto& extra : result.extras) {
-	    extra.restLocal = readMatrix ();
-	}
+// a flag byte and then a matrix per bone and per extra record: the rest pose. The vertices and the inverse bind
+// matrices stay in the bone records' space (sub_1401FBAE0), the pose starts from these when they are there
+// (sub_1401FDF90), so a puppet whose parts sit apart in its texture's layout (3227072870) gets put together
+void readPuppetRestPose (const BinaryReader& reader, PuppetBoneSet& result) {
+    if (reader.next () == 0) {
+	return;
     }
 
-    const uint32_t constraintCount = reader.nextUInt32 ();
-    result.ik.extraRules.resize (result.extras.size ());
+    for (auto& bone : result.bones) {
+	bone.restLocal = readPuppetMatrix (reader);
+    }
 
-    // blend rules go on an IK joint's target extra, otherwise on the bone
+    for (auto& extra : result.extras) {
+	extra.restLocal = readPuppetMatrix (reader);
+    }
+}
+
+void readPuppetConstraints (const BinaryReader& reader, uint32_t constraintCount, int version, PuppetBoneSet& result) {
     for (uint32_t i = 0; i < constraintCount && reader.base ().good (); i++) {
 	const uint32_t bone = reader.nextUInt32 ();
 	PuppetConstraintRule rule;
@@ -306,33 +267,18 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	    result.bones[bone].rules.push_back (rule);
 	}
     }
+}
 
-    if (!reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) > nextSectionOffset) {
-	reader.base ().clear ();
-	sLog.error ("Puppet MDLS records after the bones don't fit the section, animation tracks may not line up");
-	return result;
-    }
-
-    result.extraCount = extraCount;
-    result.constraintCount = constraintCount;
-
-    // sub_140261880 goes on with two more blocks before the per bone collision capsules
-    const auto nextUInt16 = [&reader] () {
-	uint16_t value = 0;
-	reader.next (reinterpret_cast<char*> (&value), sizeof (value));
-	return value;
-    };
-
-    // bone lengths and child rest directions (P+224, P+248)
-    auto& ik = result.ik;
-    const uint16_t groups = nextUInt16 ();
+// bone lengths and child rest directions (P+224, P+248)
+void readPuppetChildDirections (const BinaryReader& reader, PuppetIKRig& ik) {
+    const uint16_t groups = readPuppetUInt16 (reader);
     ik.lengths.resize (groups);
     for (float& length : ik.lengths) {
 	length = reader.nextFloat ();
     }
     ik.childDirections.resize (groups);
     for (uint16_t i = 0; i < groups && reader.base ().good (); i++) {
-	const uint16_t children = nextUInt16 ();
+	const uint16_t children = readPuppetUInt16 (reader);
 	for (uint16_t j = 0; j < children && reader.base ().good (); j++) {
 	    const uint32_t child = reader.nextUInt32 ();
 	    const float x = reader.nextFloat ();
@@ -341,9 +287,31 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	    ik.childDirections[i][child] = glm::vec3 (x, y, z);
 	}
     }
+}
 
-    // IK chains (P+272)
-    const uint16_t chains = nextUInt16 ();
+PuppetIKLink readPuppetIKLink (const BinaryReader& reader) {
+    PuppetIKLink link;
+    link.bone = reader.nextUInt32 ();
+    const uint16_t entries = readPuppetUInt16 (reader);
+    for (uint16_t k = 0; k < entries && reader.base ().good (); k++) {
+	PuppetIKEntry entry;
+	entry.endBone = reader.nextUInt32 ();
+	entry.flags = reader.nextUInt32 ();
+	entry.length = reader.nextFloat ();
+	entry.minReach = reader.nextFloat ();
+	entry.bones.resize (readPuppetUInt16 (reader));
+	for (int& bone : entry.bones) {
+	    bone = reader.nextInt ();
+	}
+	link.entries.push_back (std::move (entry));
+    }
+
+    return link;
+}
+
+// IK chains (P+272)
+void readPuppetIKChains (const BinaryReader& reader, PuppetIKRig& ik) {
+    const uint16_t chains = readPuppetUInt16 (reader);
     for (uint16_t i = 0; i < chains && reader.base ().good (); i++) {
 	PuppetIKChain chain;
 	chain.root = reader.nextUInt32 ();
@@ -360,27 +328,21 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	for (uint32_t& extra : chain.extras) {
 	    extra = reader.nextUInt32 ();
 	}
-	const uint16_t links = nextUInt16 ();
+	const uint16_t links = readPuppetUInt16 (reader);
 	for (uint16_t j = 0; j < links && reader.base ().good (); j++) {
-	    PuppetIKLink link;
-	    link.bone = reader.nextUInt32 ();
-	    const uint16_t entries = nextUInt16 ();
-	    for (uint16_t k = 0; k < entries && reader.base ().good (); k++) {
-		PuppetIKEntry entry;
-		entry.endBone = reader.nextUInt32 ();
-		entry.flags = reader.nextUInt32 ();
-		entry.length = reader.nextFloat ();
-		entry.minReach = reader.nextFloat ();
-		entry.bones.resize (nextUInt16 ());
-		for (int& bone : entry.bones) {
-		    bone = reader.nextInt ();
-		}
-		link.entries.push_back (std::move (entry));
-	    }
-	    chain.links.push_back (std::move (link));
+	    chain.links.push_back (readPuppetIKLink (reader));
 	}
 	ik.chains.push_back (std::move (chain));
     }
+}
+
+// the two blocks sub_140261880 reads before the per bone collision capsules: bone lengths with their child
+// directions, and the IK chains. Chains and extras are only linked to the bones when the reads were clean
+void readPuppetIK (const BinaryReader& reader, PuppetBoneSet& result) {
+    auto& ik = result.ik;
+
+    readPuppetChildDirections (reader, ik);
+    readPuppetIKChains (reader, ik);
 
     // WE fastfails on bad bone indices, drop the chain instead
     const auto boneIndex
@@ -411,17 +373,10 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
     } else {
 	ik = {};
     }
+}
 
-    if (!reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) >= nextSectionOffset) {
-	reader.base ().clear ();
-	return result;
-    }
-
-    if (reader.next () != 0) {
-	parsePuppetCapsules (reader, result, nextSectionOffset);
-    }
-
-    // flag byte + cursor box test order (sub_1401FD690), MDLS v3+ another flag byte + bone draw order
+// flag byte + cursor box test order (sub_1401FD690), MDLS v3+ another flag byte + bone draw order
+void readPuppetOrders (const BinaryReader& reader, int version, size_t nextSectionOffset, PuppetBoneSet& result) {
     const auto atEnd = [&reader, nextSectionOffset] () {
 	return !reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) >= nextSectionOffset;
     };
@@ -447,12 +402,79 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	result.drawOrder.clear ();
 	result.hitOrder.clear ();
     }
+}
+
+// MDLS bones (bind pose, parents, physics JSON) and the record counts sizing the MDLA tracks; inverse binds come from
+// the bind pose, the file's copy is skipped
+PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
+    reader.base ().seekg (static_cast<std::streamoff> (mdlsOffset), std::ios::beg);
+
+    char header[10] = {};
+    reader.next (header, sizeof (header) - 1);
+
+    const uint32_t nextSectionOffset = reader.nextUInt32 ();
+    const uint32_t boneCount = reader.nextUInt32 ();
+
+    // only a garbage read gives this many
+    constexpr uint32_t maxPlausibleBoneCount = 512;
+    if (boneCount > maxPlausibleBoneCount) {
+	sLog.error ("Puppet bone count (", boneCount, ") looks implausible, skipping puppet mesh skinning");
+	return {};
+    }
+
+    PuppetBoneSet result;
+    result.nextSectionOffset = nextSectionOffset;
+    result.bones.reserve (boneCount);
+
+    readPuppetBoneRecords (reader, boneCount, result);
+
+    // the reader returns garbage past the end instead of failing
+    if (!reader.base ().good ()) {
+	throw std::runtime_error ("the skeleton is cut short");
+    }
+
+    // the rest of MDLS as 2.8.42 reads it (sub_140261880), only the two counts matter here
+    const int version = static_cast<int> (std::strtol (header + 4, nullptr, 10));
+
+    if (version < 2 || result.bones.size () != boneCount) {
+	return result;
+    }
+
+    const uint16_t extraCount = readPuppetUInt16 (reader);
+
+    readPuppetExtras (reader, extraCount, result);
+    readPuppetRestPose (reader, result);
+
+    const uint32_t constraintCount = reader.nextUInt32 ();
+    result.ik.extraRules.resize (result.extras.size ());
+    readPuppetConstraints (reader, constraintCount, version, result);
+
+    if (!reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) > nextSectionOffset) {
+	reader.base ().clear ();
+	sLog.error ("Puppet MDLS records after the bones don't fit the section, animation tracks may not line up");
+	return result;
+    }
+
+    result.extraCount = extraCount;
+    result.constraintCount = constraintCount;
+
+    readPuppetIK (reader, result);
+
+    if (!reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) >= nextSectionOffset) {
+	reader.base ().clear ();
+	return result;
+    }
+
+    if (reader.next () != 0) {
+	parsePuppetCapsules (reader, result, nextSectionOffset);
+    }
+
+    readPuppetOrders (reader, version, nextSectionOffset, result);
 
     return result;
 }
 
 void parsePuppetCapsules (const BinaryReader& reader, PuppetBoneSet& result, size_t nextSectionOffset) {
-    // a vec3 of extents and the capsule's frame in bone space (row-vector, row-major like the bind matrices)
     for (auto& bone : result.bones) {
 	for (int axis = 0; axis < 3; axis++) {
 	    bone.capsuleExtents[axis] = reader.nextFloat ();
@@ -534,7 +556,6 @@ parsePuppetAttachmentPoints (const BinaryReader& reader, size_t mdatOffset, uint
     uint16_t pointCount = 0;
     reader.next (reinterpret_cast<char*> (&pointCount), sizeof (pointCount));
 
-    // every point starts with its bone, read one ahead
     uint16_t nextBoneIndex = 0;
     reader.next (reinterpret_cast<char*> (&nextBoneIndex), sizeof (nextBoneIndex));
 
@@ -578,6 +599,285 @@ parsePuppetAttachmentPoints (const BinaryReader& reader, size_t mdatOffset, uint
     return result;
 }
 
+PuppetKeyframe readPuppetKeyframe (const BinaryReader& reader) {
+    PuppetKeyframe keyframe;
+    keyframe.position = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
+    keyframe.rotation = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
+    keyframe.scale = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
+    // the loader turns the euler angles into a quaternion right away, same order as the matrices
+    keyframe.orientation = glm::angleAxis (keyframe.rotation.z, glm::vec3 (0.0f, 0.0f, 1.0f))
+	* glm::angleAxis (keyframe.rotation.y, glm::vec3 (0.0f, 1.0f, 0.0f))
+	* glm::angleAxis (keyframe.rotation.x, glm::vec3 (1.0f, 0.0f, 0.0f));
+
+    return keyframe;
+}
+
+// the byte count, then a keyframe per sample: false when the count is not what the clip's length says
+bool readKeyframeTrack (const BinaryReader& reader, uint32_t sampleCount, std::vector<PuppetKeyframe>& track) {
+    if (reader.nextUInt32 () != sampleCount * 9 * sizeof (float)) {
+	return false;
+    }
+
+    track.reserve (sampleCount);
+
+    for (uint32_t sample = 0; sample < sampleCount; sample++) {
+	track.push_back (readPuppetKeyframe (reader));
+    }
+
+    return true;
+}
+
+bool readFloatTrack (const BinaryReader& reader, uint32_t sampleCount, std::vector<float>& track) {
+    if (reader.nextUInt32 () != sampleCount * sizeof (float)) {
+	return false;
+    }
+
+    track.resize (sampleCount);
+
+    for (float& sample : track) {
+	sample = reader.nextFloat ();
+    }
+
+    return true;
+}
+
+void readBoneTracks (
+    const BinaryReader& reader, PuppetAnimationClip& clip, uint32_t boneCount, uint32_t sampleCount, bool& valid
+) {
+    clip.boneTracks.resize (boneCount);
+    clip.boneAnimated.assign (boneCount, true);
+    clip.boneFlags.assign (boneCount, 0);
+
+    for (uint32_t boneIndex = 0; boneIndex < boneCount && valid; boneIndex++) {
+	// bit 0 keeps the bone out of this clip, the blend masks it (2.8.42 sub_140261880)
+	clip.boneFlags[boneIndex] = reader.nextUInt32 ();
+	clip.boneAnimated[boneIndex] = (clip.boneFlags[boneIndex] & 1) == 0;
+
+	if (!readKeyframeTrack (reader, sampleCount, clip.boneTracks[boneIndex])) {
+	    valid = false;
+	}
+    }
+}
+
+// MDLA v2: the extra records' tracks and the constraint (blend rule) weight tracks
+void readExtraTracks (
+    const BinaryReader& reader, PuppetAnimationClip& clip, const PuppetBoneSet& rig, uint32_t sampleCount, bool& valid
+) {
+    clip.extraTracks.resize (rig.extraCount);
+    clip.extraAnimated.assign (rig.extraCount, true);
+
+    for (uint32_t extra = 0; extra < rig.extraCount && valid; extra++) {
+	clip.extraAnimated[extra] = (reader.nextUInt32 () & 1) == 0;
+
+	if (!readKeyframeTrack (reader, sampleCount, clip.extraTracks[extra])) {
+	    valid = false;
+	}
+    }
+
+    clip.constraintTracks.resize (rig.constraintCount);
+    clip.constraintFlags.assign (rig.constraintCount, 0);
+
+    for (uint32_t constraint = 0; constraint < rig.constraintCount && valid; constraint++) {
+	clip.constraintFlags[constraint] = reader.nextUInt32 ();
+
+	if (!readFloatTrack (reader, sampleCount, clip.constraintTracks[constraint])) {
+	    valid = false;
+	}
+    }
+}
+
+// MDLA v3: g_BlendMap tracks (clip +216) and the bone alpha tracks (clip +240)
+void readBlendTracks (
+    const BinaryReader& reader, PuppetAnimationClip& clip, uint32_t boneCount, uint32_t sampleCount, bool& valid
+) {
+    const uint32_t blendTracks = reader.nextUInt32 ();
+
+    if (!reader.fits (blendTracks, 2 * sizeof (uint32_t))) {
+	valid = false;
+	return;
+    }
+
+    clip.blendTracks.resize (blendTracks);
+
+    for (uint32_t track = 0; track < blendTracks; track++) {
+	reader.skipUInt32 ();
+
+	if (reader.nextUInt32 () != sampleCount * sizeof (float)) {
+	    valid = false;
+	    break;
+	}
+
+	clip.blendTracks[track].resize (sampleCount);
+
+	for (float& sample : clip.blendTracks[track]) {
+	    sample = reader.nextFloat ();
+	}
+    }
+
+    if (valid && reader.next () != 0) {
+	clip.boneAlphaTracks.resize (boneCount);
+
+	for (uint32_t boneIndex = 0; boneIndex < boneCount; boneIndex++) {
+	    reader.skipUInt32 ();
+
+	    if (!readFloatTrack (reader, sampleCount, clip.boneAlphaTracks[boneIndex])) {
+		valid = false;
+		break;
+	    }
+	}
+
+	if (!valid) {
+	    clip.boneAlphaTracks.clear ();
+	}
+    }
+}
+
+// MDLA v4: per mesh morph weight tracks: a u32 whose bit 0 enables them, a u32, a u16 count and per track the target
+// and its samples
+void readMorphTracks (
+    const BinaryReader& reader, PuppetAnimationClip& clip, uint32_t meshCount, uint32_t sampleCount, bool& valid
+) {
+    clip.morphTracks.resize (meshCount);
+
+    for (uint32_t mesh = 0; mesh < meshCount && valid; mesh++) {
+	if ((reader.nextUInt32 () & 1) == 0) {
+	    continue;
+	}
+
+	auto& meshTracks = clip.morphTracks[mesh];
+	meshTracks.enabled = true;
+	reader.skipUInt32 ();
+	uint16_t count = 0;
+	reader.next (reinterpret_cast<char*> (&count), sizeof (count));
+
+	for (uint16_t i = 0; i < count; i++) {
+	    PuppetAnimationClip::MorphTrack track;
+	    reader.next (reinterpret_cast<char*> (&track.target), sizeof (track.target));
+
+	    if (!readFloatTrack (reader, sampleCount, track.samples)) {
+		valid = false;
+		break;
+	    }
+
+	    meshTracks.tracks.push_back (std::move (track));
+	}
+    }
+}
+
+// MDLA v6: a flag byte and one float track per bone, the bones' draw order offsets (clip +264)
+void readDrawOrderTracks (
+    const BinaryReader& reader, PuppetAnimationClip& clip, uint32_t boneCount, uint32_t sampleCount, bool& valid
+) {
+    clip.drawOrderTracks.resize (boneCount);
+
+    for (uint32_t boneIndex = 0; boneIndex < boneCount; boneIndex++) {
+	reader.skipUInt32 ();
+
+	if (!readFloatTrack (reader, sampleCount, clip.drawOrderTracks[boneIndex])) {
+	    valid = false;
+	    break;
+	}
+    }
+
+    if (!valid) {
+	clip.drawOrderTracks.clear ();
+    }
+}
+
+// flag 1: a record that plays a clip loaded before this one
+void readRootMotion (
+    const BinaryReader& reader, PuppetAnimationClip& clip, const std::vector<PuppetAnimationClip>& clips,
+    const PuppetBoneSet& rig, uint32_t flags
+) {
+    PuppetAnimationClip::RootMotion record;
+    reader.next (reinterpret_cast<char*> (&record.clip), sizeof (record.clip));
+    record.frameStart = reader.nextUInt32 ();
+    record.frameEnd = reader.nextUInt32 ();
+    record.startOffset = reader.nextUInt32 ();
+    record.bone = static_cast<int> (reader.nextUInt32 ());
+
+    // the clip it plays has to come before it; WE stops loading the file otherwise
+    if (record.clip >= clips.size ()) {
+	sLog.error ("Animation clip ", clip.name, " refers to clip ", record.clip, " which isn't loaded yet");
+	return;
+    }
+
+    // with root motion the loader samples the root bone at the first and the last frame: the ones the
+    // record names in the clip it plays, or with 0x400 frame 0 and the end of this clip's own samples
+    if ((flags & 0x1F800) != 0) {
+	const bool own = (flags & 0x400) != 0;
+	const PuppetAnimationClip& source = own ? clip : clips[record.clip];
+	const uint32_t first = own ? 0 : record.frameStart;
+	const uint32_t last = own ? clip.frameCount : record.frameEnd;
+
+	record.frames.first = samplePuppetBoneChain (rig.bones, source, record.bone, first, first, 0.0f);
+	record.frames.inverseFirst = glm::inverse (glm::mat3 (record.frames.first));
+	record.frames.last = samplePuppetBoneChain (rig.bones, source, record.bone, last, last, 0.0f);
+    }
+
+    clip.rootMotion = record;
+}
+
+void readClipEvents (const BinaryReader& reader, PuppetAnimationClip& clip) {
+    const uint32_t eventCount = reader.nextUInt32 ();
+
+    for (uint32_t i = 0; i < eventCount && reader.base ().good (); i++) {
+	PuppetClipEvent event;
+	event.time = reader.nextFloat ();
+	event.payload = reader.nextNullTerminatedString ();
+	clip.events.push_back (std::move (event));
+    }
+}
+
+// the tracks of one clip, `version` of the section deciding which of them follow the bone tracks; false once a
+// track does not match the layout
+bool readClipBody (
+    const BinaryReader& reader, PuppetAnimationClip& clip, const std::vector<PuppetAnimationClip>& clips,
+    const PuppetBoneSet& rig, int version, uint32_t flags, uint32_t boneCount, uint32_t meshCount
+) {
+    const uint32_t sampleCount = clip.frameCount + 1;
+    bool valid = true;
+
+    readBoneTracks (reader, clip, boneCount, sampleCount, valid);
+
+    if (version >= 2) {
+	readExtraTracks (reader, clip, rig, sampleCount, valid);
+    }
+
+    if (version >= 3 && valid) {
+	readBlendTracks (reader, clip, boneCount, sampleCount, valid);
+    }
+
+    if (version >= 4 && valid && reader.next () != 0) {
+	readMorphTracks (reader, clip, meshCount, sampleCount, valid);
+    }
+
+    if (version >= 5 && valid) {
+	for (int axis = 0; axis < 3; axis++) {
+	    clip.boundsMin[axis] = reader.nextFloat ();
+	}
+	for (int axis = 0; axis < 3; axis++) {
+	    clip.boundsMax[axis] = reader.nextFloat ();
+	}
+    }
+
+    if (version >= 6 && valid && reader.next () != 0) {
+	readDrawOrderTracks (reader, clip, boneCount, sampleCount, valid);
+    }
+
+    clip.flags = flags;
+
+    if ((flags & 1) && valid) {
+	readRootMotion (reader, clip, clips, rig, flags);
+    }
+
+    if (valid) {
+	readClipEvents (reader, clip);
+    }
+
+    return valid;
+}
+
 // Parses every baked animation clip out of the MDLA section (see docs/rendering/MDL_FILES.md), laid out like
 // 2.8.42 reads it (sub_140261880). Only the bone tracks are used, everything after them is skipped by its size.
 std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
@@ -593,7 +893,7 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
     const uint32_t sectionEnd = reader.nextUInt32 ();
     const uint32_t clipCount = reader.nextUInt32 ();
 
-    constexpr uint32_t maxPlausibleClipCount = 64;
+    constexpr uint32_t maxPlausibleClipCount = 4096;
     if (clipCount > maxPlausibleClipCount) {
 	sLog.error ("Puppet animation clip count (", clipCount, ") looks implausible, skipping animation entirely");
 	return {};
@@ -612,8 +912,11 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 	const uint32_t flags = reader.nextUInt32 ();
 	const uint32_t boneCount = reader.nextUInt32 ();
 
+	// the loader (sub_140261880) takes the clip's own bone count and compares it with nothing: a clip may name
+	// fewer bones than the rig has (the last two clips of koopa_troopa name none), the bones past its tracks are
+	// left alone
 	constexpr uint32_t maxPlausibleFrameCount = 100000;
-	if (clip.frameCount > maxPlausibleFrameCount || boneCount != expectedBoneCount) {
+	if (clip.frameCount > maxPlausibleFrameCount || boneCount > expectedBoneCount) {
 	    sLog.error (
 		"Puppet animation clip ", clipIndex, " has an implausible frame/bone count (frames=", clip.frameCount,
 		", bones=", boneCount, ", expected ", expectedBoneCount, "), stopping here"
@@ -621,251 +924,7 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 	    break;
 	}
 
-	const uint32_t sampleCount = clip.frameCount + 1;
-	bool valid = true;
-
-	clip.boneTracks.resize (boneCount);
-	clip.boneAnimated.assign (boneCount, true);
-	clip.boneFlags.assign (boneCount, 0);
-
-	for (uint32_t boneIndex = 0; boneIndex < boneCount && valid; boneIndex++) {
-	    // bit 0 keeps the bone out of this clip, the blend masks it (2.8.42 sub_140261880)
-	    clip.boneFlags[boneIndex] = reader.nextUInt32 ();
-	    clip.boneAnimated[boneIndex] = (clip.boneFlags[boneIndex] & 1) == 0;
-	    const uint32_t trackBytes = reader.nextUInt32 ();
-
-	    if (trackBytes != sampleCount * 9 * sizeof (float)) {
-		valid = false;
-		break;
-	    }
-
-	    auto& track = clip.boneTracks[boneIndex];
-	    track.reserve (sampleCount);
-
-	    for (uint32_t sample = 0; sample < sampleCount; sample++) {
-		PuppetKeyframe keyframe;
-		keyframe.position = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		keyframe.rotation = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		keyframe.scale = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		// the loader turns the euler angles into a quaternion right away, same order as the matrices
-		keyframe.orientation = glm::angleAxis (keyframe.rotation.z, glm::vec3 (0.0f, 0.0f, 1.0f))
-		    * glm::angleAxis (keyframe.rotation.y, glm::vec3 (0.0f, 1.0f, 0.0f))
-		    * glm::angleAxis (keyframe.rotation.x, glm::vec3 (1.0f, 0.0f, 0.0f));
-		track.push_back (keyframe);
-	    }
-	}
-
-	if (version >= 2) {
-	    clip.extraTracks.resize (rig.extraCount);
-	    clip.extraAnimated.assign (rig.extraCount, true);
-
-	    for (uint32_t extra = 0; extra < rig.extraCount && valid; extra++) {
-		clip.extraAnimated[extra] = (reader.nextUInt32 () & 1) == 0;
-
-		if (reader.nextUInt32 () != sampleCount * 9 * sizeof (float)) {
-		    valid = false;
-		    break;
-		}
-
-		auto& track = clip.extraTracks[extra];
-		track.reserve (sampleCount);
-
-		for (uint32_t sample = 0; sample < sampleCount; sample++) {
-		    PuppetKeyframe keyframe;
-		    keyframe.position = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		    keyframe.rotation = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		    keyframe.scale = { reader.nextFloat (), reader.nextFloat (), reader.nextFloat () };
-		    keyframe.orientation = glm::angleAxis (keyframe.rotation.z, glm::vec3 (0.0f, 0.0f, 1.0f))
-			* glm::angleAxis (keyframe.rotation.y, glm::vec3 (0.0f, 1.0f, 0.0f))
-			* glm::angleAxis (keyframe.rotation.x, glm::vec3 (1.0f, 0.0f, 0.0f));
-		    track.push_back (keyframe);
-		}
-	    }
-
-	    clip.constraintTracks.resize (rig.constraintCount);
-	    clip.constraintFlags.assign (rig.constraintCount, 0);
-
-	    for (uint32_t constraint = 0; constraint < rig.constraintCount && valid; constraint++) {
-		clip.constraintFlags[constraint] = reader.nextUInt32 ();
-
-		if (reader.nextUInt32 () != sampleCount * sizeof (float)) {
-		    valid = false;
-		    break;
-		}
-
-		clip.constraintTracks[constraint].resize (sampleCount);
-
-		for (float& sample : clip.constraintTracks[constraint]) {
-		    sample = reader.nextFloat ();
-		}
-	    }
-	}
-
-	if (version >= 3 && valid) {
-	    // g_BlendMap tracks (clip +216)
-	    const uint32_t blendTracks = reader.nextUInt32 ();
-
-	    // a track is two numbers and its samples
-	    if (!reader.fits (blendTracks, 2 * sizeof (uint32_t))) {
-		valid = false;
-	    } else {
-		clip.blendTracks.resize (blendTracks);
-	    }
-
-	    for (uint32_t track = 0; track < blendTracks; track++) {
-		reader.skipUInt32 ();
-
-		if (reader.nextUInt32 () != sampleCount * sizeof (float)) {
-		    valid = false;
-		    break;
-		}
-
-		clip.blendTracks[track].resize (sampleCount);
-
-		for (float& sample : clip.blendTracks[track]) {
-		    sample = reader.nextFloat ();
-		}
-	    }
-
-	    // bone alpha tracks (clip +240)
-	    if (valid && reader.next () != 0) {
-		clip.boneAlphaTracks.resize (boneCount);
-
-		for (uint32_t boneIndex = 0; boneIndex < boneCount; boneIndex++) {
-		    reader.skipUInt32 ();
-		    const uint32_t trackBytes = reader.nextUInt32 ();
-
-		    if (trackBytes != sampleCount * sizeof (float)) {
-			valid = false;
-			break;
-		    }
-
-		    auto& track = clip.boneAlphaTracks[boneIndex];
-		    track.resize (sampleCount);
-
-		    for (float& sample : track) {
-			sample = reader.nextFloat ();
-		    }
-		}
-
-		if (!valid) {
-		    clip.boneAlphaTracks.clear ();
-		}
-	    }
-	}
-
-	// per mesh morph weight tracks: a u32 whose bit 0 enables them, a u32, a u16 count and per track the target
-	// and its samples
-	if (version >= 4 && valid && reader.next () != 0) {
-	    clip.morphTracks.resize (meshCount);
-
-	    for (uint32_t mesh = 0; mesh < meshCount && valid; mesh++) {
-		if ((reader.nextUInt32 () & 1) == 0) {
-		    continue;
-		}
-
-		auto& meshTracks = clip.morphTracks[mesh];
-		meshTracks.enabled = true;
-		reader.skipUInt32 ();
-		uint16_t count = 0;
-		reader.next (reinterpret_cast<char*> (&count), sizeof (count));
-
-		for (uint16_t i = 0; i < count; i++) {
-		    PuppetAnimationClip::MorphTrack track;
-		    reader.next (reinterpret_cast<char*> (&track.target), sizeof (track.target));
-		    const uint32_t trackBytes = reader.nextUInt32 ();
-
-		    if (trackBytes != sampleCount * sizeof (float)) {
-			valid = false;
-			break;
-		    }
-
-		    track.samples.resize (sampleCount);
-		    for (float& sample : track.samples) {
-			sample = reader.nextFloat ();
-		    }
-
-		    meshTracks.tracks.push_back (std::move (track));
-		}
-	    }
-	}
-
-	if (version >= 5 && valid) {
-	    for (int axis = 0; axis < 3; axis++) {
-		clip.boundsMin[axis] = reader.nextFloat ();
-	    }
-	    for (int axis = 0; axis < 3; axis++) {
-		clip.boundsMax[axis] = reader.nextFloat ();
-	    }
-	}
-
-	// a flag byte and one float track per bone, the bones' draw order offsets (clip +264)
-	if (version >= 6 && valid && reader.next () != 0) {
-	    clip.drawOrderTracks.resize (boneCount);
-
-	    for (uint32_t boneIndex = 0; boneIndex < boneCount; boneIndex++) {
-		reader.skipUInt32 ();
-		const uint32_t trackBytes = reader.nextUInt32 ();
-
-		if (trackBytes != sampleCount * sizeof (float)) {
-		    valid = false;
-		    break;
-		}
-
-		auto& track = clip.drawOrderTracks[boneIndex];
-		track.resize (sampleCount);
-
-		for (float& sample : track) {
-		    sample = reader.nextFloat ();
-		}
-	    }
-
-	    if (!valid) {
-		clip.drawOrderTracks.clear ();
-	    }
-	}
-
-	clip.flags = flags;
-
-	if ((flags & 1) && valid) {
-	    PuppetAnimationClip::RootMotion record;
-	    reader.next (reinterpret_cast<char*> (&record.clip), sizeof (record.clip));
-	    record.frameStart = reader.nextUInt32 ();
-	    record.frameEnd = reader.nextUInt32 ();
-	    record.startOffset = reader.nextUInt32 ();
-	    record.bone = static_cast<int> (reader.nextUInt32 ());
-
-	    // the clip it plays has to come before it; WE stops loading the file otherwise
-	    if (record.clip >= clips.size ()) {
-		sLog.error ("Animation clip ", clip.name, " refers to clip ", record.clip, " which isn't loaded yet");
-	    } else {
-		// with root motion the loader samples the root bone at the first and the last frame: the ones the
-		// record names in the clip it plays, or with 0x400 frame 0 and the end of this clip's own samples
-		if ((flags & 0x1F800) != 0) {
-		    const bool own = (flags & 0x400) != 0;
-		    const PuppetAnimationClip& source = own ? clip : clips[record.clip];
-		    const uint32_t first = own ? 0 : record.frameStart;
-		    const uint32_t last = own ? clip.frameCount : record.frameEnd;
-
-		    record.frames.first = samplePuppetBoneChain (rig.bones, source, record.bone, first, first, 0.0f);
-		    record.frames.inverseFirst = glm::inverse (glm::mat3 (record.frames.first));
-		    record.frames.last = samplePuppetBoneChain (rig.bones, source, record.bone, last, last, 0.0f);
-		}
-
-		clip.rootMotion = record;
-	    }
-	}
-
-	if (valid) {
-	    const uint32_t eventCount = reader.nextUInt32 ();
-
-	    for (uint32_t i = 0; i < eventCount && reader.base ().good (); i++) {
-		PuppetClipEvent event;
-		event.time = reader.nextFloat ();
-		event.payload = reader.nextNullTerminatedString ();
-		clip.events.push_back (std::move (event));
-	    }
-	}
+	const bool valid = readClipBody (reader, clip, clips, rig, version, flags, boneCount, meshCount);
 
 	if (!valid || !reader.base ().good ()) {
 	    reader.base ().clear ();
@@ -887,6 +946,7 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 
     return clips;
 }
+
 glm::vec3 lerp (const glm::vec3& a, const glm::vec3& b, float alpha) { return a + (b - a) * alpha; }
 
 // glm::slerp as WE's sample code has it inlined: the shorter way round, plain lerp once the angle gets tiny
@@ -941,7 +1001,6 @@ void PuppetRig::clear () { *this = PuppetRig (); }
 void PuppetRig::load (const std::vector<char>& data, size_t sections, uint32_t meshCount, const std::string& name) {
     this->clear ();
 
-    // MDLS first, the bones size everything else
     const auto mdlsOffset = findMdlSection (data, sections, "MDLS");
 
     if (!mdlsOffset.has_value ()) {
@@ -1005,7 +1064,6 @@ void PuppetRig::load (const std::vector<char>& data, size_t sections, uint32_t m
 	} else if (tag == "MDMP") {
 	    this->morphSection = offset;
 	} else if (tag == "MDLE" && std::string_view (data.data () + offset, 8) == "MDLE0002") {
-	    // skipped byte size, then a row-major matrix per bone
 	    const size_t matrices = offset + 17;
 	    if (matrices + this->bones.size () * 64 <= data.size ()) {
 		this->layerImageBindLocal.resize (this->bones.size ());
@@ -1130,6 +1188,8 @@ bool PuppetRig::addLayer (
 	.blendIn = layer.blendIn,
 	// only a clip that stops on its end fades out
 	.blendOut = layer.blendOut && (flags & PuppetClockSingle) != 0,
+	.additive = layer.additive,
+	.blendTime = layer.blendTime,
 	.autoRemove = autoRemove,
 	.flags = flags,
     };
@@ -1139,7 +1199,7 @@ bool PuppetRig::addLayer (
 
     if (layer.autosort) {
 	position = std::find_if (list.rbegin (), list.rend (), [] (const PuppetActiveAnimation& other) {
-		       return !other.layer->additive;
+		       return !other.additive;
 		   }).base ();
     } else if (layer.index.has_value () && !list.empty ()) {
 	const auto index = std::clamp<int64_t> (*layer.index, 0, static_cast<int64_t> (list.size ()) - 1);
@@ -1384,138 +1444,83 @@ void PuppetRig::updateMorphWeights (const std::vector<PuppetLayerSample>& sample
     }
 }
 
-void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* host) {
-    if (this->bones.empty ()) {
-	return;
+namespace {
+// q and -q are the same rotation, blends take the one on the same side
+glm::quat nlerp (const glm::quat& a, glm::quat b, const float t) {
+    if (glm::dot (a, b) < 0.0f) {
+	b = -b;
     }
+    return glm::normalize (a * (1.0f - t) + b * t);
+}
+}
 
-    // WE's layer blend (2.8.42 sub_1401FDF90, models sub_14021C480): bones start at the MDLS rest pose, each visible
-    // layer steps its clock (dt * rate) and blends towards its clip's sample (sub_1401F9020) or adds its difference
-    // from rest when additive (sub_1401F9820); bones flagged off in a clip keep what they have
-    const float dt = this->clockTime < 0.0f ? 0.0f : std::max (g_Time - this->clockTime, 0.0f);
-    this->clockTime = g_Time;
+struct PuppetRig::PoseChannel {
+    std::vector<glm::vec3> positions;
+    std::vector<glm::vec3> scales;
+    std::vector<glm::quat> orientations;
+    std::vector<glm::quat> restOrientations;
 
-    const size_t count = this->bones.size ();
-    std::vector<glm::vec3> positions (count);
-    std::vector<glm::vec3> scales (count);
-    std::vector<glm::quat> orientations (count);
-    std::vector<glm::quat> restOrientations (count);
-
-    for (size_t i = 0; i < count; i++) {
-	const glm::mat4& rest = this->bones[i].restLocal;
-	positions[i] = glm::vec3 (rest[3]);
-	scales[i] = glm::vec3 (
-	    glm::length (glm::vec3 (rest[0])), glm::length (glm::vec3 (rest[1])), glm::length (glm::vec3 (rest[2]))
-	);
-	restOrientations[i] = glm::normalize (
-	    glm::quat_cast (
-		glm::mat3 (
-		    glm::vec3 (rest[0]) / scales[i].x, glm::vec3 (rest[1]) / scales[i].y,
-		    glm::vec3 (rest[2]) / scales[i].z
+    template <typename Items>
+    explicit PoseChannel (const Items& items) :
+	positions (items.size ()), scales (items.size ()), orientations (items.size ()),
+	restOrientations (items.size ()) {
+	for (size_t i = 0; i < items.size (); i++) {
+	    const glm::mat4& rest = items[i].restLocal;
+	    this->positions[i] = glm::vec3 (rest[3]);
+	    this->scales[i] = glm::vec3 (
+		glm::length (glm::vec3 (rest[0])), glm::length (glm::vec3 (rest[1])), glm::length (glm::vec3 (rest[2]))
+	    );
+	    this->restOrientations[i] = glm::normalize (
+		glm::quat_cast (
+		    glm::mat3 (
+			glm::vec3 (rest[0]) / this->scales[i].x, glm::vec3 (rest[1]) / this->scales[i].y,
+			glm::vec3 (rest[2]) / this->scales[i].z
+		    )
 		)
-	    )
-	);
-	orientations[i] = restOrientations[i];
-    }
-
-    // extras (P+576/P+584)
-    const size_t extraCount = this->extras.size ();
-    std::vector<glm::vec3> extraPositions (extraCount);
-    std::vector<glm::vec3> extraScales (extraCount);
-    std::vector<glm::quat> extraOrientations (extraCount);
-    std::vector<glm::quat> extraRestOrientations (extraCount);
-
-    for (size_t i = 0; i < extraCount; i++) {
-	const glm::mat4& rest = this->extras[i].restLocal;
-	extraPositions[i] = glm::vec3 (rest[3]);
-	extraScales[i] = glm::vec3 (
-	    glm::length (glm::vec3 (rest[0])), glm::length (glm::vec3 (rest[1])), glm::length (glm::vec3 (rest[2]))
-	);
-	extraRestOrientations[i] = glm::normalize (
-	    glm::quat_cast (
-		glm::mat3 (
-		    glm::vec3 (rest[0]) / extraScales[i].x, glm::vec3 (rest[1]) / extraScales[i].y,
-		    glm::vec3 (rest[2]) / extraScales[i].z
-		)
-	    )
-	);
-	extraOrientations[i] = extraRestOrientations[i];
-    }
-
-    // q and -q are the same rotation, blends take the one on the same side
-    const auto nlerp = [] (const glm::quat& a, glm::quat b, float t) {
-	if (glm::dot (a, b) < 0.0f) {
-	    b = -b;
+	    );
+	    this->orientations[i] = this->restOrientations[i];
 	}
-	return glm::normalize (a * (1.0f - t) + b * t);
-    };
+    }
 
-    const auto blend = [&] (const PuppetLayerSample& sample) {
-	const auto& clip = *sample.clip;
-
-	for (size_t i = 0; i < count; i++) {
-	    if (i >= clip.boneTracks.size () || clip.boneTracks[i].size () <= sample.frame1
-		|| (i < clip.boneAnimated.size () && !clip.boneAnimated[i])) {
+    // one layer's clip samples: blended towards (sub_1401F9020) or added as the difference from rest (sub_1401F9820)
+    template <typename Items, typename Tracks, typename Animated>
+    void blend (const PuppetLayerSample& sample, const Items& items, const Tracks& tracks, const Animated& animated) {
+	for (size_t i = 0; i < items.size (); i++) {
+	    if (i >= tracks.size () || tracks[i].size () <= sample.frame1 || (i < animated.size () && !animated[i])) {
 		continue;
 	    }
 
-	    const auto& from = clip.boneTracks[i][sample.frame0];
-	    const auto& to = clip.boneTracks[i][sample.frame1];
+	    const auto& from = tracks[i][sample.frame0];
+	    const auto& to = tracks[i][sample.frame1];
 	    const glm::vec3 samplePosition = lerp (from.position, to.position, sample.alpha);
 	    const glm::vec3 sampleScale = lerp (from.scale, to.scale, sample.alpha);
 	    const glm::quat sampleOrientation = nlerp (from.orientation, to.orientation, sample.alpha);
 	    const float weight = sample.weight;
 
 	    if (sample.additive) {
-		const glm::vec3 restPosition (this->bones[i].restLocal[3]);
+		const glm::mat4& rest = items[i].restLocal;
+		const glm::vec3 restPosition (rest[3]);
 		const glm::vec3 restScale (
-		    glm::length (glm::vec3 (this->bones[i].restLocal[0])),
-		    glm::length (glm::vec3 (this->bones[i].restLocal[1])),
-		    glm::length (glm::vec3 (this->bones[i].restLocal[2]))
+		    glm::length (glm::vec3 (rest[0])), glm::length (glm::vec3 (rest[1])),
+		    glm::length (glm::vec3 (rest[2]))
 		);
-		positions[i] += (samplePosition - restPosition) * weight;
-		scales[i] += (sampleScale - restScale) * weight;
-		const glm::quat delta = glm::conjugate (restOrientations[i]) * sampleOrientation;
-		orientations[i] = orientations[i] * nlerp (glm::quat (1.0f, 0.0f, 0.0f, 0.0f), delta, weight);
+		this->positions[i] += (samplePosition - restPosition) * weight;
+		this->scales[i] += (sampleScale - restScale) * weight;
+		const glm::quat delta = glm::conjugate (this->restOrientations[i]) * sampleOrientation;
+		this->orientations[i]
+		    = this->orientations[i] * nlerp (glm::quat (1.0f, 0.0f, 0.0f, 0.0f), delta, weight);
 	    } else {
-		positions[i] = positions[i] * (1.0f - weight) + samplePosition * weight;
-		scales[i] = scales[i] * (1.0f - weight) + sampleScale * weight;
-		orientations[i] = nlerp (orientations[i], sampleOrientation, weight);
+		this->positions[i] = this->positions[i] * (1.0f - weight) + samplePosition * weight;
+		this->scales[i] = this->scales[i] * (1.0f - weight) + sampleScale * weight;
+		this->orientations[i] = nlerp (this->orientations[i], sampleOrientation, weight);
 	    }
 	}
+    }
+};
 
-	for (size_t i = 0; i < extraCount; i++) {
-	    if (i >= clip.extraTracks.size () || clip.extraTracks[i].size () <= sample.frame1
-		|| (i < clip.extraAnimated.size () && !clip.extraAnimated[i])) {
-		continue;
-	    }
-
-	    const auto& from = clip.extraTracks[i][sample.frame0];
-	    const auto& to = clip.extraTracks[i][sample.frame1];
-	    const glm::vec3 samplePosition = lerp (from.position, to.position, sample.alpha);
-	    const glm::vec3 sampleScale = lerp (from.scale, to.scale, sample.alpha);
-	    const glm::quat sampleOrientation = nlerp (from.orientation, to.orientation, sample.alpha);
-	    const float weight = sample.weight;
-
-	    if (sample.additive) {
-		const glm::mat4& rest = this->extras[i].restLocal;
-		extraPositions[i] += (samplePosition - glm::vec3 (rest[3])) * weight;
-		extraScales[i] += (sampleScale
-				   - glm::vec3 (
-				       glm::length (glm::vec3 (rest[0])), glm::length (glm::vec3 (rest[1])),
-				       glm::length (glm::vec3 (rest[2]))
-				   ))
-		    * weight;
-		const glm::quat delta = glm::conjugate (extraRestOrientations[i]) * sampleOrientation;
-		extraOrientations[i] = extraOrientations[i] * nlerp (glm::quat (1.0f, 0.0f, 0.0f, 0.0f), delta, weight);
-	    } else {
-		extraPositions[i] = extraPositions[i] * (1.0f - weight) + samplePosition * weight;
-		extraScales[i] = extraScales[i] * (1.0f - weight) + sampleScale * weight;
-		extraOrientations[i] = nlerp (extraOrientations[i], sampleOrientation, weight);
-	    }
-	}
-    };
-
+std::vector<PuppetLayerSample> PuppetRig::blendLayers (
+    const float dt, PoseChannel& boneChannel, PoseChannel& extraChannel, PuppetRootMotionHost* host
+) {
     std::vector<PuppetLayerSample> samples;
 
     for (size_t index = 0; index < this->layers.size (); index++) {
@@ -1531,8 +1536,8 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 	    continue;
 	}
 
-	const float frameTime = 1.0f / clip.fps;
-	const float duration = static_cast<float> (clip.frameCount) * frameTime;
+	const float frameTime = puppetFrameTime (clip);
+	const float duration = puppetDuration (clip);
 
 	const uint32_t previousFlags = candidate.flags;
 	const float previousTime = candidate.time;
@@ -1561,7 +1566,7 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 				   .frame1 = std::min (static_cast<uint32_t> (frame0 + 1), clip.frameCount),
 				   .alpha = std::fmod (time, frameTime) / frameTime,
 				   .weight = puppetLayerWeight (candidate, duration),
-				   .additive = candidate.layer->additive };
+				   .additive = candidate.additive };
 
 	// models only (sub_14021C480): a clip with flags & 1 and without 0x400 plays the frames of the clip its record
 	// names, from frameStart on
@@ -1579,7 +1584,8 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 	    continue;
 	}
 
-	blend (sample);
+	boneChannel.blend (sample, this->bones, sample.clip->boneTracks, sample.clip->boneAnimated);
+	extraChannel.blend (sample, this->extras, sample.clip->extraTracks, sample.clip->extraAnimated);
 
 	if (host == nullptr || !host->rootMotionEnabled () || (clip.flags & 0x1F800) == 0
 	    || !clip.rootMotion.has_value ()) {
@@ -1587,36 +1593,56 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 	    continue;
 	}
 
-	// what the visible normal layers above this one leave of it
 	float rest = 1.0f;
 
 	for (size_t above = index + 1; above < this->layers.size (); above++) {
 	    auto& layer = this->layers[above];
 
-	    if (layer.layer == nullptr || !layer.layer->visible->value->getBool () || layer.layer->additive) {
+	    if (layer.layer == nullptr || !layer.layer->visible->value->getBool () || layer.additive) {
 		continue;
 	    }
 
-	    const float aboveDuration
-		= layer.clip.fps > 0.0f ? static_cast<float> (layer.clip.frameCount) * (1.0f / layer.clip.fps) : 0.0f;
+	    const float aboveDuration = layer.clip.fps > 0.0f ? puppetDuration (layer.clip) : 0.0f;
 	    rest *= 1.0f - puppetLayerWeight (layer, aboveDuration);
 	}
 
 	if (rest > 0.0001f) {
-	    this->applyRootMotion (candidate, sample, positions, orientations, rest, *host);
+	    this->applyRootMotion (candidate, sample, boneChannel.positions, boneChannel.orientations, rest, *host);
 	}
 
 	candidate.rootMotion.started = true;
 	candidate.rootMotion.time = candidate.time;
     }
 
+    return samples;
+}
+
+void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* host) {
+    if (this->bones.empty ()) {
+	return;
+    }
+
+    // WE's layer blend (2.8.42 sub_1401FDF90, models sub_14021C480): bones start at the MDLS rest pose, each visible
+    // layer steps its clock (dt * rate) and blends towards its clip's sample (sub_1401F9020) or adds its difference
+    // from rest when additive (sub_1401F9820); bones flagged off in a clip keep what they have
+    const float dt = this->clockTime < 0.0f ? 0.0f : std::max (g_Time - this->clockTime, 0.0f);
+    this->clockTime = g_Time;
+
+    const size_t count = this->bones.size ();
+    const size_t extraCount = this->extras.size ();
+    // extras (P+576/P+584)
+    PoseChannel boneChannel (this->bones);
+    PoseChannel extraChannel (this->extras);
+
+    const auto samples = this->blendLayers (dt, boneChannel, extraChannel, host);
+
     this->poseAnimated
 	= !samples.empty () || this->hasPhysics || this->poseScripted || this->hasRestPose || this->hasIK;
 
     // no scale (~0x1402012a0)
     for (size_t i = 0; i < extraCount; i++) {
-	this->extraModel[i]
-	    = glm::translate (glm::mat4 (1.0f), extraPositions[i]) * glm::mat4_cast (extraOrientations[i]);
+	this->extraModel[i] = glm::translate (glm::mat4 (1.0f), extraChannel.positions[i])
+	    * glm::mat4_cast (extraChannel.orientations[i]);
     }
 
     std::vector<int> animatedParents (count);
@@ -1631,8 +1657,8 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 	    continue;
 	}
 
-	animatedLocals[i] = glm::translate (glm::mat4 (1.0f), positions[i]) * glm::mat4_cast (orientations[i])
-	    * glm::scale (glm::mat4 (1.0f), scales[i]);
+	animatedLocals[i] = glm::translate (glm::mat4 (1.0f), boneChannel.positions[i])
+	    * glm::mat4_cast (boneChannel.orientations[i]) * glm::scale (glm::mat4 (1.0f), boneChannel.scales[i]);
     }
 
     // root motion may have moved the object, WE takes the world matrix again for the bones
@@ -1859,7 +1885,6 @@ void PuppetRig::composePose (
 	ikSettings[i] = this->bones[i].ik;
     }
 
-    // parents first, a simulated parent moves its children
     const auto resolve = [&] (const auto& self, size_t index) -> void {
 	if (resolved[index] != 0) {
 	    return;
@@ -1883,7 +1908,6 @@ void PuppetRig::composePose (
 
 	model[index] = parented ? model[parent] * locals[index] : locals[index];
 
-	// the bone's blend rules, before physics
 	for (const auto& rule : this->bones[index].rules) {
 	    if (rule.target < count) {
 		const float weight
@@ -1905,7 +1929,6 @@ void PuppetRig::composePose (
 	    scene[index] = object * model[index];
 	}
 
-	// solve the chain this bone starts, its scene matrix keeps the unsolved pose
 	if (const int chain = this->bones[index].chain;
 	    chain >= 0 && static_cast<size_t> (chain) < this->ik.chains.size ()) {
 	    const auto& solved = this->ik.chains[chain];

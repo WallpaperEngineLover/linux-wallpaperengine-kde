@@ -48,6 +48,7 @@ public:
     /** CEF can only mute: silence mutes the browser, other volumes go to the host's PulseAudio streams */
     void setAudioPolicy (bool muted, std::optional<int> ambientVolume) override;
     void setAudioHushed (bool hushed) override;
+    void setPause (bool newState) override;
 
     [[nodiscard]] bool wantsPointerButtons () const override { return true; }
 
@@ -58,7 +59,6 @@ protected:
     void renderFrame (const glm::ivec4& viewport) override;
     void updateMouse (const glm::ivec4& viewport);
     void updateMedia ();
-    const Web& getWeb () const { return *this->getWallpaperData ().as<Web> (); }
 
     friend class CWallpaper;
 
@@ -72,18 +72,17 @@ private:
     void renderDmabufFrame ();
     void noteFirstContent ();
     void requestPageFrame ();
+    void publishFps ();
     // a slot number or size the host wrote that doesn't fit the segment: nothing is read, the next frame is requested
     void rejectFrame ();
 
     std::filesystem::path m_hostBackgroundPath;
     FrameMode m_frameMode = FrameMode::Shm;
-    // dmabuf mode: our end of the socket the host's buffers arrive on, and what imports them
     int m_dmabufSocket = -1;
     std::unique_ptr<WebDmabufImport> m_dmabufImport;
     uint64_t m_dmabufFrames = 0;
     std::chrono::steady_clock::time_point m_helperReadyAt {};
     float m_audioVolume = 1.0f;
-    /** Silenced while the wallpaper that replaces it loads */
     bool m_hushed = false;
     WallpaperEngine::WebBrowser::IPC::WebHostSharedMemory* m_shm = nullptr;
     std::string m_shmName;
@@ -98,14 +97,12 @@ private:
     double m_renderInterval = 0.0;
     uint32_t m_frameRequestDivisor = 1;
     uint32_t m_rendersSinceRequest = 0;
-    // LWE_WEB_STATS=1 logs renders and page frames per second (slow page or slow engine)
     bool m_statsEnabled = false;
     std::chrono::steady_clock::time_point m_statsStart {};
     uint32_t m_statsRenders = 0;
     uint32_t m_statsFrames = 0;
     pid_t m_hostPid = -1;
     std::unique_ptr<Audio::Drivers::PulseProcessVolume> m_streamVolume;
-    // spectra are pushed to the host as soon as they're computed, not sampled per render
     int m_spectrumListenerId = 0;
     // the application can swap recorders on a hotswap, the listener has to come off the one it went on
     Audio::Drivers::Recorders::PlaybackRecorder* m_spectrumRecorder = nullptr;
@@ -119,8 +116,5 @@ private:
 
     int m_width = 16;
     int m_height = 17;
-
-    glm::vec2 m_mousePosition = {};
-    glm::vec2 m_mousePositionLast = {};
 };
 }

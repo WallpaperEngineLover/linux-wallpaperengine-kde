@@ -21,6 +21,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "WallpaperEngine/Data/Model/DynamicValue.h"
@@ -54,6 +55,15 @@ class GLPlayer;
 }
 
 namespace WallpaperEngine::Scripting {
+bool jsToDynamicValue (
+    v8::Isolate* isolate, v8::Local<v8::Value> val, WallpaperEngine::Data::Model::DynamicValue& source
+);
+
+/** A rad2deg effect constant is a float uniform whatever type its JSON default gave the value ("value": 0 is an Int) */
+bool holdsAngleConstant (const WallpaperEngine::Data::Model::DynamicValue& value, bool inDegrees);
+
+std::string enumPropertyValue (std::string_view property, const std::string& text);
+
 /** Logs what tryCatch caught, once per distinct error and context since failing scripts throw every frame */
 void logJSException (
     v8::Isolate* isolate, const v8::TryCatch& tryCatch, const char* context,
@@ -75,23 +85,21 @@ public:
     struct LoadedModule {
 	DynamicValue& value;
 	v8::Global<v8::Object> module;
-	// owning layer, tick() rebinds thisLayer to it
 	ScriptableObject* object = nullptr;
 	// init()/applyUserProperties() wait for the first tick() so every layer of the scene already
 	// exists when a script looks its siblings up with thisScene.getLayer()
 	bool initialized = false;
 	v8::Global<v8::Value> thisObject;
-	// owners that aren't the layer: the pass's IMaterial for effect constants, the IAnimationLayer for animation
-	// layer properties. Without one thisObject is the layer, like thisLayer
 	std::function<v8::Local<v8::Value> (ScriptEngine&)> thisObjectFactory;
 	std::string propertyName;
-	// -1 until checked, then whether the module exports any cursor* handler
+	// effect constants with "conversion":"rad2deg": the pass does not exist yet when the script is queued, so the
+	// answer (nothing while it is not known yet) comes from this probe on the first calls
+	std::function<std::optional<bool> ()> degreesProbe;
+	std::optional<bool> inDegrees;
 	int cursorHandlers = -1;
 	int buttonHandlers = -1;
 	bool dropped = false;
-	// registration order, which is scene order, what update() calls follow
 	uint64_t order = 0;
-	// its key in m_scriptModules, which stays the same when the entry is rebound
 	std::string key;
     };
     struct JSObjectAdapters {
@@ -127,32 +135,30 @@ public:
     // true while a module's top level code runs, WE calls that the global scope
     [[nodiscard]] bool isEvaluatingModuleBody () const { return m_evaluatingModuleBody; }
     [[nodiscard]] bool isRunningUpdate () const { return m_runningUpdate; }
+    [[nodiscard]] bool isInButtonCallback () const { return m_inButtonCallback; }
+    bool takeUserCommand () { return std::exchange (m_userCommandAvailable, false); }
     v8::Local<v8::Value> dynamicToJs (DynamicValue& value) const;
-    /** Same as dynamicToJs() but colour properties come out as Vec3 like they do in real scripts, not Vec4 */
     v8::Local<v8::Value> userPropertyToJs (Property& property) const;
-    void assignJsValue (v8::Local<v8::Value> val, DynamicValue& target) const;
     // dynamicToJs()/assignJsValue() for a named object property: scripts see "angles" in degrees
-    v8::Local<v8::Value> propertyToJs (DynamicValue& value, std::string_view name) const;
-    void assignPropertyJsValue (v8::Local<v8::Value> val, DynamicValue& target, std::string_view name) const;
+    // inDegrees: a float effect constant that is held in radians and read by scripts in degrees
+    // ("conversion":"rad2deg")
+    v8::Local<v8::Value> propertyToJs (DynamicValue& value, std::string_view name, bool inDegrees = false) const;
+    void assignPropertyJsValue (
+	v8::Local<v8::Value> val, DynamicValue& target, std::string_view name, bool inDegrees = false
+    ) const;
 
     void queueScript (
 	const std::string& key, DynamicValue& currentValue, ScriptableObject& object,
 	const std::string& propertyName = {}
     );
 
-    /** Stops a queued script module (by its queueScript() key) and frees it at the start of the next tick(), for when a
-     * later registerProperty() supersedes it */
     void retireScript (const std::string& key);
-    /** retireScript for a script whose value is about to be freed: nothing may call into it before the next tick
-     * erases it */
     void dropScript (const std::string& key);
 
     void dropObjectScripts (const ScriptableObject& object);
     void destroyObjectScripts (const ScriptableObject& object);
 
     [[nodiscard]] uint64_t moduleMark () const { return this->m_nextModuleOrder; }
-    /** dropObjectScripts () for whatever queued modules since mark, when the object they belong to was never finished:
-     * its constructor threw, so nothing but the modules' pointers to it is left */
     void dropModulesSince (uint64_t mark);
 
     /** Rebinds an already-running module under key to newValue in place when its script source is identical, so init()
@@ -161,7 +167,6 @@ public:
 
     void tick ();
 
-    /** Runs pending init () calls in scene order, before the camera is set like WE */
     void initializePending ();
 
     // WE text scripts mutate thisLayer in place with optional init/update/destroy, so these keep per-layer state across
@@ -179,7 +184,6 @@ public:
     void destroyLayer (ScriptLayerHandle handle);
 
     [[nodiscard]] std::unordered_set<const ScriptableObject*> cursorHandlerObjects ();
-    /** a script exports cursorDown/cursorUp/cursorClick or has read input.cursorLeftDown */
     [[nodiscard]] bool wantsPointerButtons ();
     void noteButtonStateRead () { this->m_buttonStateRead = true; }
     /**
@@ -197,13 +201,15 @@ public:
     /** Puppet clip event -> animationEvent (sub_140177AD0) with the payload JSON parsed, null if invalid */
     void dispatchClipEvent (const ScriptableObject& owner, const std::string& payload);
     void dispatchRigEvents (Render::Objects::PuppetRig& rig, ScriptableObject& owner);
+    /** Marks a queued property script as possibly one on a rad2deg effect constant (it reads and writes degrees);
+     * the probe answers nothing while the pass is not built yet */
+    void setPropertyDegreesProbe (const std::string& key, std::function<std::optional<bool> ()> probe);
     void setThisObjectFactory (const std::string& key, std::function<v8::Local<v8::Value> (ScriptEngine&)> factory);
 
     AnimationSystem& getAnimations () { return m_animations; }
     [[nodiscard]] EngineObject& getEngineObject () const { return *m_engineObject; }
     [[nodiscard]] ScriptPropertiesObject& getScriptPropertiesObject () const { return *m_scriptPropertiesObject; }
     [[nodiscard]] SceneObject& getSceneObject () const { return *m_sceneObject; }
-    [[nodiscard]] LocalStorageObject& getLocalStorageObject () const { return *m_localStorageObject; }
     [[nodiscard]] bool hasScript (const DynamicValue& value) const;
     [[nodiscard]] const JSObjectAdapters& getAdapters () const { return m_adapters; }
     [[nodiscard]] const Render::Wallpapers::CScene& getScene () const { return m_scene; }
@@ -256,12 +262,13 @@ private:
     void
     notifyMediaUpdate (const Media::MediaSource::MediaInfo& media, MediaChange change, LoadedModule* only = nullptr);
     void initializeModule (const std::string& key, LoadedModule& module);
+    [[nodiscard]] static bool moduleInDegrees (LoadedModule& module);
+    [[nodiscard]] v8::Local<v8::Value> moduleToJs (LoadedModule& module) const;
+    void assignModuleResult (v8::Local<v8::Value> result, LoadedModule& module) const;
     void bindThisLayer (ScriptableObject& object, LoadedModule* module = nullptr);
     v8::Local<v8::Object> initialUserProperties ();
 
 public:
-    /** IAnimation of the animation getAnimation (name) finds on objectId's layer, or any layer without one; empty
-     *  when there is none */
     v8::MaybeLocal<v8::Value> findAnimation (const std::string& name, std::optional<int> objectId);
     v8::MaybeLocal<v8::Value> findAnimation (const std::string& name, const std::string& group);
 
@@ -301,6 +308,8 @@ private:
     LoadedModule* m_runningModule = nullptr;
     bool m_evaluatingModuleBody = false;
     bool m_runningUpdate = false;
+    bool m_inButtonCallback = false;
+    bool m_userCommandAvailable = false;
 
     struct AnimationLayerEndedCallback {
 	const ScriptableObject* owner;

@@ -11,9 +11,8 @@
 #include "WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h"
 
 #include <algorithm>
-#include <chrono>
-#include <map>
 #include <numeric>
+#include <string>
 #include <vector>
 
 using namespace WallpaperEngine::Scripting;
@@ -27,11 +26,12 @@ EngineObject& engineOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
     return ScriptEngine::from (info.GetIsolate ()).getEngineObject ();
 }
 
-// read-only properties, writes are ignored instead of aborting the calling script
-void engine_set_value (const v8::FunctionCallbackInfo<v8::Value>&) { }
-
 // rebuilt on every read so scripts always see the current values
 void engine_get_user_properties (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "userProperties", "accessed")) {
+	return;
+    }
+
     auto& engine = ScriptEngine::from (info.GetIsolate ());
     const auto context = engine.getContext ();
     const v8::Local<v8::Object> result = v8::Object::New (info.GetIsolate ());
@@ -43,43 +43,55 @@ void engine_get_user_properties (const v8::FunctionCallbackInfo<v8::Value>& info
     info.GetReturnValue ().Set (result);
 }
 
-// the name is the usershortcut user property's; only a shortcut the user assigned is ever opened
+// engine.openUserShortcut (name), scenescript64 sub_181656B70: only inside cursorDown, cursorUp or cursorClick, one
+// command per call of those; the property must hold a usershortcut, the answer is whether it was started
 void engine_open_user_shortcut (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto& engine = ScriptEngine::from (info.GetIsolate ());
+
+    if (!engine.isInButtonCallback ()) {
+	JS::throwSyntaxError (info.GetIsolate (), "Cannot execute user command outside of cursor callbacks.");
+	return;
+    }
+
     if (info.Length () < 1 || !info[0]->IsString ()) {
+	info.GetReturnValue ().Set (false);
+	return;
+    }
+
+    if (!engine.takeUserCommand ()) {
+	JS::throwSyntaxError (info.GetIsolate (), "Cannot execute more than one user command per cursor click.");
 	return;
     }
 
     const std::string propertyName = JS::toString (info.GetIsolate (), info[0]);
-    const auto& properties = ScriptEngine::from (info.GetIsolate ()).getScene ().getUserProperties ();
+    const auto& properties = engine.getScene ().getUserProperties ();
     const auto property = properties.find (propertyName);
 
     if (property == properties.end () || !property->second->is<WallpaperEngine::Data::Model::PropertyUserShortcut> ()) {
 	sLog.error ("openUserShortcut: no user shortcut property named ", propertyName);
+	info.GetReturnValue ().Set (false);
 	return;
     }
 
     const auto shortcut = WallpaperEngine::Desktop::UserShortcut::parse (property->second->getString ());
 
     if (!shortcut.has_value ()) {
+	info.GetReturnValue ().Set (false);
 	return;
     }
 
-    // a script calling this from update() instead of a click must not start the app every frame
-    static std::map<std::string, std::chrono::steady_clock::time_point> lastLaunch;
-    const auto now = std::chrono::steady_clock::now ();
-
-    if (const auto last = lastLaunch.find (propertyName);
-	last != lastLaunch.end () && now - last->second < std::chrono::seconds (1)) {
-	return;
-    }
-
-    lastLaunch[propertyName] = now;
     sLog.out ("Opening user shortcut ", propertyName, ": ", shortcut->target);
     shortcut->launch ();
+    info.GetReturnValue ().Set (true);
 }
 
 // scripts only ever hand the result back to layer properties (layer.font = ...), so the path itself is the handle
 void engine_register_asset (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (!ScriptEngine::from (info.GetIsolate ()).isEvaluatingModuleBody ()) {
+	JS::throwSyntaxError (info.GetIsolate (), "registerAsset can only be called from global scope.");
+	return;
+    }
+
     if (info.Length () < 1 || !info[0]->IsString ()) {
 	return;
     }
@@ -94,6 +106,10 @@ void engine_query_flag (const v8::FunctionCallbackInfo<v8::Value>& info, int ans
 
 // the scene's own coordinate space (project width/height), not the monitor resolution
 void engine_get_canvas_size (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "canvasSize", "accessed")) {
+	return;
+    }
+
     auto& engine = ScriptEngine::from (info.GetIsolate ());
     const auto& camera = engine.getScene ().getCamera ();
 
@@ -114,6 +130,10 @@ glm::vec2 engine_screen_size (const ScriptEngine& engine) {
 }
 
 void engine_get_screen_resolution (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "screenResolution", "accessed")) {
+	return;
+    }
+
     auto& engine = ScriptEngine::from (info.GetIsolate ());
 
     info.GetReturnValue ().Set (engine.getAdapters ().vec2->create (engine_screen_size (engine)));
@@ -121,6 +141,10 @@ void engine_get_screen_resolution (const v8::FunctionCallbackInfo<v8::Value>& in
 
 // magic 1 asks for landscape instead of portrait
 void engine_query_orientation (const v8::FunctionCallbackInfo<v8::Value>& info, int landscape) {
+    if (JS::rejectInModuleBody (info, landscape != 0 ? "isLandscape" : "isPortrait", "called")) {
+	return;
+    }
+
     const auto size = engine_screen_size (ScriptEngine::from (info.GetIsolate ()));
 
     info.GetReturnValue ().Set (landscape != 0 ? size.x >= size.y : size.y > size.x);
@@ -135,14 +159,26 @@ void engine_is_object_valid (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void engine_get_frametime (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "frametime", "accessed")) {
+	return;
+    }
+
     info.GetReturnValue ().Set (static_cast<double> (g_Time - g_TimeLast));
 }
 
 void engine_get_runtime (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "runtime", "accessed")) {
+	return;
+    }
+
     info.GetReturnValue ().Set (static_cast<double> (g_Time));
 }
 
 void engine_get_daytime (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "timeOfDay", "accessed")) {
+	return;
+    }
+
     info.GetReturnValue ().Set (static_cast<double> (g_Daytime));
 }
 
@@ -151,8 +187,7 @@ void engine_get_daytime (const v8::FunctionCallbackInfo<v8::Value>& info) {
 void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
 
-    if (engine.isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (info.GetIsolate (), "timeout cannot be cleared from global scope.");
+    if (JS::rejectInModuleBody (info, "timeout", "cleared")) {
 	return;
     }
 
@@ -164,16 +199,12 @@ void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
 // engine.setTimeout (callback, delay) / setInterval (callback, delay), sub_181655E10 / sub_1816562D0: delays are
 // milliseconds, a timeout's is optional, an interval needs one above 0
 void engine_add_timer (const v8::FunctionCallbackInfo<v8::Value>& info, int interval) {
-    auto& engine = ScriptEngine::from (info.GetIsolate ());
-
-    if (engine.isEvaluatingModuleBody ()) {
-	JS::throwSyntaxError (
-	    info.GetIsolate (),
-	    interval ? "setInterval cannot be called from global scope."
-		     : "setTimeout cannot be called from global scope."
-	);
+    if (JS::rejectInModuleBody (info, interval ? "setInterval" : "setTimeout", "called")) {
 	return;
     }
+
+    // an argument the original refuses answers null
+    info.GetReturnValue ().SetNull ();
 
     if (info.Length () < (interval ? 2 : 1) || !info[0]->IsFunction ()) {
 	return;
@@ -224,9 +255,8 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     auto* isolate = engine.getIsolate ();
     const auto context = engine.getContext ();
     const v8::Local<v8::Object> instance = v8::Object::New (isolate);
-    const v8::Local<v8::Function> ignore = JS::function (context, engine_set_value, {}, 1);
     const auto accessor = [&] (const char* name, v8::FunctionCallback getter) {
-	instance->SetAccessorProperty (JS::name (isolate, name), JS::function (context, getter), ignore);
+	JS::defineReadOnlyAccessor (context, instance, name, getter);
     };
     const auto method = [&] (const char* name, v8::FunctionCallback callback, int length) {
 	JS::define (context, instance, name, JS::function (context, callback, {}, length));
@@ -237,9 +267,10 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     accessor ("timeOfDay", engine_get_daytime);
     accessor ("canvasSize", engine_get_canvas_size);
     accessor ("userProperties", engine_get_user_properties);
-    JS::define (context, instance, "AUDIO_RESOLUTION_16", v8::Integer::New (isolate, 16));
-    JS::define (context, instance, "AUDIO_RESOLUTION_32", v8::Integer::New (isolate, 32));
-    JS::define (context, instance, "AUDIO_RESOLUTION_64", v8::Integer::New (isolate, 64));
+    for (const int resolution : { 16, 32, 64 }) {
+	const std::string constant = "AUDIO_RESOLUTION_" + std::to_string (resolution);
+	JS::defineConstant (context, instance, constant, v8::Integer::New (isolate, resolution));
+    }
     method ("setInterval", JS::bind<engine_add_timer, 1>, 2);
     method ("setTimeout", JS::bind<engine_add_timer, 0>, 2);
     method ("registerAsset", engine_register_asset, 1);
@@ -316,7 +347,7 @@ v8::Local<v8::Value> EngineObject::addTimer (v8::Local<v8::Function> callback, f
 	  .stopData = v8::Global<v8::Array> (isolate, stopData) }
     );
 
-    return JS::function (this->m_engine.getContext (), engine_clear_timeout, stopData, 1);
+    return JS::function (this->m_engine.getContext (), engine_clear_timeout, stopData, 0);
 }
 
 // sub_181656780 disarms the function and then removes the first timer of the script that started this one, not

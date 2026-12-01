@@ -7,7 +7,6 @@
 #include <X11/Xlib.h>
 
 namespace WallpaperEngine::Render::Drivers {
-/** The atoms of an XA_ATOM property of a window, empty when it is not set */
 inline std::vector<Atom> windowAtoms (Display* display, Window window, const char* property) {
     const Atom propertyAtom = XInternAtom (display, property, False);
     Atom type;

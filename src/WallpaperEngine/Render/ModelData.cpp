@@ -167,6 +167,130 @@ uint32_t Store::create (const Config& config, const MaterialCheck& check, Error&
     return model->token;
 }
 
+namespace {
+enum class ShapeResult {
+    Next,
+    Failed,
+    Aborted,
+};
+
+std::optional<ShapeResult> deleteRule (const ShapeConfig& shape, const bool replace, Error& error) {
+    if (!(shape.deleteShape || shape.deleteIndices)) {
+	return std::nullopt;
+    }
+
+    if (!replace) {
+	error = Error::CannotDeleteShapes;
+
+	return ShapeResult::Failed;
+    }
+
+    if (shape.deleteShape) {
+	return ShapeResult::Next;
+    }
+
+    return std::nullopt;
+}
+
+bool buffersNeedRebuild (const ShapeConfig& shape, const Mesh& mesh, const bool formatChanged) {
+    const bool vertices = shape.hasVertices;
+    const bool indices = shape.hasIndices ();
+    const bool vertexGrows = vertices && shape.vertices.size () > mesh.vertexFloats;
+    const bool indexGrows = indices && shape.indexCount () > mesh.indexCount;
+    bool rebuildVertices = vertexGrows || formatChanged;
+    bool rebuildIndices = formatChanged || indexGrows;
+
+    if (vertices && !mesh.vertexDynamic) {
+	rebuildVertices = true;
+    }
+
+    if (indices && !mesh.indexDynamic) {
+	rebuildIndices = true;
+    }
+
+    if (shape.deleteIndices && mesh.indexed) {
+	rebuildIndices = true;
+    }
+
+    return rebuildVertices || rebuildIndices;
+}
+
+ShapeResult writeShapeInPlace (Mesh& mesh, const ShapeConfig& shape, Error& error) {
+    if (shape.hasVertices) {
+	writeInPlace (mesh.vertices, bytesOf (shape.vertices));
+	mesh.revision++;
+    }
+
+    if (shape.hasIndices32 && mesh.wideIndices) {
+	writeInPlace (mesh.indices, bytesOf (shape.indices32));
+	mesh.revision++;
+    } else if (shape.hasIndices16 && !mesh.wideIndices) {
+	writeInPlace (mesh.indices, bytesOf (shape.indices16));
+	mesh.revision++;
+    } else if (shape.hasIndices ()) {
+	error = Error::IncorrectIndexBufferType;
+
+	return ShapeResult::Failed;
+    }
+
+    return ShapeResult::Next;
+}
+
+ShapeResult applyShape (
+    std::vector<Mesh>& meshes, const size_t index, const ShapeConfig& shape, const bool replace,
+    const MaterialCheck& check, Error& error, bool& changed
+) {
+    if (const auto decided = deleteRule (shape, replace, error)) {
+	return *decided;
+    }
+
+    if (replace && index >= meshes.size ()) {
+	meshes.emplace_back ();
+    }
+
+    Mesh& mesh = meshes[index];
+
+    if (!shape.material.empty () && shape.material != mesh.material) {
+	if (!replace) {
+	    error = Error::CannotChangeMaterial;
+	    return ShapeResult::Failed;
+	}
+
+	changed = true;
+	mesh.material = shape.material;
+    }
+
+    const bool formatChanged = shape.format != 0 && mesh.format != shape.format;
+
+    if (formatChanged && !replace) {
+	error = Error::CannotChangeVertexFormat;
+	return ShapeResult::Failed;
+    }
+
+    if (!buffersNeedRebuild (shape, mesh, formatChanged)) {
+	return writeShapeInPlace (mesh, shape, error);
+    }
+
+    // applyData checks this before the growth, so its own messages for growing buffers never come up
+    if (!replace) {
+	error = Error::NotCreatedAsDynamic;
+	return ShapeResult::Failed;
+    }
+
+    changed = true;
+    buildMesh (mesh, shape, error);
+
+    if (!shape.material.empty ()) {
+	if (const Error materialError = check (shape.material, mesh.format); materialError != Error::None) {
+	    error = materialError;
+	    return ShapeResult::Aborted;
+	}
+    }
+
+    return ShapeResult::Next;
+}
+}
+
 void Store::apply (uint32_t token, const Config& config, bool replace, const MaterialCheck& check, Error& error) {
     error = Error::None;
 
@@ -190,99 +314,14 @@ void Store::apply (uint32_t token, const Config& config, bool replace, const Mat
     }
 
     for (size_t index = 0; index < config.shapes.size (); index++) {
-	const ShapeConfig& shape = config.shapes[index];
+	const ShapeResult result = applyShape (meshes, index, config.shapes[index], replace, check, error, changed);
 
-	if (shape.deleteShape || shape.deleteIndices) {
-	    if (!replace) {
-		error = Error::CannotDeleteShapes;
-		completed = false;
-		break;
-	    }
-
-	    if (shape.deleteShape) {
-		continue;
-	    }
+	if (result == ShapeResult::Aborted) {
+	    notify ();
+	    return;
 	}
 
-	if (replace && index >= meshes.size ()) {
-	    meshes.emplace_back ();
-	}
-
-	Mesh& mesh = meshes[index];
-
-	if (!shape.material.empty () && shape.material != mesh.material) {
-	    if (!replace) {
-		error = Error::CannotChangeMaterial;
-		completed = false;
-		break;
-	    }
-
-	    changed = true;
-	    mesh.material = shape.material;
-	}
-
-	const bool formatChanged = shape.format != 0 && mesh.format != shape.format;
-
-	if (formatChanged && !replace) {
-	    error = Error::CannotChangeVertexFormat;
-	    completed = false;
-	    break;
-	}
-
-	const bool vertices = shape.hasVertices;
-	const bool indices = shape.hasIndices ();
-	const bool vertexGrows = vertices && shape.vertices.size () > mesh.vertexFloats;
-	const bool indexGrows = indices && shape.indexCount () > mesh.indexCount;
-	bool rebuildVertices = vertexGrows || formatChanged;
-	bool rebuildIndices = formatChanged || indexGrows;
-
-	if (vertices && !mesh.vertexDynamic) {
-	    rebuildVertices = true;
-	}
-
-	if (indices && !mesh.indexDynamic) {
-	    rebuildIndices = true;
-	}
-
-	if (shape.deleteIndices && mesh.indexed) {
-	    rebuildIndices = true;
-	}
-
-	if (rebuildVertices || rebuildIndices) {
-	    // applyData checks this before the growth, so its own messages for growing buffers never come up
-	    if (!replace) {
-		error = Error::NotCreatedAsDynamic;
-		completed = false;
-		break;
-	    }
-
-	    changed = true;
-	    buildMesh (mesh, shape, error);
-
-	    if (!shape.material.empty ()) {
-		if (const Error materialError = check (shape.material, mesh.format); materialError != Error::None) {
-		    error = materialError;
-		    notify ();
-		    return;
-		}
-	    }
-
-	    continue;
-	}
-
-	if (vertices) {
-	    writeInPlace (mesh.vertices, bytesOf (shape.vertices));
-	    mesh.revision++;
-	}
-
-	if (shape.hasIndices32 && mesh.wideIndices) {
-	    writeInPlace (mesh.indices, bytesOf (shape.indices32));
-	    mesh.revision++;
-	} else if (shape.hasIndices16 && !mesh.wideIndices) {
-	    writeInPlace (mesh.indices, bytesOf (shape.indices16));
-	    mesh.revision++;
-	} else if (indices) {
-	    error = Error::IncorrectIndexBufferType;
+	if (result == ShapeResult::Failed) {
 	    completed = false;
 	    break;
 	}

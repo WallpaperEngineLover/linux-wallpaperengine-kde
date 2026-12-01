@@ -10,13 +10,36 @@ distribution builds, `tools/package_release.sh`, built in the proot rootfs under
 we_manager's .deb, AppImage and Flatpak. Wallpapers used everywhere: one scene with parallax (1111948150), one scene with
 particles (1120596121), one video, one preset, two web items (1078208425, 834237690).
 
-Besides the VMs: the PVS-Studio, scan-build and clang-tidy runs against their baselines, the unit tests (`tools/run_unit_tests.sh`: builds the `tests` target and runs it with no display, a private runtime dir and no core dumps; it exits non-zero on a build or test failure and a release prep is not complete without its `unit tests: PASS` line, own checkbox in PROGRESS.md, run it on the final tree after the last fix), the regression sweep
+Besides the VMs: the PVS-Studio, scan-build and clang-tidy runs against their baselines, the unit tests (`tools/run_unit_tests.sh`: builds the `tests` target and runs it with no display, a private runtime dir and no core dumps; it exits non-zero on a build or test failure and a release prep is not complete without its `unit tests: PASS` line, own checkbox in PROGRESS.md, run it on the final tree after the last fix), the sanitizer runs below (ASan + UBSan + LSan, TSan), the regression sweep
 over the installed scenes (`tools/regression/regress.py`), `tools/smoke_test_release.sh` on every tarball, the formatting
 check (clang-format 22 on `src`), a build of both CMake variants (`DISABLE_KDE_FEATURES` on and off), `tools/size_options_check.sh` (the opt-in `LWE_LTO` + `LWE_LINK_TRIM` build in `build-trim` plus the unit tests on it, prints the size change; expect a `PASS size options` line) and the GitHub workflow's
 `clang-build` job in Debug and Release (`tools/clang_build_check.sh`: everything built with clang 18 inside an Ubuntu 24.04 rootfs with the job's
 apt packages, `--setup` makes it once, `--host` uses this machine's clang; CEF is taken from the main build tree). The job's clang 18 flagged a
 never read private field that newer clang (22) lets through, the rootfs reproduces that failure on 7bf52ed6. All of
 them run before the candidate's smoke tests and the VM matrix, so a pipeline failure in one of those steps shows up here first.
+
+## Sanitizer runs (before the candidate build, one build at a time)
+
+A release prep also runs the engine and the editor under the sanitizer builds. They need no VM and run on the host after the
+static analysis and the unit tests, before the candidate is built; `tools/release_sanitizers.sh [out dir]` does all of it, one step
+after another with `-j 4`, and prints one line per step (every step is its own checkbox in PROGRESS.md):
+
+- AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`build-asan`): the build (`runtime_analysis.py build asan` reconfigures the
+  tree with the editor off, so the script reconfigures it with `-DLWE_DISABLE_EDITOR=OFF` and builds `lwe-editor lwe-editor-tool`; a stale
+  editor fails with a symbol lookup error), the unit tests on it, `runtime_analysis.py run asan` (every scenario of `runtime_analysis.py list`),
+  `swap asan` (hotswap rounds) and `tools/check_editor_corrupt.py` on the ASan editor (mutated library projects must open or be refused).
+- ThreadSanitizer (`build-tsan`, no editor): the build, the unit tests on it with `tools/runtime_analysis/tsan.supp` (without it V8 and libdbus,
+  which TSan cannot see into, give over a hundred false reports), `run tsan` and `swap tsan`. TSan is the thread check that counts; Helgrind and DRD flag
+  `call_once` and magic statics falsely and are not run.
+- The unit tests run with `allocator_may_return_null=1` under both: the `ScriptLimits` test asks for 2^61 bytes on purpose and expects the system
+  to refuse, the sanitizers abort on that by default.
+- A scenario whose library item is missing is skipped or fails to load (`summary.txt`, the script prints those lines): set
+  `LWE_RA_ITEMS=scenario=item,...` (for example `video=2873539769,web=1078208425,scene-collage=1111948150`) to use an item the library has,
+  the swap list follows.
+- Passes when the unit tests pass, no scenario writes a sanitizer report (`<tool>.<pid>` in the run's folder) outside the suppressions in
+  `tools/runtime_analysis/` and no scenario was skipped. A report goes into the release report as a finding with its stack; it is not fixed during the prep.
+- Heavy: nothing else runs next to it (a sanitizer build of the engine with V8 and CEF scenes is the biggest job of the prep). The libFuzzer
+  harnesses (`tools/fuzz/`) and MSan are not part of the prep.
 
 ## The matrix (a VM per row, `tools/linuxvm/linuxvm.sh`)
 
@@ -146,6 +169,16 @@ Run on every VM of the matrix, each one SKIPs where the guest cannot do it:
   `build_flatpak_bundle.sh <deb> <portable tarball> <out.flatpak>` builds the bundle in a VM (flatpak-builder needs user namespaces) and the gate
   gets `--flatpak <out.flatpak>`. A profile with `FLATPAK=1` and no bundle ends in a FAIL line (`flatpak.txt`), so skipping it shows in the report.
   `wem_features_check.sh` itself runs on every VM with a we_manager app, in the gate's normal we_manager block.
+- **The editor matrix runs with the usual VM matrix** (user, 2026-12-01: "run it next time together with the usual VM matrix"): the full gate runs
+  `editor_check.sh <vm> <shots dir>` on every profile right after the Flatpak checks, on the candidate's portable `lwe-editor` (`~/lwe/lwe-hints`,
+  so it needs `--candidate`; `EDITOR_CHECK=0` in a profile leaves it out, `--quick` and a coverage run skip it): every library resolves (the
+  system's Qt where the distribution has one, the bundled fallback copies elsewhere; the report prints where `libQt6Core` came from), the editor's
+  `--smoke` passes and `--grab` saves a window with a library scene drawn through the engine on every Qt platform the session offers (Wayland, xcb),
+  a real window started the way a user does shows up on the VM's screen (more than 5 % of the picture differs by more than 8 levels from the bare desktop: dark editor on a dark Hyprland desktop differs little),
+  stays open, and closing it (SIGTERM) leaves no editor or engine process behind. Profiles with `FLATPAK=1`
+  and `--flatpak` also run `editor_flatpak_check.sh` (the editor inside the bundle). Lines go to `<report>/<vm>/editor.txt`, pictures to `shots/`.
+  `release_check.sh --editor-only` runs only these (boot, candidate, editor.txt): the editor-only matrix of a release prep is the same lanes with
+  that flag, only to rerun it alone.
 - we_manager features (`wem_features_check.sh <vm> <app dir | .deb | flatpak:<bundle | installed>> [screen]`, every VM, run by the gate after
   the optimize check, and inside the Flatpak on profiles with `FLATPAK=1` when the gate gets `--flatpak <bundle>`, after `flatpak_check.sh`):
   saved profiles (capture, change, apply), schedule rules (run now, a profile as the action, a time trigger set two minutes ahead that
@@ -153,7 +186,11 @@ Run on every VM of the matrix, each one SKIPs where the guest cannot do it:
   `paplay`: the rule's wallpaper while it runs, the previous one back after it ends, listed as active; SKIP without pulse), a split
   screen (one engine with two `--screen-slot`, replaced by a normal wallpaper), a daytime playlist following the clock (before and past
   the first item's end), copy and move between two extra library folders (original kept or removed, identical folder reused),
-  custom thumbnail capture and delete, the audio input list and the graphics notice. Verify files, Repair and backup of workshop
+  custom thumbnail capture and delete, the audio input list, the graphics notice and the workshop folder lock (a scratch workshop folder
+  in the home folder and one under `/mnt` with a root-owned item folder made by `sudo`: locked with a "some files could not be changed"
+  warning, adding/removing/renaming refused from outside and, inside the Flatpak, from a second sandbox; unlock and lock again must not
+  log a single `New wallpaper detected` and the app must still answer; a folder Steam adds afterwards is noticed once; a loop-mounted vfat
+  image must end unlocked with an error; SKIP without sudo or `mkfs.vfat`). Verify files, Repair and backup of workshop
   items need a Steam client and stay a SKIP line, fonts need a file dialog.
 - pointer y direction (`pointer_check.sh`, `hover_check.py`): workshop item 3599498791 (a dock and a calendar whose weekday hover zones
   are the engine's cursor hit test) with the VM's pointer on the Monday row and on the Sunday row of the calendar, the enlarged
@@ -205,6 +242,12 @@ All of it lives in `tools/linuxvm/`:
   then the engine's CMake configure on the source tarball), `autostart_check.sh` (a one wallpaper autostart playlist, a real
   reboot, we_manager and the engine back; wallpapers only come back through the autostart playlist, a wallpaper launched by hand
   is not restored), `flatpak_check.sh` (bundle install, scene + web wallpaper, stop, kill all, autostart entry).
+  `appimage_sandbox_check.sh <vm> <AppImage> on|off` runs the repacked AppImage (`we_manager/packaging/appimage/postprocess.sh`)
+  and checks Chromium's sandbox by hand and after an autostart reboot: `on` where user namespaces work (fedora-kde: no
+  `--no-sandbox`, renderers under seccomp), `off` where AppArmor refuses them (ubuntu-gnome: AppRun adds the flag, the app runs).
+  `appimage_update_check.sh <vm> <installed AppImage> <AppImage to serve>` is we_manager's own AppImage update against
+  `fake_github.py`: offered as an `appimage` install, downloaded next to the old file, digest checked, renamed over it (mode 755,
+  no `.download` left), "Restart now" starts the new file from a new mount and nothing holds the deleted inode (fedora-kde).
 - `update_check.sh` and `clean_install_check.sh` start `fake_github.py` through `fake_github_lib.sh`: the apps ask
   `https://api.github.com` (port 443), so the guest redirects 10.0.2.2:443 to a host port of the VM's own (nft or iptables rule)
   and VMs run these checks in parallel. A guest without nft/iptables, or a redirect that does not reach our server, falls back to

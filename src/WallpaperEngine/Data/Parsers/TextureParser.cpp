@@ -11,7 +11,22 @@
 using namespace WallpaperEngine::Data::Assets;
 using namespace WallpaperEngine::Data::Parsers;
 
-TextureUniquePtr TextureParser::parse (const BinaryReader& file) {
+namespace {
+// sub_14015E580: after a skipped mip 0 the sprite frame rectangles (x, y, both widths and heights, not the number
+// or the time) are halved to match the half sized levels
+void halveFrames (Texture& texture) {
+    for (const auto& frame : texture.frames) {
+	frame->x *= 0.5f;
+	frame->y *= 0.5f;
+	frame->width1 *= 0.5f;
+	frame->width2 *= 0.5f;
+	frame->height1 *= 0.5f;
+	frame->height2 *= 0.5f;
+    }
+}
+}
+
+TextureUniquePtr TextureParser::parse (const BinaryReader& file, const bool skipTopMip) {
     auto result = std::make_unique<Texture> ();
     const std::string magic = file.nextNullTerminatedString ();
 
@@ -19,7 +34,7 @@ TextureUniquePtr TextureParser::parse (const BinaryReader& file) {
     // digits are the version, stopping at the first unknown tag
     if (magic == "TEXV0004") {
 	parseTextureHeader (*result, file, 0);
-	parseContainer (*result, file, 0);
+	parseContainer (*result, file, 0, skipTopMip);
 	return result;
     }
 
@@ -36,7 +51,7 @@ TextureUniquePtr TextureParser::parse (const BinaryReader& file) {
 	if (tag.starts_with ("TEXI")) {
 	    parseTextureHeader (*result, file, version);
 	} else if (tag.starts_with ("TEXB")) {
-	    parseContainer (*result, file, version);
+	    parseContainer (*result, file, version, skipTopMip);
 	} else if (tag.starts_with ("TEXS")) {
 	    parseAnimations (*result, file, version);
 	} else {
@@ -44,10 +59,14 @@ TextureUniquePtr TextureParser::parse (const BinaryReader& file) {
 	}
     }
 
+    if (result->topMipSkipped) {
+	halveFrames (*result);
+    }
+
     return result;
 }
 
-MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Texture& header) {
+MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Texture& header, const bool skip) {
     auto result = std::make_shared<Mipmap> ();
 
     result->width = file.nextUInt32 ();
@@ -83,6 +102,11 @@ MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Text
 	    "Texture mipmap claims ", result->compressedSize, " bytes (", result->uncompressedSize,
 	    " unpacked), the file holds ", file.remaining ()
 	);
+    }
+
+    if (skip) {
+	file.base ().ignore (result->compressedSize);
+	return result;
     }
 
     result->uncompressedData = std::unique_ptr<char[]> (new char[result->uncompressedSize]);
@@ -228,7 +252,9 @@ void TextureParser::parseTextureHeader (Texture& header, const BinaryReader& fil
 }
 
 // sub_14015C8D0: v1 adds the image count, v2 per mip compression, v3 FreeImage format, v4 conditions
-void TextureParser::parseContainer (Texture& header, const BinaryReader& file, const uint32_t version) {
+void TextureParser::parseContainer (
+    Texture& header, const BinaryReader& file, const uint32_t version, const bool skipTopMip
+) {
     header.containerVersion = version;
     header.imageCount = version >= 1 ? file.nextUInt32 () : 1;
 
@@ -269,7 +295,19 @@ void TextureParser::parseContainer (Texture& header, const BinaryReader& file, c
 	    sLog.exception ("Texture image lists ", mipmapCount, " mipmaps, more than the file holds");
 	}
 
+	// the original's texture loader leaves the largest level out of every image that has more than one when the
+	// scene renders at half or quarter resolution (a7 & 2 in sub_14015C8D0). Conditional patches address the
+	// full size level and encoded images are sized by it, those are read as they are
+	const bool skipFirst
+	    = skipTopMip && mipmapCount > 1 && conditionCount == 0 && header.freeImageFormat == FIF_UNKNOWN;
+
 	for (uint32_t mipmap = 0; mipmap < mipmapCount; mipmap++) {
+	    if (skipFirst && mipmap == 0) {
+		parseMipmap (file, header, true);
+		header.topMipSkipped = true;
+		continue;
+	    }
+
 	    mipmaps.emplace_back (parseMipmap (file, header));
 
 	    // present whenever there are conditions, even empty
@@ -317,48 +355,12 @@ void TextureParser::parseAnimations (Texture& header, const BinaryReader& file, 
 uint32_t TextureParser::parseTextureFlags (uint32_t value) { return value & TextureFlags_All; }
 
 FIF TextureParser::parseFIF (uint32_t value) {
-    switch (value) {
-	case FIF_UNKNOWN:
-	case FIF_BMP:
-	case FIF_ICO:
-	case FIF_JPEG:
-	case FIF_JNG:
-	case FIF_KOALA:
-	case FIF_LBM:
-	case FIF_MNG:
-	case FIF_PBM:
-	case FIF_PBMRAW:
-	case FIF_PCD:
-	case FIF_PCX:
-	case FIF_PGM:
-	case FIF_PGMRAW:
-	case FIF_PNG:
-	case FIF_PPM:
-	case FIF_PPMRAW:
-	case FIF_RAS:
-	case FIF_TARGA:
-	case FIF_TIFF:
-	case FIF_WBMP:
-	case FIF_PSD:
-	case FIF_CUT:
-	case FIF_XBM:
-	case FIF_XPM:
-	case FIF_DDS:
-	case FIF_GIF:
-	case FIF_HDR:
-	case FIF_FAXG3:
-	case FIF_SGI:
-	case FIF_EXR:
-	case FIF_J2K:
-	case FIF_JP2:
-	case FIF_PFM:
-	case FIF_PICT:
-	case FIF_RAW:
-	case FIF_WEBP:
-	case FIF_JXR:
-	    return static_cast<FIF> (value);
+    // every format from FIF_UNKNOWN (-1) to FIF_JXR is known, there are no gaps in between
+    const auto format = static_cast<int32_t> (value);
 
-	default:
-	    sLog.exception ("unknown free image format: ", value);
+    if (format < FIF_UNKNOWN || format > FIF_JXR) {
+	sLog.exception ("unknown free image format: ", value);
     }
+
+    return static_cast<FIF> (value);
 }

@@ -1,11 +1,12 @@
 #pragma once
 
-#include <array>
 #include <optional>
 #include <string>
 
+#include "WeTransitions.h"
+
 namespace WallpaperEngine::Render {
-enum class TransitionKind { None, Fade, SlideLeft, SlideRight, WipeLeft, WipeRight, Zoom };
+enum class TransitionKind { None, Fade, SlideLeft, SlideRight, WipeLeft, WipeRight, Zoom, We };
 
 inline std::optional<TransitionKind> parseTransition (const std::string& value) {
     if (value == "none") {
@@ -29,11 +30,11 @@ inline std::optional<TransitionKind> parseTransition (const std::string& value) 
     if (value == "zoom") {
 	return TransitionKind::Zoom;
     }
+    if (WeTransition::parse (value).has_value () || WeTransition::isRandomLabel (value)) {
+	return TransitionKind::We;
+    }
     return std::nullopt;
 }
-
-constexpr std::array<const char*, 6> RANDOM_TRANSITIONS
-    = { "fade", "slide-left", "slide-right", "wipe-left", "wipe-right", "zoom" };
 
 constexpr int TRANSITION_MIN_MS = 100;
 constexpr int TRANSITION_MAX_MS = 5000;

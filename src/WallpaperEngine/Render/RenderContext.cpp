@@ -1,13 +1,17 @@
 
+#include "WallpaperEngine/Render/DrawStats.h"
 #include <GL/glew.h>
 
 #include "CWallpaper.h"
+#include "GlStateScope.h"
 #include "ImageDecoder.h"
 #include "RenderContext.h"
 #include "SplitLayout.h"
 #include "Transition.h"
+#include "WeTransitions.h"
 
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/Render/Helpers/ShaderCompile.h"
 
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
@@ -245,7 +249,7 @@ void RenderContext::drawSplitScreen (
 
     const auto rects = splitSlotRects ({ output.z, output.w }, aspects, split.layout, vflip);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
     glEnable (GL_SCISSOR_TEST);
     glScissor (output.x, output.y, output.z, output.w);
     glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
@@ -354,7 +358,7 @@ void RenderContext::holdFrame (const std::string& display, const bool animate) {
 
     if (!allocateHeldFrame (held)) {
 	sLog.error ("Cannot keep the previous wallpaper on ", display, " while the new one loads");
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
 	return;
     }
 
@@ -366,7 +370,7 @@ void RenderContext::holdFrame (const std::string& display, const bool animate) {
 	{ 0, 0, rect.z, rect.w }, target->viewport->globalPosition, target->viewport->logicalSize
     );
     current->second->setDestinationFramebuffer (this->m_app.getDestinationFramebuffer ());
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
 
     this->m_heldFrames.insert_or_assign (display, held);
 }
@@ -381,6 +385,7 @@ void RenderContext::releaseHeldFrame (const std::string& display) {
     glDeleteFramebuffers (1, &held->second.framebuffer);
     glDeleteTextures (1, &held->second.texture);
     this->m_heldFrames.erase (held);
+    this->releaseWeTransition (display);
 }
 
 namespace {
@@ -396,32 +401,58 @@ void RenderContext::drawHeldFrame (const std::string& display, const glm::ivec4&
     }
 
     float progress = -1.0f;
+    std::optional<int> weEffect;
 
     if (wallpaper.hasContent ()) {
 	const auto& render = this->m_app.getContext ().settings.render;
-	const auto kind
-	    = parseTransition (held->second.transition.empty () ? render.transition : held->second.transition)
-		  .value_or (TransitionKind::None);
+	const auto& transitionName = held->second.transition.empty () ? render.transition : held->second.transition;
+	const auto kind = parseTransition (transitionName).value_or (TransitionKind::None);
+	weEffect = WeTransition::parse (transitionName);
 
-	if (!held->second.animate || kind == TransitionKind::None || !this->ensureTransitionProgram ()) {
+	// WE's own transitions have shaders of their own, only the simple ones need the fade and slide program
+	const bool ownShader = weEffect.has_value () || WeTransition::isRandomLabel (transitionName);
+
+	if (!held->second.animate || kind == TransitionKind::None
+	    || (!ownShader && !this->ensureTransitionProgram ())) {
 	    this->releaseHeldFrame (display);
 	    return;
-	}
-
-	if (held->second.transitionStart < 0.0) {
-	    held->second.transitionStart = g_RealTime;
 	}
 
 	const int transitionMs = held->second.transition.empty () ? render.transitionMs : held->second.transitionMs;
-	const double seconds = std::max (transitionMs, TRANSITION_MIN_MS) / 1000.0;
-	const double t = (g_RealTime - held->second.transitionStart) / seconds;
 
-	if (t >= 1.0) {
+	if (held->second.transitionStart < 0.0) {
+	    held->second.transitionStart = g_RealTime;
+
+	    if (WeTransition::isRandomLabel (transitionName)) {
+		held->second.transition = WeTransition::label (
+		    WeTransition::pick ({ .id = WeTransition::Choice::Random }, this->weRand ())
+		);
+		held->second.transitionMs = transitionMs;
+		weEffect = WeTransition::parse (held->second.transition);
+	    }
+	}
+
+	// WE's own timing is 0.1 s of lead in, then linear (sub_140058770)
+	const int duration = std::max (transitionMs, TRANSITION_MIN_MS);
+	const double total = weEffect.has_value () ? WeTransition::totalSeconds (duration) : duration / 1000.0;
+	const double elapsed = g_RealTime - held->second.transitionStart;
+
+	if (elapsed >= total) {
 	    this->releaseHeldFrame (display);
 	    return;
 	}
 
-	progress = static_cast<float> (std::max (t, 0.0));
+	if (weEffect.has_value ()) {
+	    progress = WeTransition::progress (std::max (elapsed, 0.0), duration);
+
+	    // black hole and bullets are not the old frame at exactly 0 (smoothstep (0, 0, x)), so the lead in shows
+	    // the held frame as it is
+	    if (progress <= 0.0f) {
+		progress = -1.0f;
+	    }
+	} else {
+	    progress = static_cast<float> (std::max (elapsed / total, 0.0));
+	}
     }
 
     // the old frame is stretched over the new slot rect, via a copy since multisampled outputs only take 1:1 blits
@@ -434,32 +465,48 @@ void RenderContext::drawHeldFrame (const std::string& display, const glm::ivec4&
 
 	if (rect.z <= 0 || rect.w <= 0 || !allocateHeldFrame (resized)) {
 	    this->releaseHeldFrame (display);
-	    glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+	    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
 	    return;
 	}
 
-	glBindFramebuffer (GL_READ_FRAMEBUFFER, held->second.framebuffer);
-	glBindFramebuffer (GL_DRAW_FRAMEBUFFER, resized.framebuffer);
-	glBlitFramebuffer (
+	DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, held->second.framebuffer);
+	DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, resized.framebuffer);
+	DrawStats::blit (
 	    0, 0, held->second.viewport.z, held->second.viewport.w, 0, 0, rect.z, rect.w, GL_COLOR_BUFFER_BIT, GL_LINEAR
 	);
-	this->releaseHeldFrame (display);
+	// the transition's random values and shard mesh stay, WE rolls them once per transition (sub_14005DEB0)
+	glDeleteFramebuffers (1, &held->second.framebuffer);
+	glDeleteTextures (1, &held->second.texture);
 	held = this->m_heldFrames.insert_or_assign (display, resized).first;
+
+	if (const auto state = this->m_weTransitions.find (display); state != this->m_weTransitions.end ()) {
+	    state->second.mipmapped = false;
+	    state->second.sampled = false;
+	}
     }
 
     if (progress >= 0.0f) {
 	dumpTransitionReferences (this->m_app.getDestinationFramebuffer (), held->second.framebuffer, rect);
-	this->drawTransition (held->second, rect, progress);
+
+	if (weEffect.has_value ()) {
+	    if (!this->drawWeTransition (display, held->second, rect, progress, *weEffect)) {
+		this->releaseHeldFrame (display);
+		return;
+	    }
+	} else {
+	    this->drawTransition (held->second, rect, progress);
+	}
+
 	dumpTransitionFrame (this->m_app.getDestinationFramebuffer (), rect, progress);
 	return;
     }
 
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, held->second.framebuffer);
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
-    glBlitFramebuffer (
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, held->second.framebuffer);
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+    DrawStats::blit (
 	0, 0, rect.z, rect.w, rect.x, rect.y, rect.x + rect.z, rect.y + rect.w, GL_COLOR_BUFFER_BIT, GL_NEAREST
     );
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
 }
 
 namespace {
@@ -511,7 +558,7 @@ void main () {
     void writePpm (const std::string& path, const GLuint framebuffer, const glm::ivec4& rect) {
 	std::vector<unsigned char> pixels (static_cast<std::size_t> (rect.z) * rect.w * 3);
 
-	glBindFramebuffer (GL_READ_FRAMEBUFFER, framebuffer);
+	DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, framebuffer);
 	glPixelStorei (GL_PACK_ALIGNMENT, 1);
 	glReadPixels (rect.x, rect.y, rect.z, rect.w, GL_RGB, GL_UNSIGNED_BYTE, pixels.data ());
 
@@ -557,32 +604,15 @@ void main () {
 	static bool dumped = false;
 	const char* path = transitionDumpPath ();
 
-	if (path == nullptr || dumped || progress < 0.5f) {
+	static const char* at = std::getenv ("LWE_TRANSITION_DUMP_AT");
+	static const float threshold = at != nullptr ? static_cast<float> (std::atof (at)) : 0.5f;
+
+	if (path == nullptr || dumped || progress < threshold) {
 	    return;
 	}
 
 	dumped = true;
 	writePpm (path, framebuffer, rect);
-    }
-
-    GLuint compileTransitionShader (const GLenum type, const char* source) {
-	const GLuint shader = glCreateShader (type);
-
-	glShaderSource (shader, 1, &source, nullptr);
-	glCompileShader (shader);
-
-	GLint ok = GL_FALSE;
-	glGetShaderiv (shader, GL_COMPILE_STATUS, &ok);
-
-	if (ok == GL_TRUE) {
-	    return shader;
-	}
-
-	char log[512] = {};
-	glGetShaderInfoLog (shader, sizeof (log) - 1, nullptr, log);
-	sLog.error ("Transition shader: ", log);
-	glDeleteShader (shader);
-	return GL_NONE;
     }
 }
 
@@ -597,28 +627,11 @@ bool RenderContext::ensureTransitionProgram () {
 
     this->m_transitionProgramFailed = true;
 
-    const GLuint vertex = compileTransitionShader (GL_VERTEX_SHADER, TRANSITION_VERTEX_SHADER);
-    const GLuint fragment = compileTransitionShader (GL_FRAGMENT_SHADER, TRANSITION_FRAGMENT_SHADER);
+    const GLuint program
+	= Helpers::linkLogged (TRANSITION_VERTEX_SHADER, TRANSITION_FRAGMENT_SHADER, "Transition shader");
 
-    if (vertex == GL_NONE || fragment == GL_NONE) {
-	glDeleteShader (vertex);
-	glDeleteShader (fragment);
-	return false;
-    }
-
-    const GLuint program = glCreateProgram ();
-    glAttachShader (program, vertex);
-    glAttachShader (program, fragment);
-    glLinkProgram (program);
-    glDeleteShader (vertex);
-    glDeleteShader (fragment);
-
-    GLint ok = GL_FALSE;
-    glGetProgramiv (program, GL_LINK_STATUS, &ok);
-
-    if (ok != GL_TRUE) {
-	sLog.error ("Transitions are not available: the shader does not link");
-	glDeleteProgram (program);
+    if (program == GL_NONE) {
+	sLog.error ("Transitions are not available: the shader does not build");
 	return false;
     }
 
@@ -653,28 +666,13 @@ void RenderContext::drawTransition (const HeldFrame& held, const glm::ivec4& rec
 	    break;
     }
 
-    GLint viewport[4], scissorBox[4], program, texture, activeTexture, blendSrcRGB, blendSrcA, blendDstRGB, blendDstA;
-    GLboolean colorMask[4];
-    const GLboolean blend = glIsEnabled (GL_BLEND), scissor = glIsEnabled (GL_SCISSOR_TEST),
-		    depth = glIsEnabled (GL_DEPTH_TEST), cull = glIsEnabled (GL_CULL_FACE);
-
-    glGetIntegerv (GL_VIEWPORT, viewport);
-    glGetIntegerv (GL_SCISSOR_BOX, scissorBox);
-    glGetIntegerv (GL_CURRENT_PROGRAM, &program);
-    glGetIntegerv (GL_ACTIVE_TEXTURE, &activeTexture);
-    glActiveTexture (GL_TEXTURE0);
-    glGetIntegerv (GL_TEXTURE_BINDING_2D, &texture);
-    glGetIntegerv (GL_BLEND_SRC_RGB, &blendSrcRGB);
-    glGetIntegerv (GL_BLEND_SRC_ALPHA, &blendSrcA);
-    glGetIntegerv (GL_BLEND_DST_RGB, &blendDstRGB);
-    glGetIntegerv (GL_BLEND_DST_ALPHA, &blendDstA);
-    glGetBooleanv (GL_COLOR_WRITEMASK, colorMask);
+    const GlStateScope restore;
 
     GLuint vao = GL_NONE;
     glGenVertexArrays (1, &vao);
     glBindVertexArray (vao);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_app.getDestinationFramebuffer ());
     glViewport (rect.x, rect.y, rect.z, rect.w);
     glEnable (GL_SCISSOR_TEST);
     glScissor (rect.x, rect.y, rect.z, rect.w);
@@ -684,7 +682,7 @@ void RenderContext::drawTransition (const HeldFrame& held, const glm::ivec4& rec
     glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 
-    glUseProgram (this->m_transitionProgram);
+    DrawStats::useProgram (this->m_transitionProgram);
     glBindTexture (GL_TEXTURE_2D, held.texture);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -697,21 +695,10 @@ void RenderContext::drawTransition (const HeldFrame& held, const glm::ivec4& rec
     );
     glUniform1f (glGetUniformLocation (this->m_transitionProgram, "u_Progress"), progress);
     glUniform1i (glGetUniformLocation (this->m_transitionProgram, "u_Mode"), mode);
-    glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+    DrawStats::arrays (GL_TRIANGLE_STRIP, 0, 4);
 
-    glBindTexture (GL_TEXTURE_2D, texture);
-    glActiveTexture (activeTexture);
-    glUseProgram (program);
     glBindVertexArray (GL_NONE);
     glDeleteVertexArrays (1, &vao);
-    glColorMask (colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-    glBlendFuncSeparate (blendSrcRGB, blendDstRGB, blendSrcA, blendDstA);
-    blend ? glEnable (GL_BLEND) : glDisable (GL_BLEND);
-    scissor ? glEnable (GL_SCISSOR_TEST) : glDisable (GL_SCISSOR_TEST);
-    depth ? glEnable (GL_DEPTH_TEST) : glDisable (GL_DEPTH_TEST);
-    cull ? glEnable (GL_CULL_FACE) : glDisable (GL_CULL_FACE);
-    glScissor (scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
-    glViewport (viewport[0], viewport[1], viewport[2], viewport[3]);
 }
 
 bool RenderContext::allocateHeldFrame (HeldFrame& held) {
@@ -720,7 +707,7 @@ bool RenderContext::allocateHeldFrame (HeldFrame& held) {
     glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, held.viewport.z, held.viewport.w, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
     glBindTexture (GL_TEXTURE_2D, 0);
     glGenFramebuffers (1, &held.framebuffer);
-    glBindFramebuffer (GL_FRAMEBUFFER, held.framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, held.framebuffer);
     glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, held.texture, 0);
 
     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
@@ -766,6 +753,10 @@ const Drivers::Output::Output& RenderContext::getOutput () const { return this->
 std::shared_ptr<const TextureProvider>
 RenderContext::resolveTexture (const std::string& name, const Data::Model::Project& project) const {
     return this->m_textureCache->resolve (name, project);
+}
+
+void RenderContext::setTextureReduction (const Data::Model::Project& project, const int scale) const {
+    this->m_textureCache->setReduction (project, scale);
 }
 
 std::string RenderContext::iconTextureName (const std::filesystem::path& icon) const {

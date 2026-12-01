@@ -19,7 +19,6 @@ int g_probeValue = -1;
 
 void probe (const v8::FunctionCallbackInfo<v8::Value>& info) { info.GetReturnValue ().Set (g_probeValue); }
 
-// the isolate of a test with its scopes entered for as long as the object lives
 struct ModuleContext {
     BareIsolate holder;
     v8::Isolate* isolate = holder.isolate;
@@ -52,7 +51,6 @@ TEST_CASE ("V8 module top-level code sees external state set before Evaluate") {
 
     REQUIRE (module->InstantiateModule (context, noImports).FromMaybe (false));
 
-    // what ScriptEngine::queueScript() does with m_runningModule right before Evaluate
     g_probeValue = 777;
 
     REQUIRE_FALSE (module->Evaluate (context).IsEmpty ());

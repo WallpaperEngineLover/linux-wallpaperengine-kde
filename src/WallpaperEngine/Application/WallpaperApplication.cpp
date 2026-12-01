@@ -3,13 +3,19 @@
 #include "WallpaperEngine/Debugging/Profiling.h"
 
 #include "ControlFileOwner.h"
+#include "DayFraction.h"
+#include "HotswapRequest.h"
 #include "PlaylistSchedule.h"
 #include "WallpaperEngine/Render/Transition.h"
 
+#include <cstdio>
 #include <cstdlib>
+#include <sstream>
 
 #include "WallpaperEngine/Application/ApplicationState.h"
 #include "WallpaperEngine/Audio/Drivers/Detectors/PulseAudioPlayingDetector.h"
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/Data/Utils/FiniteFloat.h"
 #ifdef ENABLE_WAYLAND
 #include "WallpaperEngine/Desktop/HostWayland.h"
@@ -18,6 +24,7 @@
 #include "WallpaperEngine/Led/LedHub.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Logging/ThreadGuard.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 #include "WallpaperEngine/Render/Drivers/VideoFactories.h"
 #include "WallpaperEngine/Render/Fonts/SystemFonts.h"
 #include "WallpaperEngine/Render/RenderContext.h"
@@ -54,13 +61,13 @@
 #include <climits>
 #include <csignal>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <numeric>
 #include <ranges>
-#include <unistd.h>
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb_image_write.h>
+#include <sstream>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 
 using WallpaperEngine::Data::Utils::parseFiniteFloat;
@@ -143,6 +150,26 @@ WallpaperApplication::setupAssetLocator (const std::string& bg, const std::files
     try {
 	container->mount (path / "gifscene.pkg", "/");
     } catch (std::runtime_error&) { }
+
+    // WE opens "<name of the project file>.pkg": audiophile.json is packed as audiophile.pkg (2928372747)
+    try {
+	const auto parsed = WallpaperEngine::Data::JSON::JSON::parseAsset (
+	    WallpaperEngine::Data::Utils::readText (path / "project.json")
+	);
+
+	if (parsed.contains ("file") && parsed.at ("file").is_string ()) {
+	    auto named = path / std::filesystem::path (parsed.at ("file").get<std::string> ()).stem ();
+	    named += ".pkg";
+
+	    if (named.filename () != "scene.pkg" && named.filename () != "gifscene.pkg"
+		&& std::filesystem::exists (named)) {
+		container->mount (named, "/");
+	    }
+	}
+
+    } catch (const std::exception& error) {
+	sLog.debug ("No package named after the project file mounted: ", error.what ());
+    }
 
     if (!overlay.empty ()) {
 	container->mount (overlay, "/");
@@ -472,10 +499,7 @@ WallpaperApplication::loadBackground (const std::string& bg, const WallpaperEngi
     }
 
     if (userPreset != nullptr) {
-	auto values = *userPreset;
-
-	values.erase ("name");
-	applyPreset (*project, values, presetDir, false);
+	applyPreset (*project, *userPreset, presetDir, false);
     }
 
     return project;
@@ -718,10 +742,7 @@ bool WallpaperApplication::loadPlaylistItem (
 	const auto* userPreset = playlist.definition.presetValues (itemIndex);
 	auto project = this->loadBackground (nextPath.string (), userPreset);
 
-	this->setupPropertiesForProject (*project);
-	this->setupAudioSensitivityForProject (*project);
-	this->setupSoundVolumeForProject (*project);
-	this->ensureAudioCapture (*project);
+	this->applyProjectSettings (*project);
 
 	// the outgoing project must outlive setWallpaper(), the old wallpaper keeps a reference into it
 	auto outgoing = std::move (this->m_backgrounds[screen]);
@@ -733,11 +754,15 @@ bool WallpaperApplication::loadPlaylistItem (
 
 		const auto& render = this->m_context.settings.render;
 
-		if (playlist.definition.settings.randomTransition && !render.transitionChosen) {
-		    const auto& transition
-			= Render::RANDOM_TRANSITIONS[this->m_playlistRng () % Render::RANDOM_TRANSITIONS.size ()];
+		if (const auto& choice = playlist.definition.settings.transition;
+		    choice.has_value () && !render.transitionChosen) {
+		    const int effect
+			= Render::WeTransition::pick (*choice, static_cast<int> (this->m_playlistRng () % 32768u));
+		    const std::string transition = effect >= 0 ? Render::WeTransition::label (effect) : "none";
 		    const int milliseconds
 			= render.transitionMsChosen ? render.transitionMs : playlist.definition.settings.transitionMs;
+
+		    sLog.out ("Playlist transition for ", screen, ": ", transition, " (", milliseconds, " ms)");
 
 		    // a span group holds its frames under each member output, not under its own key
 		    if (const auto* spanGroup = this->findSpanGroup (screen)) {
@@ -884,933 +909,6 @@ void WallpaperApplication::updatePlaylists () {
     }
 }
 
-namespace {
-struct HotswapRequest {
-    std::optional<std::string> path;
-    std::optional<std::string> screen;
-    // a layers=1 line makes disabledObjects/enabledObjects a full replacement
-    bool layersProvided = false;
-    std::vector<std::string> disabledObjects;
-    std::vector<std::string> enabledObjects;
-    /** effects=1 seen, the effect lists replace the current ones */
-    bool effectsProvided = false;
-    std::vector<std::string> disabledEffects;
-    std::vector<std::string> enabledEffects;
-    std::optional<std::string> disableAnimations;
-    bool propertiesProvided = false;
-    std::map<std::string, std::string> properties;
-    std::optional<int> volume;
-    std::optional<int> fps;
-    std::optional<std::string> batteryFps;
-    std::optional<std::string> idlePause;
-    std::optional<std::string> lockPause;
-    std::optional<std::string> xray;
-    std::optional<std::string> scaling;
-    std::optional<std::string> zoom;
-    std::optional<std::string> offset;
-    std::optional<std::string> alignment;
-    std::optional<std::string> disableParallax;
-    std::optional<std::string> expandCanvas;
-    std::optional<std::string> repairAssets;
-    std::optional<std::string> cornerColor;
-    ImageAdjustments imageAdjustments;
-    bool imageAdjustmentsProvided = false;
-    std::optional<std::string> speed;
-    std::optional<std::string> videoStart;
-    std::optional<std::string> videoEnd;
-    std::optional<std::string> videoSegments;
-    std::optional<std::string> hwdec;
-    std::optional<std::string> hrtf;
-    std::optional<std::string> audioInput;
-    std::optional<std::string> audioInputVolume;
-    std::optional<std::string> audioInputThreshold;
-    std::optional<std::string> transition;
-    std::optional<std::string> transitionDuration;
-    std::optional<std::string> videoSeek;
-    std::optional<std::string> audioScreen;
-    std::optional<std::string> ambientVolume;
-    bool audioSensitivityProvided = false;
-    std::map<std::string, std::string> audioSensitivity;
-    bool soundVolumeProvided = false;
-    std::map<std::string, std::string> soundVolume;
-};
-
-std::string trimHotswapToken (const std::string& value) {
-    std::size_t begin = 0;
-    std::size_t end = value.size ();
-
-    while (begin < end && std::isspace (static_cast<unsigned char> (value[begin]))) {
-	begin++;
-    }
-
-    while (end > begin && std::isspace (static_cast<unsigned char> (value[end - 1]))) {
-	end--;
-    }
-
-    return value.substr (begin, end - begin);
-}
-
-HotswapRequest parseHotswapRequest (std::istream& file) {
-    HotswapRequest request;
-    std::string rawLine;
-
-    while (std::getline (file, rawLine)) {
-	const std::string line = trimHotswapToken (rawLine);
-
-	if (line.empty ()) {
-	    continue;
-	}
-
-	const auto separator = line.find ('=');
-
-	if (separator == std::string::npos) {
-	    if (!request.path.has_value ()) {
-		request.path = line;
-	    }
-
-	    continue;
-	}
-
-	const std::string key = trimHotswapToken (line.substr (0, separator));
-	const std::string value = trimHotswapToken (line.substr (separator + 1));
-
-	if (key == "path") {
-	    request.path = value;
-	} else if (key == "screen") {
-	    request.screen = value.empty () ? std::nullopt : std::optional<std::string> (value);
-	} else if (key == "layers") {
-	    request.layersProvided = true;
-	} else if (key == "disable-object") {
-	    request.layersProvided = true;
-	    request.disabledObjects.push_back (value);
-	} else if (key == "enable-object") {
-	    request.layersProvided = true;
-	    request.enabledObjects.push_back (value);
-	} else if (key == "effects") {
-	    request.effectsProvided = true;
-	} else if (key == "disable-effect") {
-	    request.effectsProvided = true;
-	    request.disabledEffects.push_back (value);
-	} else if (key == "enable-effect") {
-	    request.effectsProvided = true;
-	    request.enabledEffects.push_back (value);
-	} else if (key == "disable-animations") {
-	    request.disableAnimations = value;
-	} else if (key == "volume") {
-	    try {
-		request.volume = std::stoi (value);
-	    } catch (const std::exception&) {
-		sLog.error ("Hotswap: ignoring invalid volume value: ", value);
-	    }
-	} else if (key == "fps") {
-	    try {
-		request.fps = std::stoi (value);
-	    } catch (const std::exception&) {
-		sLog.error ("Hotswap: ignoring invalid fps value: ", value);
-	    }
-	} else if (key == "fps-battery") {
-	    request.batteryFps = value;
-	} else if (key == "idle-pause") {
-	    request.idlePause = value;
-	} else if (key == "lock-pause") {
-	    request.lockPause = value;
-	} else if (key == "xray") {
-	    request.xray = value;
-	} else if (key == "scaling") {
-	    request.scaling = value;
-	} else if (key == "zoom") {
-	    request.zoom = value;
-	} else if (key == "offset") {
-	    request.offset = value;
-	} else if (key == "alignment") {
-	    request.alignment = value;
-	} else if (key == "disable-parallax") {
-	    request.disableParallax = value;
-	} else if (key == "expand-canvas") {
-	    request.expandCanvas = value;
-	} else if (key == "repair-assets") {
-	    request.repairAssets = value;
-	} else if (key == "corner-color") {
-	    request.cornerColor = value;
-	} else if (key == "image-filter") {
-	    request.imageAdjustments.filter = value == "none" ? "" : value;
-	    request.imageAdjustmentsProvided = true;
-	} else if (key == "color-options" || key == "flip") {
-	    const bool enable = value == "on" || value == "1" || value == "true";
-
-	    if (!enable && value != "off" && value != "0" && value != "false") {
-		sLog.error ("Hotswap: ignoring invalid ", key, " value: ", value);
-	    } else {
-		(key == "flip" ? request.imageAdjustments.flipHorizontal : request.imageAdjustments.colorEnabled)
-		    = enable;
-		request.imageAdjustmentsProvided = true;
-	    }
-	} else if (
-	    key == "image-filter-strength" || key == "brightness" || key == "contrast" || key == "saturation"
-	    || key == "hue"
-	) {
-	    float amount;
-
-	    try {
-		amount = std::clamp (parseFiniteFloat (value), 0.0f, 100.0f);
-	    } catch (const std::exception&) {
-		sLog.error ("Hotswap: ignoring invalid ", key, " value: ", value);
-		continue;
-	    }
-
-	    auto& adjustments = request.imageAdjustments;
-
-	    if (key == "image-filter-strength") {
-		adjustments.filterStrength = amount;
-	    } else if (key == "brightness") {
-		adjustments.brightness = amount;
-	    } else if (key == "contrast") {
-		adjustments.contrast = amount;
-	    } else if (key == "saturation") {
-		adjustments.saturation = amount;
-	    } else {
-		adjustments.hue = amount;
-	    }
-
-	    request.imageAdjustmentsProvided = true;
-	} else if (key == "speed") {
-	    request.speed = value;
-	} else if (key == "video-start") {
-	    request.videoStart = value;
-	} else if (key == "video-end") {
-	    request.videoEnd = value;
-	} else if (key == "video-segments") {
-	    request.videoSegments = value;
-	} else if (key == "video-seek") {
-	    request.videoSeek = value;
-	} else if (key == "hwdec") {
-	    request.hwdec = value;
-	} else if (key == "hrtf") {
-	    request.hrtf = value;
-	} else if (key == "audio-input") {
-	    request.audioInput = value;
-	} else if (key == "audio-input-volume") {
-	    request.audioInputVolume = value;
-	} else if (key == "audio-input-threshold") {
-	    request.audioInputThreshold = value;
-	} else if (key == "transition") {
-	    request.transition = value;
-	} else if (key == "transition-duration") {
-	    request.transitionDuration = value;
-	} else if (key == "audio-screen") {
-	    request.audioScreen = value;
-	} else if (key == "ambient-volume") {
-	    request.ambientVolume = value;
-	} else if (key == "property") {
-	    const auto propSeparator = value.find ('=');
-
-	    if (propSeparator == std::string::npos) {
-		sLog.error ("Hotswap: ignoring malformed property line: ", value);
-	    } else {
-		request.propertiesProvided = true;
-		request.properties[value.substr (0, propSeparator)] = value.substr (propSeparator + 1);
-	    }
-	} else if (key == "audio-sensitivity") {
-	    const auto sensSeparator = value.find ('=');
-
-	    if (sensSeparator == std::string::npos) {
-		sLog.error ("Hotswap: ignoring malformed audio-sensitivity line: ", value);
-	    } else {
-		request.audioSensitivityProvided = true;
-		request.audioSensitivity[value.substr (0, sensSeparator)] = value.substr (sensSeparator + 1);
-	    }
-	} else if (key == "sound-volume") {
-	    const auto volSeparator = value.find ('=');
-
-	    if (volSeparator == std::string::npos) {
-		sLog.error ("Hotswap: ignoring malformed sound-volume line: ", value);
-	    } else {
-		request.soundVolumeProvided = true;
-		request.soundVolume[value.substr (0, volSeparator)] = value.substr (volSeparator + 1);
-	    }
-	} else {
-	    sLog.error ("Hotswap: ignoring unknown control file key: ", key);
-	}
-    }
-
-    return request;
-}
-}
-
-void WallpaperApplication::checkHotswapRequest () {
-    if (!this->m_hotswapRequested.exchange (false)) {
-	return;
-    }
-
-    const char* runtimeDir = getenv ("XDG_RUNTIME_DIR");
-    const bool sharedTmp
-	= !this->m_context.settings.general.controlFile.has_value () && (runtimeDir == nullptr || *runtimeDir == '\0');
-    const auto controlFile = this->m_context.settings.general.controlFile.value_or (
-	sharedTmp ? std::filesystem::path ("/tmp/lwe-control-" + std::to_string (geteuid ()))
-		  : std::filesystem::path (runtimeDir) / "lwe-control"
-    );
-
-    // /tmp is shared, a file another user left there is not a request
-    if (sharedTmp && belongsToAnotherUser (controlFile, geteuid ())) {
-	sLog.error ("Hotswap requested but the control file belongs to another user: ", controlFile.string ());
-	return;
-    }
-
-    std::ifstream file (controlFile);
-
-    if (!file.is_open ()) {
-	sLog.error ("Hotswap requested but control file could not be read: ", controlFile.string ());
-	return;
-    }
-
-    const auto request = parseHotswapRequest (file);
-    HotswapTarget target;
-
-    if (request.screen.has_value ()) {
-	target = this->resolveHotswapScreen (*request.screen);
-
-	if (!target.has_value ()) {
-	    sLog.error ("Hotswap: no screen or slot called ", *request.screen);
-	    return;
-	}
-    }
-
-    if (!request.path.has_value () && !request.layersProvided && !request.volume.has_value ()
-	&& !request.fps.has_value () && !request.batteryFps.has_value () && !request.idlePause.has_value ()
-	&& !request.lockPause.has_value () && !request.xray.has_value () && !request.scaling.has_value ()
-	&& !request.zoom.has_value () && !request.offset.has_value () && !request.alignment.has_value ()
-	&& !request.disableParallax.has_value () && !request.expandCanvas.has_value ()
-	&& !request.repairAssets.has_value () && !request.cornerColor.has_value () && !request.imageAdjustmentsProvided
-	&& !request.speed.has_value () && !request.videoStart.has_value () && !request.videoEnd.has_value ()
-	&& !request.videoSegments.has_value () && !request.videoSeek.has_value () && !request.audioScreen.has_value ()
-	&& !request.ambientVolume.has_value () && !request.propertiesProvided && !request.audioSensitivityProvided
-	&& !request.soundVolumeProvided && !request.effectsProvided && !request.disableAnimations.has_value ()
-	&& !request.hwdec.has_value () && !request.hrtf.has_value () && !request.audioInput.has_value ()
-	&& !request.audioInputVolume.has_value () && !request.audioInputThreshold.has_value ()
-	&& !request.transition.has_value () && !request.transitionDuration.has_value ()) {
-	sLog.error ("Hotswap requested but control file was empty");
-	return;
-    }
-
-    // before anything changes: a wallpaper that can't load leaves the running one with everything it had
-    if (request.path.has_value () && !this->preflightWallpaper (*request.path)) {
-	sLog.error ("Hotswap failed, invalid wallpaper at ", *request.path);
-	return;
-    }
-
-    // before the path below: a switch uses the transition that came with it
-    if (request.transition.has_value ()) {
-	if (WallpaperEngine::Render::parseTransition (*request.transition).has_value ()) {
-	    this->m_context.settings.render.transition = *request.transition;
-	    this->m_context.settings.render.transitionChosen = true;
-	} else {
-	    sLog.error ("Hotswap: ignoring invalid transition value: ", *request.transition);
-	}
-    }
-
-    if (request.transitionDuration.has_value ()) {
-	try {
-	    this->m_context.settings.render.transitionMs = std::clamp (
-		std::stoi (*request.transitionDuration), WallpaperEngine::Render::TRANSITION_MIN_MS,
-		WallpaperEngine::Render::TRANSITION_MAX_MS
-	    );
-	    this->m_context.settings.render.transitionMsChosen = true;
-	} catch (const std::exception&) {
-	    sLog.error ("Hotswap: ignoring invalid transition-duration value: ", *request.transitionDuration);
-	}
-    }
-
-    struct OverrideSnapshot {
-	std::vector<std::string> disabledObjects, enabledObjects, disabledEffects, enabledEffects;
-	std::map<std::string, std::string> properties;
-	std::map<std::string, float> audioSensitivity, soundVolume;
-	Data::Model::ImageAdjustments windowImageAdjustments;
-	VideoPlayback::VideoSegments videoSegments;
-	std::map<std::string, Data::Model::ImageAdjustments> screenImageAdjustments;
-	std::map<std::string, VideoPlayback::VideoSegments> screenVideoSegments;
-	std::vector<Data::Model::ImageAdjustments> spanImageAdjustments;
-    };
-
-    std::optional<OverrideSnapshot> previousOverrides;
-
-    // overrides belong to the wallpaper they were set for (ids and generic property names collide), a new one only gets
-    // what this request carries
-    if (request.path.has_value ()) {
-	auto& general = this->m_context.settings.general;
-
-	previousOverrides = OverrideSnapshot {
-	    .disabledObjects = general.disabledObjects,
-	    .enabledObjects = general.enabledObjects,
-	    .disabledEffects = general.disabledEffects,
-	    .enabledEffects = general.enabledEffects,
-	    .properties = general.properties,
-	    .audioSensitivity = general.audioSensitivity,
-	    .soundVolume = general.soundVolume,
-	    .windowImageAdjustments = this->m_context.settings.render.window.imageAdjustments,
-	    .videoSegments = this->m_context.settings.render.videoSegments,
-	    .screenImageAdjustments = general.screenImageAdjustments,
-	    .screenVideoSegments = general.screenVideoSegments,
-	};
-
-	for (const auto& spanGroup : general.spanGroups) {
-	    previousOverrides->spanImageAdjustments.push_back (spanGroup.imageAdjustments);
-	}
-
-	general.disabledObjects.clear ();
-	general.enabledObjects.clear ();
-	general.disabledEffects.clear ();
-	general.enabledEffects.clear ();
-	general.properties.clear ();
-	general.audioSensitivity.clear ();
-	general.soundVolume.clear ();
-
-	// per wallpaper like WE; an empty entry keeps the global parts off the new one
-	if (target.has_value ()) {
-	    if (auto* spanGroup = this->findSpanGroup (*target); spanGroup != nullptr) {
-		spanGroup->imageAdjustments = {};
-	    } else {
-		general.screenImageAdjustments.erase (*target);
-	    }
-
-	    general.screenVideoSegments[*target] = {};
-	} else {
-	    this->m_context.settings.render.window.imageAdjustments = {};
-	    this->m_context.settings.render.videoSegments.clear ();
-	    general.screenImageAdjustments.clear ();
-	    general.screenVideoSegments.clear ();
-
-	    for (auto& spanGroup : general.spanGroups) {
-		spanGroup.imageAdjustments = {};
-	    }
-	}
-    }
-
-    if (request.volume.has_value ()) {
-	this->applyVolumeHotswap (*request.volume);
-    }
-
-    if (request.fps.has_value ()) {
-	this->applyFpsHotswap (*request.fps);
-    }
-
-    if (request.batteryFps.has_value ()) {
-	this->applyBatteryFpsHotswap (*request.batteryFps);
-    }
-
-    if (request.idlePause.has_value ()) {
-	this->applyIdlePauseHotswap (*request.idlePause);
-    }
-
-    if (request.lockPause.has_value ()) {
-	this->applyLockPauseHotswap (*request.lockPause);
-    }
-
-    if (request.xray.has_value ()) {
-	this->applyXrayHotswap (*request.xray);
-    }
-
-    if (request.scaling.has_value ()) {
-	this->applyScalingHotswap (target, *request.scaling);
-    }
-
-    if (request.zoom.has_value ()) {
-	this->applyZoomHotswap (target, *request.zoom);
-    }
-
-    if (request.offset.has_value ()) {
-	this->applyOffsetHotswap (target, *request.offset);
-    }
-
-    if (request.alignment.has_value ()) {
-	this->applyAlignmentHotswap (target, *request.alignment);
-    }
-
-    if (request.disableParallax.has_value ()) {
-	this->applyParallaxHotswap (*request.disableParallax);
-    }
-
-    if (request.cornerColor.has_value ()) {
-	this->applyCornerColorHotswap (target, *request.cornerColor);
-    }
-
-    if (request.imageAdjustmentsProvided) {
-	this->applyImageAdjustmentsHotswap (target, request.imageAdjustments);
-    }
-
-    if (request.speed.has_value ()) {
-	this->applySpeedHotswap (*request.speed);
-    }
-
-    if (request.videoStart.has_value () || request.videoEnd.has_value () || request.videoSegments.has_value ()) {
-	this->applyVideoSegmentsHotswap (target, request.videoStart, request.videoEnd, request.videoSegments);
-    }
-
-    if (request.videoSeek.has_value ()) {
-	this->applyVideoSeekHotswap (target, *request.videoSeek);
-    }
-
-    if (request.hwdec.has_value ()) {
-	this->applyHwdecHotswap (*request.hwdec);
-    }
-
-    if (request.hrtf.has_value ()) {
-	if (const auto mode = ApplicationContext::parseHrtfMode (*request.hrtf); mode.has_value ()) {
-	    this->m_context.settings.audio.hrtf = *mode;
-	} else {
-	    sLog.error ("Hotswap: ignoring invalid hrtf value: ", *request.hrtf);
-	}
-    }
-
-    if (request.audioInput.has_value () || request.audioInputVolume.has_value ()
-	|| request.audioInputThreshold.has_value ()) {
-	this->applyAudioInputHotswap (request.audioInput, request.audioInputVolume, request.audioInputThreshold);
-    }
-
-    if (request.audioScreen.has_value ()) {
-	this->applyAudioScreenHotswap (*request.audioScreen);
-    }
-
-    if (request.ambientVolume.has_value ()) {
-	this->applyAmbientVolumeHotswap (*request.ambientVolume);
-    }
-
-    if (request.soundVolumeProvided) {
-	this->applySoundVolumeHotswap (request.soundVolume);
-    }
-
-    bool sceneSettingsChanged = false;
-
-    if (request.expandCanvas.has_value ()) {
-	const auto& value = *request.expandCanvas;
-	const bool enable = value == "on" || value == "1" || value == "true";
-
-	if (!enable && value != "off" && value != "0" && value != "false") {
-	    sLog.error ("Hotswap: ignoring invalid expand-canvas value: ", value);
-	} else {
-	    sceneSettingsChanged = this->m_context.settings.general.expandCanvas != enable;
-	    this->m_context.settings.general.expandCanvas = enable;
-	}
-    }
-
-    if (request.repairAssets.has_value ()) {
-	const auto& value = *request.repairAssets;
-	const bool enable = value == "on" || value == "1" || value == "true";
-
-	if (!enable && value != "off" && value != "0" && value != "false") {
-	    sLog.error ("Hotswap: ignoring invalid repair-assets value: ", value);
-	} else {
-	    sceneSettingsChanged |= this->m_context.settings.general.repairAssets != enable;
-	    this->m_context.settings.general.repairAssets = enable;
-	}
-    }
-
-    if (request.layersProvided) {
-	this->m_context.settings.general.disabledObjects = request.disabledObjects;
-	this->m_context.settings.general.enabledObjects = request.enabledObjects;
-    }
-
-    if (request.effectsProvided) {
-	this->m_context.settings.general.disabledEffects = request.disabledEffects;
-	this->m_context.settings.general.enabledEffects = request.enabledEffects;
-    }
-
-    if (request.disableAnimations.has_value ()) {
-	const auto& value = *request.disableAnimations;
-	const bool freeze = value == "on" || value == "1" || value == "true";
-
-	if (!freeze && value != "off" && value != "0" && value != "false") {
-	    sLog.error ("Hotswap: ignoring invalid disable-animations value: ", value);
-	} else {
-	    this->m_context.settings.render.freezeAnimations = freeze;
-	}
-    }
-
-    std::vector<std::string> changedProperties;
-
-    if (request.propertiesProvided) {
-	auto& properties = this->m_context.settings.general.properties;
-
-	for (const auto& [name, value] : request.properties) {
-	    if (const auto previous = properties.find (name);
-		previous == properties.end () || previous->second != value) {
-		changedProperties.push_back (name);
-	    }
-
-	    properties[name] = value;
-	}
-    }
-
-    if (request.audioSensitivityProvided) {
-	for (const auto& [object, text] : request.audioSensitivity) {
-	    try {
-		this->m_context.settings.general.audioSensitivity[object] = parseFiniteFloat (text);
-	    } catch (const std::exception&) {
-		sLog.error ("Hotswap: ignoring invalid audio-sensitivity value: ", text);
-	    }
-	}
-    }
-
-    if (request.propertiesProvided && !request.path.has_value () && !request.layersProvided && !request.effectsProvided
-	&& !request.audioSensitivityProvided && !sceneSettingsChanged
-	&& this->applyPropertiesLive (changedProperties)) {
-	return;
-    }
-
-    // volume/xray/speed are live setters; layers, effects, properties, audio sensitivity, expanded canvas and repaired
-    // assets are baked in at load
-    if (!request.path.has_value () && !request.layersProvided && !request.effectsProvided && !request.propertiesProvided
-	&& !request.audioSensitivityProvided && !sceneSettingsChanged) {
-	return;
-    }
-
-    // the request's own settings are applied by now, a failure from here on puts the old ones back
-    const auto restoreOverrides = [&] {
-	if (!previousOverrides.has_value ()) {
-	    return;
-	}
-
-	auto& general = this->m_context.settings.general;
-
-	general.disabledObjects = previousOverrides->disabledObjects;
-	general.enabledObjects = previousOverrides->enabledObjects;
-	general.disabledEffects = previousOverrides->disabledEffects;
-	general.enabledEffects = previousOverrides->enabledEffects;
-	general.properties = previousOverrides->properties;
-	general.audioSensitivity = previousOverrides->audioSensitivity;
-	general.soundVolume = previousOverrides->soundVolume;
-	this->m_context.settings.render.window.imageAdjustments = previousOverrides->windowImageAdjustments;
-	this->m_context.settings.render.videoSegments = previousOverrides->videoSegments;
-	general.screenImageAdjustments = previousOverrides->screenImageAdjustments;
-	general.screenVideoSegments = previousOverrides->screenVideoSegments;
-
-	for (size_t index = 0;
-	     index < general.spanGroups.size () && index < previousOverrides->spanImageAdjustments.size (); index++) {
-	    general.spanGroups[index].imageAdjustments = previousOverrides->spanImageAdjustments[index];
-	}
-    };
-
-    if (!this->makeAnyViewportCurrent ()) {
-	sLog.error ("Hotswap failed, no active viewport");
-	restoreOverrides ();
-	return;
-    }
-
-    if (request.path.has_value ()) {
-	sLog.out ("Hotswapping wallpaper to ", *request.path);
-    } else {
-	sLog.out ("Hotswapping wallpaper layers");
-    }
-
-    bool swapped = false;
-
-    // the outgoing project must outlive setWallpaper(), the old wallpaper keeps a reference into it
-    for (auto& [screen, background] : this->m_backgrounds) {
-	if (!this->hotswapReaches (target, screen)) {
-	    continue;
-	}
-
-	const std::string currentPath = this->resolveScreenBackgroundPath (screen);
-	const std::string targetPath = request.path.value_or (currentPath);
-	const bool animate = request.path.has_value () && targetPath != currentPath;
-
-	try {
-	    auto project = this->loadBackground (
-		targetPath, targetPath == currentPath ? this->playlistItemPreset (screen, targetPath) : nullptr
-	    );
-
-	    this->setupPropertiesForProject (*project);
-	    this->setupAudioSensitivityForProject (*project);
-	    this->setupSoundVolumeForProject (*project);
-	    this->ensureAudioCapture (*project);
-
-	    auto outgoing = std::move (background);
-	    background = std::move (project);
-
-	    try {
-		if (this->m_renderContext) {
-		    this->installWallpaper (screen, *background, targetPath, true, animate);
-		}
-	    } catch (...) {
-		project = std::move (background);
-		background = std::move (outgoing);
-
-		if (this->m_renderContext) {
-		    this->m_renderContext->pruneTextures ();
-		}
-
-		throw;
-	    }
-
-	    swapped = true;
-
-	    if (request.path.has_value ()) {
-		if (screen.starts_with ("span:")) {
-		    for (auto& spanGroup : this->m_context.settings.general.spanGroups) {
-			if (!spanGroup.screens.empty () && "span:" + spanGroup.screens.front () == screen) {
-			    spanGroup.background = *request.path;
-			}
-		    }
-		} else {
-		    this->m_context.settings.general.screenBackgrounds[screen] = *request.path;
-		}
-	    }
-	} catch (const std::exception& e) {
-	    sLog.error ("Hotswap failed for screen ", screen, ": ", e.what ());
-	} catch (...) {
-	    sLog.error ("Hotswap failed for screen ", screen, ": unknown error");
-	}
-    }
-
-    if (!swapped) {
-	restoreOverrides ();
-    }
-
-    this->applyAudioPolicy ();
-
-    if (swapped && request.path.has_value () && !request.screen.has_value ()) {
-	this->m_context.settings.general.defaultBackground = *request.path;
-    }
-}
-
-std::optional<std::string> WallpaperApplication::resolveHotswapScreen (const std::string& name) const {
-    if (this->m_backgrounds.contains (name)) {
-	return name;
-    }
-
-    for (const auto& spanGroup : this->m_context.settings.general.spanGroups) {
-	if (std::ranges::find (spanGroup.screens, name) != spanGroup.screens.end ()) {
-	    return "span:" + spanGroup.screens.front ();
-	}
-    }
-
-    return std::nullopt;
-}
-
-bool WallpaperApplication::hotswapReaches (const HotswapTarget& target, const std::string& screen) const {
-    if (!target.has_value () || *target == screen) {
-	return true;
-    }
-
-    const auto* spanGroup = this->findSpanGroup (*target);
-
-    return spanGroup != nullptr && std::ranges::find (spanGroup->screens, screen) != spanGroup->screens.end ();
-}
-
-template <typename T, typename Update>
-void WallpaperApplication::updateScreenSetting (
-    const HotswapTarget& target, std::map<std::string, T>& screens, T& window,
-    T ApplicationContext::SpanGroup::* spanField, Update update
-) {
-    if (target.has_value ()) {
-	if (auto* spanGroup = this->findSpanGroup (*target); spanGroup != nullptr) {
-	    spanGroup->*spanField = update (spanGroup->*spanField);
-	} else {
-	    auto& value = screens[*target];
-	    value = update (value);
-	}
-
-	return;
-    }
-
-    window = update (window);
-
-    for (auto& value : screens | std::views::values) {
-	value = update (value);
-    }
-
-    for (auto& spanGroup : this->m_context.settings.general.spanGroups) {
-	spanGroup.*spanField = update (spanGroup.*spanField);
-    }
-}
-
-template <typename Apply>
-void WallpaperApplication::forEachTargetWallpaper (const HotswapTarget& target, Apply apply) const {
-    if (!this->m_renderContext) {
-	return;
-    }
-
-    std::set<WallpaperEngine::Render::CWallpaper*> done;
-
-    for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-	if (this->hotswapReaches (target, screen) && done.insert (wallpaper.get ()).second) {
-	    apply (screen, *wallpaper);
-	}
-    }
-}
-
-std::string WallpaperApplication::storageScreen (const std::string& screen) const {
-    // WE: nothing in a window, "Monitor<index>" on the desktop (sub_14012E710); output names survive reordering
-    const auto mode = this->m_context.settings.render.mode;
-    return mode == ApplicationContext::NORMAL_WINDOW || mode == ApplicationContext::EXPLICIT_WINDOW ? "" : screen;
-}
-
-std::string WallpaperApplication::resolveScreenBackgroundPath (const std::string& screen) const {
-    if (screen.starts_with ("span:")) {
-	for (const auto& spanGroup : this->m_context.settings.general.spanGroups) {
-	    if (!spanGroup.screens.empty () && "span:" + spanGroup.screens.front () == screen) {
-		return spanGroup.background.empty () ? this->m_context.settings.general.defaultBackground.string ()
-						     : spanGroup.background.string ();
-	    }
-	}
-
-	return this->m_context.settings.general.defaultBackground.string ();
-    }
-
-    const auto it = this->m_context.settings.general.screenBackgrounds.find (screen);
-
-    if (it != this->m_context.settings.general.screenBackgrounds.end () && !it->second.empty ()) {
-	return it->second.string ();
-    }
-
-    return this->m_context.settings.general.defaultBackground.string ();
-}
-
-float WallpaperApplication::resolveScreenZoom (const std::string& screen) const {
-    const auto it = this->m_context.settings.general.screenZooms.find (screen);
-
-    return it != this->m_context.settings.general.screenZooms.end () ? it->second
-								     : this->m_context.settings.render.window.zoom;
-}
-
-glm::vec2 WallpaperApplication::resolveScreenOffset (const std::string& screen) const {
-    const auto it = this->m_context.settings.general.screenOffsets.find (screen);
-
-    return it != this->m_context.settings.general.screenOffsets.end () ? it->second
-								       : this->m_context.settings.render.window.offset;
-}
-
-WallpaperEngine::Render::WallpaperState::Alignment
-WallpaperApplication::resolveScreenAlignment (const std::string& screen) const {
-    const auto it = this->m_context.settings.general.screenAlignments.find (screen);
-
-    return it != this->m_context.settings.general.screenAlignments.end ()
-	? it->second
-	: this->m_context.settings.render.window.alignment;
-}
-
-glm::vec4 WallpaperApplication::resolveScreenCornerColor (const std::string& screen) const {
-    const auto it = this->m_context.settings.general.screenCornerColors.find (screen);
-
-    return it != this->m_context.settings.general.screenCornerColors.end ()
-	? it->second
-	: this->m_context.settings.render.window.cornerColor;
-}
-
-ImageAdjustments
-WallpaperApplication::resolveScreenImageAdjustments (const std::string& screen, const Project& project) const {
-    const auto fallback = this->m_context.settings.render.window.imageAdjustments.over (project.imageAdjustments);
-
-    for (const auto& spanGroup : this->m_context.settings.general.spanGroups) {
-	if (spanGroup.screens.empty ()) {
-	    continue;
-	}
-
-	if ("span:" + spanGroup.screens.front () == screen
-	    || std::find (spanGroup.screens.begin (), spanGroup.screens.end (), screen) != spanGroup.screens.end ()) {
-	    return spanGroup.imageAdjustments.over (fallback);
-	}
-    }
-
-    const auto it = this->m_context.settings.general.screenImageAdjustments.find (screen);
-
-    return it != this->m_context.settings.general.screenImageAdjustments.end () ? it->second.over (fallback) : fallback;
-}
-
-glm::ivec2 WallpaperApplication::resolveScreenRenderSize (const std::string& screen) const {
-    const auto& viewports = this->m_renderContext->getOutput ().getViewports ();
-    const auto* split = this->m_context.findSplitScreen (screen);
-    const auto it = viewports.find (split != nullptr ? split->screen : screen);
-
-    if (it != viewports.end ()) {
-	return { it->second->viewport.z, it->second->viewport.w };
-    }
-
-    return { this->m_renderContext->getOutput ().getFullWidth (),
-	     this->m_renderContext->getOutput ().getFullHeight () };
-}
-
-void WallpaperApplication::applyVolumeHotswap (int volume) {
-    volume = std::max (0, std::min (volume, 128));
-
-    this->m_context.settings.audio.volume = volume;
-    this->m_context.state.audio.volume = volume;
-
-    if (!this->m_renderContext) {
-	return;
-    }
-
-    const double scaledVolume = this->m_context.settings.audio.enabled ? volume * 100.0 / 128.0 : 0.0;
-
-    for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-	if (wallpaper->is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-	    wallpaper->as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setVolume (scaledVolume);
-	}
-    }
-
-    this->applyAudioPolicy ();
-
-    sLog.out ("Hotswap: applied volume ", volume, " live");
-}
-
-void WallpaperApplication::applyFpsHotswap (int fps) {
-    fps = std::max (1, fps);
-
-    this->m_context.settings.render.maximumFPS = fps;
-
-    sLog.out ("Hotswap: applied fps limit ", fps, " live");
-}
-
-void WallpaperApplication::applyBatteryFpsHotswap (const std::string& value) {
-    auto& batteryFPS = this->m_context.settings.render.batteryFPS;
-
-    if (value == "off" || value == "none" || value.empty ()) {
-	batteryFPS = std::nullopt;
-    } else if (value == "pause") {
-	batteryFPS = 0;
-    } else {
-	try {
-	    batteryFPS = std::max (0, std::stoi (value));
-	} catch (const std::exception&) {
-	    sLog.error ("Hotswap: ignoring invalid fps-battery value: ", value);
-	    return;
-	}
-    }
-
-    this->updatePowerMonitor ();
-
-    sLog.out ("Hotswap: applied fps-battery ", batteryFPS.has_value () ? std::to_string (*batteryFPS) : "off", " live");
-}
-
-void WallpaperApplication::applyIdlePauseHotswap (const std::string& value) {
-    int minutes = 0;
-
-    if (value != "off" && value != "none" && !value.empty ()) {
-	try {
-	    minutes = std::max (0, std::stoi (value));
-	} catch (const std::exception&) {
-	    sLog.error ("Hotswap: ignoring invalid idle-pause value: ", value);
-	    return;
-	}
-    }
-
-    this->m_context.settings.render.idlePauseMinutes = minutes;
-    this->updatePowerMonitor ();
-
-    sLog.out ("Hotswap: applied idle-pause ", minutes, " live");
-}
-
-void WallpaperApplication::applyLockPauseHotswap (const std::string& value) {
-    if (value != "on" && value != "off" && value != "1" && value != "0" && value != "true" && value != "false") {
-	sLog.error ("Hotswap: ignoring invalid lock-pause value: ", value);
-	return;
-    }
-
-    this->m_context.settings.render.pauseOnLock = value == "on" || value == "1" || value == "true";
-    this->updateSessionMonitor ();
-
-    sLog.out ("Hotswap: applied lock-pause ", this->m_context.settings.render.pauseOnLock ? "on" : "off", " live");
-}
-
 void WallpaperApplication::updateSessionMonitor () {
     if (!this->m_context.settings.render.pauseOnLock) {
 	this->m_sessionMonitor.reset ();
@@ -1874,15 +972,26 @@ uint32_t WallpaperApplication::pauseReasons () const {
 	}
     }
 
+    if (render.userPause) {
+	reasons |= PauseUser;
+    }
+
     return reasons;
 }
 
 void WallpaperApplication::logPauseReasons (uint32_t reasons) {
-    if (reasons == this->m_pauseReasons) {
+    const std::string cause = (reasons & PauseWindows) != 0 && this->m_fullScreenDetector != nullptr
+	? this->m_fullScreenDetector->pauseCause ()
+	: std::string ();
+
+    if (reasons == this->m_pauseReasons && cause == this->m_pauseCauseLogged) {
 	return;
     }
 
+    const bool reasonsChanged = reasons != this->m_pauseReasons;
+
     this->m_pauseReasons = reasons;
+    this->m_pauseCauseLogged = cause;
 
     if (reasons == 0) {
 	sLog.out ("Resumed");
@@ -1893,414 +1002,19 @@ void WallpaperApplication::logPauseReasons (uint32_t reasons) {
 
     for (const auto& [bit, name] : { std::pair { PauseWindows, "windows" }, std::pair { PauseBattery, "battery" },
 				     std::pair { PauseIdle, "idle" }, std::pair { PauseLocked, "lock" },
-				     std::pair { PauseDisplayOff, "display off" } }) {
+				     std::pair { PauseDisplayOff, "display off" }, std::pair { PauseUser, "user" } }) {
 	if (reasons & bit) {
 	    names += names.empty () ? name : std::string (", ") + name;
 	}
     }
 
-    sLog.out ("Paused: ", names);
-}
-
-void WallpaperApplication::applyXrayHotswap (const std::string& value) {
-    auto& mode = this->m_context.state.xray.mode;
-
-    // on/off/toggle predate "disabled" and only switch between full and normal
-    if (value == "toggle") {
-	mode = mode == XrayMode::Full ? XrayMode::Normal : XrayMode::Full;
-    } else if (value == "full" || value == "on" || value == "1" || value == "true") {
-	mode = XrayMode::Full;
-    } else if (value == "normal" || value == "off" || value == "0" || value == "false") {
-	mode = XrayMode::Normal;
-    } else if (value == "disabled") {
-	mode = XrayMode::Disabled;
-    } else {
-	sLog.error ("Hotswap: ignoring invalid xray value: ", value);
-	return;
+    if (reasonsChanged) {
+	sLog.out ("Paused: ", names);
     }
 
-    const char* name = mode == XrayMode::Full ? "full" : mode == XrayMode::Disabled ? "disabled" : "normal";
-    sLog.out ("Hotswap: xray ", name, " live");
-}
-
-void WallpaperApplication::applyScalingHotswap (const HotswapTarget& target, const std::string& value) {
-    const auto mode = WallpaperEngine::Render::WallpaperState::parseScalingMode (value);
-
-    if (!mode.has_value ()) {
-	sLog.error ("Hotswap: ignoring invalid scaling value: ", value);
-	return;
+    if (!cause.empty ()) {
+	sLog.out ("Paused by window: ", cause);
     }
-
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenScalings, this->m_context.settings.render.window.scalingMode,
-	&ApplicationContext::SpanGroup::scaling, [&] (const auto&) { return *mode; }
-    );
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	wallpaper.setScalingMode (*mode);
-    });
-
-    sLog.out ("Hotswap: applied scaling mode ", value, " live");
-}
-
-void WallpaperApplication::applyZoomHotswap (const HotswapTarget& target, const std::string& value) {
-    float zoom;
-
-    try {
-	zoom = parseFiniteFloat (value);
-    } catch (const std::exception&) {
-	sLog.error ("Hotswap: ignoring invalid zoom value: ", value);
-	return;
-    }
-
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenZooms, this->m_context.settings.render.window.zoom,
-	&ApplicationContext::SpanGroup::zoom, [&] (const auto&) { return zoom; }
-    );
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	wallpaper.setZoom (zoom);
-    });
-
-    sLog.out ("Hotswap: applied zoom ", zoom, " live");
-}
-
-void WallpaperApplication::applyOffsetHotswap (const HotswapTarget& target, const std::string& value) {
-    const auto comma = value.find (',');
-
-    if (comma == std::string::npos) {
-	sLog.error ("Hotswap: ignoring malformed offset value (expected X,Y): ", value);
-	return;
-    }
-
-    glm::vec2 offset;
-
-    try {
-	offset.x = parseFiniteFloat (value.substr (0, comma));
-	offset.y = parseFiniteFloat (value.substr (comma + 1));
-    } catch (const std::exception&) {
-	sLog.error ("Hotswap: ignoring invalid offset value: ", value);
-	return;
-    }
-
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenOffsets, this->m_context.settings.render.window.offset,
-	&ApplicationContext::SpanGroup::offset, [&] (const auto&) { return offset; }
-    );
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	wallpaper.setOffset (offset.x, offset.y);
-    });
-
-    sLog.out ("Hotswap: applied offset ", offset.x, ",", offset.y, " live");
-}
-
-void WallpaperApplication::applyAlignmentHotswap (const HotswapTarget& target, const std::string& value) {
-    std::array<float, 4> values {};
-    std::stringstream stream (value);
-    std::string part;
-    size_t count = 0;
-
-    try {
-	while (count < values.size () && std::getline (stream, part, ',')) {
-	    values[count++] = parseFiniteFloat (part);
-	}
-    } catch (const std::exception&) {
-	count = 0;
-    }
-
-    if (count != values.size ()) {
-	sLog.error ("Hotswap: ignoring malformed alignment value (expected position,x,y,zoom): ", value);
-	return;
-    }
-
-    const WallpaperEngine::Render::WallpaperState::Alignment alignment {
-	.position = std::clamp (values[0], 0.0f, 100.0f) / 100.0f,
-	.x = std::clamp (values[1], 0.0f, 100.0f) / 100.0f,
-	.y = std::clamp (values[2], 0.0f, 100.0f) / 100.0f,
-	.zoom = std::clamp (values[3], 0.0f, 200.0f) / 100.0f,
-    };
-
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenAlignments, this->m_context.settings.render.window.alignment,
-	&ApplicationContext::SpanGroup::alignment, [&] (const auto&) { return alignment; }
-    );
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	wallpaper.setAlignment (alignment);
-    });
-
-    sLog.out ("Hotswap: applied alignment ", value, " live");
-}
-
-void WallpaperApplication::applyParallaxHotswap (const std::string& value) {
-    bool newState;
-
-    if (value == "toggle") {
-	newState = !this->m_context.settings.mouse.disableparallax;
-    } else if (value == "on" || value == "1" || value == "true") {
-	newState = true;
-    } else if (value == "off" || value == "0" || value == "false") {
-	newState = false;
-    } else {
-	sLog.error ("Hotswap: ignoring invalid disable-parallax value: ", value);
-	return;
-    }
-
-    this->m_context.settings.mouse.disableparallax = newState;
-
-    sLog.out ("Hotswap: parallax ", newState ? "force-disabled" : "enabled", " live");
-}
-
-void WallpaperApplication::applyCornerColorHotswap (const HotswapTarget& target, const std::string& value) {
-    const auto color = WallpaperEngine::Render::CFBO::parseColor (value);
-
-    if (!color.has_value ()) {
-	sLog.error ("Hotswap: ignoring invalid corner color: ", value);
-	return;
-    }
-
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenCornerColors, this->m_context.settings.render.window.cornerColor,
-	&ApplicationContext::SpanGroup::cornerColor, [&] (const auto&) { return *color; }
-    );
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	wallpaper.setCornerColor (*color);
-    });
-
-    sLog.out ("Hotswap: applied corner color ", value, " live");
-}
-
-void WallpaperApplication::applyImageAdjustmentsHotswap (const HotswapTarget& target, const ImageAdjustments& request) {
-    this->updateScreenSetting (
-	target, this->m_context.settings.general.screenImageAdjustments,
-	this->m_context.settings.render.window.imageAdjustments, &ApplicationContext::SpanGroup::imageAdjustments,
-	[&] (const ImageAdjustments& adjustments) { return request.over (adjustments); }
-    );
-    this->forEachTargetWallpaper (
-	target, [&] (const std::string& screen, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	    wallpaper.setImageAdjustments (
-		this->resolveScreenImageAdjustments (screen, wallpaper.getWallpaperData ().project)
-	    );
-	}
-    );
-
-    sLog.out ("Hotswap: applied image filter and color options live");
-}
-
-void WallpaperApplication::applySpeedHotswap (const std::string& value) {
-    float speed;
-
-    try {
-	speed = parseFiniteFloat (value);
-    } catch (const std::exception&) {
-	sLog.error ("Hotswap: ignoring invalid speed value: ", value);
-	return;
-    }
-
-    if (speed <= 0.0f) {
-	sLog.error ("Hotswap: ignoring non-positive speed value: ", value);
-	return;
-    }
-
-    this->m_context.settings.render.playbackSpeed = speed;
-
-    // video wallpapers run on mpv's clock and need the speed pushed, everything else reads it every frame
-    if (this->m_renderContext) {
-	for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-	    if (wallpaper->is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-		wallpaper->as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setSpeed (speed);
-	    }
-	}
-    }
-
-    sLog.out ("Hotswap: applied speed ", speed, " live");
-}
-
-void WallpaperApplication::applyVideoSegmentsHotswap (
-    const HotswapTarget& target, const std::optional<std::string>& start, const std::optional<std::string>& end,
-    const std::optional<std::string>& segments
-) {
-    using WallpaperEngine::Render::Wallpapers::CVideo;
-    auto& general = this->m_context.settings.general;
-    WallpaperEngine::VideoPlayback::VideoSegments current = target.has_value ()
-	? this->resolveScreenVideoSegments (*target)
-	: this->m_context.settings.render.videoSegments;
-    const auto clears = [] (const std::string& value) { return value.empty () || value == "none"; };
-
-    if (segments.has_value ()) {
-	if (clears (*segments)) {
-	    current.clear ();
-	} else if (const auto parsed = CVideo::parseSegments (*segments)) {
-	    current = *parsed;
-	} else {
-	    sLog.error ("Hotswap: ignoring invalid video-segments value: ", *segments);
-	}
-    }
-
-    if (start.has_value () || end.has_value ()) {
-	WallpaperEngine::VideoPlayback::VideoSegment segment;
-
-	if (!current.empty ()) {
-	    segment = { current.front ().start, current.back ().end };
-	}
-
-	if (start.has_value ()) {
-	    if (clears (*start)) {
-		segment.start = 0.0;
-	    } else if (const auto seconds = CVideo::parseTime (*start)) {
-		segment.start = *seconds;
-	    } else {
-		sLog.error ("Hotswap: ignoring invalid video-start value: ", *start);
-	    }
-	}
-
-	if (end.has_value ()) {
-	    if (clears (*end)) {
-		segment.end.reset ();
-	    } else if (const auto seconds = CVideo::parseTime (*end)) {
-		segment.end = seconds;
-	    } else {
-		sLog.error ("Hotswap: ignoring invalid video-end value: ", *end);
-	    }
-	}
-
-	current = { segment };
-    }
-
-    current = CVideo::normalizeSegments (current);
-
-    if (target.has_value ()) {
-	general.screenVideoSegments[*target] = current;
-    } else {
-	this->m_context.settings.render.videoSegments = current;
-	general.screenVideoSegments.clear ();
-    }
-
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	if (wallpaper.is<CVideo> ()) {
-	    wallpaper.as<CVideo> ()->setSegments (current);
-	}
-    });
-
-    std::string description = current.empty () ? "whole video" : "";
-
-    for (const auto& segment : current) {
-	description += (description.empty () ? "" : ", ") + std::to_string (segment.start) + " - "
-	    + (segment.end.has_value () ? std::to_string (*segment.end) : "end");
-    }
-
-    sLog.out ("Hotswap: applied video parts ", description, " live");
-}
-
-WallpaperEngine::VideoPlayback::VideoSegments
-WallpaperApplication::resolveScreenVideoSegments (const std::string& screen) const {
-    const auto& screens = this->m_context.settings.general.screenVideoSegments;
-    const auto it = screens.find (screen);
-
-    return it != screens.end () ? it->second : this->m_context.settings.render.videoSegments;
-}
-
-void WallpaperApplication::applyVideoSeekHotswap (const HotswapTarget& target, const std::string& value) {
-    const auto seconds = WallpaperEngine::Render::Wallpapers::CVideo::parseTime (value);
-
-    if (!seconds.has_value ()) {
-	sLog.error ("Hotswap: ignoring invalid video-seek value: ", value);
-	return;
-    }
-
-    this->forEachTargetWallpaper (target, [&] (const std::string&, WallpaperEngine::Render::CWallpaper& wallpaper) {
-	if (wallpaper.is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-	    wallpaper.as<WallpaperEngine::Render::Wallpapers::CVideo> ()->seek (*seconds);
-	}
-    });
-}
-
-void WallpaperApplication::applyHwdecHotswap (const std::string& value) {
-    if (!WallpaperEngine::VideoPlayback::MPV::GLPlayer::isValidHwdec (value)) {
-	sLog.error ("Hotswap: ignoring invalid hwdec value: ", value);
-	return;
-    }
-
-    if (this->m_context.settings.render.hwdec == value) {
-	return;
-    }
-
-    this->m_context.settings.render.hwdec = value;
-    WallpaperEngine::VideoPlayback::MPV::GLPlayer::setHwdecForAll (value);
-
-    sLog.out ("Hotswap: applied hwdec ", value, " live");
-}
-
-void WallpaperApplication::applyAudioScreenHotswap (const std::string& value) {
-    this->m_context.settings.audio.audioScreen = value.empty () ? std::nullopt : std::optional<std::string> (value);
-
-    this->applyAudioPolicy ();
-
-    sLog.out ("Hotswap: applied audio screen '", value, "' live");
-}
-
-WallpaperEngine::Audio::AudioInput WallpaperApplication::audioInput () const {
-    return this->m_context.settings.audio.input;
-}
-
-void WallpaperApplication::applyAudioInputHotswap (
-    const std::optional<std::string>& device, const std::optional<std::string>& volume,
-    const std::optional<std::string>& threshold
-) {
-    auto& audio = this->m_context.settings.audio;
-    bool changed = false;
-
-    if (device.has_value ()) {
-	const std::string next = device->empty () ? "default" : *device;
-
-	changed = changed || next != audio.input.device;
-	audio.input.device = next;
-    }
-
-    if (volume.has_value ()) {
-	if (const auto parsed = ApplicationContext::parseAudioInputVolume (*volume); parsed.has_value ()) {
-	    audio.input.volume = *parsed;
-	    changed = true;
-	} else {
-	    sLog.error ("Hotswap: ignoring invalid audio input volume value: ", *volume);
-	}
-    }
-
-    if (threshold.has_value ()) {
-	if (const auto parsed = ApplicationContext::parseAudioInputThreshold (*threshold); parsed.has_value ()) {
-	    audio.input.threshold = *parsed;
-	    changed = true;
-	} else {
-	    sLog.error ("Hotswap: ignoring invalid audio input threshold value: ", *threshold);
-	}
-    }
-
-    if (!changed) {
-	return;
-    }
-
-    // a wallpaper without audio processing has no capture yet, ensureAudioCapture starts it with these settings
-    if (auto* recorder = dynamic_cast<WallpaperEngine::Audio::Drivers::Recorders::PulseAudioPlaybackRecorder*> (
-	    this->m_audioRecorder.get ()
-	)) {
-	recorder->setInput (this->audioInput ());
-    }
-
-    sLog.out ("Hotswap: applied audio input live");
-}
-
-void WallpaperApplication::applyAmbientVolumeHotswap (const std::string& value) {
-    int volume;
-
-    try {
-	volume = std::stoi (value);
-    } catch (const std::exception&) {
-	sLog.error ("Hotswap: ignoring invalid ambient volume value: ", value);
-	return;
-    }
-
-    this->m_context.settings.audio.ambientVolume = std::max (0, std::min (volume, 128));
-
-    this->applyAudioPolicy ();
-
-    sLog.out ("Hotswap: applied ambient volume ", volume, " live");
 }
 
 void WallpaperApplication::applyAudioPolicy () {
@@ -2349,6 +1063,13 @@ void WallpaperApplication::setupPropertiesForProject (const Project& project) {
 	    sLog.out (cur->dump ());
 	}
     }
+}
+
+void WallpaperApplication::applyProjectSettings (const Project& project) {
+    this->setupPropertiesForProject (project);
+    this->setupAudioSensitivityForProject (project);
+    this->setupSoundVolumeForProject (project);
+    this->ensureAudioCapture (project);
 }
 
 void WallpaperApplication::setupProperties () {
@@ -2675,86 +1396,6 @@ void WallpaperApplication::setupSoundVolume () {
     }
 }
 
-void WallpaperApplication::applySoundVolumeHotswap (const std::map<std::string, std::string>& targets) {
-    for (const auto& [target, value] : targets) {
-	try {
-	    this->m_context.settings.general.soundVolume[target] = parseFiniteFloat (value);
-	} catch (const std::exception&) {
-	    sLog.error ("Hotswap: ignoring invalid sound-volume value: ", value);
-	}
-    }
-
-    for (const auto& [background, info] : this->m_backgrounds) {
-	this->setupSoundVolumeForProject (*info);
-    }
-
-    sLog.out ("Hotswap: applied sound volume live");
-}
-
-bool WallpaperApplication::applyPropertiesLive (const std::vector<std::string>& names) {
-    using WallpaperEngine::Render::Wallpapers::CScene;
-    using WallpaperEngine::Render::Wallpapers::CWeb;
-
-    const auto wallpaperOf = [this] (const std::string& screen) -> WallpaperEngine::Render::CWallpaper* {
-	if (!this->m_renderContext) {
-	    return nullptr;
-	}
-
-	const auto& wallpapers = this->m_renderContext->getWallpapers ();
-	const auto it = wallpapers.find (screen);
-	return it != wallpapers.end () ? it->second.get () : nullptr;
-    };
-
-    for (const auto& name : names) {
-	for (const auto& [screen, info] : this->m_backgrounds) {
-	    const auto property = info->properties.find (name);
-
-	    if (property == info->properties.end ()) {
-		continue;
-	    }
-
-	    static const bool force = std::getenv ("LWE_FORCE_LIVE_PROPERTIES") != nullptr;
-	    const auto* wallpaper = wallpaperOf (screen);
-
-	    const bool scene = info->wallpaper->is<Scene> () && wallpaper != nullptr && wallpaper->is<CScene> ();
-	    const bool web = info->wallpaper->is<Web> () && wallpaper != nullptr
-		&& (wallpaper->is<CWeb> () || wallpaper->is<WallpaperEngine::Render::Wallpapers::CSplat> ());
-
-	    if (!(scene || web) || (!force && !property->second->appliesLive ())) {
-		return false;
-	    }
-	}
-    }
-
-    for (const auto& name : names) {
-	const auto& value = this->m_context.settings.general.properties.at (name);
-
-	for (const auto& [background, info] : this->m_backgrounds) {
-	    if (const auto property = info->properties.find (name); property != info->properties.end ()) {
-		try {
-		    property->second->update (value, DynamicValue::UpdateSource::User);
-		} catch (const std::exception& e) {
-		    sLog.error ("Hotswap: ignoring invalid value for property ", name, ": ", e.what ());
-		}
-	    }
-	}
-
-	sLog.out ("Hotswap: applied property ", name, " live");
-    }
-
-    if (this->m_renderContext && !names.empty ()) {
-	for (const auto& wallpaper : this->m_renderContext->getWallpapers () | std::views::values) {
-	    if (wallpaper->is<CScene> ()) {
-		wallpaper->as<CScene> ()->getScriptEngine ().notifyUserPropertiesChanged (names);
-	    } else if (wallpaper->is<CWeb> ()) {
-		wallpaper->as<CWeb> ()->setPropertyOverrides (this->m_context.settings.general.properties);
-	    }
-	}
-    }
-
-    return true;
-}
-
 void WallpaperApplication::setupBrowser () {
     // CEF allows one CefInitialize/CefShutdown per process, so only the --web-host process hosts it
     if (!this->m_context.settings.general.webHost || this->m_browserContext) {
@@ -2762,353 +1403,6 @@ void WallpaperApplication::setupBrowser () {
     }
 
     this->m_browserContext = std::make_unique<WebBrowser::WebBrowserContext> (*this);
-}
-
-void WallpaperApplication::runWebHost () {
-    using namespace WallpaperEngine::WebBrowser;
-    using namespace WallpaperEngine::WebBrowser::IPC;
-
-    const auto backgroundIt = this->m_backgrounds.find ("default");
-
-    if (backgroundIt == this->m_backgrounds.end () || !backgroundIt->second->wallpaper->is<Web> ()) {
-	sLog.error ("--web-host requires a single Web wallpaper background, none found");
-	return;
-    }
-
-    if (!this->m_browserContext) {
-	sLog.error ("--web-host: CEF was not initialized (setupBrowser() found no Web project?)");
-	return;
-    }
-
-    const Project& project = *backgroundIt->second;
-    const Web& web = *project.wallpaper->as<Web> ();
-    const int width = static_cast<int> (this->m_context.settings.general.webHostWidth);
-    const int height = static_cast<int> (this->m_context.settings.general.webHostHeight);
-
-    if (width <= 0 || height <= 0) {
-	sLog.error ("--web-host: invalid --web-host-width/--web-host-height");
-	return;
-    }
-
-    auto* shm = attachSharedMemory (this->m_context.settings.general.webHostShm, width, height);
-
-    if (shm == nullptr) {
-	sLog.error ("--web-host: failed to attach shared memory ", this->m_context.settings.general.webHostShm);
-	return;
-    }
-
-    CefWindowInfo windowInfo;
-    windowInfo.SetAsWindowless (0);
-    // frames come when the main process asks, so they line up with what it presents
-    windowInfo.external_begin_frame_enabled = true;
-    const bool dmabufFrames = this->m_context.settings.general.webHostFrames == "dmabuf"
-	&& this->m_context.settings.general.webHostSocket >= 0;
-    windowInfo.shared_texture_enabled = dmabufFrames;
-
-    CefBrowserSettings browserSettings;
-    // only a ceiling while external begin frames are on, the main process decides when a frame is produced
-    browserSettings.windowless_frame_rate = std::max (60, this->m_context.settings.render.maximumFPS);
-
-    const CefRefPtr<CEF::SharedMemoryRenderHandler> renderHandler
-	= new CEF::SharedMemoryRenderHandler (shm, dmabufFrames ? this->m_context.settings.general.webHostSocket : -1);
-    const CefRefPtr<CEF::BrowserClient> client = new CEF::BrowserClient (renderHandler, project.properties);
-
-    // the "w" prefix + workshop id host must match what the scheme handler factory expects to resolve
-    const std::string htmlURL = std::string (WPENGINE_SCHEME) + "://w" + project.workshopId + "/" + web.filename;
-
-    sLog.out ("--web-host: creating browser for ", htmlURL, " (pid ", static_cast<long> (getpid ()), ")");
-
-    const CefRefPtr<CefBrowser> browser
-	= CefBrowserHost::CreateBrowserSync (windowInfo, client, htmlURL, browserSettings, nullptr, nullptr);
-
-    if (!browser) {
-	sLog.error ("--web-host: failed to create the CEF browser");
-	shm->helperFailed.store (true, std::memory_order_release);
-	closeSharedMemory (shm, this->m_context.settings.general.webHostShm, width, height, false);
-	return;
-    }
-
-    // a windowless browser is treated as backgrounded by default, which freezes the page's own timers and rAF
-    browser->GetHost ()->WasHidden (false);
-
-    shm->helperReady.store (true, std::memory_order_release);
-
-    Input::MouseClickStatus lastLeft = Input::Released;
-    Input::MouseClickStatus lastRight = Input::Released;
-    uint32_t lastFrameRequest = shm->frameRequestSeq.load (std::memory_order_acquire);
-    auto lastBeginFrame = std::chrono::steady_clock::now ();
-    int lastMouseX = -1;
-    int lastMouseY = -1;
-    uint32_t lastDesiredWidth = shm->desiredWidth.load (std::memory_order_relaxed);
-    uint32_t lastDesiredHeight = shm->desiredHeight.load (std::memory_order_relaxed);
-    bool lastAudioMuted = shm->audioMuted.load (std::memory_order_relaxed);
-    bool resizeRequested = false;
-    browser->GetHost ()->SetAudioMuted (lastAudioMuted);
-    CEF::PageBridge bridge (browser, *shm, project.properties, *client);
-
-    while (!shm->quitRequested.load (std::memory_order_acquire)) {
-	// the heartbeat keeps the page alive while the main process isn't rendering (surface covered, no frame
-	// callbacks)
-	const auto now = std::chrono::steady_clock::now ();
-	const uint32_t frameRequest = shm->frameRequestSeq.load (std::memory_order_acquire);
-
-	if (frameRequest != lastFrameRequest || now - lastBeginFrame > std::chrono::milliseconds (100)) {
-	    lastFrameRequest = frameRequest;
-	    lastBeginFrame = now;
-	    browser->GetHost ()->SendExternalBeginFrame ();
-	}
-
-	CefDoMessageLoopWork ();
-
-	const uint32_t desiredWidth = shm->desiredWidth.load (std::memory_order_relaxed);
-	const uint32_t desiredHeight = shm->desiredHeight.load (std::memory_order_relaxed);
-
-	// also compare with what CEF was last told, else a resize during CreateBrowserSync is lost (16x17 page)
-	const bool viewDiffers = std::clamp (desiredWidth, 1u, shm->maxWidth) != renderHandler->viewWidth ()
-	    || std::clamp (desiredHeight, 1u, shm->maxHeight) != renderHandler->viewHeight ();
-
-	if (!viewDiffers) {
-	    resizeRequested = false;
-	}
-
-	if (desiredWidth != lastDesiredWidth || desiredHeight != lastDesiredHeight
-	    || (viewDiffers && !resizeRequested)) {
-	    resizeRequested = viewDiffers;
-	    lastDesiredWidth = desiredWidth;
-	    lastDesiredHeight = desiredHeight;
-	    browser->GetHost ()->WasResized ();
-	}
-
-	const bool desiredAudioMuted = shm->audioMuted.load (std::memory_order_relaxed);
-
-	if (desiredAudioMuted != lastAudioMuted) {
-	    lastAudioMuted = desiredAudioMuted;
-	    browser->GetHost ()->SetAudioMuted (lastAudioMuted);
-	}
-
-	bridge.update ();
-
-	CefMouseEvent evt;
-	evt.x = static_cast<int> (shm->mouseX.load (std::memory_order_relaxed));
-	evt.y = static_cast<int> (shm->mouseY.load (std::memory_order_relaxed));
-
-	if (evt.x != lastMouseX || evt.y != lastMouseY) {
-	    lastMouseX = evt.x;
-	    lastMouseY = evt.y;
-	    browser->GetHost ()->SendMouseMoveEvent (evt, false);
-	}
-
-	const auto left = static_cast<Input::MouseClickStatus> (shm->leftClick.load (std::memory_order_relaxed));
-	const auto right = static_cast<Input::MouseClickStatus> (shm->rightClick.load (std::memory_order_relaxed));
-
-	if (left != lastLeft) {
-	    browser->GetHost ()->SendMouseClickEvent (
-		evt, CefBrowserHost::MouseButtonType::MBT_LEFT, left == Input::Released, 1
-	    );
-	    lastLeft = left;
-	}
-
-	if (right != lastRight) {
-	    browser->GetHost ()->SendMouseClickEvent (
-		evt, CefBrowserHost::MouseButtonType::MBT_RIGHT, right == Input::Released, 1
-	    );
-	    lastRight = right;
-	}
-
-	shm->waitForFrameRequest (lastFrameRequest, 1);
-    }
-
-    browser->GetHost ()->CloseBrowser (true);
-
-    // CloseBrowser() is async, give it time to finish before CefShutdown()
-    for (int i = 0; i < 500 && !client->isClosed (); i++) {
-	CefDoMessageLoopWork ();
-    }
-
-    closeSharedMemory (shm, this->m_context.settings.general.webHostShm, width, height, false);
-}
-
-void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename) const {
-    const int width = this->m_renderContext->getOutput ().getFullWidth ();
-    const int height = this->m_renderContext->getOutput ().getFullHeight ();
-    const bool vflip = this->m_renderContext->getOutput ().renderVFlip ();
-    const auto& wallpapers = this->m_renderContext->getWallpapers ();
-
-    struct ViewportCapture {
-	uint8_t* buffer;
-	int readWidth;
-	int readHeight;
-	int vpWidth;
-	int vpHeight;
-	int xoffset;
-	int yoffset;
-	float ustart, uend, vstart, vend;
-    };
-
-    std::vector<ViewportCapture> captures;
-    int currentXOffset = 0;
-
-    for (const auto& [screen, viewport] : this->m_renderContext->getOutput ().getViewports ()) {
-	viewport->makeCurrent ();
-
-	const int screenWidth = viewport->viewport.z - viewport->viewport.x;
-	std::vector<std::pair<std::string, glm::ivec4>> parts;
-
-	if (const auto* split = this->m_context.findSplitScreen (screen); split != nullptr) {
-	    const auto& output = viewport->viewport;
-
-	    for (const auto& slot : split->slots) {
-		const auto rect = this->m_renderContext->getSlotRect (slot);
-
-		if (!rect.has_value ()) {
-		    continue;
-		}
-
-		const int top = vflip ? output.y + output.w - (rect->y + rect->w) : rect->y - output.y;
-		parts.emplace_back (slot, glm::ivec4 (rect->x - output.x, top, rect->z, rect->w));
-	    }
-	} else {
-	    parts.emplace_back (screen, glm::ivec4 (0, 0, screenWidth, viewport->viewport.w - viewport->viewport.y));
-	}
-
-	for (const auto& [part, area] : parts) {
-	    const auto wallpaperIt = wallpapers.find (part);
-	    if (wallpaperIt == wallpapers.end ()) {
-		sLog.error ("Cannot find wallpaper for screen ", part);
-		continue;
-	    }
-
-	    const auto& wallpaper = wallpaperIt->second;
-	    const int vpWidth = area.z;
-	    const int vpHeight = area.w;
-
-	    // the default framebuffer is unreliable on some drivers (NVIDIA/Wayland)
-	    glBindFramebuffer (GL_FRAMEBUFFER, wallpaper->renderAdjustedFramebuffer ());
-
-	    glFinish ();
-
-	    while (glGetError () != GL_NO_ERROR) { }
-
-	    const int readWidth = wallpaper->getFramebufferWidth ();
-	    const int readHeight = wallpaper->getFramebufferHeight ();
-	    const auto bufferSize = readWidth * readHeight * 3;
-	    auto* buffer = new uint8_t[bufferSize];
-
-	    glPixelStorei (GL_PACK_ALIGNMENT, 1);
-	    if (GLEW_VERSION_4_5) {
-		glReadnPixels (0, 0, readWidth, readHeight, GL_RGB, GL_UNSIGNED_BYTE, bufferSize, buffer);
-	    } else {
-		glReadPixels (0, 0, readWidth, readHeight, GL_RGB, GL_UNSIGNED_BYTE, buffer);
-	    }
-
-	    glBindFramebuffer (GL_FRAMEBUFFER, 0);
-
-	    if (const GLenum error = glGetError (); error != GL_NO_ERROR) {
-		sLog.error ("Cannot obtain pixel data for screen ", screen, ". OpenGL error: ", error);
-		delete[] buffer;
-		continue;
-	    }
-
-	    const glm::vec4 uvs = wallpaper->getOutputUVs ();
-
-	    captures.push_back (
-		{ buffer, readWidth, readHeight, vpWidth, vpHeight, currentXOffset + area.x, area.y, uvs.x, uvs.y,
-		  uvs.z, uvs.w }
-	    );
-	}
-
-	if (viewport->single) {
-	    currentXOffset += screenWidth;
-	}
-    }
-
-    const auto extension = filename.extension ();
-    const std::string extStr = extension.string ();
-
-    const auto encode = [captures, width, height, vflip, extStr, filename] () {
-	auto* bitmap = new uint8_t[width * height * 3] { 0 };
-
-	for (const auto& capture : captures) {
-	    const float spanX = std::abs (capture.uend - capture.ustart) * static_cast<float> (capture.readWidth)
-		/ static_cast<float> (capture.vpWidth);
-	    const float spanY = std::abs (capture.vend - capture.vstart) * static_cast<float> (capture.readHeight)
-		/ static_cast<float> (capture.vpHeight);
-	    const int samplesX = std::max (1, static_cast<int> (std::lround (spanX)));
-	    const int samplesY = std::max (1, static_cast<int> (std::lround (spanY)));
-	    // sample from the output pixel's center, its left edge truncated 250/1920*1920 to 249
-	    const auto firstSample = [] (const int pixel, const int size, const float start, const float end,
-					 const int readSize, const int samples) {
-		const double center = start + (pixel + 0.5) / size * (end - start);
-		return static_cast<int> (std::floor (center * readSize - samples * 0.5 + 0.5));
-	    };
-
-	    for (int y = 0; y < capture.vpHeight; y++) {
-		for (int x = 0; x < capture.vpWidth; x++) {
-		    const int srcX
-			= firstSample (x, capture.vpWidth, capture.ustart, capture.uend, capture.readWidth, samplesX);
-		    const int srcY
-			= firstSample (y, capture.vpHeight, capture.vstart, capture.vend, capture.readHeight, samplesY);
-		    int sum[3] = { 0, 0, 0 };
-
-		    for (int sy = 0; sy < samplesY; sy++) {
-			const int row = std::clamp (srcY + sy, 0, capture.readHeight - 1);
-
-			for (int sx = 0; sx < samplesX; sx++) {
-			    const int column = std::clamp (srcX + sx, 0, capture.readWidth - 1);
-			    const int srcIdx = (row * capture.readWidth + column) * 3;
-
-			    sum[0] += capture.buffer[srcIdx];
-			    sum[1] += capture.buffer[srcIdx + 1];
-			    sum[2] += capture.buffer[srcIdx + 2];
-			}
-		    }
-
-		    const int count = samplesX * samplesY;
-		    const int xfinal = x + capture.xoffset;
-		    // FBOs aren't flipped like the default framebuffer
-		    const int yfinal = capture.yoffset + (vflip ? y : (capture.vpHeight - y - 1));
-
-		    if (yfinal >= 0 && yfinal < height && xfinal >= 0 && xfinal < width) {
-			for (int channel = 0; channel < 3; channel++) {
-			    bitmap[yfinal * width * 3 + xfinal * 3 + channel]
-				= static_cast<uint8_t> ((sum[channel] + count / 2) / count);
-			}
-		    }
-		}
-	    }
-	    delete[] capture.buffer;
-	}
-
-	const auto write = [&] (const std::filesystem::path& target) {
-	    if (extStr == ".bmp") {
-		return stbi_write_bmp (target.c_str (), width, height, 3, bitmap) != 0;
-	    }
-
-	    if (extStr == ".png") {
-		return stbi_write_png (target.c_str (), width, height, 3, bitmap, width * 3) != 0;
-	    }
-
-	    if (extStr == ".jpg" || extStr == ".jpeg") {
-		return stbi_write_jpg (target.c_str (), width, height, 3, bitmap, 100) != 0;
-	    }
-
-	    return false;
-	};
-
-	// whoever waits for the file never sees half of it
-	const std::filesystem::path partial = filename.string () + ".partial";
-	std::error_code error;
-
-	if (!write (partial) || (std::filesystem::rename (partial, filename, error), error)) {
-	    std::filesystem::remove (partial, error);
-	    write (filename);
-	}
-
-	delete[] bitmap;
-    };
-
-    this->m_screenshotWriter
-	= std::jthread ([encode] { WallpaperEngine::Logging::guardThread ("Screenshot writer", encode); });
 }
 
 void WallpaperApplication::setupOutput () {
@@ -3231,7 +1525,6 @@ struct OutgoingHush {
 	this->held.push_back (wallpaper);
     }
 
-    // whatever is still alive afterwards stays on screen (the swap failed, or a span group's other outputs)
     ~OutgoingHush () {
 	for (const auto& weak : this->held) {
 	    if (const auto wallpaper = weak.lock ()) {
@@ -3255,7 +1548,11 @@ void WallpaperApplication::installWallpaper (
 
     if (holdPrevious) {
 	const auto& installed = this->m_renderContext->getWallpapers ();
-	const std::vector<std::string> names = spanGroup != nullptr ? spanGroup->screens : std::vector { screen };
+	std::vector<std::string> names { screen };
+
+	if (spanGroup != nullptr) {
+	    names = spanGroup->screens;
+	}
 
 	for (const auto& name : names) {
 	    if (const auto it = installed.find (name); it != installed.end ()) {
@@ -3263,6 +1560,22 @@ void WallpaperApplication::installWallpaper (
 	    }
 	}
     }
+
+    const auto configure
+	= [&] (auto& wallpaper, const auto& zoom, const auto& offset, const auto& alignment, const auto& cornerColor) {
+	      wallpaper.setStorageScreen (this->storageScreen (screen));
+	      wallpaper.setZoom (zoom);
+	      wallpaper.setOffset (offset.x, offset.y);
+	      wallpaper.setAlignment (alignment);
+	      wallpaper.setCornerColor (cornerColor);
+	      wallpaper.setImageAdjustments (this->resolveScreenImageAdjustments (screen, project));
+
+	      if (wallpaper.template is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
+		  wallpaper.template as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setSegments (
+		      this->resolveScreenVideoSegments (screen)
+		  );
+	      }
+	  };
 
     if (spanGroup == nullptr) {
 	const auto scalingIt = general.screenScalings.find (screen);
@@ -3274,20 +1587,10 @@ void WallpaperApplication::installWallpaper (
 	    clampIt != general.screenClamps.end () ? clampIt->second : window.clamp,
 	    this->resolveScreenRenderSize (screen)
 	);
-	wallpaper->setStorageScreen (this->storageScreen (screen));
-	wallpaper->setZoom (this->resolveScreenZoom (screen));
-	const auto offset = this->resolveScreenOffset (screen);
-	wallpaper->setOffset (offset.x, offset.y);
-	wallpaper->setAlignment (this->resolveScreenAlignment (screen));
-	wallpaper->setCornerColor (this->resolveScreenCornerColor (screen));
-	wallpaper->setImageAdjustments (this->resolveScreenImageAdjustments (screen, project));
-
-	if (wallpaper->is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-	    wallpaper->as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setSegments (
-		this->resolveScreenVideoSegments (screen)
-	    );
-	}
-
+	configure (
+	    *wallpaper, this->resolveScreenZoom (screen), this->resolveScreenOffset (screen),
+	    this->resolveScreenAlignment (screen), this->resolveScreenCornerColor (screen)
+	);
 	this->m_renderContext->setWallpaper (screen, std::move (wallpaper), holdPrevious, animate);
 	return;
     }
@@ -3317,19 +1620,8 @@ void WallpaperApplication::installWallpaper (
 	    *project.wallpaper, *this->m_renderContext, *this->m_audioContext, path, spanGroup->scaling,
 	    spanGroup->clamp, high - low
 	);
-    wallpaper->setStorageScreen (this->storageScreen (screen));
-    wallpaper->setZoom (spanGroup->zoom);
-    wallpaper->setOffset (spanGroup->offset.x, spanGroup->offset.y);
-    wallpaper->setAlignment (spanGroup->alignment);
-    wallpaper->setCornerColor (spanGroup->cornerColor);
-    wallpaper->setImageAdjustments (this->resolveScreenImageAdjustments (screen, project));
+    configure (*wallpaper, spanGroup->zoom, spanGroup->offset, spanGroup->alignment, spanGroup->cornerColor);
     wallpaper->setSpanInfo ({ .screens = spanGroup->screens, .totalBounds = { low, high - low } });
-
-    if (wallpaper->is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-	wallpaper->as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setSegments (
-	    this->resolveScreenVideoSegments (screen)
-	);
-    }
 
     for (const auto& name : spanGroup->screens) {
 	this->m_renderContext->setWallpaper (name, wallpaper, holdPrevious, animate);
@@ -3400,225 +1692,281 @@ void WallpaperApplication::setup () {
 }
 
 void WallpaperApplication::render () {
-    static float rawTimeLast = 0.0f;
-
     LWE_ZONE ("main loop");
 
-    if (this->m_isPaused) {
-	usleep (FULLSCREEN_CHECK_WAIT_TIME);
-	m_videoDriver->dispatchWhilePaused ();
-
-	// unread messages count against the session bus quota, once it is used up the broker kicks other programs
-	m_videoDriver->getInputContext ().drain ();
-	m_mediaSource->discard ();
-
-	// the delay spares the script reloads for alt-tab
-	if (!this->m_inputSuspended && std::chrono::steady_clock::now () - this->m_pauseStart >= INPUT_SUSPEND_AFTER) {
-	    m_videoDriver->getInputContext ().suspend (true);
-	    this->m_inputSuspended = true;
-	}
-
-	// automute keeps following other programs' sound, or the music stays on until the wallpaper resumes
-	if (this->m_audioDriver != nullptr) {
-	    this->m_audioDriver->getAudioDetector ().update ();
-	}
-
-	const uint32_t reasons = this->pauseReasons ();
-	this->logPauseReasons (reasons);
-
-	// fullscreen pauses delay a hotswap, battery/idle pauses take it at once (it may lift them) and show one frame
-	const bool takeHotswap = this->m_hotswapRequested && (reasons & PauseWindows) == 0;
-
-	if (reasons != 0 && !takeHotswap && this->m_context.state.general.keepRunning) {
-	    return;
-	}
-
-	this->m_showFrameWhilePaused = takeHotswap;
-	m_renderContext->setPause (false);
-
-	const auto pausedNow = std::chrono::steady_clock::now ();
-	const auto pausedDuration = pausedNow - this->m_pauseStart;
-
-	for (auto& [_, playlist] : this->m_activePlaylists) {
-	    if (!playlist.definition.settings.updateOnPause) {
-		playlist.nextSwitch += pausedDuration;
-		playlist.lastUpdate += pausedDuration;
-	    }
-	}
-
-	if (this->m_inputSuspended) {
-	    m_videoDriver->getInputContext ().suspend (false);
-	    this->m_inputSuspended = false;
-	}
-
-	this->m_isPaused = false;
-    } else {
-	const time_t seconds = time (nullptr);
-	struct tm timeinfo {};
-	localtime_r (&seconds, &timeinfo);
-	g_Daytime = daytimePosition (timeinfo.tm_hour, timeinfo.tm_min);
-
-	// LWE_FIXED_TIMESTEP=<seconds>: same step every frame so frame N always shows the same moment (regression
-	// renders)
-	static const float fixedTimestep = [] {
-	    const char* value = std::getenv ("LWE_FIXED_TIMESTEP");
-	    return value != nullptr ? std::max (0.0f, std::strtof (value, nullptr)) : 0.0f;
-	}();
-
-	const float rawTimeNow = m_videoDriver->getRenderTime ();
-	const float rawDelta = fixedTimestep > 0.0f ? fixedTimestep : rawTimeNow - rawTimeLast;
-	rawTimeLast = rawTimeNow;
-
-	g_TimeLast = g_Time;
-	if (!this->m_context.settings.render.freezeAnimations) {
-	    // WE clamps a frame's step to [1e-4, 0.25] (2.8.42 sub_140110630), a stall doesn't make scripts catch up at
-	    // once
-	    g_Time += std::clamp (
-		std::min (rawDelta, 0.25f) * this->m_context.settings.render.playbackSpeed, 0.0001f, 0.25f
-	    );
-	}
-	g_RealTime = fixedTimestep > 0.0f ? g_RealTime + fixedTimestep : rawTimeNow;
-	{
-	    LWE_ZONE ("audio media input");
-	    m_audioDriver->update (rawDelta * this->m_context.settings.render.playbackSpeed);
-	    m_mediaSource->update ();
-	    m_videoDriver->getInputContext ().update ();
-	}
-
-	// LWE_HOTSWAP_AT_FRAME=<n>: read the control file before frame n as if SIGUSR1 came in (regression tests)
-	static const int64_t hotswapFrame = [] {
-	    const char* value = std::getenv ("LWE_HOTSWAP_AT_FRAME");
-	    return value != nullptr ? std::strtoll (value, nullptr, 10) : -1;
-	}();
-
-	if (hotswapFrame >= 0 && m_videoDriver->getFrameCounter () == static_cast<uint64_t> (hotswapFrame)) {
-	    this->m_hotswapRequested = true;
-	    this->checkHotswapRequest ();
-	}
-
-	{
-	    LWE_ZONE ("dispatch events");
-	    m_videoDriver->dispatchEventQueue ();
-	}
-
-	// spritesheetrefreshsync: sleep until the first image's next sprite frame (sub_140110630)
-	if (fixedTimestep <= 0.0f && !this->m_context.settings.render.freezeAnimations) {
-	    std::optional<float> syncDelay;
-
-	    for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-		if (!wallpaper->is<WallpaperEngine::Render::Wallpapers::CScene> ()) {
-		    continue;
-		}
-
-		if (const auto delay
-		    = wallpaper->as<WallpaperEngine::Render::Wallpapers::CScene> ()->spriteSheetSyncDelay ();
-		    delay.has_value ()) {
-		    syncDelay = std::min (syncDelay.value_or (*delay), *delay);
-		}
-	    }
-
-	    if (syncDelay.has_value ()) {
-		float wait = *syncDelay;
-		const float speed = this->m_context.settings.render.playbackSpeed;
-
-		if (speed > 0.001f) {
-		    wait /= speed;
-		}
-
-		std::this_thread::sleep_for (
-		    std::chrono::milliseconds (static_cast<int> (std::min (wait, 0.25f) * 1000.0f))
-		);
-	    }
-	}
-
-	const auto frameDone = std::chrono::steady_clock::now ();
-	const auto pause = this->m_framePacer.beginSleep (
-	    frameDone - this->m_frameEnd, this->frameRateLimit (),
-	    this->m_context.settings.render.frameLimiter == "fixed"
-	);
-
-	if (pause > std::chrono::nanoseconds::zero ()) {
-	    LWE_ZONE ("frame limiter sleep");
-	    std::this_thread::sleep_for (pause);
-	}
-
-	this->m_frameEnd = std::chrono::steady_clock::now ();
-	this->m_framePacer.endSleep (this->m_frameEnd - frameDone);
-
-	static const bool paceStats = std::getenv ("LWE_FRAME_STATS") != nullptr;
-	static auto paceWindowStart = this->m_frameEnd;
-
-	if (paceStats && this->m_frameEnd - paceWindowStart >= std::chrono::seconds (2)) {
-	    const auto stats = this->m_framePacer.takeStats ();
-	    const auto millis = [] (std::chrono::nanoseconds time) {
-		return std::chrono::duration<double, std::milli> (time).count ();
-	    };
-	    const double n = std::max (1, stats.frames);
-
-	    sLog.out (
-		"FRAME-PACE: limit ", this->frameRateLimit (), " fps, loop ",
-		n * 1000.0 / millis (this->m_frameEnd - paceWindowStart), " fps | work avg ", millis (stats.work) / n,
-		" max ", millis (stats.workMax), " | sleep asked avg ", millis (stats.asked) / n, " got avg ",
-		millis (stats.slept) / n, " (worst overshoot ", millis (stats.overshootMax), ") | no sleep ",
-		stats.late, " of ", stats.frames, " frames (ms)"
-	    );
-	    paceWindowStart = this->m_frameEnd;
-	}
-
-	if (m_videoDriver->closeRequested ()) {
-	    sLog.out ("Stop requested by driver");
-	    this->m_context.state.general.keepRunning = false;
-	}
-
-#if DEMOMODE
-	// wait a full render cycle before starting, giving video/web decoders time to set up
-	if (m_videoDriver->getFrameCounter () > (uint32_t)this->m_context.settings.render.maximumFPS) {
-	    if (!this->m_demo.initialized) {
-		this->m_demo.width = this->m_renderContext->getWallpapers ().begin ()->second->getFramebufferWidth ();
-		this->m_demo.height = this->m_renderContext->getWallpapers ().begin ()->second->getFramebufferHeight ();
-		this->m_demo.pixels.assign (static_cast<size_t> (this->m_demo.width) * this->m_demo.height * 3, 0);
-		init_encoder ("output.webm", this->m_demo.width, this->m_demo.height);
-		this->m_demo.initialized = true;
-	    }
-
-	    glBindFramebuffer (
-		GL_FRAMEBUFFER, this->m_renderContext->getWallpapers ().begin ()->second->getWallpaperFramebuffer ()
-	    );
-
-	    glPixelStorei (GL_PACK_ALIGNMENT, 1);
-	    glReadPixels (
-		0, 0, this->m_demo.width, this->m_demo.height, GL_RGB, GL_UNSIGNED_BYTE, this->m_demo.pixels.data ()
-	    );
-	    write_video_frame (this->m_demo.pixels.data ());
-	    this->m_demo.frame++;
-
-	    if (this->m_demo.frame >= FRAME_COUNT) {
-		this->m_context.state.general.keepRunning = false;
-	    }
-	}
-#endif
-	const uint32_t reasons = this->pauseReasons ();
-
-	if (reasons != 0 && !this->m_showFrameWhilePaused && this->m_context.state.general.keepRunning) {
-	    this->logPauseReasons (reasons);
-	    this->m_isPaused = true;
-	    this->m_pauseStart = std::chrono::steady_clock::now ();
-
-	    m_renderContext->setPause (true);
-	    return;
-	}
-
-	if (reasons == 0) {
-	    this->logPauseReasons (0);
-	}
-
-	this->m_showFrameWhilePaused = false;
+    if (this->m_isPaused ? !this->updatePausedFrame () : !this->advanceFrame ()) {
+	return;
     }
 
     this->checkHotswapRequest ();
     this->updatePlaylists ();
+    this->takeScheduledScreenshot ();
+}
 
-    if (!this->m_context.settings.screenshot.take || this->m_screenShotTaken == true) {
+bool WallpaperApplication::updatePausedFrame () {
+    usleep (FULLSCREEN_CHECK_WAIT_TIME);
+    m_videoDriver->dispatchWhilePaused ();
+
+    // unread messages count against the session bus quota, once it is used up the broker kicks other programs
+    m_videoDriver->getInputContext ().drain ();
+    m_mediaSource->discard ();
+
+    // the delay spares the script reloads for alt-tab
+    if (!this->m_inputSuspended && std::chrono::steady_clock::now () - this->m_pauseStart >= INPUT_SUSPEND_AFTER) {
+	m_videoDriver->getInputContext ().suspend (true);
+	this->m_inputSuspended = true;
+    }
+
+    // automute keeps following other programs' sound, or the music stays on until the wallpaper resumes
+    if (this->m_audioDriver != nullptr) {
+	this->m_audioDriver->getAudioDetector ().update ();
+    }
+
+    const uint32_t reasons = this->pauseReasons ();
+    this->logPauseReasons (reasons);
+
+    // fullscreen pauses delay a hotswap, battery/idle pauses take it at once (it may lift them) and show one frame
+    const bool takeHotswap = this->m_hotswapRequested && (reasons & PauseWindows) == 0;
+
+    if (reasons != 0 && !takeHotswap && this->m_context.state.general.keepRunning) {
+	return false;
+    }
+
+    this->m_showFrameWhilePaused = takeHotswap;
+    m_renderContext->setPause (false);
+
+    const auto pausedNow = std::chrono::steady_clock::now ();
+    const auto pausedDuration = pausedNow - this->m_pauseStart;
+
+    for (auto& [_, playlist] : this->m_activePlaylists) {
+	if (!playlist.definition.settings.updateOnPause) {
+	    playlist.nextSwitch += pausedDuration;
+	    playlist.lastUpdate += pausedDuration;
+	}
+    }
+
+    if (this->m_inputSuspended) {
+	m_videoDriver->getInputContext ().suspend (false);
+	this->m_inputSuspended = false;
+    }
+
+    this->m_isPaused = false;
+
+    return true;
+}
+
+WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
+    static float rawTimeLast = 0.0f;
+
+    g_Daytime = localDayFraction ();
+
+    static const float fixedTimestep = [] {
+	const char* value = std::getenv ("LWE_FIXED_TIMESTEP");
+	return value != nullptr ? std::max (0.0f, std::strtof (value, nullptr)) : 0.0f;
+    }();
+
+    const float rawTimeNow = m_videoDriver->getRenderTime ();
+    const float rawDelta = fixedTimestep > 0.0f ? fixedTimestep : rawTimeNow - rawTimeLast;
+    rawTimeLast = rawTimeNow;
+
+    g_TimeLast = g_Time;
+    if (!this->m_context.settings.render.freezeAnimations) {
+	// WE clamps a frame's step to [1e-4, 0.25] (2.8.42 sub_140110630), a stall doesn't make scripts catch up at
+	// once
+	g_Time
+	    += std::clamp (std::min (rawDelta, 0.25f) * this->m_context.settings.render.playbackSpeed, 0.0001f, 0.25f);
+    }
+    g_RealTime = fixedTimestep > 0.0f ? g_RealTime + fixedTimestep : rawTimeNow;
+
+    return { fixedTimestep, rawDelta };
+}
+
+bool WallpaperApplication::advanceFrame () {
+    const auto [fixedTimestep, rawDelta] = this->stepClocks ();
+
+    {
+	LWE_ZONE ("audio media input");
+	m_audioDriver->update (rawDelta * this->m_context.settings.render.playbackSpeed);
+	m_mediaSource->update ();
+	m_videoDriver->getInputContext ().update ();
+    }
+
+    static const int64_t hotswapFrame = [] {
+	const char* value = std::getenv ("LWE_HOTSWAP_AT_FRAME");
+	return value != nullptr ? std::strtoll (value, nullptr, 10) : -1;
+    }();
+
+    if (hotswapFrame >= 0 && m_videoDriver->getFrameCounter () == static_cast<uint64_t> (hotswapFrame)) {
+	this->m_hotswapRequested = true;
+	this->checkHotswapRequest ();
+    }
+
+    {
+	LWE_ZONE ("dispatch events");
+	m_videoDriver->dispatchEventQueue ();
+    }
+
+    if (fixedTimestep <= 0.0f && !this->m_context.settings.render.freezeAnimations) {
+	this->waitForSpriteSheets ();
+    }
+
+    this->limitFrameRate ();
+
+    if (m_videoDriver->closeRequested ()) {
+	sLog.out ("Stop requested by driver");
+	this->m_context.state.general.keepRunning = false;
+    }
+
+    this->recordDemoFrame ();
+
+    return !this->enterPauseIfNeeded ();
+}
+
+// spritesheetrefreshsync: sleep until the first image's next sprite frame (sub_140110630)
+void WallpaperApplication::waitForSpriteSheets () {
+    std::optional<float> syncDelay;
+
+    for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
+	if (!wallpaper->is<WallpaperEngine::Render::Wallpapers::CScene> ()) {
+	    continue;
+	}
+
+	if (const auto delay = wallpaper->as<WallpaperEngine::Render::Wallpapers::CScene> ()->spriteSheetSyncDelay ();
+	    delay.has_value ()) {
+	    syncDelay = std::min (syncDelay.value_or (*delay), *delay);
+	}
+    }
+
+    if (syncDelay.has_value ()) {
+	float wait = *syncDelay;
+	const float speed = this->m_context.settings.render.playbackSpeed;
+
+	if (speed > 0.001f) {
+	    wait /= speed;
+	}
+
+	std::this_thread::sleep_for (std::chrono::milliseconds (static_cast<int> (std::min (wait, 0.25f) * 1000.0f)));
+    }
+}
+
+void WallpaperApplication::limitFrameRate () {
+    const auto frameDone = std::chrono::steady_clock::now ();
+    const auto pause = this->m_framePacer.beginSleep (
+	frameDone - this->m_frameEnd, this->frameRateLimit (), this->m_context.settings.render.frameLimiter == "fixed"
+    );
+
+    if (pause > std::chrono::nanoseconds::zero ()) {
+	LWE_ZONE ("frame limiter sleep");
+	std::this_thread::sleep_for (pause);
+    }
+
+    this->m_frameEnd = std::chrono::steady_clock::now ();
+    this->m_framePacer.endSleep (this->m_frameEnd - frameDone);
+
+    static const bool paceStats = std::getenv ("LWE_FRAME_STATS") != nullptr;
+    static auto paceWindowStart = this->m_frameEnd;
+
+    if (paceStats && this->m_frameEnd - paceWindowStart >= std::chrono::seconds (2)) {
+	this->logFramePace (paceWindowStart);
+	paceWindowStart = this->m_frameEnd;
+    }
+}
+
+void WallpaperApplication::logFramePace (const std::chrono::steady_clock::time_point windowStart) {
+    const auto stats = this->m_framePacer.takeStats ();
+    const auto millis
+	= [] (std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli> (time).count (); };
+    const double n = std::max (1, stats.frames);
+
+    sLog.out (
+	"FRAME-PACE: limit ", this->frameRateLimit (), " fps, loop ",
+	n * 1000.0 / millis (this->m_frameEnd - windowStart), " fps | work avg ", millis (stats.work) / n, " max ",
+	millis (stats.workMax), " | sleep asked avg ", millis (stats.asked) / n, " got avg ", millis (stats.slept) / n,
+	" (worst overshoot ", millis (stats.overshootMax), ") | no sleep ", stats.late, " of ", stats.frames,
+	" frames (ms)"
+    );
+}
+
+void WallpaperApplication::recordDemoFrame () {
+#if DEMOMODE
+    // wait a full render cycle before starting, giving video/web decoders time to set up
+    if (m_videoDriver->getFrameCounter () > (uint32_t)this->m_context.settings.render.maximumFPS) {
+	if (!this->m_demo.initialized) {
+	    this->m_demo.width = this->m_renderContext->getWallpapers ().begin ()->second->getFramebufferWidth ();
+	    this->m_demo.height = this->m_renderContext->getWallpapers ().begin ()->second->getFramebufferHeight ();
+	    this->m_demo.pixels.assign (static_cast<size_t> (this->m_demo.width) * this->m_demo.height * 3, 0);
+	    init_encoder ("output.webm", this->m_demo.width, this->m_demo.height);
+	    this->m_demo.initialized = true;
+	}
+
+	DrawStats::bindFramebuffer (
+	    GL_FRAMEBUFFER, this->m_renderContext->getWallpapers ().begin ()->second->getWallpaperFramebuffer ()
+	);
+
+	glPixelStorei (GL_PACK_ALIGNMENT, 1);
+	glReadPixels (
+	    0, 0, this->m_demo.width, this->m_demo.height, GL_RGB, GL_UNSIGNED_BYTE, this->m_demo.pixels.data ()
+	);
+	write_video_frame (this->m_demo.pixels.data ());
+	this->m_demo.frame++;
+
+	if (this->m_demo.frame >= FRAME_COUNT) {
+	    this->m_context.state.general.keepRunning = false;
+	}
+    }
+#endif
+}
+
+bool WallpaperApplication::enterPauseIfNeeded () {
+    const uint32_t reasons = this->pauseReasons ();
+
+    if (reasons != 0 && !this->m_showFrameWhilePaused && this->m_context.state.general.keepRunning) {
+	this->logPauseReasons (reasons);
+	this->m_isPaused = true;
+	this->m_pauseStart = std::chrono::steady_clock::now ();
+
+	m_renderContext->setPause (true);
+	return true;
+    }
+
+    if (reasons == 0) {
+	this->logPauseReasons (0);
+    }
+
+    this->m_showFrameWhilePaused = false;
+
+    return false;
+}
+
+void WallpaperApplication::writeScreenshotStats (const std::string& target) {
+    static const bool enabled = std::getenv ("LWE_SCREENSHOT_STATS") != nullptr;
+
+    if (!enabled) {
+	return;
+    }
+
+    const auto frame = this->m_videoDriver->getFrameCounter ();
+    const auto frames = std::max<uint32_t> (1, frame - this->m_statsFrame);
+    const auto totals = Render::DrawStats::take ();
+
+    this->m_statsFrame = frame;
+
+    std::ostringstream out;
+
+    out << "{\"draws\": " << totals.draws / frames << ", \"primitives\": " << totals.primitives / frames
+	<< ", \"programs\": " << totals.programs << ", \"copies\": " << totals.copies / frames
+	<< ", \"targetChanges\": " << totals.targetChanges / frames << ", \"particles\": " << totals.particles
+	<< ", \"particleCapacity\": " << totals.particleCapacity << ", \"particleBytes\": " << totals.particleBytes
+	<< ", \"particleMs\": " << totals.particleMilliseconds
+	<< ", \"scriptMs\": " << totals.scriptMilliseconds / frames
+	<< ", \"clippingPasses\": " << totals.clippingPasses / frames << "}\n";
+    WallpaperEngine::Data::Utils::writeFileAtomic (target + ".stats", out.str ());
+}
+
+void WallpaperApplication::takeScheduledScreenshot () {
+    const auto& shot = this->m_context.settings.screenshot;
+
+    if (!shot.take || this->m_screenShotTaken == true) {
 	return;
     }
 
@@ -3626,7 +1974,30 @@ void WallpaperApplication::render () {
 	return;
     }
 
-    this->takeScreenshot (this->m_context.settings.screenshot.path);
+    auto target = shot.path;
+
+    if (shot.sequence) {
+	char numbered[4096];
+
+	snprintf (numbered, sizeof (numbered), target.c_str (), this->m_screenshotNumber++);
+	target = numbered;
+    }
+
+    this->takeScreenshot (target);
+    this->writeScreenshotStats (target);
+
+    if (shot.sequence && shot.count > 0 && this->m_screenshotNumber >= shot.count) {
+	this->m_context.state.general.keepRunning = false;
+
+	return;
+    }
+
+    if (shot.repeat) {
+	this->m_nextFrameScreenshot = this->m_videoDriver->getFrameCounter () + std::max<uint32_t> (1, shot.delay);
+
+	return;
+    }
+
     this->m_screenShotTaken = true;
 }
 

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "WallpaperEngine/Application/ApplicationContext.h"
+#include "TestContext.h"
+#include "TestSupport.h"
 #include "WallpaperEngine/Audio/Drivers/Detectors/PulseAudioPlayingDetector.h"
 #include "WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h"
 
@@ -23,6 +24,7 @@ using namespace std::chrono_literals;
 using WallpaperEngine::Application::ApplicationContext;
 using WallpaperEngine::Audio::Drivers::Detectors::PulseAudioPlayingDetector;
 using WallpaperEngine::Render::Drivers::Detectors::FullScreenDetector;
+using WallpaperEngine::Testing::makeContext;
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -231,40 +233,6 @@ PrivateSoundServer& server () {
     return instance;
 }
 
-class EnvOverride {
-public:
-    EnvOverride (const char* name, const std::string& value) : m_name (name) {
-	if (const char* old = getenv (name)) {
-	    this->m_old = old;
-	    this->m_had = true;
-	}
-
-	setenv (name, value.c_str (), 1);
-    }
-
-    ~EnvOverride () {
-	if (this->m_had) {
-	    setenv (this->m_name, this->m_old.c_str (), 1);
-	} else {
-	    unsetenv (this->m_name);
-	}
-    }
-
-    EnvOverride (const EnvOverride&) = delete;
-    EnvOverride& operator= (const EnvOverride&) = delete;
-
-private:
-    const char* m_name;
-    std::string m_old;
-    bool m_had = false;
-};
-
-ApplicationContext makeContext () {
-    static const char* argv[] = { "linux-wallpaperengine" };
-
-    return { 1, const_cast<char**> (argv) };
-}
-
 template <typename Predicate>
 bool pumpUntil (PulseAudioPlayingDetector& detector, Predicate&& done, std::chrono::milliseconds timeout = 5s) {
     const auto deadline = Clock::now () + timeout;
@@ -287,7 +255,7 @@ bool pumpUntil (PulseAudioPlayingDetector& detector, Predicate&& done, std::chro
     if (!server ().ready ()) {                                                                                         \
 	SKIP ("pipewire, wireplumber, pipewire-pulse, pactl and pacat are needed for a private sound server");         \
     }                                                                                                                  \
-    EnvOverride pulseServer ("PULSE_SERVER", server ().address ());                                                    \
+    WallpaperEngine::Testing::EnvGuard pulseServer ("PULSE_SERVER", server ().address ());                             \
     server ().stopPlayer ()
 
 TEST_CASE ("automute sees another app's sound start and stop") {
@@ -388,7 +356,7 @@ TEST_CASE ("automute never makes a frame wait for the sound server") {
 TEST_CASE ("automute without a reachable sound server does not hang and reports silence") {
     REQUIRE_PRIVATE_SERVER ();
 
-    EnvOverride missing ("PULSE_SERVER", server ().missingSocket ());
+    WallpaperEngine::Testing::EnvGuard missing ("PULSE_SERVER", server ().missingSocket ());
 
     auto context = makeContext ();
     context.settings.audio.automute = true;

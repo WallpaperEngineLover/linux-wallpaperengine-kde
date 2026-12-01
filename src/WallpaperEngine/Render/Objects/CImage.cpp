@@ -1,12 +1,17 @@
 #include "CImage.h"
+#include "CImageDetail.h"
 #include "ParallaxClamp.h"
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Parsers/ObjectParser.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/Render/CTexture.h"
 #include "WallpaperEngine/Render/DepthRange.h"
+#include "WallpaperEngine/Render/DrawStats.h"
+#include <strings.h>
 
 #include "CMesh.h"
 #include "CRenderable.h"
+#include "CoverRect.h"
 #include "PuppetMeshFile.h"
 
 #include <algorithm>
@@ -34,6 +39,7 @@
 #include "WallpaperEngine/Data/Model/UserSetting.h"
 #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h"
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
 
 using namespace WallpaperEngine;
@@ -43,228 +49,10 @@ using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Data::Builders;
 using namespace WallpaperEngine::Data::Utils;
 
+using namespace WallpaperEngine::Render::Objects::ImageDetail;
+
 extern float g_Time;
 extern float g_TimeLast;
-
-namespace {
-std::array<GLfloat, 18> sceneQuad (const glm::vec4& pos) {
-    return { pos.x, pos.y, 0.0f, pos.x, pos.w, 0.0f, pos.z, pos.y, 0.0f,
-	     pos.z, pos.y, 0.0f, pos.x, pos.w, 0.0f, pos.z, pos.w, 0.0f };
-}
-
-bool isMagentaNeonTint (const glm::vec3& color) { return color.r > 0.55f && color.g < 0.25f && color.b > 0.45f; }
-
-std::optional<glm::vec3> findMagentaCompositeTint (const Image& image, const std::vector<int>& skippedEffectIds) {
-    for (const auto& effect : image.effects) {
-	if (std::find (skippedEffectIds.begin (), skippedEffectIds.end (), static_cast<int> (effect->id))
-	    != skippedEffectIds.end ()) {
-	    continue;
-	}
-	if (!effect->visible->value->getBool ()) {
-	    continue;
-	}
-
-	for (const auto& passOverride : effect->passOverrides) {
-	    const auto compositeCombo = passOverride->combos.find ("COMPOSITE");
-	    if (compositeCombo == passOverride->combos.end () || compositeCombo->second != 2) {
-		continue;
-	    }
-
-	    const auto compositeColor = passOverride->constants.find ("compositecolor");
-	    if (compositeColor == passOverride->constants.end () || compositeColor->second == nullptr
-		|| compositeColor->second->value == nullptr) {
-		continue;
-	    }
-
-	    const auto tint = compositeColor->second->value->getVec3 ();
-	    if (isMagentaNeonTint (tint)) {
-		return tint;
-	    }
-	}
-    }
-
-    return std::nullopt;
-}
-
-// float4x3 per bone
-void packPuppetBones (const std::vector<glm::mat4>& skin, std::vector<GLfloat>& out) {
-    out.assign (skin.size () * 12, 0.0f);
-
-    for (size_t bone = 0; bone < skin.size (); bone++) {
-	for (int column = 0; column < 4; column++) {
-	    for (int row = 0; row < 3; row++) {
-		out[bone * 12 + column * 3 + row] = skin[bone][column][row];
-	    }
-	}
-    }
-}
-
-// first mesh with flag 2 (sub_1401FBAE0, puppet +912), BLENDROWCOUNT = the u32 after its flags (sub_140209540)
-std::optional<PuppetBlendMesh> readPuppetBlendMesh (const std::vector<char>& data) {
-    PuppetFileReader reader (data, 0);
-    reader.string ();
-
-    const int version = static_cast<int> (std::strtol (data.data () + strlen ("MDLV"), nullptr, 10));
-
-    if (version < 4) {
-	return std::nullopt;
-    }
-
-    const auto defaultFormat = reader.next<uint32_t> ();
-    const auto materials = reader.next<uint32_t> ();
-    const auto meshes = reader.next<uint32_t> ();
-
-    for (uint32_t mesh = 0; mesh < meshes; mesh++) {
-	PuppetBlendMesh result;
-
-	for (uint32_t material = 0; material < materials; material++) {
-	    const std::string name = reader.text ();
-
-	    if (material == 0) {
-		result.material = name;
-	    }
-	}
-
-	const auto flags = reader.next<uint32_t> ();
-
-	if (flags & 2) {
-	    result.rows = reader.next<uint32_t> ();
-	}
-
-	if (version >= 17) {
-	    reader.skip (sizeof (float) * 6);
-	}
-
-	result.format = version >= 15 ? reader.next<uint32_t> () : defaultFormat;
-	std::tie (result.vertices, result.vertexBytes) = reader.blob ();
-	std::tie (result.indices, result.indexBytes) = reader.blob ();
-
-	if (flags & 2) {
-	    return result;
-	}
-
-	if (version >= 21) {
-	    if (reader.next<uint8_t> () != 0) {
-		(void)reader.next<uint32_t> ();
-		(void)reader.blob ();
-	    }
-
-	    if (reader.next<uint8_t> () != 0) {
-		(void)reader.blob ();
-	    }
-	}
-
-	if (version >= 23) {
-	    const auto records = reader.next<uint32_t> ();
-
-	    for (uint32_t record = 0; record < records; record++) {
-		reader.skip (sizeof (uint64_t));
-		reader.string ();
-		(void)reader.next<uint32_t> ();
-		reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
-		reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
-	    }
-	}
-    }
-
-    return std::nullopt;
-}
-
-// MDMP per mesh (sub_140261880): u16 targets, scale, vertex count, then per target u64, name and 16 bit blobs:
-// positions, normals (0x400), 3 more (0x800), alpha (0x1000), bone rule (0x2000, u32 u32 f32 f32)
-std::optional<PuppetMorphTargets>
-readPuppetMorphTargets (const std::vector<char>& data, size_t section, uint32_t flags) {
-    PuppetFileReader reader (data, section);
-    reader.string ();
-    (void)reader.next<uint32_t> ();
-
-    const auto targets = reader.next<uint16_t> ();
-
-    if (targets == 0) {
-	return std::nullopt;
-    }
-
-    PuppetMorphTargets morph;
-    morph.scale = reader.next<float> ();
-    morph.vertexCount = reader.next<uint32_t> ();
-
-    std::vector<size_t> positions;
-    std::vector<size_t> alphas;
-
-    for (uint16_t target = 0; target < targets; target++) {
-	(void)reader.next<uint64_t> ();
-	morph.names.push_back (reader.text ());
-
-	const auto [position, positionBytes] = reader.blob ();
-	morph.vertexCount = std::min (morph.vertexCount, positionBytes / 6);
-
-	if (positionBytes != morph.vertexCount * 6) {
-	    throw std::runtime_error ("morph target positions don't match the vertex count");
-	}
-
-	positions.push_back (position);
-
-	for (const uint32_t flag : { 0x400u, 0x800u }) {
-	    if ((flags & flag) && reader.blob ().second != positionBytes) {
-		throw std::runtime_error ("morph target normals don't match the vertex count");
-	    }
-	}
-
-	if (flags & 0x1000) {
-	    const auto [alpha, alphaBytes] = reader.blob ();
-
-	    if (alphaBytes != morph.vertexCount * 2) {
-		throw std::runtime_error ("morph target alphas don't match the vertex count");
-	    }
-
-	    alphas.push_back (alpha);
-	}
-
-	if (flags & 0x2000) {
-	    PuppetMorphTargets::BoneRule rule;
-	    rule.bone = reader.next<uint32_t> ();
-	    rule.axis = (reader.next<uint32_t> () & 2) ? 1.0f : 0.0f;
-	    rule.edge0 = reader.next<float> ();
-	    rule.edge1 = reader.next<float> ();
-	    morph.boneRules.push_back (rule);
-	}
-    }
-
-    // square of vertexCount * targets + 1 texels, texel 0 is (0, 0, 0, 1)
-    const uint32_t texels = morph.vertexCount * targets + 1;
-    auto side = static_cast<uint32_t> (std::sqrt (static_cast<float> (texels)));
-
-    if (side * side < texels) {
-	side++;
-    }
-
-    const auto snorm = [&data] (size_t offset) {
-	int16_t value;
-	std::memcpy (&value, data.data () + offset, sizeof (value));
-	return std::max (static_cast<float> (value) / 32767.0f, -1.0f);
-    };
-
-    morph.texels.assign (static_cast<size_t> (side) * side, glm::vec4 (0.0f));
-    morph.texels[0] = glm::vec4 (0.0f, 0.0f, 0.0f, 1.0f);
-    // without 0x1000 morphed vertices read alpha 0
-    morph.alpha = (flags & 0x1000) == 0;
-    size_t out = 1;
-
-    for (size_t target = 0; target < alphas.size (); target++) {
-	for (uint32_t vertex = 0; vertex < morph.vertexCount; vertex++) {
-	    const size_t position = positions[target] + vertex * 6;
-	    morph.texels[out] = glm::vec4 (
-		snorm (position), snorm (position + 2), snorm (position + 4), snorm (alphas[target] + vertex * 2)
-	    );
-	    morph.alpha = morph.alpha || morph.texels[out].w != 1.0f;
-	    out++;
-	}
-    }
-
-    return morph;
-}
-
-}
 
 CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     CObject (scene, image), CRenderable (scene, image, *image.model->material), ScriptableObject (scene, image),
@@ -273,6 +61,44 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     m_modelViewProjectionPass (glm::mat4 (1.0)), m_modelViewProjectionCopy (), m_modelViewProjectionScreenInverse (),
     m_modelViewProjectionPassInverse (glm::inverse (m_modelViewProjectionPass)), m_modelViewProjectionCopyInverse (),
     m_modelMatrix (), m_viewProjectionMatrix (), m_image (image), m_pos (), m_initialized (false) {
+    this->registerLayerProperties (image);
+
+    glm::vec2 size = this->getSize ();
+
+    // a shape's quad is a square of the scene height (shape load sub_14025FAC0, renderer +136)
+    if (this->getImage ().shape) {
+	const auto sceneHeight = static_cast<float> (scene.getHeight ());
+
+	size = { sceneHeight, sceneHeight };
+    }
+
+    const bool placeholderTexture = this->loadLayerTexture (size);
+
+    size = this->settleLayerSize (size, placeholderTexture);
+
+    // taken after the texture/model/fullscreen fallbacks above, unsized layers would otherwise get 0x0 buffers
+    glm::vec2 bufferSize = size;
+
+    if (placeholderTexture) {
+	bufferSize = glm::min (bufferSize, glm::vec2 (scene.getCanvasWidth (), scene.getCanvasHeight ()));
+    }
+
+    // sub_1401EA500 never makes a layer buffer smaller than 4x4, after the reduction division of sub_1402091E0
+    bufferSize = glm::max (this->reducedBufferSize (bufferSize), glm::vec2 (4.0f));
+
+    this->updateScenePosition (size);
+
+    this->createLayerBuffers (bufferSize);
+    this->uploadQuadBuffers (size);
+
+    this->m_hasPuppetMesh = this->loadPuppetMesh (size);
+
+    this->setupLayerMatrices (size);
+
+    this->m_texture->incrementUsageCount ();
+}
+
+void CImage::registerLayerProperties (const Image& image) {
     this->registerProperty ("origin", *image.origin->value);
     this->registerProperty ("scale", *image.scale->value);
     this->registerProperty ("angles", *image.angles->value);
@@ -285,21 +111,33 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     this->registerRenderableProperties (image.renderable, *image.colorBlendMode, *image.brightness);
     this->registerEffectConstants (image.effects);
 
+    // the constants of the object's own material run their animation and script like an effect's (live WE,
+    // probes/material_constants.py)
+    for (size_t passIndex = 0; passIndex < image.model->material->passes.size (); passIndex++) {
+	this->registerPassConstants (
+	    "material.p" + std::to_string (passIndex) + ".", image.model->material->passes[passIndex]->constants,
+	    [this, passIndex] (const std::string& property) {
+		// live WE: the script of such a constant gets that pass's IMaterial as thisObject
+		this->getScene ().getScriptEngine ().setThisObjectFactory (
+		    this->getProperties ().at (property).key,
+		    [id = static_cast<int> (this->getId ()), passIndex] (ScriptEngine& engine) {
+			return engine.getAdapters ().object->ownMaterial (id, passIndex);
+		    }
+		);
+	    }
+	);
+    }
+
     // animation layers carry their own property scripts, WE runs them with the layer as thisObject (the JSON loader
     // sub_1401730D0 binds them to the IAnimationLayer object, sub_14026C980 lists its properties and methods)
     for (size_t layerIndex = 0; layerIndex < image.animationLayers.size (); layerIndex++) {
 	this->registerAnimationLayerProperties (layerIndex, *image.animationLayers[layerIndex]);
     }
+}
 
-    auto scene_width = static_cast<float> (scene.getWidth ());
-    auto scene_height = static_cast<float> (scene.getHeight ());
-
-    glm::vec2 size = this->getSize ();
-
-    // a shape's quad is a square of the scene height (shape load sub_14025FAC0, renderer +136)
-    if (this->getImage ().shape) {
-	size = { scene_height, scene_height };
-    }
+bool CImage::loadLayerTexture (glm::vec2& size) {
+    auto& scene = this->getScene ();
+    const Image& image = this->m_image;
 
     try {
 	this->detectTexture ();
@@ -342,6 +180,14 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 	);
     }
 
+    return placeholderTexture;
+}
+
+glm::vec2 CImage::settleLayerSize (glm::vec2 size, const bool placeholderTexture) {
+    auto& scene = this->getScene ();
+    const auto scene_width = static_cast<float> (scene.getWidth ());
+    const auto scene_height = static_cast<float> (scene.getHeight ());
+
     this->fillMissingSize (size);
 
     // autosize takes the size of the loaded texture (a single frame for sprite sheets) over the
@@ -361,14 +207,11 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     }
     this->m_size = size;
 
-    // taken after the texture/model/fullscreen fallbacks above, unsized layers would otherwise get 0x0 buffers
-    glm::vec2 bufferSize = size;
+    return size;
+}
 
-    if (placeholderTexture) {
-	bufferSize = glm::min (bufferSize, glm::vec2 (scene.getCanvasWidth (), scene.getCanvasHeight ()));
-    }
-
-    this->updateScenePosition (size);
+void CImage::createLayerBuffers (const glm::vec2& bufferSize) {
+    auto& scene = this->getScene ();
 
     std::ostringstream nameA, nameB;
 
@@ -401,7 +244,9 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     this->m_currentMainFBO = this->m_mainFBO = this->m_namedMainFBO = mainFBO;
     this->m_currentSubFBO = this->m_subFBO = this->m_namedSubFBO = subFBO;
     this->m_layerBufferConfig = { .size = bufferSize, .format = layerFormat, .flags = compositeFlags };
+}
 
+CImage::QuadGeometry CImage::quadGeometry (const glm::vec2& size) {
     const auto sceneSpacePosition = sceneQuad (this->m_pos);
 
     const glm::vec2 uvScale = this->textureUvScale ();
@@ -410,13 +255,6 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     float x = 0.0f;
     float y = 0.0f;
-
-    if (this->getTexture ()->isAnimated ()) {
-	x = 0.0f;
-	y = 0.0f;
-	width = 1.0f;
-	height = 1.0f;
-    }
 
     this->m_lastUploadedCover = this->userTextureRect (size);
 
@@ -429,8 +267,8 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     GLfloat realWidth = size.x;
     GLfloat realHeight = size.y;
-    GLfloat realX = 0.0;
-    GLfloat realY = 0.0;
+    GLfloat realX = 0.0f;
+    GLfloat realY = 0.0f;
 
     if (this->getImage ().model->passthrough) {
 	// Passthrough shaders fill the destination FBO from texcoords and sample the scene using positions.
@@ -445,17 +283,26 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 	realHeight = this->m_pos.y;
 
 	if (this->getImage ().model->fullscreen) {
-	    realX = -1.0;
-	    realY = -1.0;
-	    realWidth = 1.0;
-	    realHeight = 1.0;
+	    realX = -1.0f;
+	    realY = -1.0f;
+	    realWidth = 1.0f;
+	    realHeight = 1.0f;
 	}
     }
 
-    GLfloat texcoordCopy[] = { x, height, x, y, width, height, width, height, x, y, width, y };
+    QuadGeometry quad {};
 
-    GLfloat copySpacePosition[] = { realX,     realHeight, 0.0f, realX, realY, 0.0f, realWidth, realHeight, 0.0f,
-				    realWidth, realHeight, 0.0f, realX, realY, 0.0f, realWidth, realY,      0.0f };
+    quad.sceneSpacePosition = sceneSpacePosition;
+    quad.texcoordCopy = { x, height, x, y, width, height, width, height, x, y, width, y };
+    quad.copySpacePosition = { realX,     realHeight, 0.0f, realX, realY, 0.0f, realWidth, realHeight, 0.0f,
+			       realWidth, realHeight, 0.0f, realX, realY, 0.0f, realWidth, realY,      0.0f };
+    quad.cover = { x, y, width, height };
+
+    return quad;
+}
+
+void CImage::uploadQuadBuffers (const glm::vec2& size) {
+    const QuadGeometry quad = this->quadGeometry (size);
 
     GLfloat texcoordPass[] = { 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f };
 
@@ -464,11 +311,11 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     glGenBuffers (1, &this->m_sceneSpacePosition);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_sceneSpacePosition);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (sceneSpacePosition), sceneSpacePosition.data (), GL_STATIC_DRAW);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.sceneSpacePosition), quad.sceneSpacePosition.data (), GL_STATIC_DRAW);
 
     glGenBuffers (1, &this->m_copySpacePosition);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_copySpacePosition);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (copySpacePosition), copySpacePosition, GL_STATIC_DRAW);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.copySpacePosition), quad.copySpacePosition.data (), GL_STATIC_DRAW);
 
     glGenBuffers (1, &this->m_passSpacePosition);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_passSpacePosition);
@@ -476,16 +323,16 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     glGenBuffers (1, &this->m_texcoordCopy);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordCopy);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_STATIC_DRAW);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.texcoordCopy), quad.texcoordCopy.data (), GL_STATIC_DRAW);
 
     glGenBuffers (1, &this->m_texcoordPass);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordPass);
     glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordPass), texcoordPass, GL_STATIC_DRAW);
 
-    this->uploadSceneTexCoords ({ x, y, width, height });
+    this->uploadSceneTexCoords (quad.cover);
+}
 
-    this->m_hasPuppetMesh = this->loadPuppetMesh (size);
-
+void CImage::setupLayerMatrices (const glm::vec2& size) {
     this->m_modelViewProjectionScreen = this->getViewProjection ();
     // must match m_modelViewProjectionScreen - updateScreenSpacePosition() may skip recomputing it
     this->m_modelViewProjectionScreenInverse = glm::inverse (this->m_modelViewProjectionScreen);
@@ -499,8 +346,6 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     this->m_modelViewProjectionCopyInverse = glm::inverse (this->m_modelViewProjectionCopy);
     this->m_modelMatrix = DepthRange::toClip (glm::ortho<float> (0.0, size.x, 0.0, size.y));
     this->m_viewProjectionMatrix = glm::mat4 (1.0);
-
-    this->m_texture->incrementUsageCount ();
 }
 
 void CImage::updateTextures () const {
@@ -712,6 +557,17 @@ std::optional<std::string> CImage::cursorHitBox (const glm::vec2& ndc) const {
     return this->m_rig.imageHitBox (origin, direction);
 }
 
+Effects::CPass* CImage::getOwnMaterialPass (size_t index) const {
+    const auto& passes = this->m_allPasses.empty () ? this->m_passes : this->m_allPasses;
+
+    if (this->getImage ().shape || index >= this->getImage ().model->material->passes.size ()
+	|| index >= passes.size ()) {
+	return nullptr;
+    }
+
+    return passes[index];
+}
+
 CImage::~CImage () {
     this->m_texture->decrementUsageCount ();
 
@@ -743,8 +599,11 @@ CImage::~CImage () {
     if (this->m_puppetTexCoord != GL_NONE) {
 	glDeleteBuffers (1, &this->m_puppetTexCoord);
     }
-    if (this->m_puppetVertexAlphaWeights != GL_NONE) {
-	glDeleteBuffers (1, &this->m_puppetVertexAlphaWeights);
+    if (this->m_puppetTexCoordScaled != GL_NONE) {
+	glDeleteBuffers (1, &this->m_puppetTexCoordScaled);
+    }
+    if (this->m_puppetVertexAlphaWeights.id != GL_NONE) {
+	glDeleteBuffers (1, &this->m_puppetVertexAlphaWeights.id);
     }
     if (this->m_puppetIndices != GL_NONE) {
 	glDeleteBuffers (1, &this->m_puppetIndices);
@@ -757,1542 +616,24 @@ CImage::~CImage () {
 	   this->m_puppetPrelight.flatPositions, this->m_puppetPrelight.normals, this->m_puppetPrelight.tangents,
 	   this->m_puppetPrelight.blendIndices, this->m_puppetPrelight.blendWeights, this->m_puppetClipIndices,
 	   this->m_puppetClipComposePosition, this->m_puppetClipComposeTexCoord, this->m_blendMap.vertices,
-	   this->m_blendMap.indices, this->m_blendMap.quad }) {
+	   this->m_blendMap.indices, this->m_blendMap.quad, this->m_puppetFrameNormal.id,
+	   this->m_puppetFrameTangent.id }) {
 	if (buffer != GL_NONE) {
 	    glDeleteBuffers (1, &buffer);
 	}
     }
 }
 
-bool CImage::loadPuppetMesh (const glm::vec2& size) {
-    if (!this->getImage ().model->puppet.has_value ()) {
-	return false;
-    }
-
-    const auto& name = *this->getImage ().model->puppet;
-
-    try {
-	const auto file = this->getScene ().readModelFile (name);
-	const std::vector<char>& data = *file;
-	auto mesh = readPuppetMeshFile (data);
-
-	if (!mesh.has_value ()) {
-	    sLog.error ("Could not find a usable MDLV mesh block in ", name);
-	    return false;
-	}
-
-	for (const auto& warning : mesh->warnings) {
-	    sLog.error ("Puppet ", name, ": ", warning);
-	}
-
-	this->m_puppetRawPositions = mesh->positions;
-	this->updatePuppetPositionBuffer (size);
-
-	glGenBuffers (1, &this->m_puppetTexCoord);
-	glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetTexCoord);
-	glBufferData (
-	    GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (mesh->texcoords.size () * sizeof (GLfloat)),
-	    mesh->texcoords.data (), GL_STATIC_DRAW
-	);
-
-	glGenBuffers (1, &this->m_puppetIndices);
-	glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetIndices);
-	glBufferData (
-	    GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (mesh->indices.size () * sizeof (GLushort)),
-	    mesh->indices.data (), GL_STATIC_DRAW
-	);
-
-	this->m_puppetIndexCount = static_cast<GLsizei> (mesh->indices.size ());
-	this->m_puppetDrawBuffer = this->m_puppetIndices;
-	this->m_puppetDrawCount = this->m_puppetIndexCount;
-
-	this->loadPuppetBlendMesh (data);
-
-	const int version = mesh->version;
-	const size_t indexEnd = mesh->indexEnd;
-	this->m_puppetClipping.reset ();
-	this->m_puppetParts.clear ();
-	this->m_puppetPartOrder.clear ();
-	this->m_puppetMeshIndices.clear ();
-
-	// 4 bone alpha, 8 draw order, 0x1000 morph alpha
-	this->m_puppetMeshFlags = mesh->flags;
-	this->m_puppetMeshFormat = mesh->format;
-
-	const uint32_t meshFlags = this->m_puppetMeshFlags;
-
-	this->m_puppetPrelight.auxPositions = std::move (mesh->auxPositions);
-	this->m_puppetPrelight.normalData = std::move (mesh->normals);
-	this->m_puppetPrelight.tangentData = std::move (mesh->tangents);
-
-	this->m_puppetMorph.reset ();
-	this->m_puppetMorphIndices = std::move (mesh->morphIndices);
-
-	if (meshFlags & 8) {
-	    try {
-		this->m_puppetParts = PuppetClipping::readParts (data, indexEnd, version, mesh->indices.size ());
-	    } catch (const std::exception& ex) {
-		sLog.error ("Ignoring the part ranges of ", *this->getImage ().model->puppet, ": ", ex.what ());
-	    }
-
-	    if (!this->m_puppetParts.empty ()) {
-		this->m_puppetMeshIndices = mesh->indices;
-		this->m_puppetPartOrder.resize (this->m_puppetParts.size ());
-
-		for (uint32_t index = 0; index < this->m_puppetPartOrder.size (); index++) {
-		    this->m_puppetPartOrder[index] = index;
-		}
-	    }
-	}
-
-	try {
-	    auto clipping = PuppetClipping::read (data, indexEnd, version, mesh->indices.size ());
-
-	    if (clipping.has_value ()) {
-		clipping->build (mesh->indices);
-		glGenBuffers (1, &this->m_puppetClipIndices);
-		glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetClipIndices);
-		glBufferData (
-		    GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (clipping->indices.size () * sizeof (GLushort)),
-		    clipping->indices.data (), GL_STATIC_DRAW
-		);
-		sLog.out (
-		    "Puppet ", *this->getImage ().model->puppet, " clipping: ", clipping->records.size (), " masks, ",
-		    clipping->parts.size (), " parts, ", clipping->draws.size (), " draws"
-		);
-		this->m_puppetClipping = std::move (clipping);
-	    }
-	} catch (const std::exception& ex) {
-	    sLog.error ("Ignoring the clipping masks of ", *this->getImage ().model->puppet, ": ", ex.what ());
-	}
-
-	sLog.out (
-	    "Loaded puppet mesh ", name, " version=", mesh->tag, " stride=", mesh->layout.vertexStride,
-	    mesh->declaredLayout ? "" : " (guessed)", " vertices=", this->m_puppetRawPositions.size () / 3,
-	    " indices=", this->m_puppetIndexCount
-	);
-
-	this->m_rig.clear ();
-	this->m_puppetBlendIndices.clear ();
-	this->m_puppetBlendWeights.clear ();
-	this->m_puppetSkinnedPositions.clear ();
-
-	this->m_puppetBlendIndices = std::move (mesh->blendIndices);
-	this->m_puppetBlendWeights = std::move (mesh->blendWeights);
-
-	if (mesh->skeleton < data.size () && !this->m_puppetBlendIndices.empty ()) {
-	    try {
-		this->m_rig.load (data, mesh->sections, mesh->meshCount, name);
-		this->m_rig.drawOrderEnabled = !this->m_puppetParts.empty ();
-		this->m_rig.boneAlphaEnabled = (meshFlags & 4) != 0;
-		this->m_rig.morphBlendClamped = false;
-		this->m_rig.addSceneLayers (this->getImage ().animationLayers);
-
-		if ((this->m_puppetMeshFormat & 0x10000) && this->m_rig.getMorphSection () != 0) {
-		    try {
-			this->m_puppetMorph = readPuppetMorphTargets (data, this->m_rig.getMorphSection (), meshFlags);
-		    } catch (const std::exception& ex) {
-			sLog.error (
-			    "Ignoring the morph targets of ", *this->getImage ().model->puppet, ": ", ex.what ()
-			);
-		    }
-
-		    if (this->m_puppetMorph.has_value ()
-			&& std::ranges::any_of (this->m_puppetMorph->boneRules, [this] (const auto& rule) {
-			       return rule.bone >= this->m_rig.bones.size ();
-			   })) {
-			sLog.error (
-			    "Puppet ", *this->getImage ().model->puppet,
-			    " has a morph target bone rule past its skeleton, drawing it without morphs"
-			);
-			this->m_puppetMorph.reset ();
-		    }
-		}
-	    } catch (const std::exception& ex) {
-		sLog.error (
-		    "Could not load puppet skeleton/animation from ", *this->getImage ().model->puppet, ": ",
-		    ex.what (), " (falling back to the static bind pose)"
-		);
-		this->m_rig.clear ();
-	    }
-	}
-
-	// vertex alpha via SKINNING_ALPHA (flag 4) or morph alpha < 1, both need the skinned material
-	this->m_puppetVertexAlpha = !this->m_rig.bones.empty ()
-	    && ((meshFlags & 4) != 0 || (this->m_puppetMorph.has_value () && this->m_puppetMorph->alpha));
-
-	if (this->m_puppetVertexAlpha) {
-	    this->updatePuppetVertexAlpha ({});
-	}
-
-	return true;
-    } catch (const std::exception& ex) {
-	sLog.error ("Could not load puppet mesh ", *this->getImage ().model->puppet, ": ", ex.what ());
-	return false;
-    }
-}
-
-void CImage::updatePuppetPositionBuffer (const glm::vec2& size) {
-    // an animation clip's skinned output replaces the bind pose, skinning starts from the bind pose every frame
-    const auto& source
-	= !this->m_puppetSkinnedPositions.empty () ? this->m_puppetSkinnedPositions : this->m_puppetRawPositions;
-
-    if (source.empty ()) {
-	return;
-    }
-
-    // on the scene the puppet keeps its own y down vertices placed by m_modelViewProjectionScreen, the first effect
-    // pass draws into the buffer through m_modelViewProjectionCopy
-    const bool drawsOnScene = this->m_passes.size () <= 1 || this->m_puppetMeshLast;
-    const glm::vec2 bufferOffset = drawsOnScene ? glm::vec2 (0.0f) : size / 2.0f;
-
-    std::vector<GLfloat> positions;
-    positions.reserve (source.size ());
-    for (size_t index = 0; index + 2 < source.size (); index += 3) {
-	positions.push_back (bufferOffset.x + source[index]);
-	positions.push_back (bufferOffset.y - source[index + 1]);
-	// depth isn't used for puppets and glm::ortho would clip their real mesh depth, so zero it
-	positions.push_back (0.0f);
-    }
-
-    // not during the constructor, m_passes isn't resolved yet
-    if (!this->m_puppetPositionDiagnosticLogged && !this->m_passes.empty ()) {
-	this->m_puppetPositionDiagnosticLogged = true;
-	glm::vec3 boundsMin (std::numeric_limits<float>::max ());
-	glm::vec3 boundsMax (std::numeric_limits<float>::lowest ());
-	for (size_t i = 0; i + 2 < positions.size (); i += 3) {
-	    const glm::vec3 p (positions[i], positions[i + 1], positions[i + 2]);
-	    boundsMin = glm::min (boundsMin, p);
-	    boundsMax = glm::max (boundsMax, p);
-	}
-	sLog.out (
-	    "Puppet position bake for ", this->getImage ().name, " (", this->getId (), "): drawsOnScene=", drawsOnScene,
-	    " passes=", this->m_passes.size (), " vertexCount=", positions.size () / 3, " boundsMin=(", boundsMin.x,
-	    ",", boundsMin.y, ",", boundsMin.z, ") boundsMax=(", boundsMax.x, ",", boundsMax.y, ",", boundsMax.z, ")"
-	);
-    }
-
-    if (this->m_puppetSpacePosition == GL_NONE) {
-	glGenBuffers (1, &this->m_puppetSpacePosition);
-    }
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetSpacePosition);
-    glBufferData (
-	GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (positions.size () * sizeof (GLfloat)), positions.data (),
-	GL_DYNAMIC_DRAW
-    );
-}
-
-void CImage::updatePuppetPose () {
-    if (!this->m_hasPuppetMesh || this->m_rig.bones.empty ()) {
-	return;
-    }
-
-    if (this->getScene ().getContext ().getApp ().getContext ().settings.render.debug.noPuppetAnimation) {
-	return;
-    }
-
-    this->m_rig.ropeEnvironment = this->getScene ().getRopeEnvironment ();
-    this->m_rig.updatePose (this->puppetObjectWorld ());
-    this->updatePuppetDrawOrder ();
-    this->getScene ().getScriptEngine ().dispatchRigEvents (this->m_rig, *this);
-}
-
-void CImage::updatePuppetDrawOrder () {
-    if (!this->m_rig.drawOrderTouched || this->m_puppetParts.empty ()) {
-	return;
-    }
-
-    // a part's key is (int) (its order + its bone's MDLS order, made when the parts are, + the bone's animated value)
-    const auto& boneOrder = this->m_rig.boneDrawOrder;
-    const auto& animated = this->m_rig.drawOrder;
-    std::vector<int> keys (this->m_puppetParts.size (), 0);
-
-    for (size_t index = 0; index < this->m_puppetParts.size (); index++) {
-	const auto& part = this->m_puppetParts[index];
-	const int base = static_cast<int> (part.order) + (part.bone < boneOrder.size () ? boneOrder[part.bone] : 0);
-	keys[index] = static_cast<int> (
-	    static_cast<float> (base) + (part.bone < animated.size () ? animated[part.bone] : 0.0f)
-	);
-    }
-
-    const auto byKey = [&keys] (uint32_t a, uint32_t b) { return keys[a] < keys[b]; };
-
-    if (std::ranges::is_sorted (this->m_puppetPartOrder, byKey)) {
-	return;
-    }
-
-    // MSVC's std::sort (sub_1402154D0) is an insertion sort up to 32 elements, which keeps equal keys in order
-    std::ranges::stable_sort (this->m_puppetPartOrder, byKey);
-
-    if (this->m_puppetClipping.has_value ()) {
-	this->m_puppetClipping->order = this->m_puppetPartOrder;
-
-	this->m_puppetClipping->build (this->m_puppetMeshIndices);
-	glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetClipIndices);
-	glBufferData (
-	    GL_ELEMENT_ARRAY_BUFFER,
-	    static_cast<GLsizeiptr> (this->m_puppetClipping->indices.size () * sizeof (GLushort)),
-	    this->m_puppetClipping->indices.data (), GL_DYNAMIC_DRAW
-	);
-
-	return;
-    }
-
-    std::vector<uint16_t> indices;
-    indices.reserve (this->m_puppetMeshIndices.size ());
-
-    for (const uint32_t index : this->m_puppetPartOrder) {
-	const auto& part = this->m_puppetParts[index];
-	indices.insert (
-	    indices.end (), this->m_puppetMeshIndices.begin () + part.firstIndex,
-	    this->m_puppetMeshIndices.begin () + part.firstIndex + part.indexCount
-	);
-    }
-
-    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetIndices);
-    glBufferData (
-	GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (indices.size () * sizeof (GLushort)), indices.data (),
-	GL_DYNAMIC_DRAW
-    );
-    this->m_puppetIndexCount = static_cast<GLsizei> (indices.size ());
-    this->m_puppetDrawCount = this->m_puppetIndexCount;
-}
-
-void CImage::updatePuppetSkinning () {
-    if (!this->m_rig.poseAnimated || this->m_rig.boneModel.size () != this->m_rig.bones.size ()) {
-	return;
-    }
-
-    const auto& worldAnimated = this->m_rig.boneModel;
-    std::vector<glm::mat4> skinMatrices (this->m_rig.bones.size ());
-    for (size_t i = 0; i < this->m_rig.bones.size (); i++) {
-	skinMatrices[i] = worldAnimated[i] * this->m_rig.bones[i].inverseBindWorld;
-    }
-
-    // sub_14020CFF0: up to 11 active targets, stable sorted by weight descending
-    std::vector<std::pair<uint32_t, float>> targets;
-
-    if (this->m_puppetMorph.has_value () && this->m_puppetMorphShader && !this->m_rig.morphWeights.empty ()) {
-	const auto& state = this->m_rig.morphWeights.front ();
-
-	for (uint32_t target = 0; target < state.weights.size () && target < 64 && targets.size () < 11; target++) {
-	    if (state.active & (uint64_t (1) << target)) {
-		targets.emplace_back (target, state.weights[target]);
-	    }
-	}
-
-	std::ranges::stable_sort (targets, std::ranges::greater {}, &std::pair<uint32_t, float>::second);
-    }
-
-    // inverse of the rule bone's model matrix. Animation tracks can name targets past the mesh's own (up to 64),
-    // those have no rule and no texels
-    const bool boneRules = !targets.empty () && !this->m_puppetMorph->boneRules.empty ();
-    std::vector<const PuppetMorphTargets::BoneRule*> rules;
-    std::vector<glm::mat4> ruleInverse;
-
-    if (boneRules) {
-	const auto& all = this->m_puppetMorph->boneRules;
-
-	for (const auto& [target, weight] : targets) {
-	    const auto* rule
-		= target < all.size () && all[target].bone < worldAnimated.size () ? &all[target] : nullptr;
-	    rules.push_back (rule);
-	    ruleInverse.push_back (rule != nullptr ? glm::inverse (worldAnimated[rule->bone]) : glm::mat4 (1.0f));
-	}
-    }
-
-    const auto skin = [this, &skinMatrices] (size_t v, const glm::vec4& position) {
-	glm::vec3 skinned (0.0f);
-	const glm::uvec4& indices
-	    = v < this->m_puppetBlendIndices.size () ? this->m_puppetBlendIndices[v] : glm::uvec4 (0);
-	const glm::vec4& weights
-	    = v < this->m_puppetBlendWeights.size () ? this->m_puppetBlendWeights[v] : glm::vec4 (0.0f);
-
-	for (int influence = 0; influence < 4; influence++) {
-	    const float weight = weights[influence];
-	    if (weight == 0.0f) {
-		continue;
-	    }
-
-	    const uint32_t boneIndex = indices[influence];
-	    if (boneIndex >= skinMatrices.size ()) {
-		continue;
-	    }
-
-	    skinned += weight * glm::vec3 (skinMatrices[boneIndex] * position);
-	}
-
-	return skinned;
-    };
-
-    // HLSL: a zero width range gives NaN, saturate makes it 0
-    const auto smoothstep = [] (float edge0, float edge1, float x) {
-	float t = (x - edge0) / (edge1 - edge0);
-	t = std::isnan (t) ? 0.0f : std::clamp (t, 0.0f, 1.0f);
-	return t * t * (3.0f - 2.0f * t);
-    };
-
-    const size_t vertexCount = this->m_puppetRawPositions.size () / 3;
-    std::vector<float> morphAlpha;
-
-    if (this->m_puppetVertexAlpha && !targets.empty ()) {
-	morphAlpha.assign (vertexCount, 1.0f);
-    }
-
-    this->m_puppetSkinnedPositions.assign (this->m_puppetRawPositions.size (), 0.0f);
-
-    auto& prelight = this->m_puppetPrelight;
-    const bool prelightMorphs = prelight.pass != nullptr && !targets.empty ();
-
-    if (prelightMorphs) {
-	prelight.morphedData = this->m_puppetRawPositions;
-    } else {
-	prelight.morphedData.clear ();
-    }
-
-    for (size_t v = 0; v < vertexCount; v++) {
-	glm::vec4 bindPos (
-	    this->m_puppetRawPositions[v * 3], this->m_puppetRawPositions[v * 3 + 1],
-	    this->m_puppetRawPositions[v * 3 + 2], 1.0f
-	);
-
-	if (!targets.empty () && v < this->m_puppetMorphIndices.size () && this->m_puppetMorphIndices[v].has_value ()) {
-	    const auto& morph = *this->m_puppetMorph;
-	    glm::vec3 delta (0.0f);
-	    float alpha = 1.0f;
-
-	    // MORPHING_MODIFIERS: skinned unmorphed position in the rule bone's space scales each target
-	    const glm::vec4 preMorph = boneRules ? glm::vec4 (skin (v, bindPos), 1.0f) : glm::vec4 (0.0f);
-
-	    for (size_t i = 0; i < targets.size (); i++) {
-		const auto target = targets[i].first;
-		float weight = targets[i].second;
-		const size_t texel = *this->m_puppetMorphIndices[v] + static_cast<size_t> (morph.vertexCount) * target;
-		const glm::vec4 value = texel < morph.texels.size () ? morph.texels[texel] : glm::vec4 (0.0f);
-
-		if (boneRules && rules[i] != nullptr) {
-		    const auto& rule = *rules[i];
-		    const glm::vec3 local (ruleInverse[i] * preMorph);
-		    const float point = smoothstep (rule.edge0, rule.edge1, glm::length (glm::vec2 (local)));
-		    const float axis = smoothstep (rule.edge0, rule.edge1, local.x);
-		    weight *= glm::mix (point, axis, rule.axis);
-		}
-
-		delta += glm::vec3 (value) * weight;
-		alpha *= value.w * weight + (1.0f - weight);
-	    }
-
-	    bindPos += glm::vec4 (delta * morph.scale, 0.0f);
-
-	    if (prelightMorphs) {
-		prelight.morphedData[v * 3] = bindPos.x;
-		prelight.morphedData[v * 3 + 1] = bindPos.y;
-		prelight.morphedData[v * 3 + 2] = bindPos.z;
-	    }
-
-	    if (!morphAlpha.empty ()) {
-		morphAlpha[v] = alpha;
-	    }
-	}
-
-	const glm::vec3 skinned = skin (v, bindPos);
-
-	this->m_puppetSkinnedPositions[v * 3] = skinned.x;
-	this->m_puppetSkinnedPositions[v * 3 + 1] = skinned.y;
-	this->m_puppetSkinnedPositions[v * 3 + 2] = skinned.z;
-    }
-
-    this->updatePuppetPositionBuffer (this->m_size);
-
-    if (this->m_puppetVertexAlpha) {
-	this->updatePuppetVertexAlpha (morphAlpha);
-    }
-
-    if (prelight.pass != nullptr) {
-	packPuppetBones (skinMatrices, prelight.bones);
-
-	if (prelightMorphs) {
-	    glBindBuffer (GL_ARRAY_BUFFER, prelight.morphedPositions);
-	    glBufferData (
-		GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (prelight.morphedData.size () * sizeof (GLfloat)),
-		prelight.morphedData.data (), GL_DYNAMIC_DRAW
-	    );
-	}
-    }
-}
-
-void CImage::updatePuppetVertexAlpha (const std::vector<float>& morphAlpha) {
-    // morph alpha * saturate (sum of bone alpha * weight), sub_140206430
-    const size_t vertexCount = this->m_puppetRawPositions.size () / 3;
-    const auto& boneAlpha = this->m_rig.boneAlpha;
-    this->m_puppetVertexAlphaData.assign (vertexCount * 4, 0.0f);
-
-    for (size_t v = 0; v < vertexCount; v++) {
-	float alpha = v < morphAlpha.size () ? morphAlpha[v] : 1.0f;
-
-	if (this->m_puppetMeshFlags & 4) {
-	    const glm::uvec4& indices
-		= v < this->m_puppetBlendIndices.size () ? this->m_puppetBlendIndices[v] : glm::uvec4 (0);
-	    const glm::vec4& weights
-		= v < this->m_puppetBlendWeights.size () ? this->m_puppetBlendWeights[v] : glm::vec4 (0.0f);
-	    float bones = 0.0f;
-
-	    for (int influence = 0; influence < 4; influence++) {
-		if (indices[influence] < this->m_rig.bones.size ()) {
-		    bones += (indices[influence] < boneAlpha.size () ? boneAlpha[indices[influence]] : 1.0f)
-			* weights[influence];
-		}
-	    }
-
-	    alpha *= std::clamp (bones, 0.0f, 1.0f);
-	}
-
-	this->m_puppetVertexAlphaData[v * 4] = alpha;
-	this->m_puppetVertexAlphaData[v * 4 + 1] = 1.0f - alpha;
-    }
-
-    if (this->m_puppetVertexAlphaWeights == GL_NONE) {
-	glGenBuffers (1, &this->m_puppetVertexAlphaWeights);
-    }
-
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetVertexAlphaWeights);
-    glBufferData (
-	GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (this->m_puppetVertexAlphaData.size () * sizeof (GLfloat)),
-	this->m_puppetVertexAlphaData.data (), GL_DYNAMIC_DRAW
-    );
-}
-
-ComboMap CImage::puppetVertexAlphaCombos () const {
-    if (!this->m_puppetVertexAlpha) {
-	return {};
-    }
-
-    // sub_140209540; BONECOUNT at least 2 for the alpha trick below
-    return {
-	{ "SKINNING", 1 },
-	{ "BONECOUNT", std::max<int> (2, static_cast<int> (this->m_rig.bones.size ())) },
-	{ "SKINNING_ALPHA", 1 },
-    };
-}
-
-glm::mat4 CImage::worldMatrix () const {
-    const glm::mat4 world = this->getScene ().objectWorldMatrix (this->getObject ());
-    const uint32_t alignment
-	= Data::Parsers::ObjectParser::parseAlignment (this->getImage ().alignmentName->value->getString ());
-
-    if (alignment == ImageAlignment_Center) {
-	return world;
-    }
-
-    // sub_1402066A0 takes half the object size (+752, truncated to int, 2x2 for fullscreen layers via
-    // sub_140209360), puppets included, in the layer's own scaled and rotated space
-    const glm::vec2 size = this->getImage ().model->fullscreen ? glm::vec2 (2.0f) : glm::trunc (this->m_displaySize);
-    glm::vec3 offset (0.0f);
-
-    if (alignment & ImageAlignment_Left) {
-	offset.x = size.x * 0.5f;
-    } else if (alignment & ImageAlignment_Right) {
-	offset.x = -size.x * 0.5f;
-    }
-
-    if (alignment & ImageAlignment_Top) {
-	offset.y = -size.y * 0.5f;
-    } else if (alignment & ImageAlignment_Bottom) {
-	offset.y = size.y * 0.5f;
-    }
-
-    return glm::translate (world, offset);
-}
-
-glm::mat4 CImage::puppetObjectWorld () const { return this->worldMatrix (); }
-
-CImage::TextureAnimation* CImage::getTextureAnimation () {
-    if (!this->m_textureAnimation.has_value ()) {
-	if (this->m_texture == nullptr || !this->m_texture->isAnimated () || this->m_texture->getFrames ().empty ()) {
-	    return nullptr;
-	}
-
-	this->m_textureAnimation = TextureAnimation {};
-    }
-
-    return &*this->m_textureAnimation;
-}
-
-std::pair<int, float> CImage::sharedTextureFrame () const {
-    if (this->m_texture == nullptr || !this->m_texture->isAnimated ()) {
-	return { 0, 0.0f };
-    }
-
-    // the same walk CPass::resolveTextureAnimationState does on the scene clock
-    const auto& frames = this->m_texture->getFrames ();
-    double time = fmod (static_cast<double> (g_Time), this->getAnimationTime ());
-
-    for (size_t i = 0; i < frames.size (); i++) {
-	if (time - frames[i]->frametime <= 0.0) {
-	    return { static_cast<int> (i), static_cast<float> (time) };
-	}
-
-	time -= frames[i]->frametime;
-    }
-
-    return { 0, 0.0f };
-}
-
-int CImage::getTextureFrameCount () const {
-    return this->m_texture != nullptr && this->m_texture->isAnimated ()
-	? static_cast<int> (this->m_texture->getFrames ().size ())
-	: 0;
-}
-
-float CImage::getTextureDuration () const {
-    return this->m_texture != nullptr && this->m_texture->isAnimated () ? static_cast<float> (this->getAnimationTime ())
-									: 0.0f;
-}
-
-void CImage::updateTextureAnimation (float frametime) {
-    // a scene drawn on several outputs updates its objects once per output
-    if (this->m_textureAnimationClock == g_Time) {
-	return;
-    }
-
-    this->m_textureAnimationClock = g_Time;
-
-    if (!this->m_textureAnimation.has_value () || !this->m_textureAnimation->detached
-	|| !this->m_textureAnimation->playing || this->m_texture == nullptr || !this->m_texture->isAnimated ()) {
-	return;
-    }
-
-    // sub_14015FDD0: forwards wraps to the first frame, backwards to the last, the time stays inside the frame
-    auto& animation = *this->m_textureAnimation;
-    const auto& frames = this->m_texture->getFrames ();
-    const int count = static_cast<int> (frames.size ());
-    const float step = frametime * animation.rate;
-    const auto frameTime = [&frames, count] (int index) {
-	return static_cast<float> (frames[index >= 0 && index < count ? index : 0]->frametime);
-    };
-
-    if (count == 0 || step == 0.0f) {
-	return;
-    }
-
-    animation.time += step;
-
-    if (step > 0.0f) {
-	const float current = frameTime (animation.frame);
-
-	if (animation.time >= current) {
-	    const float rest = animation.time - current;
-	    // compared unsigned, a negative frame wraps to the first one too
-	    animation.frame = animation.frame + 1 < 0 || animation.frame + 1 >= count ? 0 : animation.frame + 1;
-	    animation.time = std::min (rest, frameTime (animation.frame));
-	}
-    } else if (animation.time <= 0.0f) {
-	animation.frame = animation.frame - 1 >= 0 ? animation.frame - 1 : count - 1;
-	animation.time = std::max (animation.time + frameTime (animation.frame), 0.0f);
-    }
-}
-
-std::optional<int> CImage::getTextureFrameOverride () const {
-    // a negative frame leaves the texture on its shared clock
-    if (!this->m_textureAnimation.has_value () || !this->m_textureAnimation->detached
-	|| this->m_textureAnimation->frame < 0) {
-	return std::nullopt;
-    }
-
-    return this->m_textureAnimation->frame;
-}
-
-bool CImage::hasPuppetPose () const { return this->m_rig.hasPose (); }
-
-int CImage::getBlendShapeIndex (const std::string& name) const {
-    if (!this->m_puppetMorph.has_value () || name.empty ()) {
-	return -1;
-    }
-
-    const auto& names = this->m_puppetMorph->names;
-    const auto it = std::ranges::find (names, name);
-
-    return it == names.end () ? -1 : static_cast<int> (it - names.begin ());
-}
-
-float CImage::getBlendShapeWeight (int target) const {
-    if (target < 0 || this->m_rig.morphWeights.empty ()) {
-	return 0.0f;
-    }
-
-    const auto& weights = this->m_rig.morphWeights.front ().weights;
-
-    return static_cast<size_t> (target) < weights.size () ? weights[target] : 0.0f;
-}
-
-void CImage::setBlendShapeWeight (int target, float weight) {
-    if (target < 0 || !this->m_puppetMorph.has_value ()
-	|| static_cast<size_t> (target) >= this->m_puppetMorph->names.size ()) {
-	return;
-    }
-
-    if (this->m_rig.morphWeights.empty ()) {
-	this->m_rig.morphWeights.resize (1);
-    }
-
-    auto& state = this->m_rig.morphWeights.front ();
-
-    if (state.weights.size () <= static_cast<size_t> (target)) {
-	state.weights.resize (this->m_puppetMorph->names.size (), 0.0f);
-    }
-
-    state.weights[target] = weight;
-
-    // WE sign-extends the 32 bit (1 << target)
-    const auto bit = static_cast<uint64_t> (static_cast<int64_t> (static_cast<int32_t> (1u << (target & 31))));
-
-    if (std::abs (weight) >= 1.1920929e-7f) {
-	state.active |= bit;
-    } else {
-	state.active &= ~bit;
-    }
-}
-
-int CImage::findPuppetBone (const std::string& name) const { return this->m_rig.findBone (name); }
-
-const glm::mat4& CImage::getPuppetBoneTransform (int bone) const { return this->m_rig.getBoneTransform (bone); }
-
-void CImage::setPuppetBoneTransform (int bone, const glm::mat4& transform) {
-    this->m_rig.setBoneTransform (bone, transform, this->puppetObjectWorld ());
-}
-
-const glm::mat4& CImage::getPuppetLocalBoneTransform (int bone) const {
-    return this->m_rig.getLocalBoneTransform (bone);
-}
-
-void CImage::setPuppetLocalBoneTransform (int bone, const glm::mat4& transform) {
-    this->m_rig.setLocalBoneTransform (bone, transform, this->puppetObjectWorld ());
-}
-
-void CImage::applyPuppetBonePhysicsImpulse (int bone, const glm::vec3& directional, const glm::vec3& angularDegrees) {
-    this->m_rig.applyBonePhysicsImpulse (bone, directional, angularDegrees);
-}
-
-void CImage::resetPuppetBonePhysics (int bone) { this->m_rig.resetBonePhysics (bone); }
-
-std::optional<glm::mat4> CImage::getAttachmentMatrix (const std::string& name) const {
-    return this->m_rig.attachmentMatrix (this->m_rig.findAttachment (name));
-}
-
-void CImage::setupPuppetGeometryCallback (Effects::CPass* pass) const {
-    pass->setGeometryCallback (
-	[this, pass] () {
-	    const GLint position = glGetAttribLocation (pass->getProgramID (), "a_Position");
-	    const GLint texCoord = glGetAttribLocation (pass->getProgramID (), "a_TexCoord");
-
-	    if (!this->m_puppetDrawDiagnosticLogged) {
-		this->m_puppetDrawDiagnosticLogged = true;
-		sLog.out (
-		    "Puppet draw setup for ", this->getImage ().name, " (", this->getId (),
-		    "): programID=", pass->getProgramID (), " a_Position=", position, " a_TexCoord=", texCoord,
-		    " indexCount=", this->m_puppetIndexCount, " size=", this->m_size.x, "x", this->m_size.y
-		);
-	    }
-
-	    if (position >= 0) {
-		glEnableVertexAttribArray (position);
-		glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetSpacePosition);
-		glVertexAttribPointer (position, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-	    }
-
-	    if (texCoord >= 0) {
-		glEnableVertexAttribArray (texCoord);
-		glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetTexCoord);
-		glVertexAttribPointer (texCoord, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-	    }
-
-	    // skinning is on the CPU; two identity bones with alpha 1 and 0, weighted (alpha, 1 - alpha), carry the
-	    // vertex alpha through SKINNING_ALPHA
-	    if (this->m_puppetVertexAlpha && this->m_puppetVertexAlphaWeights != GL_NONE) {
-		const GLuint program = pass->getProgramID ();
-		const GLint blendWeights = glGetAttribLocation (program, "a_BlendWeights");
-		const GLint blendIndices = glGetAttribLocation (program, "a_BlendIndices");
-		const GLint normal = glGetAttribLocation (program, "a_Normal");
-		const GLint tangent = glGetAttribLocation (program, "a_Tangent4");
-
-		if (blendWeights >= 0) {
-		    glEnableVertexAttribArray (blendWeights);
-		    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetVertexAlphaWeights);
-		    glVertexAttribPointer (blendWeights, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
-		}
-		if (blendIndices >= 0) {
-		    glDisableVertexAttribArray (blendIndices);
-		    glVertexAttribI4ui (blendIndices, 0, 1, 0, 0);
-		}
-		if (normal >= 0) {
-		    glDisableVertexAttribArray (normal);
-		    glVertexAttrib3f (normal, 0.0f, 0.0f, 1.0f);
-		}
-		if (tangent >= 0) {
-		    glDisableVertexAttribArray (tangent);
-		    glVertexAttrib4f (tangent, 1.0f, 0.0f, 0.0f, 1.0f);
-		}
-
-		constexpr GLfloat bones[24]
-		    = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-			1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
-		constexpr GLfloat bonesAlpha[2] = { 1.0f, 0.0f };
-
-		if (const GLint location = glGetUniformLocation (program, "g_Bones"); location >= 0) {
-		    glUniformMatrix4x3fv (location, 2, GL_FALSE, bones);
-		}
-		if (const GLint location = glGetUniformLocation (program, "g_BonesAlpha"); location >= 0) {
-		    glUniform1fv (location, 2, bonesAlpha);
-		}
-	    }
-
-	    // the y flip reverses winding, not even uniformly since puppet meshes aren't consistently wound; flat 2D
-	    // art, so never cull
-	    glDisable (GL_CULL_FACE);
-	},
-	[this, pass] () {
-	    // a mesh pass into the layer's own buffer starts it fresh, one meant for the scene may be going into a
-	    // passthrough layer's buffer right now, which holds its other children
-	    if (pass == this->m_puppetMeshPass && !this->m_puppetDrawKeep
-		&& pass->getDestination () != this->getScene ().getFBO ()) {
-		GLfloat previousClearColor[4] = {};
-		glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
-		glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-		glClear (GL_COLOR_BUFFER_BIT);
-		glClearColor (
-		    previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]
-		);
-	    }
-
-	    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetDrawBuffer);
-	    glDrawElements (
-		GL_TRIANGLES, this->m_puppetDrawCount, GL_UNSIGNED_SHORT,
-		reinterpret_cast<const void*> (static_cast<uintptr_t> (this->m_puppetDrawOffset) * sizeof (GLushort))
-	    );
-
-	    if (!this->m_puppetDrawErrorChecked) {
-		this->m_puppetDrawErrorChecked = true;
-		GLint boundFBO = 0;
-		GLint viewport[4] = {};
-		GLint boundTexture = 0;
-		glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &boundFBO);
-		glGetIntegerv (GL_VIEWPORT, viewport);
-		glActiveTexture (GL_TEXTURE0);
-		glGetIntegerv (GL_TEXTURE_BINDING_2D, &boundTexture);
-		const GLenum err = glGetError ();
-		const GLboolean cullEnabled = glIsEnabled (GL_CULL_FACE);
-		const GLboolean depthEnabled = glIsEnabled (GL_DEPTH_TEST);
-		const GLboolean scissorEnabled = glIsEnabled (GL_SCISSOR_TEST);
-		const GLboolean blendEnabled = glIsEnabled (GL_BLEND);
-		GLint cullFaceMode = 0, frontFace = 0;
-		glGetIntegerv (GL_CULL_FACE_MODE, &cullFaceMode);
-		glGetIntegerv (GL_FRONT_FACE, &frontFace);
-		GLboolean colorMask[4] = {};
-		glGetBooleanv (GL_COLOR_WRITEMASK, colorMask);
-		sLog.out (
-		    "Puppet draw result for ", this->getImage ().name, " (", this->getId (), "): glError=", err,
-		    " boundFBO=", boundFBO, " sceneFBO=", this->getScene ().getFBO ()->getFramebuffer (), " viewport=(",
-		    viewport[0], ",", viewport[1], ",", viewport[2], ",", viewport[3], ") boundTexture=", boundTexture,
-		    " ownTextureReady=", (this->getTexture () != nullptr && this->getTexture ()->isReady ()),
-		    " ownTextureID=", (this->getTexture () != nullptr ? this->getTexture ()->getTextureID (0) : 0),
-		    " color4=(", this->getColor4 ().r, ",", this->getColor4 ().g, ",", this->getColor4 ().b, ",",
-		    this->getColor4 ().a, ") alpha=", this->getUserAlpha (), " brightness=", this->getBrightness (),
-		    " cullEnabled=", (int)cullEnabled, " cullFaceMode=", cullFaceMode, " frontFace=", frontFace,
-		    " depthEnabled=", (int)depthEnabled, " scissorEnabled=", (int)scissorEnabled,
-		    " blendEnabled=", (int)blendEnabled, " colorMask=(", (int)colorMask[0], ",", (int)colorMask[1], ",",
-		    (int)colorMask[2], ",", (int)colorMask[3], ")"
-		);
-	    }
-	},
-	[pass] () {
-	    for (const char* name : { "a_Position", "a_TexCoord", "a_BlendWeights" }) {
-		if (const GLint location = glGetAttribLocation (pass->getProgramID (), name); location >= 0) {
-		    glDisableVertexAttribArray (location);
-		}
-	    }
-	}
-    );
-}
-
-bool CImage::litDrawsDirect () const {
-    return this->hasLitMaterial () && !this->getImage ().shape && this->m_passes.size () == 1
-	&& this->m_passes.front () == this->m_allPasses.front () && this->m_passesDrawToScreen
-	&& this->m_blendMap.pass == nullptr && this->m_puppetPrelight.pass == nullptr
-	&& this->m_puppetClipTargetPass == nullptr;
-}
-
-void CImage::setupDirectLitPass () {
-    if (!this->litDrawsDirect ()) {
-	return;
-    }
-
-    auto* base = this->m_allPasses.front ();
-    const bool meshPass = base == this->m_puppetMeshPass;
-    ComboMap combos;
-
-    if (meshPass && this->m_materials.puppetVertexAlpha != nullptr) {
-	combos = this->m_materials.puppetVertexAlpha->combos;
-    }
-
-    combos.insert_or_assign ("PRELIGHTING", 0);
-    this->m_materials.directLit = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-	.id = -1,
-	.combos = std::move (combos),
-	.constants = {},
-	.textures = {},
-    });
-
-    auto* pass = new CPass (
-	*this, std::make_shared<FBOProvider> (this), base->getPass (), *this->m_materials.directLit, std::nullopt,
-	std::nullopt
-    );
-    pass->addUniform ("g_NormalModelMatrix", &this->m_lightingNormal);
-
-    delete base;
-    this->m_allPasses.front () = pass;
-    this->m_directLitPass = pass;
-
-    if (meshPass) {
-	this->m_puppetMeshPass = pass;
-    }
-
-    this->rebuildActivePasses ();
-}
-
-// sub_140209540: lit layers drawn again later get a PRELIGHTING/SKINNING/MORPHING draw into the layer buffer, placed by
-// a_PositionC1 (sub_140207B50); morphs on the CPU
-void CImage::setupPuppetPrelight () {
-    this->m_puppetPrelight.pass = nullptr;
-
-    if (!this->m_hasPuppetMesh || this->m_passes.empty () || this->m_puppetMeshPass == this->m_passes.front ()
-	|| !this->hasLitMaterial () || this->m_rig.bones.empty () || this->m_puppetBlendIndices.empty ()
-	|| this->getImage ().model->passthrough) {
-	return;
-    }
-
-    this->m_materials.puppetPrelight = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-	.id = -1,
-	.combos = {
-	    { "SKINNING", 1 },
-	    { "BONECOUNT", static_cast<int> (this->m_rig.bones.size ()) },
-	    { "PRELIGHTINGDUALVERTEX", 1 },
-	},
-	.constants = {},
-	.textures = {},
-    });
-
-    auto* pass = new CPass (
-	*this, std::make_shared<FBOProvider> (this), this->m_passes.front ()->getPass (),
-	*this->m_materials.puppetPrelight, std::nullopt, std::nullopt
-    );
-    delete this->m_passes.front ();
-    this->m_passes.front () = pass;
-    this->m_puppetPrelight.pass = pass;
-
-    packPuppetBones (
-	std::vector<glm::mat4> (this->m_rig.bones.size (), glm::mat4 (1.0f)), this->m_puppetPrelight.bones
-    );
-    this->uploadPuppetPrelightBuffers ();
-
-    pass->setGeometryCallback (
-	[this, pass] () {
-	    const auto& prelight = this->m_puppetPrelight;
-	    const GLuint program = pass->getProgramID ();
-	    const GLint flat = glGetAttribLocation (program, "a_PositionC1");
-	    const auto bind = [program] (const char* name, GLuint buffer, GLint size) {
-		const GLint location = glGetAttribLocation (program, name);
-
-		if (location >= 0) {
-		    glEnableVertexAttribArray (location);
-		    glBindBuffer (GL_ARRAY_BUFFER, buffer);
-		    glVertexAttribPointer (location, size, GL_FLOAT, GL_FALSE, 0, nullptr);
-		}
-	    };
-
-	    bind (
-		"a_Position",
-		flat >= 0 && !prelight.morphedData.empty () ? prelight.morphedPositions : prelight.bindPositions, 3
-	    );
-	    bind ("a_PositionC1", prelight.flatPositions, 3);
-	    bind ("a_TexCoord", this->m_puppetTexCoord, 2);
-	    bind ("a_BlendWeights", prelight.blendWeights, 4);
-
-	    if (const GLint location = glGetAttribLocation (program, "a_BlendIndices"); location >= 0) {
-		glEnableVertexAttribArray (location);
-		glBindBuffer (GL_ARRAY_BUFFER, prelight.blendIndices);
-		glVertexAttribIPointer (location, 4, GL_UNSIGNED_INT, 0, nullptr);
-	    }
-
-	    if (const GLint location = glGetAttribLocation (program, "a_Normal"); location >= 0) {
-		if (prelight.normals != GL_NONE) {
-		    bind ("a_Normal", prelight.normals, 3);
-		} else {
-		    glDisableVertexAttribArray (location);
-		    glVertexAttrib3f (location, 0.0f, 0.0f, 1.0f);
-		}
-	    }
-
-	    if (const GLint location = glGetAttribLocation (program, "a_Tangent4"); location >= 0) {
-		if (prelight.tangents != GL_NONE) {
-		    bind ("a_Tangent4", prelight.tangents, 4);
-		} else {
-		    glDisableVertexAttribArray (location);
-		    glVertexAttrib4f (location, 1.0f, 0.0f, 0.0f, 1.0f);
-		}
-	    }
-
-	    if (const GLint location = glGetUniformLocation (program, "g_Bones"); location >= 0) {
-		glUniformMatrix4x3fv (
-		    location, static_cast<GLsizei> (prelight.bones.size () / 12), GL_FALSE, prelight.bones.data ()
-		);
-	    }
-
-	    glDisable (GL_CULL_FACE);
-	},
-	[this] () {
-	    GLfloat previousClearColor[4] = {};
-	    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
-	    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-	    glClear (GL_COLOR_BUFFER_BIT);
-	    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
-
-	    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_puppetIndices);
-	    glDrawElements (GL_TRIANGLES, this->m_puppetIndexCount, GL_UNSIGNED_SHORT, nullptr);
-	},
-	[pass] () {
-	    for (const char* name : { "a_Position", "a_PositionC1", "a_TexCoord", "a_BlendWeights", "a_BlendIndices",
-				      "a_Normal", "a_Tangent4" }) {
-		if (const GLint location = glGetAttribLocation (pass->getProgramID (), name); location >= 0) {
-		    glDisableVertexAttribArray (location);
-		}
-	    }
-	}
-    );
-}
-
-void CImage::uploadPuppetPrelightBuffers () {
-    auto& prelight = this->m_puppetPrelight;
-    const size_t vertexCount = this->m_puppetRawPositions.size () / 3;
-    const auto upload = [] (GLuint& buffer, const void* data, size_t bytes, GLenum usage) {
-	if (buffer == GL_NONE) {
-	    glGenBuffers (1, &buffer);
-	}
-
-	glBindBuffer (GL_ARRAY_BUFFER, buffer);
-	glBufferData (GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (bytes), data, usage);
-    };
-    const auto& raw = this->m_puppetRawPositions;
-    const auto& flat = prelight.auxPositions.size () == raw.size () ? prelight.auxPositions : raw;
-
-    upload (prelight.bindPositions, raw.data (), raw.size () * sizeof (GLfloat), GL_STATIC_DRAW);
-    upload (prelight.morphedPositions, raw.data (), raw.size () * sizeof (GLfloat), GL_DYNAMIC_DRAW);
-    upload (prelight.flatPositions, flat.data (), flat.size () * sizeof (GLfloat), GL_STATIC_DRAW);
-
-    if (prelight.normalData.size () == vertexCount * 3) {
-	upload (
-	    prelight.normals, prelight.normalData.data (), prelight.normalData.size () * sizeof (GLfloat),
-	    GL_STATIC_DRAW
-	);
-    }
-
-    if (prelight.tangentData.size () == vertexCount * 4) {
-	upload (
-	    prelight.tangents, prelight.tangentData.data (), prelight.tangentData.size () * sizeof (GLfloat),
-	    GL_STATIC_DRAW
-	);
-    }
-
-    std::vector<glm::uvec4> indices (vertexCount, glm::uvec4 (0));
-    std::vector<glm::vec4> weights (vertexCount, glm::vec4 (0.0f));
-    std::copy_n (
-	this->m_puppetBlendIndices.begin (), std::min (vertexCount, this->m_puppetBlendIndices.size ()),
-	indices.begin ()
-    );
-    std::copy_n (
-	this->m_puppetBlendWeights.begin (), std::min (vertexCount, this->m_puppetBlendWeights.size ()),
-	weights.begin ()
-    );
-
-    upload (prelight.blendIndices, indices.data (), indices.size () * sizeof (glm::uvec4), GL_STATIC_DRAW);
-    upload (prelight.blendWeights, weights.data (), weights.size () * sizeof (glm::vec4), GL_STATIC_DRAW);
-}
-
-// sub_140209540 / sub_140206AE0: a puppet with clipping records gets clippingmaskimage4 for its masks and its own
-// material again with CLIPPINGUVS and CLIPPINGTARGET for what they clip
-void CImage::setupPuppetClipping () {
-    if (!this->m_puppetClipping.has_value () || this->m_puppetMeshPass == nullptr) {
-	return;
-    }
-
-    const auto& project = this->getScene ().getScene ().project;
-    const auto& records = this->m_puppetClipping->records;
-    auto& overrides = this->m_materials.clippingOverrides;
-    const auto fboProvider = std::make_shared<FBOProvider> (this);
-
-    // the mesh pass's combos, sub_140209540 adds the clipping ones
-    overrides.push_back (
-	std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-	    .id = -1,
-	    .combos = this->m_materials.puppetVertexAlpha != nullptr ? this->m_materials.puppetVertexAlpha->combos
-								     : this->puppetVertexAlphaCombos (),
-	    .constants = {},
-	    .textures = {},
-	})
-    );
-    overrides.back ()->combos.insert_or_assign ("CLIPPINGUVS", 1);
-    overrides.back ()->combos.insert_or_assign ("CLIPPINGTARGET", 1);
-    this->m_puppetClipTargetPass = new CPass (
-	*this, fboProvider, this->m_puppetMeshPass->getPass (), *overrides.back (), std::nullopt, std::nullopt
-    );
-    this->m_puppetClipTargetPass->setTexture (8, this->getScene ().requireAlphaMaskFrameBuffer (false));
-    this->setupPuppetGeometryCallback (this->m_puppetClipTargetPass);
-
-    ComboMap maskCombos = this->puppetVertexAlphaCombos ();
-    const auto& imagePasses = this->getImage ().model->material->passes;
-
-    if (!imagePasses.empty () && imagePasses.front ()->blending == BlendingMode_AlphaToCoverage) {
-	maskCombos.emplace ("ALPHATOCOVERAGE", 1);
-    }
-
-    this->m_materials.clippingMask = MaterialParser::load (project, "materials/util/clippingmaskimage4.json");
-
-    for (const auto& record : records) {
-	overrides.push_back (
-	    std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-		.id = -1,
-		.combos = maskCombos,
-		.constants = {},
-		.textures = { { 1, record.mask } },
-	    })
-	);
-
-	auto* pass = new CPass (
-	    *this, fboProvider, **this->m_materials.clippingMask->passes.begin (), *overrides.back (), std::nullopt,
-	    std::nullopt
-	);
-	pass->addUniform ("g_RenderVar0", &this->m_puppetClipRenderVar0);
-	pass->setClearColor (&this->m_puppetClipClearColor);
-	this->setupPuppetGeometryCallback (pass);
-	this->m_puppetClipMaskPasses.push_back (pass);
-    }
-
-    if (std::ranges::none_of (records, [] (const PuppetClipping::Record& record) { return record.parent != -1; })) {
-	return;
-    }
-
-    // nested masks: the intermediate goes through flattexture onto _rt_FullAlphaMask with identity matrices
-    constexpr GLfloat positions[] = { -1.0f, -1.0f, 0.0f, 1.0f, -1.0f, 0.0f, -1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f };
-    constexpr GLfloat texcoords[] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
-
-    glGenBuffers (1, &this->m_puppetClipComposePosition);
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetClipComposePosition);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (positions), positions, GL_STATIC_DRAW);
-    glGenBuffers (1, &this->m_puppetClipComposeTexCoord);
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetClipComposeTexCoord);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (texcoords), texcoords, GL_STATIC_DRAW);
-
-    this->m_materials.clippingCompose = MaterialParser::load (project, "materials/util/flattexture.json");
-    auto* compose = new CPass (
-	*this, fboProvider, **this->m_materials.clippingCompose->passes.begin (), std::nullopt, std::nullopt,
-	std::nullopt
-    );
-    compose->setDestination (this->getScene ().requireAlphaMaskFrameBuffer (false));
-    compose->setInput (this->getScene ().requireAlphaMaskFrameBuffer (true));
-    compose->setKeepDestination (true);
-    compose->setModelViewProjectionMatrix (&this->m_puppetClipIdentity);
-    compose->setModelViewProjectionMatrixInverse (&this->m_puppetClipIdentity);
-    compose->setModelMatrix (&this->m_puppetClipIdentity);
-    compose->setViewProjectionMatrix (&this->m_puppetClipIdentity);
-    static const glm::mat3 identityNormal (1.0f);
-    compose->setLightingTransform (&this->m_puppetClipIdentity, &identityNormal, &this->m_puppetClipIdentity);
-    compose->setEffectTextureProjectionMatrix (&this->m_puppetClipIdentity, &this->m_puppetClipIdentity);
-    // sub_14020D6A0 sets the renderer alpha to 1 for it
-    compose->addUniform ("g_Alpha", &this->m_puppetClipComposeAlpha);
-    compose->setGeometryCallback (
-	[this, compose] () {
-	    const GLint position = glGetAttribLocation (compose->getProgramID (), "a_Position");
-	    const GLint texCoord = glGetAttribLocation (compose->getProgramID (), "a_TexCoord");
-
-	    if (position >= 0) {
-		glEnableVertexAttribArray (position);
-		glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetClipComposePosition);
-		glVertexAttribPointer (position, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-	    }
-
-	    if (texCoord >= 0) {
-		glEnableVertexAttribArray (texCoord);
-		glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetClipComposeTexCoord);
-		glVertexAttribPointer (texCoord, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-	    }
-	},
-	[] () {
-	    // translucent with renderer flag 0x100 (sub_140099F60): the source color becomes DEST_COLOR, alpha ONE/ONE,
-	    // rgb written only, so the intermediate multiplies into the mask
-	    GLboolean colorMask[4] = {};
-	    glGetBooleanv (GL_COLOR_WRITEMASK, colorMask);
-	    glEnable (GL_BLEND);
-	    glBlendFuncSeparate (GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
-	    glColorMask (true, true, true, false);
-	    glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
-	    glColorMask (colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-	},
-	[compose] () {
-	    for (const char* name : { "a_Position", "a_TexCoord" }) {
-		const GLint location = glGetAttribLocation (compose->getProgramID (), name);
-
-		if (location >= 0) {
-		    glDisableVertexAttribArray (location);
-		}
-	    }
-	}
-    );
-    this->m_puppetClipComposePass = compose;
-}
-
-void CImage::loadPuppetBlendMesh (const std::vector<char>& data) {
-    std::optional<PuppetBlendMesh> mesh;
-
-    try {
-	mesh = readPuppetBlendMesh (data);
-    } catch (const std::exception& ex) {
-	sLog.error ("Could not read the blend map mesh of ", *this->getImage ().model->puppet, ": ", ex.what ());
-	return;
-    }
-
-    if (!mesh.has_value ()) {
-	return;
-    }
-
-    const uint32_t stride = CMesh::vertexStride (mesh->format);
-
-    if (stride == 0 || mesh->vertexBytes % stride != 0 || mesh->material.empty ()
-	|| !CMesh::vertexComponentOffset (mesh->format, 0x1).has_value ()) {
-	sLog.error (
-	    "Ignoring the blend map mesh of ", *this->getImage ().model->puppet, ": vertex format ", mesh->format,
-	    " doesn't match its data"
-	);
-	return;
-    }
-
-    glGenBuffers (1, &this->m_blendMap.vertices);
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_blendMap.vertices);
-    glBufferData (GL_ARRAY_BUFFER, mesh->vertexBytes, data.data () + mesh->vertices, GL_STATIC_DRAW);
-    glGenBuffers (1, &this->m_blendMap.indices);
-    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_blendMap.indices);
-    glBufferData (GL_ELEMENT_ARRAY_BUFFER, mesh->indexBytes, data.data () + mesh->indices, GL_STATIC_DRAW);
-
-    this->m_blendMap.indexCount = static_cast<GLsizei> (mesh->indexBytes / sizeof (GLushort));
-    this->m_blendMap.format = mesh->format;
-    this->m_blendMap.stride = stride;
-    // g_BlendMap rows from puppet +848
-    this->m_blendMap.rows = std::min<uint32_t> (mesh->rows, this->m_rig.blendMap.size () / 4);
-    this->m_blendMap.material = mesh->material;
-}
-
-// pass flags 0x10 LIGHTING / 0x8 REFLECTION (sub_140209540)
-bool CImage::hasLitMaterial () const {
-    const auto& materialPasses = this->getImage ().model->material->passes;
-
-    if (materialPasses.empty ()) {
-	return false;
-    }
-
-    const auto& combos = materialPasses.front ()->combos;
-    const auto enabled = [&combos] (const char* name) {
-	const auto combo = combos.find (name);
-	return combo != combos.end () && combo->second != 0;
-    };
-
-    return enabled ("LIGHTING") || enabled ("REFLECTION");
-}
-
-// sub_140209540: lit materials draw texture + flag 2 mesh into _rt_imageLayerAlbedo_<id>, else an offscreen layer's
-// base draw (sub_140207B50) puts the mesh over the texture. Never for layers drawn straight to the scene
-void CImage::setupPuppetBlendMap (bool offscreen) {
-    if (this->m_blendMap.indexCount == 0 || this->m_passes.empty () || this->m_texture == nullptr) {
-	return;
-    }
-
-    if (!this->hasLitMaterial () && !offscreen) {
-	return;
-    }
-
-    const auto& project = this->getScene ().getScene ().project;
-    const auto fboProvider = std::make_shared<FBOProvider> (this);
-    const auto& texture = this->m_texture;
-
-    try {
-	this->m_materials.blendMap = MaterialParser::load (project, this->m_blendMap.material);
-    } catch (const std::exception& ex) {
-	sLog.error ("Cannot load the blend map material ", this->m_blendMap.material, ": ", ex.what ());
-	return;
-    }
-
-    if (this->m_materials.blendMap->passes.empty ()) {
-	return;
-    }
-
-    this->m_blendMap.albedo = std::make_shared<CFBO> (
-	"_rt_imageLayerAlbedo_" + std::to_string (this->getId ()), TextureFormat_ARGB8888, texture->getFlags (), 1.0f,
-	texture->getRealWidth (), texture->getRealHeight (), texture->getTextureWidth (0), texture->getTextureHeight (0)
-    );
-
-    const glm::vec2 albedoSize (texture->getTextureWidth (0), texture->getTextureHeight (0));
-    // mesh is in texture pixels, y up
-    this->m_blendMap.projection = DepthRange::toClip (glm::ortho (0.0f, albedoSize.x, albedoSize.y, 0.0f, -1.0f, 1.0f));
-
-    constexpr GLfloat quad[] = { -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 0.0f, 1.0f, 0.0f,
-				 -1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 1.0f, 1.0f,  0.0f, 1.0f, 1.0f };
-
-    glGenBuffers (1, &this->m_blendMap.quad);
-    glBindBuffer (GL_ARRAY_BUFFER, this->m_blendMap.quad);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_STATIC_DRAW);
-
-    const auto setMatrices = [this] (Effects::CPass* pass, const glm::mat4* projection) {
-	static const glm::mat3 identityNormal (1.0f);
-	pass->setModelViewProjectionMatrix (projection);
-	pass->setModelViewProjectionMatrixInverse (&this->m_puppetClipIdentity);
-	pass->setModelMatrix (&this->m_puppetClipIdentity);
-	pass->setViewProjectionMatrix (&this->m_puppetClipIdentity);
-	pass->setLightingTransform (&this->m_puppetClipIdentity, &identityNormal, &this->m_puppetClipIdentity);
-	pass->setEffectTextureProjectionMatrix (&this->m_puppetClipIdentity, &this->m_puppetClipIdentity);
-    };
-
-    // fullscreenlayer.json copy, normal blending
-    ComboMap copyCombos;
-
-    if (texture->isAnimated ()) {
-	copyCombos.emplace ("SPRITESHEET", 1);
-    }
-
-    const auto& copyConfig = *this->m_virtualPassess.emplace_back (
-	std::make_unique<MaterialPass> (MaterialPass {
-	    .blending = BlendingMode_Normal,
-	    .cullmode = CullingMode_Disable,
-	    .depthtest = DepthtestMode_Disabled,
-	    .depthwrite = DepthwriteMode_Disabled,
-	    .shader = "passthrough",
-	    .textures = {},
-	    .usertextures = {},
-	    .combos = copyCombos,
-	    .constants = {},
-	})
-    );
-
-    auto* copy = new CPass (*this, fboProvider, copyConfig, std::nullopt, std::nullopt, std::nullopt);
-    copy->setInput (texture);
-    copy->setDestination (this->m_blendMap.albedo);
-    setMatrices (copy, &this->m_puppetClipIdentity);
-    copy->setGeometryCallback (
-	[this, copy] () {
-	    const GLint position = glGetAttribLocation (copy->getProgramID (), "a_Position");
-	    const GLint texCoord = glGetAttribLocation (copy->getProgramID (), "a_TexCoord");
-
-	    glBindBuffer (GL_ARRAY_BUFFER, this->m_blendMap.quad);
-
-	    if (position >= 0) {
-		glEnableVertexAttribArray (position);
-		glVertexAttribPointer (position, 3, GL_FLOAT, GL_FALSE, sizeof (GLfloat) * 5, nullptr);
-	    }
-
-	    if (texCoord >= 0) {
-		glEnableVertexAttribArray (texCoord);
-		glVertexAttribPointer (
-		    texCoord, 2, GL_FLOAT, GL_FALSE, sizeof (GLfloat) * 5,
-		    reinterpret_cast<const void*> (sizeof (GLfloat) * 3)
-		);
-	    }
-	},
-	[] () { glDrawArrays (GL_TRIANGLE_STRIP, 0, 4); },
-	[copy] () {
-	    for (const char* name : { "a_Position", "a_TexCoord" }) {
-		if (const GLint location = glGetAttribLocation (copy->getProgramID (), name); location >= 0) {
-		    glDisableVertexAttribArray (location);
-		}
-	    }
-	}
-    );
-    this->m_blendMap.copyPass = copy;
-
-    this->m_materials.blendMapOverride = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-	.id = -1,
-	.combos = { { "BLENDROWCOUNT", static_cast<int> (this->m_blendMap.rows) } },
-	.constants = {},
-	.textures = {},
-    });
-
-    auto* pass = new CPass (
-	*this, fboProvider, **this->m_materials.blendMap->passes.begin (), *this->m_materials.blendMapOverride,
-	std::nullopt, std::nullopt
-    );
-    pass->setInput (texture);
-    pass->setDestination (this->m_blendMap.albedo);
-    pass->setKeepDestination (true);
-    setMatrices (pass, &this->m_blendMap.projection);
-    pass->setGeometryCallback (
-	[this, pass] () {
-	    const GLuint program = pass->getProgramID ();
-	    const auto stride = static_cast<GLsizei> (this->m_blendMap.stride);
-	    const auto attribute = [&] (const char* name, uint32_t bit, GLint size, bool integer) {
-		const GLint location = glGetAttribLocation (program, name);
-		const auto offset = CMesh::vertexComponentOffset (this->m_blendMap.format, bit);
-
-		if (location < 0) {
-		    return;
-		}
-
-		if (!offset.has_value ()) {
-		    glDisableVertexAttribArray (location);
-		    return;
-		}
-
-		const auto* pointer = reinterpret_cast<const void*> (static_cast<uintptr_t> (*offset));
-		glEnableVertexAttribArray (location);
-
-		if (integer) {
-		    glVertexAttribIPointer (location, size, GL_UNSIGNED_INT, stride, pointer);
-		} else {
-		    glVertexAttribPointer (location, size, GL_FLOAT, GL_FALSE, stride, pointer);
-		}
-	    };
-
-	    glBindBuffer (GL_ARRAY_BUFFER, this->m_blendMap.vertices);
-	    attribute ("a_Position", 0x1, 3, false);
-	    attribute ("a_BlendIndices", 0x800000, 4, true);
-	    attribute ("a_TexCoordVec4", 0x20, 4, false);
-
-	    if (const GLint location = glGetUniformLocation (program, "g_BlendMap");
-		location >= 0 && this->m_blendMap.rows > 0) {
-		glUniform4fv (location, static_cast<GLsizei> (this->m_blendMap.rows), this->m_rig.blendMap.data ());
-	    }
-	},
-	[this] () {
-	    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, this->m_blendMap.indices);
-	    glDrawElements (GL_TRIANGLES, this->m_blendMap.indexCount, GL_UNSIGNED_SHORT, nullptr);
-	},
-	[pass] () {
-	    for (const char* name : { "a_Position", "a_BlendIndices", "a_TexCoordVec4" }) {
-		if (const GLint location = glGetAttribLocation (pass->getProgramID (), name); location >= 0) {
-		    glDisableVertexAttribArray (location);
-		}
-	    }
-	}
-    );
-    this->m_blendMap.pass = pass;
-
-    this->m_passes.front ()->setTexture (0, this->m_blendMap.albedo);
-
-    if (this->m_puppetClipTargetPass != nullptr && this->m_puppetMeshPass == this->m_passes.front ()) {
-	this->m_puppetClipTargetPass->setTexture (0, this->m_blendMap.albedo);
-    }
-}
-
-void CImage::selectPuppetDraw (const int draw) {
-    if (draw < 0 || !this->m_puppetClipping.has_value ()
-	|| static_cast<size_t> (draw) >= this->m_puppetClipping->draws.size ()) {
-	this->m_puppetDrawBuffer = this->m_puppetIndices;
-	this->m_puppetDrawOffset = 0;
-	this->m_puppetDrawCount = draw < 0 ? this->m_puppetIndexCount : 0;
-	return;
-    }
-
-    const auto& range = this->m_puppetClipping->draws[draw];
-    this->m_puppetDrawBuffer = this->m_puppetClipIndices;
-    this->m_puppetDrawOffset = static_cast<GLsizei> (range.offset);
-    this->m_puppetDrawCount = static_cast<GLsizei> (range.count);
-}
-
-void CImage::renderPuppetClipMask (
-    const Effects::CPass& meshPass, const int record, const int draw, const bool clear, const bool intermediate
-) {
-    auto& scene = this->getScene ();
-    auto* pass = this->m_puppetClipMaskPasses[record];
-    const bool inverted = this->m_puppetClipping->records[record].flags & PuppetClipping::Inverted;
-
-    pass->copyBindings (meshPass);
-    pass->setDestination (scene.requireAlphaMaskFrameBuffer (intermediate));
-    // a mesh going onto the scene may be drawn into a passthrough layer, the mask has to be laid out the same way
-    pass->setFollowLayerTarget (meshPass.getDestination () == scene.getFBO ());
-    pass->setKeepDestination (!clear && !intermediate);
-    this->m_puppetClipClearColor = glm::vec4 (inverted ? 1.0f : 0.0f);
-    this->m_puppetClipRenderVar0.x = inverted ? 1.0f : 0.0f;
-
-    this->selectPuppetDraw (draw);
-    pass->render ();
-
-    if (intermediate && this->m_puppetClipComposePass != nullptr) {
-	this->m_puppetClipComposePass->render ();
-    }
-}
-
-void CImage::renderPuppetClipped (Effects::CPass* meshPass) {
-    const auto& commands = this->m_puppetClipping->commands;
-    const auto& records = this->m_puppetClipping->records;
-    auto* target = this->m_puppetClipTargetPass;
-    int draw = 0;
-    bool drawn = false;
-
-    target->copyBindings (*meshPass);
-
-    const auto drawMesh = [&] (Effects::CPass* pass, const int index) {
-	this->selectPuppetDraw (index);
-	this->m_puppetDrawKeep = drawn;
-	pass->setKeepDestination (drawn);
-	pass->render ();
-	drawn = true;
-    };
-
-    const auto drawTargets = [&] (const int record, const int index) {
-	target->setBlendingMode (
-	    records[record].flags & PuppetClipping::Additive ? BlendingMode_Additive : BlendingMode_Translucent
-	);
-	drawMesh (target, index);
-    };
-
-    for (size_t i = 0; i < commands.size (); i++) {
-	switch (commands[i]) {
-	    case PuppetClipping::PlainDraw:
-		drawMesh (meshPass, draw++);
-		break;
-
-	    case PuppetClipping::Mask:
-		{
-		    const int record = commands[++i];
-
-		    if (static_cast<size_t> (record) < records.size ()) {
-			this->renderPuppetClipMask (*meshPass, record, draw, true, false);
-			drawTargets (record, draw + 1);
-		    }
-
-		    draw += 2;
-		    break;
-		}
-
-	    case PuppetClipping::NestedMask:
-		{
-		    const int chain = commands[++i];
-
-		    for (int link = 0; link < chain; link++) {
-			const int parent = commands[++i];
-			const int parentDraw = commands[++i];
-			this->renderPuppetClipMask (*meshPass, parent, parentDraw, link == 0, link != 0);
-		    }
-
-		    const int record = commands[++i];
-		    this->renderPuppetClipMask (*meshPass, record, draw, false, true);
-		    drawTargets (record, draw + 1);
-		    draw += 2;
-		    break;
-		}
+glm::vec2 CImage::reducedBufferSize (const glm::vec2 size) const {
+    const int reduction = this->getScene ().getReductionScale ();
 
-	    default:
-		break;
-	}
+    // a fullscreen layer keeps its size, a sprite sheet's frame size does not count as one (sub_1402091E0)
+    if (reduction <= 1 || (this->getImage ().model->fullscreen && !this->m_texture->isAnimated ())) {
+	return size;
     }
 
-    meshPass->setKeepDestination (false);
-    this->m_puppetDrawKeep = false;
-    this->selectPuppetDraw (-1);
+    return { static_cast<float> (static_cast<int> (size.x) / reduction),
+	     static_cast<float> (static_cast<int> (size.y) / reduction) };
 }
 
 bool CImage::followsOutputSize () const {
@@ -2309,7 +650,8 @@ void CImage::addEffectPasses (const ImageEffect& effect) {
 	    continue;
 	}
 
-	const auto created = fboProvider->create (*fbo, this->getSize (), this->getScene ().isHDR ());
+	const auto created
+	    = fboProvider->create (*fbo, this->reducedBufferSize (this->getSize ()), this->getScene ().isHDR ());
 
 	if (this->followsOutputSize ()) {
 	    this->getScene ().followOutputSize (created, *fbo);
@@ -2344,8 +686,15 @@ void CImage::addEffectPasses (const ImageEffect& effect) {
 		continue;
 	    }
 
-	    if (effectPass.command != Command_Copy) {
-		sLog.error ("Only copy command is supported for pass without material");
+	    if (effectPass.command != Command_Copy && effectPass.command != Command_Swap) {
+		sLog.error ("Unknown command for a pass without material");
+		continue;
+	    }
+
+	    // swap: two of the effect's own buffers trade places once the layer is drawn, nothing is drawn; kept out of
+	    // the pass list, whose last pass is the one that goes to the scene
+	    if (effectPass.command == Command_Swap) {
+		this->m_effectSwaps.push_back ({ fboProvider, *effectPass.source, *effectPass.target });
 		continue;
 	    }
 
@@ -2363,6 +712,7 @@ void CImage::addEffectPasses (const ImageEffect& effect) {
 	    this->m_passes.push_back (
 		new CPass (*this, fboProvider, config, std::nullopt, std::nullopt, effectPass.target.value ())
 	    );
+
 	    continue;
 	}
 
@@ -2373,294 +723,308 @@ void CImage::addEffectPasses (const ImageEffect& effect) {
 	    ? std::optional<std::reference_wrapper<std::string>> (*effectPass.target)
 	    : std::nullopt;
 
+	const TextureMap binds = effectPass.activeBinds (effect.combos);
+
 	for (auto& pass : effectPass.material.value ()->passes) {
-	    this->m_passes.push_back (new CPass (*this, fboProvider, *pass, override, effectPass.binds, target));
+	    this->m_passes.push_back (new CPass (*this, fboProvider, *pass, override, binds, target));
 	    this->registerEffectMaterial (effect, passIndex, this->m_passes.back ());
 	}
     }
 }
 
-void CImage::setup () {
-    if (this->m_initialized) {
+void CImage::scanImageDependencies () {
+    LWE_ZONE ("image dependency scan");
+    this->m_readByOtherLayer = std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
+	return object->id != this->getImage ().id
+	    && std::ranges::find (object->dependencies, this->getImage ().id) != object->dependencies.end ();
+    });
+    this->m_emitterImageSource
+	= std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
+	      return std::ranges::any_of (object->componentDependencies, [this] (const auto& record) {
+		  return record.type == "emitterimage" && record.id == this->getImage ().id;
+	      });
+	  });
+
+    this->m_hasPassthroughChildren = this->m_image.model->passthrough
+	&& (this->getScene ().scriptsMayReparent ()
+	    || std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
+		   return object->parent == this->getImage ().id;
+	       }));
+}
+
+void CImage::addBasePasses () {
+    LWE_ZONE ("image base passes");
+    if (this->m_puppetFrame && this->getImage ().model->material->passes.size () == 1) {
+	this->m_materials.puppetFrame = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
+	    .id = -1,
+	    .combos = { { "LWE_SKINNED_FRAME", 1 } },
+	    .constants = {},
+	    .textures = {},
+	});
+    }
+
+    std::optional<std::reference_wrapper<const ImageEffectPassOverride>> frameOverride;
+
+    if (this->m_materials.puppetFrame) {
+	frameOverride = *this->m_materials.puppetFrame;
+    }
+
+    for (const auto& cur : this->getImage ().model->material->passes) {
+	this->m_passes.push_back (
+	    new CPass (*this, std::make_shared<FBOProvider> (this), *cur, frameOverride, std::nullopt, std::nullopt)
+	);
+    }
+}
+
+void CImage::addEffectPassList (
+    const std::vector<int>& skipEffects, std::vector<const DynamicValue*>& passVisibility,
+    std::vector<bool>& passFromEffect
+) {
+    LWE_ZONE ("image effect passes");
+    for (const auto& cur : this->m_image.effects) {
+	if (std::find (skipEffects.begin (), skipEffects.end (), static_cast<int> (cur->id)) != skipEffects.end ()) {
+	    continue;
+	}
+
+	const auto effectVisibility = this->getScene ().getContext ().getApp ().getContext ().resolveEffectVisibility (
+	    static_cast<int> (cur->id), cur->name
+	);
+
+	// an explicit --disable-effect/--enable-effect override wins over the scene's own visibility
+	if (effectVisibility.has_value () && !*effectVisibility) {
+	    continue;
+	}
+
+	// scripts can toggle hidden effects at runtime; puppets can't, their mesh pass layout
+	// depends on the pass count
+	const bool followsVisibility = !effectVisibility.has_value () && !this->m_hasPuppetMesh;
+
+	if (!followsVisibility && !effectVisibility.has_value () && !cur->visible->value->getBool ()) {
+	    continue;
+	}
+
+	const DynamicValue* visibleValue = followsVisibility ? cur->visible->value.get () : nullptr;
+	const size_t firstEffectPass = this->m_passes.size ();
+	const size_t firstEffectSwap = this->m_effectSwaps.size ();
+
+	try {
+	    this->addEffectPasses (*cur);
+
+	    for (size_t i = firstEffectSwap; i < this->m_effectSwaps.size (); i++) {
+		this->m_effectSwaps[i].visible = visibleValue;
+	    }
+	} catch (const std::exception& e) {
+	    if (visibleValue == nullptr || visibleValue->getBool ()) {
+		throw;
+	    }
+
+	    for (size_t i = firstEffectPass; i < this->m_passes.size (); i++) {
+		delete this->m_passes[i];
+	    }
+
+	    this->m_passes.resize (firstEffectPass);
+	    this->m_effectSwaps.resize (firstEffectSwap);
+	    sLog.error (
+		"Dropping hidden effect ", cur->id, " (", cur->name, ") on ", this->getImage ().name, ": ", e.what ()
+	    );
+	    continue;
+	}
+
+	passVisibility.resize (this->m_passes.size (), visibleValue);
+	passFromEffect.resize (this->m_passes.size (), true);
+    }
+}
+
+void CImage::addCompositeTintPass (const std::vector<int>& skipEffects) {
+    const auto magentaCompositeTint = findMagentaCompositeTint (this->m_image, skipEffects);
+
+    if (!magentaCompositeTint.has_value ()) {
 	return;
     }
 
-    {
-	LWE_ZONE ("image dependency scan");
-	this->m_readByOtherLayer
-	    = std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
-		  return object->id != this->getImage ().id
-		      && std::ranges::find (object->dependencies, this->getImage ().id) != object->dependencies.end ();
-	      });
-	this->m_emitterImageSource
-	    = std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
-		  return std::ranges::any_of (object->componentDependencies, [this] (const auto& record) {
-		      return record.type == "emitterimage" && record.id == this->getImage ().id;
-		  });
-	      });
+    auto tintOverride = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
+	.id = -1,
+	.combos = {
+	    { "BLENDMODE", 30 },
+	},
+	.constants = {},
+	.textures = {},
+    });
+    tintOverride->constants.emplace ("color", UserSettingBuilder::fromValue (magentaCompositeTint.value ()));
+    tintOverride->constants.emplace ("alpha", UserSettingBuilder::fromValue (1.0f));
 
-	this->m_hasPassthroughChildren = this->m_image.model->passthrough
-	    && (this->getScene ().scriptsMayReparent ()
-		|| std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
-		       return object->parent == this->getImage ().id;
-		   }));
-    }
+    this->m_materials.compatibilityMaterials.emplace_back (
+	MaterialParser::load (this->getScene ().getScene ().project, "materials/effects/tint.json")
+    );
+    this->m_materials.compatibilityOverrides.emplace_back (std::move (tintOverride));
 
-    // passthrough without effects has nothing to draw unless another layer reads its _rt_imageLayerComposite or it
-    // has children to draw into its buffer
-    if (this->m_image.model->passthrough && this->m_image.effects.empty () && !this->m_readByOtherLayer
-	&& !this->m_hasPassthroughChildren && !this->m_image.renderable.ledSource->value->getBool ()) {
-	return;
-    }
+    this->m_passes.push_back (new CPass (
+	*this, std::make_shared<FBOProvider> (this),
+	**this->m_materials.compatibilityMaterials.back ()->passes.begin (),
+	*this->m_materials.compatibilityOverrides.back (), std::nullopt, std::nullopt
+    ));
+}
 
-    const auto& debug = this->getScene ().getContext ().getApp ().getContext ().settings.render.debug;
-
-    // a shape has no image of its own, only its effect is drawn (sub_14025FAF0)
-    if (!this->getImage ().shape) {
-	LWE_ZONE ("image base passes");
-	for (const auto& cur : this->getImage ().model->material->passes) {
-	    this->m_passes.push_back (
-		new CPass (*this, std::make_shared<FBOProvider> (this), *cur, std::nullopt, std::nullopt, std::nullopt)
-	    );
-	}
-    }
-
-    std::vector<const DynamicValue*> passVisibility (this->m_passes.size (), nullptr);
-    std::vector<bool> passFromEffect (this->m_passes.size (), false);
-
-    if (!debug.baseOnly && !this->getImage ().effects.empty ()) {
-	LWE_ZONE ("image effect passes");
-	for (const auto& cur : this->m_image.effects) {
-	    if (std::find (debug.skipEffects.begin (), debug.skipEffects.end (), static_cast<int> (cur->id))
-		!= debug.skipEffects.end ()) {
-		continue;
-	    }
-
-	    const auto effectVisibility
-		= this->getScene ().getContext ().getApp ().getContext ().resolveEffectVisibility (
-		    static_cast<int> (cur->id), cur->name
-		);
-
-	    // an explicit --disable-effect/--enable-effect override wins over the scene's own visibility
-	    if (effectVisibility.has_value () && !*effectVisibility) {
-		continue;
-	    }
-
-	    // scripts can toggle hidden effects at runtime; puppets can't, their mesh pass layout
-	    // depends on the pass count
-	    const bool followsVisibility = !effectVisibility.has_value () && !this->m_hasPuppetMesh;
-
-	    if (!followsVisibility && !effectVisibility.has_value () && !cur->visible->value->getBool ()) {
-		continue;
-	    }
-
-	    const DynamicValue* visibleValue = followsVisibility ? cur->visible->value.get () : nullptr;
-	    const size_t firstEffectPass = this->m_passes.size ();
-
-	    try {
-		this->addEffectPasses (*cur);
-	    } catch (const std::exception& e) {
-		if (visibleValue == nullptr || visibleValue->getBool ()) {
-		    throw;
-		}
-
-		for (size_t i = firstEffectPass; i < this->m_passes.size (); i++) {
-		    delete this->m_passes[i];
-		}
-
-		this->m_passes.resize (firstEffectPass);
-		sLog.error (
-		    "Dropping hidden effect ", cur->id, " (", cur->name, ") on ", this->getImage ().name, ": ",
-		    e.what ()
-		);
-		continue;
-	    }
-
-	    passVisibility.resize (this->m_passes.size (), visibleValue);
-	    passFromEffect.resize (this->m_passes.size (), true);
-	}
-    }
-
-    const size_t passCountBeforeTrailingPasses = this->m_passes.size ();
-    LWE_ZONE ("image passes finish");
-
-    if (!debug.baseOnly && !this->getImage ().shape) {
-	const auto magentaCompositeTint = findMagentaCompositeTint (this->m_image, debug.skipEffects);
-	if (magentaCompositeTint.has_value ()) {
-	    auto tintOverride = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-		.id = -1,
-		.combos = {
-		    { "BLENDMODE", 30 },
-		},
-		.constants = {},
-		.textures = {},
-	    });
-	    tintOverride->constants.emplace ("color", UserSettingBuilder::fromValue (magentaCompositeTint.value ()));
-	    tintOverride->constants.emplace ("alpha", UserSettingBuilder::fromValue (1.0f));
-
-	    this->m_materials.compatibilityMaterials.emplace_back (
-		MaterialParser::load (this->getScene ().getScene ().project, "materials/effects/tint.json")
-	    );
-	    this->m_materials.compatibilityOverrides.emplace_back (std::move (tintOverride));
-
-	    this->m_passes.push_back (new CPass (
-		*this, std::make_shared<FBOProvider> (this),
-		**this->m_materials.compatibilityMaterials.back ()->passes.begin (),
-		*this->m_materials.compatibilityOverrides.back (), std::nullopt, std::nullopt
-	    ));
-	}
-    }
-
+// the layer's buffer composited onto the scene: for a color blend mode, readers of the layer, fog and children
+void CImage::addCompositePass (bool baseOnly) {
     const int colorBlendMode = this->m_image.colorBlendMode->value->getInt ();
     // WE keeps the result of a layer another one reads in _a and only copies it to the screen from there,
     // drawing the last effect pass straight to the screen would leave _a one pass behind (or empty)
     const bool copyForReaders = this->copiesForReaders ();
 
     // fog sends every layer through its buffer and a FOG_COMPUTED composite (sub_1401E6F50, sub_1401EBBC0)
-    const bool fog = this->getScene ().hasDistanceFog () || this->getScene ().hasHeightFog ();
+    // only a layer whose own shader has the FOG combo (genericimage4, not genericimage2) is fogged in live WE (probe
+    // tools/wecompare/probes/generic4_reflection.py --general fogdistance=true ...)
+    // (the combo's value is the material's own or the shader's default, so a material that writes FOG: 1 itself is
+    // fogged too and FOG: 0 is not, like CPass::addFogCombos decides)
+    const auto* baseShader = this->m_passes.empty () ? nullptr : this->m_passes.front ()->getShader ();
+    const bool fog = (this->getScene ().hasDistanceFog () || this->getScene ().hasHeightFog ()) && baseShader != nullptr
+	&& (baseShader->getFragment ().declaresCombo ("FOG") || baseShader->getVertex ().declaresCombo ("FOG"))
+	&& this->m_passes.front ()->getComboValue ("FOG") != 0;
     this->m_fogPass = nullptr;
     this->m_materials.colorBlendingPass = nullptr;
 
     // children go into the layer's buffer, which then needs a composite onto the scene even without effects
     // (sub_1401E8AA0 with children, sub_140208670)
-    if (!debug.baseOnly && !this->getImage ().shape
-	&& (colorBlendMode > 0 || copyForReaders || fog || this->m_hasPassthroughChildren)) {
-	// scenes from version 3 on composite with genericimage4, the one with fog (sub_1401EBBC0)
-	const auto& project = this->getScene ().getScene ().project;
-	this->m_materials.colorBlending.material = MaterialParser::load (
-	    project,
-	    project.sceneVersion >= 3 ? "materials/util/effectpassthrough_4.json"
-				      : "materials/util/effectpassthrough.json"
+    if (baseOnly || this->getImage ().shape
+	|| !(colorBlendMode > 0 || copyForReaders || fog || this->m_hasPassthroughChildren)) {
+	return;
+    }
+
+    // scenes from version 3 on composite with genericimage4, the one with fog (sub_1401EBBC0)
+    const auto& project = this->getScene ().getScene ().project;
+    this->m_materials.colorBlending.material = MaterialParser::loadPassthrough (project);
+    ComboMap combos;
+
+    if (colorBlendMode > 0) {
+	combos.emplace ("BLENDMODE", colorBlendMode);
+    }
+    if (fog) {
+	combos.emplace ("FOG_COMPUTED", 1);
+    }
+    // draws the warped mesh over the flat texture in the buffer (sub_140208670)
+    if (this->m_hasPuppetMesh) {
+	combos.merge (this->puppetVertexAlphaCombos ());
+    }
+
+    this->m_materials.colorBlending.override = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
+	.id = -1,
+	.combos = combos,
+	.constants = {},
+	.textures = {},
+    });
+
+    this->m_passes.push_back (new CPass (
+	*this, std::make_shared<FBOProvider> (this), **this->m_materials.colorBlending.material->passes.begin (),
+	*this->m_materials.colorBlending.override, std::nullopt, std::nullopt
+    ));
+    this->m_materials.colorBlendingPass = this->m_passes.back ();
+    // the layer buffer already holds color and alpha, WE draws this composite with a white renderer color
+    // (sub_1401E8AA0 sets renderer +288..+300 to 1 before it)
+    this->m_passes.back ()->setNeutralColor (true);
+
+    if (fog) {
+	this->m_fogPass = this->m_passes.back ();
+    }
+}
+
+// lit layer with effects (sub_140209540): first pass lights the flat texture, the mesh is drawn by the same
+// material with LIGHTING/REFLECTION off and is the only pass with vertex alpha
+void CImage::addLitPuppetMeshPass (bool lit) {
+    const auto& materialPasses = this->getImage ().model->material->passes;
+    const auto& base = *materialPasses.front ();
+    ShaderConstantMap constants;
+
+    for (const auto& [name, setting] : base.constants) {
+	auto value = std::make_unique<DynamicValue> ();
+	value->connect (setting->value.get ());
+	value->setAnimation (setting->value->getAnimation ());
+	constants.emplace (
+	    name,
+	    std::make_unique<UserSetting> (UserSetting {
+		.value = std::move (value),
+		.property = setting->property,
+		.condition = setting->condition,
+	    })
 	);
-	ComboMap combos;
+    }
 
-	if (colorBlendMode > 0) {
-	    combos.emplace ("BLENDMODE", colorBlendMode);
-	}
-	if (fog) {
-	    combos.emplace ("FOG_COMPUTED", 1);
-	}
-	// draws the warped mesh over the flat texture in the buffer (sub_140208670)
-	if (this->m_hasPuppetMesh) {
-	    combos.merge (this->puppetVertexAlphaCombos ());
-	}
+    const auto& config = *this->m_virtualPassess.emplace_back (
+	std::make_unique<MaterialPass> (MaterialPass {
+	    .blending = base.blending,
+	    .cullmode = base.cullmode,
+	    .depthtest = base.depthtest,
+	    .depthwrite = base.depthwrite,
+	    .shader = base.shader,
+	    .textures = {},
+	    .usertextures = {},
+	    .combos = base.combos,
+	    .constants = std::move (constants),
+	})
+    );
 
-	this->m_materials.colorBlending.override = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
+    if (lit) {
+	auto combos = this->puppetVertexAlphaCombos ();
+	combos.insert_or_assign ("LIGHTING", 0);
+	combos.insert_or_assign ("REFLECTION", 0);
+	this->m_materials.puppetVertexAlpha = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
 	    .id = -1,
 	    .combos = combos,
 	    .constants = {},
 	    .textures = {},
 	});
-
-	this->m_passes.push_back (new CPass (
-	    *this, std::make_shared<FBOProvider> (this), **this->m_materials.colorBlending.material->passes.begin (),
-	    *this->m_materials.colorBlending.override, std::nullopt, std::nullopt
-	));
-	this->m_materials.colorBlendingPass = this->m_passes.back ();
-	// the layer buffer already holds color and alpha, WE draws this composite with a white renderer color
-	// (sub_1401E8AA0 sets renderer +288..+300 to 1 before it)
-	this->m_passes.back ()->setNeutralColor (true);
-
-	if (fog) {
-	    this->m_fogPass = this->m_passes.back ();
-	}
     }
 
-    if (this->m_hasPuppetMesh && !this->m_passes.empty ()) {
-	this->m_puppetMeshPass = this->m_passes.front ();
-	this->m_puppetMeshLast = this->m_passes.size () == 1;
-	this->m_materials.puppetVertexAlpha = nullptr;
+    this->m_puppetMeshPass = this->m_materials.puppetVertexAlpha != nullptr
+	? new CPass (
+	      *this, std::make_shared<FBOProvider> (this), config, *this->m_materials.puppetVertexAlpha, std::nullopt,
+	      std::nullopt
+	  )
+	: new CPass (*this, std::make_shared<FBOProvider> (this), config, std::nullopt, std::nullopt, std::nullopt);
+    this->m_passes.push_back (this->m_puppetMeshPass);
+    this->m_puppetMeshLast = true;
+}
 
-	if (this->m_puppetVertexAlpha) {
-	    this->m_materials.puppetVertexAlpha = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-		.id = -1,
-		.combos = this->puppetVertexAlphaCombos (),
-		.constants = {},
-		.textures = {},
-	    });
-	}
+void CImage::choosePuppetMeshPass (size_t passCountBeforeTrailingPasses) {
+    this->m_puppetMeshPass = this->m_passes.front ();
+    this->m_puppetMeshLast = this->m_passes.size () == 1;
+    this->m_materials.puppetVertexAlpha = nullptr;
 
-	// effect masks are laid out over the source texture, so effects run on the flat texture first
-	// and the warped mesh is drawn last, sampling their output
-	const auto& materialPasses = this->getImage ().model->material->passes;
-	const bool hasTrailingPasses = this->m_passes.size () != passCountBeforeTrailingPasses;
-	const bool lit = this->hasLitMaterial ();
-
-	if (hasTrailingPasses && this->m_passes.back () == this->m_materials.colorBlendingPass) {
-	    this->m_puppetMeshPass = this->m_passes.back ();
-	    this->m_puppetMeshLast = true;
-	} else if (
-	    this->m_passes.size () > 1 && !hasTrailingPasses && materialPasses.size () == 1
-	    && (lit || materialPasses.front ()->constants.empty ())
-	) {
-	    // lit layer with effects (sub_140209540): first pass lights the flat texture, the mesh is drawn by the same
-	    // material with LIGHTING/REFLECTION off and is the only pass with vertex alpha
-	    const auto& base = *materialPasses.front ();
-	    ShaderConstantMap constants;
-
-	    for (const auto& [name, setting] : base.constants) {
-		auto value = std::make_unique<DynamicValue> ();
-		value->connect (setting->value.get ());
-		value->setAnimation (setting->value->getAnimation ());
-		constants.emplace (
-		    name,
-		    std::make_unique<UserSetting> (UserSetting {
-			.value = std::move (value),
-			.property = setting->property,
-			.condition = setting->condition,
-		    })
-		);
-	    }
-
-	    const auto& config = *this->m_virtualPassess.emplace_back (
-		std::make_unique<MaterialPass> (MaterialPass {
-		    .blending = base.blending,
-		    .cullmode = base.cullmode,
-		    .depthtest = base.depthtest,
-		    .depthwrite = base.depthwrite,
-		    .shader = base.shader,
-		    .textures = {},
-		    .usertextures = {},
-		    .combos = base.combos,
-		    .constants = std::move (constants),
-		})
-	    );
-
-	    if (lit) {
-		auto combos = this->puppetVertexAlphaCombos ();
-		combos.insert_or_assign ("LIGHTING", 0);
-		combos.insert_or_assign ("REFLECTION", 0);
-		this->m_materials.puppetVertexAlpha
-		    = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
-			.id = -1,
-			.combos = combos,
-			.constants = {},
-			.textures = {},
-		    });
-	    }
-
-	    this->m_puppetMeshPass = this->m_materials.puppetVertexAlpha != nullptr
-		? new CPass (
-		      *this, std::make_shared<FBOProvider> (this), config, *this->m_materials.puppetVertexAlpha,
-		      std::nullopt, std::nullopt
-		  )
-		: new CPass (
-		      *this, std::make_shared<FBOProvider> (this), config, std::nullopt, std::nullopt, std::nullopt
-		  );
-	    this->m_passes.push_back (this->m_puppetMeshPass);
-	    this->m_puppetMeshLast = true;
-	} else if (this->m_materials.puppetVertexAlpha != nullptr) {
-	    // first pass draws the mesh, rebuilt with the combos
-	    auto* pass = new CPass (
-		*this, std::make_shared<FBOProvider> (this), this->m_passes.front ()->getPass (),
-		*this->m_materials.puppetVertexAlpha, std::nullopt, std::nullopt
-	    );
-	    delete this->m_passes.front ();
-	    this->m_passes.front () = pass;
-	    this->m_puppetMeshPass = pass;
-	}
+    if (this->m_puppetVertexAlpha) {
+	this->m_materials.puppetVertexAlpha = std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
+	    .id = -1,
+	    .combos = this->puppetVertexAlphaCombos (),
+	    .constants = {},
+	    .textures = {},
+	});
     }
 
+    // effect masks are laid out over the source texture, so effects run on the flat texture first
+    // and the warped mesh is drawn last, sampling their output
+    const auto& materialPasses = this->getImage ().model->material->passes;
+    const bool hasTrailingPasses = this->m_passes.size () != passCountBeforeTrailingPasses;
+    const bool lit = this->hasLitMaterial ();
+
+    if (hasTrailingPasses && this->m_passes.back () == this->m_materials.colorBlendingPass) {
+	this->m_puppetMeshPass = this->m_passes.back ();
+	this->m_puppetMeshLast = true;
+    } else if (
+	this->m_passes.size () > 1 && !hasTrailingPasses && materialPasses.size () == 1
+	&& (lit || materialPasses.front ()->constants.empty ())
+    ) {
+	this->addLitPuppetMeshPass (lit);
+    } else if (this->m_materials.puppetVertexAlpha != nullptr) {
+	auto* pass = new CPass (
+	    *this, std::make_shared<FBOProvider> (this), this->m_passes.front ()->getPass (),
+	    *this->m_materials.puppetVertexAlpha, std::nullopt, std::nullopt
+	);
+	delete this->m_passes.front ();
+	this->m_passes.front () = pass;
+	this->m_puppetMeshPass = pass;
+    }
+}
+
+void CImage::detectMorphShader () {
     // WE sets MORPHING on any shader (sub_140209540), only shaders with MORPHING code use it
     this->m_puppetMorphShader = false;
 
@@ -2673,6 +1037,50 @@ void CImage::setup () {
 	this->m_puppetMorphShader
 	    = pass != this->m_passes.end () && (*pass)->getShader ()->getVertex ().refersTo ("MORPHING");
     }
+}
+
+void CImage::setup () {
+    if (this->m_initialized) {
+	return;
+    }
+
+    this->scanImageDependencies ();
+
+    // passthrough without effects has nothing to draw unless another layer reads its _rt_imageLayerComposite or it
+    // has children to draw into its buffer
+    if (this->m_image.model->passthrough && this->m_image.effects.empty () && !this->m_readByOtherLayer
+	&& !this->m_hasPassthroughChildren && !this->m_image.renderable.ledSource->value->getBool ()) {
+	return;
+    }
+
+    const auto& debug = this->getScene ().getContext ().getApp ().getContext ().settings.render.debug;
+
+    // a shape has no image of its own, only its effect is drawn (sub_14025FAF0)
+    if (!this->getImage ().shape) {
+	this->addBasePasses ();
+    }
+
+    std::vector<const DynamicValue*> passVisibility (this->m_passes.size (), nullptr);
+    std::vector<bool> passFromEffect (this->m_passes.size (), false);
+
+    if (!debug.baseOnly && !this->getImage ().effects.empty ()) {
+	this->addEffectPassList (debug.skipEffects, passVisibility, passFromEffect);
+    }
+
+    const size_t passCountBeforeTrailingPasses = this->m_passes.size ();
+    LWE_ZONE ("image passes finish");
+
+    if (!debug.baseOnly && !this->getImage ().shape) {
+	this->addCompositeTintPass (debug.skipEffects);
+    }
+
+    this->addCompositePass (debug.baseOnly);
+
+    if (this->m_hasPuppetMesh && !this->m_passes.empty ()) {
+	this->choosePuppetMeshPass (passCountBeforeTrailingPasses);
+    }
+
+    this->detectMorphShader ();
     this->setupPuppetPrelight ();
     this->setupPuppetClipping ();
     // offscreen when a visible effect adds passes (sub_1401E7170)
@@ -2718,6 +1126,7 @@ CImage::SetupInputs CImage::currentSetupInputs () const {
 
 void CImage::releasePasses () {
     this->releaseEffectMaterials ();
+    this->m_effectSwaps.clear ();
 
     for (auto* pass : this->m_allPasses.empty () ? this->m_passes : this->m_allPasses) {
 	delete pass;
@@ -2795,6 +1204,26 @@ void CImage::rebuildActivePasses () {
 	}
     }
 
+    this->dropChildrenOnlyComposite ();
+    this->dropHiddenSourceComposite ();
+    this->moveBlendToLastPass ();
+
+    // a shape's last pass goes onto the scene additively (its blend override sub_140260790 writes 2)
+    if (this->getImage ().shape && !this->m_passes.empty ()) {
+	this->m_passes.back ()->setBlendingMode (BlendingMode_Additive);
+    }
+
+    this->configurePassthroughComposite ();
+
+    // setupPasses() ping-pongs these, every rebuild has to start from the same pair
+    this->assignLayerBuffers ();
+    this->m_currentMainFBO = this->m_mainFBO;
+    this->m_currentSubFBO = this->m_subFBO;
+
+    this->setupPasses ();
+}
+
+void CImage::dropChildrenOnlyComposite () {
     // WE skips the children-only composite while an effect runs, the last effect pass draws instead (sub_1401EBF60)
     if (this->m_hasActiveEffectPass && this->m_hasPassthroughChildren && !this->m_passes.empty ()
 	&& this->m_passes.back () == this->m_materials.colorBlendingPass
@@ -2804,15 +1233,26 @@ void CImage::rebuildActivePasses () {
 	    [std::ranges::find (this->m_allPasses, this->m_passes.back ()) - this->m_allPasses.begin ()] = false;
 	this->m_passes.pop_back ();
     }
+}
 
+void CImage::dropHiddenSourceComposite () {
     // a hidden layerimage source keeps its buffer but skips the composite (sub_1401D3AE0)
     if (this->m_emitterImageSource && !this->shouldRenderFinalPass (true) && this->m_passes.size () > 1
 	&& this->m_passes.back () == this->m_materials.colorBlendingPass) {
 	const auto index = std::ranges::find (this->m_allPasses, this->m_passes.back ()) - this->m_allPasses.begin ();
 	this->m_activePassMask[index] = false;
 	this->m_passes.pop_back ();
-    }
 
+	// the image material's blending belongs to the composite that was just left out: what stays fills the buffer
+	// the emitter reads without blending, so the colour of a transparent pixel survives (live WE: the left edge of
+	// effects/scenes/particleelementpreviews/layerimage is light green, not black)
+	if (this->m_passes.size () == 1) {
+	    this->m_passes.front ()->setBlendingMode (BlendingMode_Normal);
+	}
+    }
+}
+
+void CImage::moveBlendToLastPass () {
     // if there's more than one pass the blendmode has to be moved from the beginning to the end
     if (this->m_passes.size () > 1) {
 	const auto first = this->m_passes.begin ();
@@ -2833,12 +1273,9 @@ void CImage::rebuildActivePasses () {
 	    (*last)->setDepthState (std::make_pair (base.depthtest, base.depthwrite));
 	}
     }
+}
 
-    // a shape's last pass goes onto the scene additively (its blend override sub_140260790 writes 2)
-    if (this->getImage ().shape && !this->m_passes.empty ()) {
-	this->m_passes.back ()->setBlendingMode (BlendingMode_Additive);
-    }
-
+void CImage::configurePassthroughComposite () {
     // passthrough with children and no other composite: slot 30 (sub_140208670) draws it with effectpassthrough or
     // fullscreenlayer.json, colour tints, alpha does nothing (live WE)
     if (this->m_materials.colorBlendingPass != nullptr && !this->m_passes.empty ()
@@ -2860,13 +1297,6 @@ void CImage::rebuildActivePasses () {
 	    );
 	}
     }
-
-    // setupPasses() ping-pongs these, every rebuild has to start from the same pair
-    this->assignLayerBuffers ();
-    this->m_currentMainFBO = this->m_mainFBO;
-    this->m_currentSubFBO = this->m_subFBO;
-
-    this->setupPasses ();
 }
 
 void CImage::setupPasses () {
@@ -3054,36 +1484,13 @@ void CImage::render () {
 
     const auto& appContext = this->getScene ().getContext ().getApp ().getContext ();
     const auto visibility = appContext.resolveObjectVisibility (this->getId (), this->getObject ().name);
-    // a hidden layer another object reads through _rt_imageLayerComposite_<id> (xray's "bloody" twins) still
-    // has to fill that FBO every frame, shouldRenderFinalPass() keeps it off the screen
-    if (!visibility.value_or (this->getImage ().visible->value->getBool ())
-	&& (visibility.has_value () || !this->m_isDependency)) {
+
+    if (this->isHiddenFromRender (visibility)) {
 	return;
     }
 
-    if (this->currentSetupInputs () != this->m_setupInputs) {
-	this->releasePasses ();
-	this->setup ();
-
-	if (!this->m_initialized) {
-	    return;
-	}
-    }
-
-    // the last pass only goes to the screen if the layer was visible when the passes were set up,
-    // layers a script shows later (hidden in scene.json) need that redone
-    if (this->effectVisibilityChanged () || this->shouldRenderFinalPass (true) != this->m_passesDrawToScreen) {
-	this->rebuildActivePasses ();
-    }
-
-    // the lit pass may move into or out of the layer buffer
-    if ((this->m_directLitPass != nullptr) != this->litDrawsDirect ()) {
-	this->releasePasses ();
-	this->setup ();
-
-	if (!this->m_initialized) {
-	    return;
-	}
+    if (!this->refreshPasses ()) {
+	return;
     }
 
     if (this->m_image.model->passthrough && !this->m_hasActiveEffectPass && !this->m_readByOtherLayer
@@ -3111,6 +1518,62 @@ void CImage::render () {
     glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
 #endif
 
+    this->drawPasses (appContext.settings.general.effectBounds);
+    this->runEffectSwaps ();
+
+#if !NDEBUG
+    glPopDebugGroup ();
+#endif
+}
+
+bool CImage::isHiddenFromRender (const std::optional<bool>& visibility) const {
+    // a hidden layer another object reads through _rt_imageLayerComposite_<id> (xray's "bloody" twins) still
+    // has to fill that FBO every frame, shouldRenderFinalPass() keeps it off the screen
+    if (!visibility.value_or (this->getImage ().visible->value->getBool ())
+	&& (visibility.has_value () || !this->m_isDependency)) {
+	return true;
+    }
+
+    // live WE (Windows, 2026-11-18, probes/solid_zero_size.py) draws a solid layer with a zero axis in its size, or
+    // none at all, as nothing; the canvas sized placeholder is only there so the layer can still feed other layers
+    if (this->m_image.model->solidlayer && !this->m_image.shape && !this->m_isDependency && !this->m_readByOtherLayer
+	&& (this->m_image.size.x == 0.0f || this->m_image.size.y == 0.0f)) {
+	return true;
+    }
+
+    return false;
+}
+
+bool CImage::refreshPasses () {
+    if (this->currentSetupInputs () != this->m_setupInputs) {
+	this->releasePasses ();
+	this->setup ();
+
+	if (!this->m_initialized) {
+	    return false;
+	}
+    }
+
+    // the last pass only goes to the screen if the layer was visible when the passes were set up,
+    // layers a script shows later (hidden in scene.json) need that redone
+    if (this->effectVisibilityChanged () || this->shouldRenderFinalPass (true) != this->m_passesDrawToScreen) {
+	this->rebuildActivePasses ();
+    }
+
+    // the lit pass may move into or out of the layer buffer
+    if ((this->m_directLitPass != nullptr) != this->litDrawsDirect ()) {
+	this->releasePasses ();
+	this->setup ();
+
+	if (!this->m_initialized) {
+	    return false;
+	}
+    }
+
+    return true;
+}
+
+void CImage::drawPasses (bool effectBounds) {
     // WE (sub_140207B50): a passthrough layer without copybackground clears its buffer to 0,0,0,0 instead of
     // drawing the scene behind it, so its effects start from a transparent image
     const Effects::CPass* skippedBasePass = this->m_image.model->passthrough
@@ -3120,6 +1583,9 @@ void CImage::render () {
 
     auto cur = this->m_passes.begin ();
     const auto end = this->m_passes.end ();
+    const bool boundedEffects = effectBounds && !this->m_hasPuppetMesh && !this->m_hasPassthroughChildren
+	&& (GLEW_VERSION_4_3 || GLEW_ARB_copy_image);
+    bool previousBounded = false;
 
     for (; cur != end; ++cur) {
 	// the scene keeps its own alpha, but a hidden dependency's last pass fills the _a buffer other layers
@@ -3128,13 +1594,20 @@ void CImage::render () {
 	    glColorMask (true, true, true, false);
 	}
 
+	bool drewBounded = false;
+
 	if (*cur == skippedBasePass && std::next (cur) != end) {
 	    (*cur)->clearDestination ();
 	} else if (*cur == this->m_puppetMeshPass && this->m_puppetClipTargetPass != nullptr) {
 	    this->renderPuppetClipped (*cur);
+	} else if (boundedEffects && this->renderBounded (*cur, previousBounded)) {
+	    drewBounded = true;
 	} else {
 	    (*cur)->render ();
 	}
+
+	// only a bounded pass leaves the pair holding the same picture
+	previousBounded = drewBounded;
 
 	if (this->m_hasPassthroughChildren && *cur == this->m_allPasses.front () && std::next (cur) != end) {
 	    this->renderPassthroughChildren ((*cur)->getDestination ());
@@ -3145,10 +1618,85 @@ void CImage::render () {
 
     // CParticle::render () never resets glColorMask, a disabled mask would leak into the next clear
     glColorMask (true, true, true, true);
+}
 
-#if !NDEBUG
-    glPopDebugGroup ();
-#endif
+void CImage::runEffectSwaps () {
+    for (auto& swap : this->m_effectSwaps) {
+	// a hidden effect's records, its swaps included, are skipped by WE's render loop (sub_1401E8AA0: effect flag 1)
+	if (swap.visible != nullptr && !swap.visible->getBool ()) {
+	    continue;
+	}
+
+	if (swap.found != FBOProvider::generation ()) {
+	    swap.found = FBOProvider::generation ();
+	    swap.firstFbo = swap.provider->find (swap.first);
+	    swap.secondFbo = swap.provider->find (swap.second);
+	}
+
+	if (swap.firstFbo != nullptr && swap.secondFbo != nullptr && swap.firstFbo != swap.secondFbo) {
+	    swap.firstFbo->swapContents (*swap.secondFbo);
+	}
+    }
+}
+
+bool CImage::renderBounded (Effects::CPass* pass, const bool buffersEqual) {
+    const auto& written = pass->getDestination ();
+    const auto input = std::dynamic_pointer_cast<const CFBO> (pass->getInput ());
+
+    if (written == nullptr || input == nullptr || written == input || this->m_mainFBO == nullptr
+	|| this->m_subFBO == nullptr) {
+	return false;
+    }
+
+    const bool pairWritten = (written == this->m_mainFBO && input == this->m_subFBO)
+	|| (written == this->m_subFBO && input == this->m_mainFBO);
+
+    if (!pairWritten || written->getRealWidth () != input->getRealWidth ()
+	|| written->getRealHeight () != input->getRealHeight () || written->getFormat () != input->getFormat ()) {
+	return false;
+    }
+
+    const auto width = static_cast<int> (written->getRealWidth ());
+    const auto height = static_cast<int> (written->getRealHeight ());
+    const auto regions = pass->effectRegions ({ width, height });
+
+    if (this->getScene ().getContext ().getApp ().getContext ().settings.render.debug.passLog) {
+	sLog.out (
+	    "Effect bounds object=", this->getId (), " shader=", pass->getPass ().shader, " ",
+	    regions != nullptr ? std::to_string (regions->size ()) + " rectangles" : std::string ("whole layer"),
+	    " of ", width, "x", height
+	);
+    }
+
+    if (regions == nullptr
+	|| (regions->size () == 1 && regions->front ().width >= width && regions->front ().height >= height)) {
+	return false;
+    }
+
+    if (!buffersEqual) {
+	DrawStats::copyImage (
+	    input->getTextureID (0), GL_TEXTURE_2D, 0, 0, 0, 0, written->getTextureID (0), GL_TEXTURE_2D, 0, 0, 0, 0,
+	    width, height, 1
+	);
+    }
+
+    // a mask without a single non-zero texel leaves the picture as it is
+    if (regions->empty ()) {
+	return true;
+    }
+
+    pass->render (regions);
+
+    for (const auto& rect : *regions) {
+	if (rect.width > 0 && rect.height > 0) {
+	    DrawStats::copyImage (
+		written->getTextureID (0), GL_TEXTURE_2D, 0, rect.x, rect.y, 0, input->getTextureID (0), GL_TEXTURE_2D,
+		0, rect.x, rect.y, 0, rect.width, rect.height, 1
+	    );
+	}
+    }
+
+    return true;
 }
 
 const float& CImage::getBrightness () const { return this->m_image.brightness->value->getFloat (); }
@@ -3172,7 +1720,10 @@ const glm::vec3& CImage::getColor () const {
 }
 
 const std::string* CImage::userTextureValue () const {
-    if (!this->m_image.model->solidlayer || this->m_image.model->material->passes.empty ()) {
+    // a solid layer, or an image object of an "instanced" model (the only kind WE gives `instance` textures to): both
+    // crop the picture to cover the layer (live WE, probes/user_texture_cover.py)
+    if ((!this->m_image.model->solidlayer && !this->m_image.model->instanced)
+	|| this->m_image.model->material->passes.empty ()) {
 	return nullptr;
     }
 
@@ -3191,7 +1742,9 @@ const std::string* CImage::userTextureValue () const {
     return nullptr;
 }
 
-bool CImage::showsUserTextureOnSolidLayer () const { return this->userTextureValue () != nullptr; }
+bool CImage::showsUserTextureOnSolidLayer () const {
+    return this->m_image.model->solidlayer && this->userTextureValue () != nullptr;
+}
 
 const glm::vec4& CImage::getColor4 () const {
     // "version" 2 materials take color and alpha together through g_Color4
@@ -3214,12 +1767,14 @@ void CImage::fillMissingSize (glm::vec2& size) const {
     }
 }
 
-std::optional<glm::vec4> CImage::userTextureRect (const glm::vec2& layer) const {
+std::optional<glm::vec4> CImage::userTextureRect (const glm::vec2& bufferSize) const {
     const std::string* value = this->userTextureValue ();
 
     if (value == nullptr) {
 	return std::nullopt;
     }
+
+    const glm::vec2 layer = this->displaySizeFor (bufferSize);
 
     // the answer only changes with the pick, the layer's size and the image's size (a video or a media cover brings
     // its own later); a failed load is tried again now and then, not every frame
@@ -3265,36 +1820,48 @@ std::optional<glm::vec4> CImage::userTextureRect (const glm::vec2& layer) const 
     // WE scales the image to cover the layer, keeping its aspect, the part that sticks out is cut off evenly
     const float textureAspect = static_cast<float> (cache.width) / static_cast<float> (cache.height);
     const float layerAspect = layer.x / layer.y;
-    const glm::vec2 cover = textureAspect > layerAspect ? glm::vec2 (layerAspect / textureAspect, 1.0f)
-							: glm::vec2 (1.0f, textureAspect / layerAspect);
-    const glm::vec2 uvScale = uvScaleOf (*texture);
-
-    cache.rect = glm::vec4 (
-	0.5f * (1.0f - cover.x) * uvScale.x, 0.5f * (1.0f - cover.y) * uvScale.y, 0.5f * (1.0f + cover.x) * uvScale.x,
-	0.5f * (1.0f + cover.y) * uvScale.y
-    );
+    cache.rect = coverRect (textureAspect, layerAspect, uvScaleOf (*texture));
 
     return cache.rect;
 }
 
 glm::vec2 CImage::uvScaleOf (const TextureProvider& texture) {
+    // image size over texture size whether or not the texture is animated (sub_1402091E0 reads the header's sizes, the
+    // gif frame size only goes into the layer size; sub_1401EDE30 puts the result at the quad's far corner). An
+    // animated texture's atlas is wider than its header says, so its scale comes from the header alone
     if (texture.isAnimated ()) {
+	if (const auto* animated = dynamic_cast<const CTexture*> (&texture); animated != nullptr) {
+	    return animated->getHeaderUvScale ();
+	}
+    }
+
+    // the header's size, a texture loaded one level down at render scale 2 keeps it
+    const auto& storage = *texture.getResolution ();
+
+    if (storage.x == static_cast<float> (texture.getRealWidth ())
+	&& storage.y == static_cast<float> (texture.getRealHeight ())) {
 	return { 1.0f, 1.0f };
     }
 
-    if (texture.getTextureWidth (0) == texture.getRealWidth ()
-	&& texture.getTextureHeight (0) == texture.getRealHeight ()) {
-	return { 1.0f, 1.0f };
-    }
-
-    return { static_cast<float> (texture.getRealWidth ()) / static_cast<float> (texture.getTextureWidth (0)),
-	     static_cast<float> (texture.getRealHeight ()) / static_cast<float> (texture.getTextureHeight (0)) };
+    return { static_cast<float> (texture.getRealWidth ()) / storage.x,
+	     static_cast<float> (texture.getRealHeight ()) / storage.y };
 }
 
 glm::vec2 CImage::textureUvScale () const {
     const auto& texture = this->getTexture ();
 
     return texture == nullptr ? glm::vec2 (1.0f) : uvScaleOf (*texture);
+}
+
+// an animated texture only moves through its frames where the material turns SPRITESHEET on (WE uppercases the names
+// of the material's combos, sub_1402BFB48); without it the layer's copy into an effect chain draws the whole image like
+// any other texture (live WE, 1302449230: flagged animated, ten 64x64 frames of a 3840x2160 photo)
+bool CImage::materialUsesSpriteSheet () const {
+    return std::ranges::any_of (this->getImage ().model->material->passes, [] (const auto& pass) {
+	return std::ranges::any_of (pass->combos, [] (const auto& combo) {
+	    return combo.second != 0 && strcasecmp (combo.first.c_str (), "SPRITESHEET") == 0;
+	});
+    });
 }
 
 glm::vec2 CImage::resolveGeometrySize () const {
@@ -3310,14 +1877,20 @@ glm::vec2 CImage::resolveGeometrySize () const {
     return size;
 }
 
-void CImage::updateScenePosition (const glm::vec2& size) {
-    glm::vec2 displaySize = size;
+glm::vec2 CImage::displaySizeFor (const glm::vec2& size) const {
     const glm::vec2 declared = this->getImage ().size;
     const auto& model = *this->getImage ().model;
 
     if (!model.fullscreen && !model.autosize && !model.puppet.has_value () && declared.x > 0.0f && declared.y > 0.0f) {
-	displaySize = declared;
+	return declared;
     }
+
+    return size;
+}
+
+void CImage::updateScenePosition (const glm::vec2& size) {
+    const glm::vec2 displaySize = this->displaySizeFor (size);
+    const auto& model = *this->getImage ().model;
 
     this->m_displaySize = displaySize;
 
@@ -3327,58 +1900,15 @@ void CImage::updateScenePosition (const glm::vec2& size) {
 }
 
 void CImage::uploadGeometryBuffers (const glm::vec2& size) {
-    const auto sceneSpacePosition = sceneQuad (this->m_pos);
-
-    const glm::vec2 uvScale = this->textureUvScale ();
-    float width = uvScale.x;
-    float height = uvScale.y;
-
-    float x = 0.0f;
-    float y = 0.0f;
-
-    this->m_lastUploadedCover = this->userTextureRect (size);
-
-    if (this->m_lastUploadedCover.has_value ()) {
-	x = this->m_lastUploadedCover->x;
-	y = this->m_lastUploadedCover->y;
-	width = this->m_lastUploadedCover->z;
-	height = this->m_lastUploadedCover->w;
-    }
-
-    GLfloat realWidth = size.x;
-    GLfloat realHeight = size.y;
-    GLfloat realX = 0.0f;
-    GLfloat realY = 0.0f;
-
-    if (this->getImage ().model->passthrough) {
-	x = 0.0f;
-	y = 0.0f;
-	width = 1.0f;
-	height = 1.0f;
-	realX = this->m_pos.x;
-	realY = this->m_pos.w;
-	realWidth = this->m_pos.z;
-	realHeight = this->m_pos.y;
-
-	if (this->getImage ().model->fullscreen) {
-	    realX = -1.0f;
-	    realY = -1.0f;
-	    realWidth = 1.0f;
-	    realHeight = 1.0f;
-	}
-    }
-
-    GLfloat texcoordCopy[] = { x, height, x, y, width, height, width, height, x, y, width, y };
-    GLfloat copySpacePosition[] = { realX,     realHeight, 0.0f, realX, realY, 0.0f, realWidth, realHeight, 0.0f,
-				    realWidth, realHeight, 0.0f, realX, realY, 0.0f, realWidth, realY,      0.0f };
+    const QuadGeometry quad = this->quadGeometry (size);
 
     glBindBuffer (GL_ARRAY_BUFFER, this->m_sceneSpacePosition);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (sceneSpacePosition), sceneSpacePosition.data (), GL_DYNAMIC_DRAW);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.sceneSpacePosition), quad.sceneSpacePosition.data (), GL_DYNAMIC_DRAW);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_copySpacePosition);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (copySpacePosition), copySpacePosition, GL_DYNAMIC_DRAW);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.copySpacePosition), quad.copySpacePosition.data (), GL_DYNAMIC_DRAW);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordCopy);
-    glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_DYNAMIC_DRAW);
-    this->uploadSceneTexCoords ({ x, y, width, height });
+    glBufferData (GL_ARRAY_BUFFER, sizeof (quad.texcoordCopy), quad.texcoordCopy.data (), GL_DYNAMIC_DRAW);
+    this->uploadSceneTexCoords (quad.cover);
     this->uploadShapePointMesh (size);
 
     this->m_modelViewProjectionCopy = this->getImage ().model->passthrough
@@ -3697,7 +2227,7 @@ GLuint CImage::getTexCoordPass () const { return this->m_texcoordPass; }
 void CImage::uploadSceneTexCoords (const glm::vec4& copy) {
     const auto& model = *this->getImage ().model;
     const auto texture = this->getTexture ();
-    const glm::vec2 texel = texture != nullptr ? glm::vec2 (texture->getTextureWidth (0), texture->getTextureHeight (0))
+    const glm::vec2 texel = texture != nullptr ? glm::vec2 (texture->getResolution ()->x, texture->getResolution ()->y)
 					       : glm::trunc (this->getSize ());
     const glm::vec2 inset = 0.15000001f / glm::max (texel, glm::vec2 (1.0f));
     const bool excluded = model.fullscreen || model.passthrough || model.solidlayer;

@@ -181,30 +181,31 @@ PuppetClipping::read (const std::vector<char>& data, size_t offset, int version,
     return clipping;
 }
 
-void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
-    constexpr uint32_t Target = 0x1;
-    constexpr uint32_t AtTargetsTarget = 0x4;
-    constexpr uint32_t Source = 0x8;
+namespace {
+constexpr uint32_t Target = 0x1;
+constexpr uint32_t AtTargetsTarget = 0x4;
+constexpr uint32_t Source = 0x8;
 
-    const auto partCount = static_cast<int> (this->parts.size ());
+struct Entry {
+    uint32_t record = 0;
+    int firstTarget = INT_MAX;
+    int firstSource = -1;
+    int lastSource = -1;
+    std::vector<uint32_t> maskParts;
+    std::vector<uint32_t> targets;
+};
 
-    if (this->order.size () != this->parts.size ()) {
-	this->order.resize (this->parts.size ());
+// sub_14020B720 walks the parts in their drawing order and finds them in the records by range index, so everything
+// below works on positions in that order
+std::vector<PuppetClipping::Record>
+recordsInDrawOrder (const std::vector<PuppetClipping::Record>& records, const std::vector<uint32_t>& order) {
+    std::vector<uint32_t> positionOf (order.size (), 0);
 
-	for (uint32_t index = 0; index < this->order.size (); index++) {
-	    this->order[index] = index;
-	}
+    for (uint32_t position = 0; position < order.size (); position++) {
+	positionOf[order[position]] = position;
     }
 
-    // sub_14020B720 walks the parts in their drawing order and finds them in the records by range index, so
-    // everything below works on positions in that order
-    std::vector<uint32_t> positionOf (this->parts.size (), 0);
-
-    for (uint32_t position = 0; position < this->order.size (); position++) {
-	positionOf[this->order[position]] = position;
-    }
-
-    std::vector<Record> ordered = this->records;
+    std::vector<PuppetClipping::Record> ordered = records;
 
     for (auto& record : ordered) {
 	for (auto* list : { &record.targets, &record.sources }) {
@@ -214,7 +215,11 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 	}
     }
 
-    std::vector<uint32_t> partFlags (this->parts.size (), 0);
+    return ordered;
+}
+
+std::vector<uint32_t> partFlagsOf (const std::vector<PuppetClipping::Record>& ordered, const size_t partCount) {
+    std::vector<uint32_t> partFlags (partCount, 0);
 
     for (const auto& record : ordered) {
 	for (const auto part : record.targets) {
@@ -225,27 +230,22 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 	    partFlags[part] |= Source;
 	}
 
-	if (record.flags & AtTargets) {
+	if (record.flags & PuppetClipping::AtTargets) {
 	    for (const auto part : record.targets) {
 		partFlags[part] |= AtTargetsTarget;
 	    }
 	}
     }
 
-    // last record naming a part as a target
-    std::map<uint32_t, uint32_t> targetRecord;
+    return partFlags;
+}
 
-    struct Entry {
-	uint32_t record = 0;
-	int firstTarget = INT_MAX;
-	int firstSource = -1;
-	int lastSource = -1;
-	std::vector<uint32_t> maskParts;
-	std::vector<uint32_t> targets;
-    };
-
+std::vector<Entry> entriesOf (
+    const std::vector<PuppetClipping::Record>& ordered, const std::vector<uint32_t>& partFlags,
+    std::map<uint32_t, uint32_t>& targetRecord, std::set<uint32_t>& hiddenSources
+) {
+    const auto partCount = static_cast<int> (partFlags.size ());
     std::vector<Entry> entries (ordered.size ());
-    std::set<uint32_t> hiddenSources;
 
     for (size_t index = 0; index < ordered.size (); index++) {
 	const auto& record = ordered[index];
@@ -266,7 +266,7 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 
 		entry.lastSource = part;
 
-		if (record.flags & HideSources) {
+		if (record.flags & PuppetClipping::HideSources) {
 		    hiddenSources.insert (part);
 		}
 	    }
@@ -289,73 +289,112 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 
     std::ranges::stable_sort (entries, [] (const Entry& a, const Entry& b) { return a.firstTarget < b.firstTarget; });
 
-    this->indices.clear ();
-    this->draws.clear ();
-    this->commands.clear ();
+    return entries;
+}
 
-    const auto addDraw = [this, &meshIndices] (const std::vector<uint32_t>& list) {
-	Draw draw { .offset = static_cast<uint32_t> (this->indices.size ()), .count = 0 };
+class CommandWriter {
+public:
+    CommandWriter (
+	PuppetClipping& clipping, const std::vector<uint16_t>& meshIndices,
+	const std::vector<PuppetClipping::Record>& ordered
+    ) : m_clipping (clipping), m_meshIndices (meshIndices), m_ordered (ordered) { }
+
+    void add (const uint32_t part) { this->m_pending.push_back (part); }
+
+    void flush () {
+	if (this->m_pending.empty ()) {
+	    return;
+	}
+
+	this->addDraw (this->m_pending);
+	this->m_clipping.commands.push_back (PuppetClipping::PlainDraw);
+	this->m_pending.clear ();
+    }
+
+    // sub_14020CAB0
+    void drawMasked (const Entry& entry, const std::vector<uint32_t>& targets) {
+	auto& commands = this->m_clipping.commands;
+	std::vector<int> chain;
+	for (int parent = this->m_ordered[entry.record].parent; parent != -1; parent = this->m_ordered[parent].parent) {
+	    chain.push_back (parent);
+	}
+
+	this->m_maskDraws[entry.record] = this->addDraw (entry.maskParts);
+	this->addDraw (targets);
+
+	if (chain.empty ()) {
+	    commands.push_back (PuppetClipping::Mask);
+	} else {
+	    commands.push_back (PuppetClipping::NestedMask);
+	    commands.push_back (static_cast<int> (chain.size ()));
+
+	    for (const auto parent : chain) {
+		commands.push_back (parent);
+		commands.push_back (this->m_maskDraws[parent]);
+	    }
+	}
+
+	commands.push_back (static_cast<int> (entry.record));
+    }
+
+private:
+    int addDraw (const std::vector<uint32_t>& list) {
+	auto& clipping = this->m_clipping;
+	PuppetClipping::Draw draw { .offset = static_cast<uint32_t> (clipping.indices.size ()), .count = 0 };
 
 	for (const auto part : list) {
-	    const auto& range = this->parts[this->order[part]];
-	    this->indices.insert (
-		this->indices.end (), meshIndices.begin () + range.firstIndex,
-		meshIndices.begin () + range.firstIndex + range.indexCount
+	    const auto& range = clipping.parts[clipping.order[part]];
+	    clipping.indices.insert (
+		clipping.indices.end (), this->m_meshIndices.begin () + range.firstIndex,
+		this->m_meshIndices.begin () + range.firstIndex + range.indexCount
 	    );
 	    draw.count += range.indexCount;
 	}
 
-	this->draws.push_back (draw);
-	return static_cast<int> (this->draws.size () - 1);
-    };
+	clipping.draws.push_back (draw);
+	return static_cast<int> (clipping.draws.size () - 1);
+    }
 
-    std::vector<uint32_t> pending;
-    std::map<uint32_t, int> maskDraws;
+    PuppetClipping& m_clipping;
+    const std::vector<uint16_t>& m_meshIndices;
+    const std::vector<PuppetClipping::Record>& m_ordered;
+    std::vector<uint32_t> m_pending;
+    std::map<uint32_t, int> m_maskDraws;
+};
+}
 
-    const auto flush = [&] () {
-	if (pending.empty ()) {
-	    return;
+void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
+    const auto partCount = static_cast<int> (this->parts.size ());
+
+    if (this->order.size () != this->parts.size ()) {
+	this->order.resize (this->parts.size ());
+
+	for (uint32_t index = 0; index < this->order.size (); index++) {
+	    this->order[index] = index;
 	}
+    }
 
-	addDraw (pending);
-	this->commands.push_back (PlainDraw);
-	pending.clear ();
-    };
+    const std::vector<Record> ordered = recordsInDrawOrder (this->records, this->order);
+    const std::vector<uint32_t> partFlags = partFlagsOf (ordered, this->parts.size ());
 
-    // sub_14020CAB0
-    const auto drawMasked = [&] (const Entry& entry, const std::vector<uint32_t>& targets) {
-	std::vector<int> chain;
-	for (int parent = ordered[entry.record].parent; parent != -1; parent = ordered[parent].parent) {
-	    chain.push_back (parent);
-	}
+    std::map<uint32_t, uint32_t> targetRecord;
+    std::set<uint32_t> hiddenSources;
+    const std::vector<Entry> entries = entriesOf (ordered, partFlags, targetRecord, hiddenSources);
 
-	maskDraws[entry.record] = addDraw (entry.maskParts);
-	addDraw (targets);
+    this->indices.clear ();
+    this->draws.clear ();
+    this->commands.clear ();
 
-	if (chain.empty ()) {
-	    this->commands.push_back (Mask);
-	} else {
-	    this->commands.push_back (NestedMask);
-	    this->commands.push_back (static_cast<int> (chain.size ()));
-
-	    for (const auto parent : chain) {
-		this->commands.push_back (parent);
-		this->commands.push_back (maskDraws[parent]);
-	    }
-	}
-
-	this->commands.push_back (static_cast<int> (entry.record));
-    };
+    CommandWriter writer (*this, meshIndices, ordered);
 
     for (int part = 0; part < partCount; part++) {
 	const uint32_t flags = partFlags[part];
 
 	if (!(flags & Target)) {
 	    if (!hiddenSources.contains (part)) {
-		pending.push_back (part);
+		writer.add (part);
 	    }
 	} else if (!(flags & (Source | AtTargetsTarget))) {
-	    // drawn with its record
 	    continue;
 	}
 
@@ -365,8 +404,8 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 		    continue;
 		}
 
-		flush ();
-		drawMasked (entry, entry.targets);
+		writer.flush ();
+		writer.drawMasked (entry, entry.targets);
 	    }
 	} else if (flags & AtTargetsTarget) {
 	    // WE's loop (0x14020c2a0) looks up the first part every step, so every later part joins and draws again
@@ -382,11 +421,11 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 
 	    const auto entry = std::ranges::find (entries, found->second, &Entry::record);
 	    if (entry != entries.end ()) {
-		flush ();
-		drawMasked (*entry, targets);
+		writer.flush ();
+		writer.drawMasked (*entry, targets);
 	    }
 	}
     }
 
-    flush ();
+    writer.flush ();
 }

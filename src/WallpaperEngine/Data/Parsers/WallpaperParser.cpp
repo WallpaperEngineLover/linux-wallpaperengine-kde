@@ -42,112 +42,131 @@ bool isPassthroughImage (const Object& object) {
 // WE links an object to its parent while creating the objects in array order and resolves parents further down the
 // array in a second pass (sub_140186C90), each time dropping the link when passthrough layers would nest deeper than 3:
 // the passthrough ancestors plus the longest passthrough chain from the object down (sub_1401DE470, sub_1401DE750)
-void dropDeepPassthroughParents (ObjectList& objects) {
-    const int count = static_cast<int> (objects.size ());
-    std::vector<int> linked (count, -1);
-    std::vector<std::vector<int>> children (count);
+class PassthroughLinker {
+public:
+    explicit PassthroughLinker (ObjectList& objects) :
+	m_objects (objects), m_count (static_cast<int> (objects.size ())), m_linked (m_count, -1),
+	m_children (m_count) { }
 
-    const auto ancestorsDepth = [&] (int index) {
+    void run () {
+	linkInOrder ();
+	linkRemaining ();
+    }
+
+private:
+    ObjectList& m_objects;
+    int m_count;
+    std::vector<int> m_linked;
+    std::vector<std::vector<int>> m_children;
+
+    [[nodiscard]] int ancestorsDepth (int index) const {
 	int depth = 0;
 
-	for (int steps = 0; index != -1 && steps < count; steps++, index = linked[index]) {
-	    depth += isPassthroughImage (*objects[index]) ? 1 : 0;
+	for (int steps = 0; index != -1 && steps < m_count; steps++, index = m_linked[index]) {
+	    depth += isPassthroughImage (*m_objects[index]) ? 1 : 0;
 	}
 
 	return depth;
-    };
-    const auto chainDepth = [&] (const auto& self, int index, int level) -> int {
-	const int own = isPassthroughImage (*objects[index]) ? 1 : 0;
+    }
+
+    [[nodiscard]] int chainDepth (int index, int level) const {
+	const int own = isPassthroughImage (*m_objects[index]) ? 1 : 0;
 	int depth = own;
 
-	if (level < count) {
-	    for (const int child : children[index]) {
-		depth = std::max (depth, self (self, child, level + 1) + own);
+	if (level < m_count) {
+	    for (const int child : m_children[index]) {
+		depth = std::max (depth, chainDepth (child, level + 1) + own);
 	    }
 	}
 
 	return depth;
-    };
-    const auto link = [&] (int index, int parent) {
-	if (linked[index] != -1) {
-	    std::erase (children[linked[index]], index);
-	}
+    }
 
-	linked[index] = parent;
-	children[parent].push_back (index);
-    };
-    const auto tooDeep
-	= [&] (int index, int parent) { return ancestorsDepth (parent) + chainDepth (chainDepth, index, 0) > 3; };
-    const auto drop = [&] (int index) {
-	sLog.out (
-	    "Object ", objects[index]->id, " loses its parent ", objects[index]->parent.value (),
-	    ": passthrough layers nest deeper than 3"
-	);
-	objects[index]->parent = std::nullopt;
-    };
+    [[nodiscard]] bool tooDeep (int index, int parent) const {
+	return ancestorsDepth (parent) + chainDepth (index, 0) > 3;
+    }
 
-    for (int index = 0; index < count; index++) {
-	if (!objects[index]->parent.has_value ()) {
-	    continue;
-	}
+    void link (int index, int parent) {
+	unlink (index);
+	m_linked[index] = parent;
+	m_children[parent].push_back (index);
+    }
 
-	int parent = -1;
-
-	for (int other = 0; other <= index; other++) {
-	    if (objects[other]->id == objects[index]->parent.value ()) {
-		parent = other;
-		break;
-	    }
-	}
-
-	if (parent == index || (parent != -1 && tooDeep (index, parent))) {
-	    drop (index);
-	} else if (parent != -1) {
-	    link (index, parent);
+    void unlink (int index) {
+	if (m_linked[index] != -1) {
+	    std::erase (m_children[m_linked[index]], index);
+	    m_linked[index] = -1;
 	}
     }
 
-    for (int index = 0; index < count; index++) {
-	if (!objects[index]->parent.has_value ()) {
-	    continue;
-	}
+    void drop (int index) {
+	sLog.out (
+	    "Object ", m_objects[index]->id, " loses its parent ", m_objects[index]->parent.value (),
+	    ": passthrough layers nest deeper than 3"
+	);
+	m_objects[index]->parent = std::nullopt;
+    }
 
-	int parent = -1;
-
-	for (int other = 0; other < count; other++) {
-	    if (other != index && objects[other]->id == objects[index]->parent.value ()) {
-		parent = other;
-		break;
+    [[nodiscard]] int findParent (int index, int last, bool allowSelf) const {
+	for (int other = 0; other <= last; other++) {
+	    if ((allowSelf || other != index) && m_objects[other]->id == m_objects[index]->parent.value ()) {
+		return other;
 	    }
 	}
 
-	if (parent == -1 || linked[index] == parent) {
-	    continue;
-	}
+	return -1;
+    }
 
-	// a parent below the object is a cycle, left to the scene's own guards
+    [[nodiscard]] bool isCycle (int index, int parent) const {
 	bool below = false;
 
-	for (int current = parent, steps = 0; current != -1 && steps < count; current = linked[current], steps++) {
+	for (int current = parent, steps = 0; current != -1 && steps < m_count; current = m_linked[current], steps++) {
 	    below = below || current == index;
 	}
 
-	if (below) {
-	    continue;
-	}
+	return below;
+    }
 
-	if (tooDeep (index, parent)) {
-	    if (linked[index] != -1) {
-		std::erase (children[linked[index]], index);
-		linked[index] = -1;
+    void linkInOrder () {
+	for (int index = 0; index < m_count; index++) {
+	    if (!m_objects[index]->parent.has_value ()) {
+		continue;
 	    }
 
-	    drop (index);
-	} else {
-	    link (index, parent);
+	    const int parent = findParent (index, index, true);
+
+	    if (parent == index || (parent != -1 && tooDeep (index, parent))) {
+		drop (index);
+	    } else if (parent != -1) {
+		link (index, parent);
+	    }
 	}
     }
-}
+
+    void linkRemaining () {
+	for (int index = 0; index < m_count; index++) {
+	    if (!m_objects[index]->parent.has_value ()) {
+		continue;
+	    }
+
+	    const int parent = findParent (index, m_count - 1, false);
+
+	    // a parent below the object is a cycle, left to the scene's own guards
+	    if (parent == -1 || m_linked[index] == parent || isCycle (index, parent)) {
+		continue;
+	    }
+
+	    if (tooDeep (index, parent)) {
+		unlink (index);
+		drop (index);
+	    } else {
+		link (index, parent);
+	    }
+	}
+    }
+};
+
+void dropDeepPassthroughParents (ObjectList& objects) { PassthroughLinker (objects).run (); }
 
 bool isDisabled (const JSON& data) {
     const auto it = data.find ("disabled");
@@ -308,6 +327,8 @@ WallpaperUniquePtr WallpaperParser::parse (const JSON& file, Project& project) {
 	    return parseVideo (file, project);
 	case Project::Type_Web:
 	    return parseWeb (file, project);
+	case Project::Type_StillImage:
+	    return parseStillImage (file, project);
 	default:
 	    sLog.exception ("Unexpected project type value found... This is likely a bug");
     }
@@ -392,10 +413,12 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
             },
             .lightConfig = parseLightConfig (general),
             .camera = {
-                .fade = general.user ("camerafade", properties, false),
+                // a scene without these keys keeps the scene constructor's flags (sub_140186C90: +224 = 38, bloom 2,
+                // camerafade 4, clearenabled 0x20); live WE on the Windows VM blooms a scene that has no "bloom" key
+                .fade = general.user ("camerafade", properties, true),
                 .preview = general.optional ("camerapreview", false),
                 .bloom = {
-                    .enabled = general.user ("bloom", properties, false),
+                    .enabled = general.user ("bloom", properties, true),
                     .strength = general.user ("bloomstrength", properties, 2.0f),
                     .threshold = general.user ("bloomthreshold", properties, 0.65f),
                     .hdr = general.user ("hdr", properties, false),
@@ -437,6 +460,7 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
                 }
             },
             .transparentSorting = general.user ("transparentsorting", properties, false),
+            .customSortOrder = general.user ("customsortorder", properties, false),
             .spriteSheetRefreshSync = spriteSheetRefreshSync,
             .physics = {
                 .gravityDirection = general.user ("gravitydirection", properties, glm::vec3 (0.0f, -1.0f, 0.0f)),
@@ -453,6 +477,10 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
 
 VideoUniquePtr WallpaperParser::parseVideo (const JSON& file, Project& project) {
     return std::make_unique<Video> (WallpaperData { .filename = file, .project = project });
+}
+
+StillImageUniquePtr WallpaperParser::parseStillImage (const JSON& file, Project& project) {
+    return std::make_unique<StillImage> (WallpaperData { .filename = file, .project = project });
 }
 
 WebUniquePtr WallpaperParser::parseWeb (const JSON& file, Project& project) {

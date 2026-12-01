@@ -1,6 +1,7 @@
 #include "CText.h"
 #include "ParallaxClamp.h"
 #include "WallpaperEngine/Render/DepthRange.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 #include "WallpaperEngine/Render/Fonts/SystemFonts.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "WallpaperEngine/Assets/AssetLocator.h"
+#include "WallpaperEngine/Data/Model/Alignment.h"
 #include "WallpaperEngine/Data/Model/DynamicValue.h"
 #include "WallpaperEngine/Data/Model/Material.h"
 #include "WallpaperEngine/Data/Model/Object.h"
@@ -227,15 +229,17 @@ const Material& compositeMaterial () {
     return *material;
 }
 
+// the property setter looks the string up in a table that starts with "left" and takes that first entry when nothing
+// matches (sub_14025A880, live WE: "Center", "" and "middle" all align left)
 TextAlign parseAlign (const std::string& align) {
-    if (align == "left") {
-	return TextAlign::Left;
+    if (align == "center") {
+	return TextAlign::Center;
     }
     if (align == "right") {
 	return TextAlign::Right;
     }
 
-    return TextAlign::Center;
+    return TextAlign::Left;
 }
 }
 
@@ -340,8 +344,6 @@ void CText::destroyPasses () {
 	delete pass;
     }
     m_passes.clear ();
-    m_mainFBO = nullptr;
-    m_subFBO = nullptr;
     m_currentMainFBO = nullptr;
     m_currentSubFBO = nullptr;
 }
@@ -439,7 +441,7 @@ void warnAboutSubstitute (const std::string& font, const std::string& matchedFam
 
 bool CText::loadFont () {
     // wallpapers packed in .pkg don't expose physical paths, so the font is read into memory
-    if (!m_loadedFont.empty () && m_loadedFont.rfind ("systemfont_", 0) != 0) {
+    if (!m_loadedFont.empty () && !m_loadedFont.starts_with ("systemfont_")) {
 	try {
 	    if (m_layout.setPrimaryFont (sharedFontData (getAssetLocator (), m_loadedFont), m_loadedFont)) {
 		return true;
@@ -532,17 +534,11 @@ glm::vec2 CText::currentPadding () const {
 // sub_1402585C0 with the margins sub_140183A70 computes: how much of the scene the output crops off each edge (negative
 // when it letterboxes), so a text anchored to an edge or corner keeps its distance to what is actually visible there
 glm::vec2 CText::screenAnchorOffset () const {
-    static const std::vector<std::pair<std::string, glm::ivec2>> anchors = {
-	{ "center", { 0, 0 } },       { "top", { 0, 1 } },          { "topright", { 1, 1 } },
-	{ "right", { 1, 0 } },        { "bottomright", { 1, -1 } }, { "bottom", { 0, -1 } },
-	{ "bottomleft", { -1, -1 } }, { "left", { -1, 0 } },        { "topleft", { -1, 1 } },
-    };
-
     const std::string& name = m_text.anchor->value->getString ();
-    const auto it = std::ranges::find_if (anchors, [&name] (const auto& anchor) { return anchor.first == name; });
+    const auto flags = Data::Model::alignmentFlags (name);
     const auto& state = this->getScene ().getState ();
 
-    if (it == anchors.end () || state.getViewportWidth () <= 0 || state.getViewportHeight () <= 0) {
+    if (!flags.has_value () || state.getViewportWidth () <= 0 || state.getViewportHeight () <= 0) {
 	return { 0.0f, 0.0f };
     }
 
@@ -560,7 +556,14 @@ glm::vec2 CText::screenAnchorOffset () const {
 	return side < 0 ? low : side > 0 ? -high : (low - high) * 0.5f;
     };
 
-    return { axis (it->second.x, left, right), axis (it->second.y, bottom, top) };
+    const int sideX = (*flags & Data::Model::ImageAlignment_Right) != 0 ? 1
+	: (*flags & Data::Model::ImageAlignment_Left) != 0              ? -1
+									: 0;
+    const int sideY = (*flags & Data::Model::ImageAlignment_Top) != 0 ? 1
+	: (*flags & Data::Model::ImageAlignment_Bottom) != 0          ? -1
+								      : 0;
+
+    return { axis (sideX, left, right), axis (sideY, bottom, top) };
 }
 
 CText::PassLayout CText::currentPassLayout () const {
@@ -743,10 +746,12 @@ CPass* CText::createFontPass (const std::shared_ptr<const CFBO>& destination, co
 	}
 
 	pass->setGeometryCallback (
-	    nullptr, [this] () { glDrawArrays (GL_TRIANGLES, 0, m_colorGlyphVertexCount); }, nullptr
+	    nullptr, [this] () { DrawStats::arrays (GL_TRIANGLES, 0, m_colorGlyphVertexCount); }, nullptr
 	);
     } else {
-	pass->setGeometryCallback (nullptr, [this] () { glDrawArrays (GL_TRIANGLES, 0, m_glyphVertexCount); }, nullptr);
+	pass->setGeometryCallback (
+	    nullptr, [this] () { DrawStats::arrays (GL_TRIANGLES, 0, m_glyphVertexCount); }, nullptr
+	);
     }
 
     for (int i = 0; i < 4; i++) {
@@ -756,14 +761,11 @@ CPass* CText::createFontPass (const std::shared_ptr<const CFBO>& destination, co
     return pass;
 }
 
-void CText::buildPasses () {
-    this->destroyPasses ();
-
+// sub_1401B3430 picks the material by atlas kind and the depth flag (params +25), colour glyphs get the rgba
+// variants; the effect combos come from sub_1401B3B60. False when a material can't be loaded
+bool CText::loadFontMaterials () {
     const auto& project = this->getScene ().getScene ().project;
     const PassLayout& layout = m_passLayout;
-
-    // sub_1401B3430 picks the material by atlas kind and the depth flag (params +25), colour glyphs get the rgba
-    // variants; the effect combos come from sub_1401B3B60
     const std::string depthSuffix = layout.depth ? "_depth" : "";
     const std::string msdfSuffix = layout.msdf ? "_msdf" : "";
 
@@ -780,16 +782,11 @@ void CText::buildPasses () {
 	    ? MaterialParser::load (project, "materials/util/composelayer_clearalpha.json")
 	    : nullptr;
 	// genericimage4 for scene version 3+ (sub_140257840)
-	m_passthroughMaterial = layout.buffered && layout.passthrough
-	    ? MaterialParser::load (
-		  project,
-		  project.sceneVersion >= 3 ? "materials/util/effectpassthrough_4.json"
-					    : "materials/util/effectpassthrough.json"
-	      )
-	    : nullptr;
+	m_passthroughMaterial
+	    = layout.buffered && layout.passthrough ? MaterialParser::loadPassthrough (project) : nullptr;
     } catch (const std::exception& e) {
 	sLog.error ("CText: cannot load the font materials for ", m_text.name, ": ", e.what ());
-	return;
+	return false;
     }
 
     // sub_140257840: in 3D scenes the composite's material gets depthtest "enabled" unless the text disables it
@@ -799,75 +796,61 @@ void CText::buildPasses () {
 	}
     }
 
-    m_compositePassCount = 0;
+    return true;
+}
 
-    m_fontOverride.combos.clear ();
+// no effects: background and glyphs go straight into the scene like sub_140258050
+void CText::buildDirectPasses () {
+    const PassLayout& layout = m_passLayout;
 
-    if (layout.outline) {
-	m_fontOverride.combos.emplace ("OUTLINE_ENABLED", 1);
-    }
-    if (layout.blur) {
-	m_fontOverride.combos.emplace ("BLUR_ENABLED", 1);
-    }
-    if (layout.dropShadow) {
-	m_fontOverride.combos.emplace ("DROP_SHADOW_ENABLED", 1);
-    }
+    if (m_backgroundMaterial != nullptr) {
+	auto* background = new CPass (
+	    *this, std::make_shared<FBOProvider> (this), **m_backgroundMaterial->passes.begin (), std::nullopt,
+	    std::nullopt, std::nullopt
+	);
+	background->setDestination (this->getScene ().getFBO ());
+	// the flat shader samples nothing, but passes without an input are skipped
+	background->setInput (m_atlas);
+	background->setPosition (m_backgroundPositions);
+	background->setTexCoord (m_quadTexcoords);
+	background->setModelMatrix (&m_modelMatrix);
+	background->setViewProjectionMatrix (&m_viewProjectionMatrix);
+	background->setModelViewProjectionMatrix (&m_glyphSceneMatrix);
+	background->setModelViewProjectionMatrixInverse (&m_glyphSceneMatrixInverse);
+	background->addUniform ("g_Color", &m_backgroundColor);
+	background->addUniform ("g_Alpha", &m_backgroundAlpha);
+	background->addUniform ("g_Color4", &m_backgroundColor4);
 
-    if (!layout.buffered) {
-	// no effects: background and glyphs go straight into the scene like sub_140258050
-	if (m_backgroundMaterial != nullptr) {
-	    auto* background = new CPass (
-		*this, std::make_shared<FBOProvider> (this), **m_backgroundMaterial->passes.begin (), std::nullopt,
-		std::nullopt, std::nullopt
-	    );
-	    background->setDestination (this->getScene ().getFBO ());
-	    // the flat shader samples nothing, but passes without an input are skipped
-	    background->setInput (m_atlas);
-	    background->setPosition (m_backgroundPositions);
-	    background->setTexCoord (m_quadTexcoords);
-	    background->setModelMatrix (&m_modelMatrix);
-	    background->setViewProjectionMatrix (&m_viewProjectionMatrix);
-	    background->setModelViewProjectionMatrix (&m_glyphSceneMatrix);
-	    background->setModelViewProjectionMatrixInverse (&m_glyphSceneMatrixInverse);
-	    background->addUniform ("g_Color", &m_backgroundColor);
-	    background->addUniform ("g_Alpha", &m_backgroundAlpha);
-	    background->addUniform ("g_Color4", &m_backgroundColor4);
-
-	    // colorBlendMode 31 draws the text and its background additively (sub_140258050)
-	    if (layout.blendMode == 31) {
-		background->setBlendingMode (BlendingMode_Additive);
-	    }
-
-	    m_passes.push_back (background);
+	// colorBlendMode 31 draws the text and its background additively (sub_140258050)
+	if (layout.blendMode == 31) {
+	    background->setBlendingMode (BlendingMode_Additive);
 	}
 
-	auto* glyphs = this->createFontPass (this->getScene ().getFBO (), &m_glyphSceneMatrix, false);
+	m_passes.push_back (background);
+    }
+
+    auto* glyphs = this->createFontPass (this->getScene ().getFBO (), &m_glyphSceneMatrix, false);
+
+    if (layout.blendMode == 31) {
+	glyphs->setBlendingMode (BlendingMode_Additive);
+    }
+
+    m_passes.push_back (glyphs);
+
+    // sub_1401B3430 draws the colour glyphs' buffer after the others
+    if (layout.color) {
+	auto* colorGlyphs = this->createFontPass (this->getScene ().getFBO (), &m_glyphSceneMatrix, true);
 
 	if (layout.blendMode == 31) {
-	    glyphs->setBlendingMode (BlendingMode_Additive);
+	    colorGlyphs->setBlendingMode (BlendingMode_Additive);
 	}
 
-	m_passes.push_back (glyphs);
-
-	// sub_1401B3430 draws the colour glyphs' buffer after the others
-	if (layout.color) {
-	    auto* colorGlyphs = this->createFontPass (this->getScene ().getFBO (), &m_glyphSceneMatrix, true);
-
-	    if (layout.blendMode == 31) {
-		colorGlyphs->setBlendingMode (BlendingMode_Additive);
-	    }
-
-	    m_passes.push_back (colorGlyphs);
-	}
-
-	return;
+	m_passes.push_back (colorGlyphs);
     }
+}
 
-    if (layout.bufferSize.x <= 0 || layout.bufferSize.y <= 0) {
-	return;
-    }
-
-    const glm::vec2 fboSize = { static_cast<float> (layout.bufferSize.x), static_cast<float> (layout.bufferSize.y) };
+void CText::buildBufferedBase (const glm::vec2& fboSize) {
+    const PassLayout& layout = m_passLayout;
 
     // same buffers as image layers (shared vtable slot 23, sub_1401EA500): _rt_imageLayerComposite_<id>_a/_b, RGBA16F
     // in HDR, stable across box resizes
@@ -884,8 +867,8 @@ void CText::buildPasses () {
 	return scene.create (name, format, TextureFlags_ClampUVs, 1.0f, fboSize, fboSize);
     };
 
-    this->m_currentMainFBO = this->m_mainFBO = sceneBuffer ("_a");
-    this->m_currentSubFBO = this->m_subFBO = sceneBuffer ("_b");
+    this->m_currentMainFBO = sceneBuffer ("_a");
+    this->m_currentSubFBO = sceneBuffer ("_b");
 
     // sub_140257C30: the buffer starts out as the opaque background, or as the scene behind the text with alpha 0
     // (composelayer_clearalpha), so the glyphs' translucent edges blend towards what they will be drawn over
@@ -920,11 +903,12 @@ void CText::buildPasses () {
 	colorGlyphs->setKeepDestination (true);
 	m_passes.push_back (colorGlyphs);
     }
+}
 
-    std::shared_ptr<const TextureProvider> asInput = m_currentMainFBO;
-    CPass* lastEffectPass = nullptr;
-    bool lastWritesToTarget = false;
-
+void CText::buildEffectPasses (
+    const glm::vec2& fboSize, std::shared_ptr<const TextureProvider>& asInput, Effects::CPass*& lastEffectPass,
+    bool& lastWritesToTarget
+) {
     for (const auto& effect : m_text.effects) {
 	if (!effect->visible->value->getBool ()) {
 	    continue;
@@ -941,7 +925,6 @@ void CText::buildPasses () {
 
 	this->registerEffectBuffers (*effect, std::move (buffers));
 
-	// same target/previous bookkeeping as CImage::setupPasses
 	bool inTargetSequence = false;
 	std::shared_ptr<const TextureProvider> sequenceInput = nullptr;
 
@@ -959,12 +942,14 @@ void CText::buildPasses () {
 		  )
 		: std::nullopt;
 
+	    const TextureMap binds = effectPass->activeBinds (effect->combos);
+
 	    for (auto& matPass : effectPass->material.value ()->passes) {
 		const auto target = effectPass->target.has_value ()
 		    ? *effectPass->target
 		    : std::optional<std::reference_wrapper<std::string>> (std::nullopt);
 
-		auto* cpass = new CPass (*this, fboProvider, *matPass, override, effectPass->binds, target);
+		auto* cpass = new CPass (*this, fboProvider, *matPass, override, binds, target);
 		std::shared_ptr<const CFBO> drawTo = this->m_currentSubFBO;
 		bool writesToTarget = false;
 
@@ -1014,25 +999,28 @@ void CText::buildPasses () {
 	    }
 	}
     }
+}
 
-    // without flag 0x10 the last effect pass draws onto the scene (sub_1401EBF60), depth tested only for 3D text
-    if (m_passthroughMaterial == nullptr && lastEffectPass != nullptr && !lastWritesToTarget) {
-	lastEffectPass->setDestination (this->getScene ().getFBO ());
-	lastEffectPass->setPosition (m_compositePosition);
-	lastEffectPass->setTexCoord (m_finalTexcoords);
-	lastEffectPass->setModelViewProjectionMatrix (&m_compositeMatrix);
-	lastEffectPass->setModelViewProjectionMatrixInverse (&m_compositeMatrixInverse);
-	lastEffectPass->setBlendingMode (BlendingMode_Translucent);
-	lastEffectPass->setDepthState (
-	    std::make_pair (
-		layout.depth ? DepthtestMode_Enabled : DepthtestMode_Disabled, lastEffectPass->getPass ().depthwrite
-	    )
-	);
-	m_compositePassCount = 1;
-	return;
-    }
+// without flag 0x10 the last effect pass draws onto the scene (sub_1401EBF60), depth tested only for 3D text
+void CText::redirectLastEffectPass (Effects::CPass* lastEffectPass) {
+    lastEffectPass->setDestination (this->getScene ().getFBO ());
+    lastEffectPass->setPosition (m_compositePosition);
+    lastEffectPass->setTexCoord (m_finalTexcoords);
+    lastEffectPass->setModelViewProjectionMatrix (&m_compositeMatrix);
+    lastEffectPass->setModelViewProjectionMatrixInverse (&m_compositeMatrixInverse);
+    lastEffectPass->setBlendingMode (BlendingMode_Translucent);
+    lastEffectPass->setDepthState (
+	std::make_pair (
+	    m_passLayout.depth ? DepthtestMode_Enabled : DepthtestMode_Disabled, lastEffectPass->getPass ().depthwrite
+	)
+    );
+    m_compositePassCount = 1;
+}
 
-    // flag 0x10: effectpassthrough with BLENDMODE (sub_140257840) in white, translucent or additive for mode 31
+// flag 0x10: effectpassthrough with BLENDMODE (sub_140257840) in white, translucent or additive for mode 31
+void CText::addCompositePasses (const std::shared_ptr<const TextureProvider>& asInput) {
+    const PassLayout& layout = m_passLayout;
+
     m_passthroughOverride.combos.clear ();
 
     if (m_passthroughMaterial != nullptr) {
@@ -1071,6 +1059,56 @@ void CText::buildPasses () {
     }
 }
 
+void CText::buildPasses () {
+    this->destroyPasses ();
+
+    const PassLayout& layout = m_passLayout;
+
+    if (!this->loadFontMaterials ()) {
+	return;
+    }
+
+    m_compositePassCount = 0;
+
+    m_fontOverride.combos.clear ();
+
+    if (layout.outline) {
+	m_fontOverride.combos.emplace ("OUTLINE_ENABLED", 1);
+    }
+    if (layout.blur) {
+	m_fontOverride.combos.emplace ("BLUR_ENABLED", 1);
+    }
+    if (layout.dropShadow) {
+	m_fontOverride.combos.emplace ("DROP_SHADOW_ENABLED", 1);
+    }
+
+    if (!layout.buffered) {
+	this->buildDirectPasses ();
+	return;
+    }
+
+    if (layout.bufferSize.x <= 0 || layout.bufferSize.y <= 0) {
+	return;
+    }
+
+    const glm::vec2 fboSize = { static_cast<float> (layout.bufferSize.x), static_cast<float> (layout.bufferSize.y) };
+
+    this->buildBufferedBase (fboSize);
+
+    std::shared_ptr<const TextureProvider> asInput = m_currentMainFBO;
+    CPass* lastEffectPass = nullptr;
+    bool lastWritesToTarget = false;
+
+    this->buildEffectPasses (fboSize, asInput, lastEffectPass, lastWritesToTarget);
+
+    if (m_passthroughMaterial == nullptr && lastEffectPass != nullptr && !lastWritesToTarget) {
+	this->redirectLastEffectPass (lastEffectPass);
+	return;
+    }
+
+    this->addCompositePasses (asInput);
+}
+
 void CText::render () {
     if (!m_initialized) {
 	return;
@@ -1084,7 +1122,7 @@ void CText::render () {
 	return;
     }
 
-    std::string renderedText = m_lastRenderedText;
+    std::string renderedText;
     if (m_layerHandle != Scripting::kInvalidLayerHandle) {
 	auto& se = this->getScene ().getScriptEngine ();
 	se.tickLayer (
@@ -1283,7 +1321,6 @@ void CText::updateBufferMatrix () {
 	    DepthRange::toClip (glm::ortho<float> (0.0f, size.x, size.y, 0.0f)),
 	    glm::vec3 (padding.x - std::min (m_result.minX, 0.0f), padding.y - m_result.bottom, 0.0f)
 	);
-	m_glyphBufferMatrixInverse = glm::inverse (m_glyphBufferMatrix);
     }
 }
 

@@ -26,6 +26,135 @@ void SubprocessApp::OnContextCreated (
 	console.error('[lwe] alert(): ' + message);
     };
 
+    // the page stops while paused (WE's ___wpxPause): timers, animation frames, CSS animations, media and audio contexts; callbacks
+    // scheduled meanwhile run on resume. The wrappers must be in place before the page's scripts take references to them
+    var paused = false;
+    var heldFrames = [];
+    var heldTimeouts = [];
+    var heldIntervals = [];
+    var heldId = 0;
+    var pausedMedia = [];
+    var pausedContexts = [];
+    var audioContexts = [];
+    var HELD_LIMIT = 1000;
+    var nativeFrame = window.requestAnimationFrame;
+    var nativeCancelFrame = window.cancelAnimationFrame;
+    var nativeTimeout = window.setTimeout;
+    var nativeClearTimeout = window.clearTimeout;
+    var nativeInterval = window.setInterval;
+    var nativeClearInterval = window.clearInterval;
+    var withoutId = function (list, id) { return list.filter(function (entry) { return entry.id !== id; }); };
+    // ids handed out while paused are negative; once the call is made for real the page's id has to reach the native one
+    var resolved = {};
+    var nativeId = function (id) { return Object.prototype.hasOwnProperty.call(resolved, id) ? resolved[id] : id; };
+
+    window.requestAnimationFrame = function (callback) {
+	if (!paused) return nativeFrame(callback);
+	if (heldFrames.length >= HELD_LIMIT) return 0;
+	var entry = { id: --heldId, callback: callback };
+	heldFrames.push(entry);
+	return entry.id;
+    };
+    window.cancelAnimationFrame = function (id) {
+	nativeCancelFrame(nativeId(id));
+	delete resolved[id];
+	heldFrames = withoutId(heldFrames, id);
+    };
+    window.setTimeout = function (callback, delay) {
+	if (!paused || typeof callback !== 'function') return nativeTimeout.apply(window, arguments);
+	if (heldTimeouts.length >= HELD_LIMIT) return 0;
+	var entry = { id: --heldId, args: Array.prototype.slice.call(arguments) };
+	heldTimeouts.push(entry);
+	return entry.id;
+    };
+    window.clearTimeout = function (id) {
+	nativeClearTimeout(nativeId(id));
+	delete resolved[id];
+	heldTimeouts = withoutId(heldTimeouts, id);
+    };
+    window.setInterval = function (callback, delay) {
+	if (typeof callback !== 'function') return nativeInterval.apply(window, arguments);
+	var args = Array.prototype.slice.call(arguments);
+	if (paused) {
+	    if (heldIntervals.length >= HELD_LIMIT) return 0;
+	    var entry = { id: --heldId, args: args };
+	    heldIntervals.push(entry);
+	    return entry.id;
+	}
+	args[0] = function () { if (!paused) callback.apply(this, arguments); };
+	return nativeInterval.apply(window, args);
+    };
+    window.clearInterval = function (id) {
+	nativeClearInterval(nativeId(id));
+	delete resolved[id];
+	heldIntervals = withoutId(heldIntervals, id);
+    };
+    // new.target keeps a page's `class X extends AudioContext` working, and the prefixed name is tracked as well
+    var wrapAudioContext = function (name) {
+	var Native = window[name];
+	if (!Native) return;
+	var Wrapped = function () {
+	    var context = Reflect.construct(Native, arguments, new.target || Wrapped);
+	    audioContexts.push(new WeakRef(context));
+	    return context;
+	};
+	Wrapped.prototype = Native.prototype;
+	Object.setPrototypeOf(Wrapped, Native);
+	window[name] = Wrapped;
+    };
+    wrapAudioContext('AudioContext');
+    wrapAudioContext('webkitAudioContext');
+    document.addEventListener('DOMContentLoaded', function () {
+	var style = document.createElement('style');
+	style.textContent = '.lwe-paused, .lwe-paused *, .lwe-paused *::before, .lwe-paused *::after { animation-play-state: paused !important; }';
+	(document.head || document.documentElement).appendChild(style);
+    });
+    window.wallpaperMediaIntegration = { PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 };
+
+    var pauseMedia = function (selector) {
+	Array.prototype.slice.call(document.querySelectorAll(selector)).forEach(function (element) {
+	    if (!element.paused) { pausedMedia.push(element); element.pause(); }
+	});
+    };
+    var pausePage = function () {
+	paused = true;
+	document.documentElement.classList.add('lwe-paused');
+	pauseMedia('video');
+	pauseMedia('audio');
+	audioContexts = audioContexts.filter(function (reference) { return reference.deref(); });
+	pausedContexts = audioContexts.filter(function (reference) { return reference.deref().state === 'running'; });
+	pausedContexts.forEach(function (reference) { reference.deref().suspend(); });
+    };
+    var resumePage = function () {
+	document.documentElement.classList.remove('lwe-paused');
+	pausedMedia.forEach(function (element) { var played = element.play(); if (played && played.catch) played.catch(function () {}); });
+	pausedMedia = [];
+	pausedContexts.forEach(function (reference) { var context = reference.deref(); if (context) context.resume(); });
+	pausedContexts = [];
+	paused = false;
+	var frames = heldFrames, timeouts = heldTimeouts, intervals = heldIntervals;
+	heldFrames = []; heldTimeouts = []; heldIntervals = [];
+	frames.forEach(function (entry) {
+	    resolved[entry.id] = nativeFrame(function (time) { delete resolved[entry.id]; entry.callback(time); });
+	});
+	timeouts.forEach(function (entry) {
+	    var callback = entry.args[0];
+	    entry.args[0] = function () { delete resolved[entry.id]; return callback.apply(this, arguments); };
+	    resolved[entry.id] = nativeTimeout.apply(window, entry.args);
+	});
+	intervals.forEach(function (entry) { resolved[entry.id] = window.setInterval.apply(window, entry.args); });
+    };
+    // what WE does for a changed pause state: resume first, then tell the page's setPaused (unless a pause holds
+    // it locked); pausing tells the page first and then stops everything
+    window.__lwePause = function (state) {
+	var listener = window.wallpaperPropertyListener;
+	if (!state) resumePage();
+	if (listener && typeof listener.setPaused === 'function' && !paused) {
+	    try { listener.setPaused(state); } catch (e) { console.error(e); }
+	}
+	if (state) pausePage();
+    };
+
     var safeCall = function (callback, argument) {
 	try { callback(argument); } catch (e) {
 	    if (!reported.has(callback)) { reported.add(callback); console.error(e); }
@@ -175,7 +304,21 @@ void SubprocessApp::OnContextCreated (
 	var listener = window.wallpaperPropertyListener;
 	if (deliveredTo && listener === deliveredTo) safeCall(function (properties) { listener.applyUserProperties(properties); }, changed);
     };
-    setInterval(deliver, 250);
+    var generalProperties = null;
+    var generalDeliveredTo = null;
+    var deliverGeneral = function () {
+	var listener = window.wallpaperPropertyListener;
+	if (generalProperties === null || !listener || listener === generalDeliveredTo) return;
+	if (typeof listener.applyGeneralProperties !== 'function') return;
+	generalDeliveredTo = listener;
+	safeCall(function (properties) { listener.applyGeneralProperties(properties); }, generalProperties);
+    };
+    window.__lweGeneral = function (properties) {
+	generalProperties = properties;
+	generalDeliveredTo = null;
+	deliverGeneral();
+    };
+    setInterval(function () { deliver(); deliverGeneral(); }, 250);
     setTimeout(function () {
 	if (lastProperties !== null && !deliveredTo) console.warn('[lwe] the page did not define wallpaperPropertyListener.applyUserProperties within 10 seconds');
     }, 10000);
@@ -206,6 +349,12 @@ void SubprocessApp::OnContextCreated (
 	window.wallpaperRequestRandomFileForProperty = function (name, callback) {
 	    var known = directoryFiles[name] || [];
 	    callback(name, known.length ? known[Math.floor(Math.random() * known.length)] : null);
+	};
+    }
+
+    if (typeof window.wallpaperGetUtilities !== 'function') {
+	window.wallpaperGetUtilities = function () {
+	    return { isScreensaver: function () { return false; }, isWallpaper: function () { return true; } };
 	};
     }
 

@@ -1,7 +1,10 @@
 #include "Volumetrics.h"
+#include "WallpaperEngine/Maths.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include <bit>
 #include <cmath>
+#include <glm/gtc/constants.hpp>
 #include <string>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -383,19 +386,8 @@ GLuint compile (const std::string& defines, const char* vertex, const char* frag
 	= std::string ("#version 330\n") + (DepthRange::supported () ? "#define REVERSED 1\n" : "") + defines;
     const std::string vertexSource = header + vertex;
     const std::string fragmentSource = header + fragment;
-    const char* sources[] = { vertexSource.c_str (), fragmentSource.c_str () };
-    const GLenum types[] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
-    const GLuint program = glCreateProgram ();
 
-    for (int unit = 0; unit < 2; unit++) {
-	const GLuint shader = Helpers::compileLogged (types[unit], sources[unit], "Volumetrics shader");
-
-	glAttachShader (program, shader);
-	glDeleteShader (shader);
-    }
-
-    glLinkProgram (program);
-    return program;
+    return Helpers::linkLogged (vertexSource.c_str (), fragmentSource.c_str (), "Volumetrics shader");
 }
 
 // +1 when the triangles wind counterclockwise seen from outside the (convex) mesh, -1 when clockwise
@@ -422,7 +414,7 @@ void createTarget (auto& target, const glm::ivec2 size, const GLenum format, con
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenFramebuffers (1, &target.framebuffer);
-    glBindFramebuffer (GL_FRAMEBUFFER, target.framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, target.framebuffer);
     glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
 }
 
@@ -466,6 +458,17 @@ Volumetrics::~Volumetrics () {
 	    glDeleteVertexArrays (1, &mesh->vao);
 	}
     }
+}
+
+GLint Volumetrics::locate (GLuint program, const char* name) {
+    const std::pair<GLuint, uintptr_t> key { program, reinterpret_cast<uintptr_t> (name) };
+    const auto found = m_locations.find (key);
+
+    if (found != m_locations.end ()) {
+	return found->second;
+    }
+
+    return m_locations.emplace (key, glGetUniformLocation (program, name)).first->second;
 }
 
 void Volumetrics::upload (Mesh& mesh, const std::vector<glm::vec3>& vertices, const std::vector<GLushort>& indices) {
@@ -534,7 +537,7 @@ void Volumetrics::setup () {
     indices.clear ();
 
     for (int side = 0; side < 32; side++) {
-	const float angle = static_cast<float> (side) * 0.03125f * 6.2831855f;
+	const float angle = static_cast<float> (side) * 0.03125f * glm::two_pi<float> ();
 	const float next = angle + 0.19634955f;
 	const auto base = static_cast<GLushort> (vertices.size () & 0xFFFF);
 
@@ -628,9 +631,9 @@ void Volumetrics::allocate (const glm::ivec2 size) {
     glGenRenderbuffers (1, &this->m_backDepth);
     glBindRenderbuffer (GL_RENDERBUFFER, this->m_backDepth);
     glRenderbufferStorage (GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, size.x, size.y);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_back.framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_back.framebuffer);
     glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, this->m_backDepth);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
     glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, this->m_backDepth);
 }
 
@@ -677,7 +680,7 @@ Volumetrics::spotViewProjection (const Data::Model::Light& light, const glm::mat
 
     const float near = orthographic ? 1.0f : 0.05f;
     const float far = std::max (light.radius->value->getFloat (), near + 0.01f);
-    const float height = 1.0f / std::tan (light.outerCone->value->getFloat () * 0.017453292f);
+    const float height = 1.0f / std::tan (light.outerCone->value->getFloat () * Maths::DEG_TO_RAD);
     const float range = far / (near - far);
     glm::mat4 projection (0.0f);
 
@@ -713,7 +716,7 @@ void Volumetrics::copySceneDepth (const GLint framebuffer) {
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glGenFramebuffers (1, &this->m_sceneDepth.framebuffer);
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_sceneDepth.framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneDepth.framebuffer);
 	glFramebufferTexture2D (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, this->m_sceneDepth.texture, 0);
 	glDrawBuffer (GL_NONE);
 	glReadBuffer (GL_NONE);
@@ -721,7 +724,7 @@ void Volumetrics::copySceneDepth (const GLint framebuffer) {
 	glDepthMask (GL_TRUE);
 	glClearDepth (DepthRange::farDepth ());
 	glClear (GL_DEPTH_BUFFER_BIT);
-	glBindFramebuffer (GL_FRAMEBUFFER, framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, framebuffer);
     }
 
     GLint type = GL_NONE;
@@ -751,10 +754,191 @@ void Volumetrics::copySceneDepth (const GLint framebuffer) {
 	return;
     }
 
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, framebuffer);
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneDepth.framebuffer);
-    glBlitFramebuffer (0, 0, size.x, size.y, 0, 0, size.x, size.y, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer (GL_FRAMEBUFFER, framebuffer);
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, framebuffer);
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneDepth.framebuffer);
+    DrawStats::blit (0, 0, size.x, size.y, 0, 0, size.x, size.y, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, framebuffer);
+}
+
+Volumetrics::LightVolume Volumetrics::measureLightVolume (
+    const Data::Model::Light& light, const glm::mat4& world, const bool spot, const bool cookie, const float radius,
+    const glm::vec3& probe, const glm::vec3& eye, const glm::vec3& forward, const bool orthographic
+) {
+    glm::mat4 volume;
+    bool inside;
+
+    const glm::mat4 lightViewProjection = spot ? spotViewProjection (light, world, orthographic) : glm::mat4 (1.0f);
+
+    if (cookie) {
+	// the eye is inside the frustum's planes (sub_1401849E0: x+w, w-x, y+w, w-y, z+w, w-z all >= 0) of the light's
+	// +824 matrix, which has reversed depth (z' = w - z here). That gives 0 <= z <= 2w: the near plane counts, the
+	// far one practically never does (2w lies past the camera's infinite distance once far > 2 near)
+	volume = glm::inverse (lightViewProjection);
+
+	const glm::vec4 clip = lightViewProjection * glm::vec4 (eye + forward * 0.1f, 1.0f);
+
+	inside
+	    = std::abs (clip.x) <= clip.w && std::abs (clip.y) <= clip.w && clip.z >= 0.0f && clip.z <= 2.0f * clip.w;
+    } else if (spot) {
+	// the cone is drawn from the light's clip space, whose inverse also gives the cone's radius at the far plane.
+	// The eye is inside when it's in front of the light, no further than the radius and within the cone there
+	volume = glm::inverse (lightViewProjection);
+
+	const glm::vec3 direction = glm::normalize (glm::vec3 (world[0]));
+	const float along = glm::dot (direction, probe);
+	const float across = glm::length (probe - direction * along);
+	const glm::vec4 center = volume * glm::vec4 (0.0f, 0.0f, 1.0f, 1.0f);
+	const glm::vec4 edge = volume * glm::vec4 (0.0f, 1.0f, 1.0f, 1.0f);
+	const float farRadius = glm::length (glm::vec3 (edge) / edge.w - glm::vec3 (center) / center.w);
+
+	inside = along > 0.0f && radius >= along && along / radius * farRadius >= across;
+    } else {
+	volume = world * glm::scale (glm::mat4 (1.0f), glm::vec3 (radius));
+	inside = radius * radius > glm::dot (probe, probe);
+    }
+
+    return { volume, lightViewProjection, inside };
+}
+
+void Volumetrics::drawBackSide (const LightDraw& draw, const bool nearIsFront) {
+    const Mesh& mesh = draw.mesh;
+    const glm::ivec2& size = draw.size;
+    const glm::mat4& viewProjection = draw.viewProjection;
+    const glm::mat4& volume = draw.geometry.volume;
+
+    glBindVertexArray (mesh.vao);
+    glViewport (0, 0, size.x, size.y);
+    glEnable (GL_CULL_FACE);
+    glFrontFace (GL_CCW);
+    glCullFace (nearIsFront ? GL_FRONT : GL_BACK);
+    glDisable (GL_BLEND);
+    glEnable (GL_DEPTH_TEST);
+    glDepthMask (GL_TRUE);
+    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_back.framebuffer);
+    glClearColor (WallpaperEngine::Data::Utils::isZero (DepthRange::farDepth ()) ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+    glClearDepth (1.0 - DepthRange::farDepth ());
+    glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDepthFunc (DepthRange::depthFunc (GL_GREATER));
+    DrawStats::useProgram (this->m_backProgram);
+    glUniformMatrix4fv (this->locate (this->m_backProgram, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]);
+    glUniformMatrix4fv (this->locate (this->m_backProgram, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
+    glUniform3f (this->locate (this->m_backProgram, "u_MeshScale"), 1.0f, 1.0f, 1.0f);
+    DrawStats::elements (GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+}
+
+void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) {
+    const Mesh& mesh = draw.mesh;
+    const glm::ivec2& size = draw.size;
+    const glm::mat4& viewProjection = draw.viewProjection;
+    const glm::mat4& volume = draw.geometry.volume;
+    const glm::mat4& lightViewProjection = draw.geometry.lightViewProjection;
+    const bool inside = draw.geometry.inside;
+    const Data::Model::Light& light = draw.light;
+    const glm::mat4& world = draw.world;
+    const Shadow* shadow = draw.shadow;
+    const glm::vec3& origin = draw.origin;
+    const float radius = draw.radius;
+    const bool spot = draw.spot;
+    const bool cookie = draw.cookie;
+    const bool shadowed = draw.shadowed;
+    const auto& fog = this->m_scene.getFog ();
+
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
+    glClearDepth (DepthRange::farDepth ());
+
+    if (!this->m_pending) {
+	glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+	glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	this->m_pending = true;
+    } else {
+	glClear (GL_DEPTH_BUFFER_BIT);
+    }
+
+    glDepthFunc (DepthRange::depthFunc (GL_LESS));
+    glCullFace (nearIsFront ? GL_BACK : GL_FRONT);
+    glEnable (GL_BLEND);
+    glBlendEquation (GL_FUNC_ADD);
+    glBlendFunc (GL_ONE, GL_ONE);
+
+    const GLuint program = this->m_frontPrograms[cookie ? 2 : spot ? 1 : 0][shadowed][inside];
+    const glm::mat4 inverse = glm::inverse (viewProjection);
+    const glm::vec3 color = light.color->value->getVec3 ();
+    const glm::vec3 spotForward (world[0]);
+
+    DrawStats::useProgram (program);
+    glActiveTexture (GL_TEXTURE1);
+    glBindTexture (GL_TEXTURE_2D, this->m_sceneDepth.texture);
+    glActiveTexture (GL_TEXTURE0);
+    glBindTexture (GL_TEXTURE_2D, this->m_back.texture);
+    glUniform1i (this->locate (program, "u_Back"), 0);
+    glUniform1i (this->locate (program, "u_SceneDepth"), 1);
+    glUniformMatrix4fv (this->locate (program, "u_LightViewProjection"), 1, GL_FALSE, &lightViewProjection[0][0]);
+
+    if (cookie) {
+	// the light's own cookie texture (light +816, sub_14025D080)
+	const auto texture = this->m_scene.getContext ().resolveTexture (
+	    light.cookie.empty () ? "cookie/flashlight1" : light.cookie, this->m_scene.getScene ().project
+	);
+
+	glActiveTexture (GL_TEXTURE2);
+	glBindTexture (GL_TEXTURE_2D, texture->getTextureID (0));
+	glActiveTexture (GL_TEXTURE0);
+	glUniform1i (this->locate (program, "u_Cookie"), 2);
+    }
+    // g_RenderVar0 = the tile's atlas transform, g_RenderVar3 = the point projection, g_AltModelMatrix = the spot's
+    // matrix, the atlas on g_Texture0 with WE's comparison sampler (CFBO::setupDepthOnly)
+    const bool shadowValid = shadowed && shadow != nullptr && shadow->atlasTransform != nullptr;
+
+    glUniform1i (this->locate (program, "u_ShadowValid"), shadowValid ? 1 : 0);
+
+    if (shadowValid) {
+	glActiveTexture (GL_TEXTURE3);
+	glBindTexture (GL_TEXTURE_2D, this->m_scene.getShadowAtlas ()->getTextureID (0));
+	glActiveTexture (GL_TEXTURE0);
+	glUniform1i (this->locate (program, "u_ShadowAtlas"), 3);
+	glUniformMatrix4fv (this->locate (program, "u_ShadowMatrix"), 1, GL_FALSE, &shadow->matrix[0][0]);
+	glUniform4fv (this->locate (program, "u_ShadowTransform"), 1, &(*shadow->atlasTransform)[0]);
+	glUniform4fv (this->locate (program, "u_PointProjection"), 1, &shadow->pointProjection[0]);
+    }
+
+    glUniformMatrix4fv (this->locate (program, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]);
+    glUniformMatrix4fv (this->locate (program, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
+    glUniformMatrix4fv (this->locate (program, "u_InverseViewProjection"), 1, GL_FALSE, &inverse[0][0]);
+    // volumetricsfront.vert pulls the cone's sides in a little, the sphere stays as it is
+    glUniform3f (this->locate (program, "u_MeshScale"), spot ? 0.99f : 1.0f, spot ? 0.99f : 1.0f, 1.0f);
+    glUniform2f (this->locate (program, "u_BufferSize"), static_cast<float> (size.x), static_cast<float> (size.y));
+    glUniform3fv (this->locate (program, "u_LightOrigin"), 1, &origin[0]);
+    // g_RenderVar1.x is 99% of the radius, the falloff ends just inside the mesh
+    glUniform1f (this->locate (program, "u_Radius"), radius * 0.99f);
+    glUniform1f (this->locate (program, "u_Intensity"), light.intensity->value->getFloat ());
+    glUniform1f (this->locate (program, "u_Density"), light.density->value->getFloat ());
+    glUniform1f (this->locate (program, "u_Exponent"), light.volumetricsExponent->value->getFloat ());
+    glUniform3fv (this->locate (program, "u_Color"), 1, &color[0]);
+    // g_RenderVar1.yz are the cosines of the cone angles, g_RenderVar3 the world matrix's x row as it is
+    glUniform1f (
+	this->locate (program, "u_SpotInner"), std::cos (light.innerCone->value->getFloat () * Maths::DEG_TO_RAD)
+    );
+    glUniform1f (
+	this->locate (program, "u_SpotOuter"), std::cos (light.outerCone->value->getFloat () * Maths::DEG_TO_RAD)
+    );
+    glUniform3fv (this->locate (program, "u_SpotForward"), 1, &spotForward[0]);
+    glUniform3fv (this->locate (program, "u_EyePosition"), 1, &fog.eyeWorld[0]);
+    glUniform3fv (this->locate (program, "g_FogDistanceColor"), 1, &fog.distanceColor[0]);
+    glUniform4fv (this->locate (program, "g_FogDistanceParams"), 1, &fog.distanceParams[0]);
+    glUniform3fv (this->locate (program, "g_FogHeightColor"), 1, &fog.heightColor[0]);
+    glUniform4fv (this->locate (program, "g_FogHeightParams"), 1, &fog.heightParamsWorld[0]);
+
+    // from inside the volume a triangle covering the screen goes through volumetrics_fullscreen (WE's is (-1,1 / -1,-3
+    // / 3,1) top down, this one is its mirror image)
+    if (inside) {
+	glDisable (GL_CULL_FACE);
+	glBindVertexArray (this->m_fullscreen.vao);
+	DrawStats::elements (GL_TRIANGLES, this->m_fullscreen.indexCount, GL_UNSIGNED_SHORT, nullptr);
+    } else {
+	DrawStats::elements (GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+    }
 }
 
 void Volumetrics::renderLight (
@@ -799,39 +983,8 @@ void Volumetrics::renderLight (
     const glm::vec3 probe = fog.eyeWorld + forward * 0.2f - origin;
     const bool shadowed = light.castShadow->value->getBool ()
 	&& this->m_scene.getContext ().getApp ().getContext ().settings.general.shadowQuality > 0;
-    glm::mat4 volume;
-    bool inside;
-
-    const glm::mat4 lightViewProjection
-	= spot ? spotViewProjection (light, world, camera.isOrthogonal ()) : glm::mat4 (1.0f);
-
-    if (cookie) {
-	// the eye is inside the frustum's planes (sub_1401849E0: x+w, w-x, y+w, w-y, z+w, w-z all >= 0) of the light's
-	// +824 matrix, which has reversed depth (z' = w - z here). That gives 0 <= z <= 2w: the near plane counts, the
-	// far one practically never does (2w lies past the camera's infinite distance once far > 2 near)
-	volume = glm::inverse (lightViewProjection);
-
-	const glm::vec4 clip = lightViewProjection * glm::vec4 (fog.eyeWorld + forward * 0.1f, 1.0f);
-
-	inside
-	    = std::abs (clip.x) <= clip.w && std::abs (clip.y) <= clip.w && clip.z >= 0.0f && clip.z <= 2.0f * clip.w;
-    } else if (spot) {
-	// the cone is drawn from the light's clip space, whose inverse also gives the cone's radius at the far plane.
-	// The eye is inside when it's in front of the light, no further than the radius and within the cone there
-	volume = glm::inverse (lightViewProjection);
-
-	const glm::vec3 direction = glm::normalize (glm::vec3 (world[0]));
-	const float along = glm::dot (direction, probe);
-	const float across = glm::length (probe - direction * along);
-	const glm::vec4 center = volume * glm::vec4 (0.0f, 0.0f, 1.0f, 1.0f);
-	const glm::vec4 edge = volume * glm::vec4 (0.0f, 1.0f, 1.0f, 1.0f);
-	const float farRadius = glm::length (glm::vec3 (edge) / edge.w - glm::vec3 (center) / center.w);
-
-	inside = along > 0.0f && radius >= along && along / radius * farRadius >= across;
-    } else {
-	volume = world * glm::scale (glm::mat4 (1.0f), glm::vec3 (radius));
-	inside = radius * radius > glm::dot (probe, probe);
-    }
+    const LightVolume geometry
+	= measureLightVolume (light, world, spot, cookie, radius, probe, fog.eyeWorld, forward, camera.isOrthogonal ());
 
     const Mesh& mesh = cookie ? this->m_box : spot ? this->m_cone : this->m_sphere;
     // volumetrics_back and volumetrics_front cull (cullmode normal): the back pass only draws the far side of the
@@ -840,131 +993,13 @@ void Volumetrics::renderLight (
     // transform, comes out clockwise on screen
     // (the depth remap of a reversed projection turns the determinant's sign, the screen's winding stays)
     const float depthSign = DepthRange::supported () ? -1.0f : 1.0f;
-    const bool nearIsFront = depthSign * mesh.winding * glm::determinant (viewProjection * volume) < 0.0f;
+    const bool nearIsFront = depthSign * mesh.winding * glm::determinant (viewProjection * geometry.volume) < 0.0f;
 
-    glBindVertexArray (mesh.vao);
-    glViewport (0, 0, size.x, size.y);
-    glEnable (GL_CULL_FACE);
-    glFrontFace (GL_CCW);
-    glCullFace (nearIsFront ? GL_FRONT : GL_BACK);
-    glDisable (GL_BLEND);
-    glEnable (GL_DEPTH_TEST);
-    glDepthMask (GL_TRUE);
-    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const LightDraw draw { light, world,  viewProjection, shadow, mesh,   geometry,
+			   size,  origin, radius,         spot,   cookie, shadowed };
 
-    // far side of the volume
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_back.framebuffer);
-    glClearColor (WallpaperEngine::Data::Utils::isZero (DepthRange::farDepth ()) ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
-    glClearDepth (1.0 - DepthRange::farDepth ());
-    glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glDepthFunc (DepthRange::depthFunc (GL_GREATER));
-    glUseProgram (this->m_backProgram);
-    glUniformMatrix4fv (
-	glGetUniformLocation (this->m_backProgram, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]
-    );
-    glUniformMatrix4fv (glGetUniformLocation (this->m_backProgram, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
-    glUniform3f (glGetUniformLocation (this->m_backProgram, "u_MeshScale"), 1.0f, 1.0f, 1.0f);
-    glDrawElements (GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
-
-    // near side, added into the light buffer. Cleared by the first light since the last composite
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
-    glClearDepth (DepthRange::farDepth ());
-
-    if (!this->m_pending) {
-	glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-	glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	this->m_pending = true;
-    } else {
-	glClear (GL_DEPTH_BUFFER_BIT);
-    }
-
-    glDepthFunc (DepthRange::depthFunc (GL_LESS));
-    glCullFace (nearIsFront ? GL_BACK : GL_FRONT);
-    glEnable (GL_BLEND);
-    glBlendEquation (GL_FUNC_ADD);
-    glBlendFunc (GL_ONE, GL_ONE);
-
-    const GLuint program = this->m_frontPrograms[cookie ? 2 : spot ? 1 : 0][shadowed][inside];
-    const glm::mat4 inverse = glm::inverse (viewProjection);
-    const glm::vec3 color = light.color->value->getVec3 ();
-    const glm::vec3 spotForward (world[0]);
-
-    glUseProgram (program);
-    glActiveTexture (GL_TEXTURE1);
-    glBindTexture (GL_TEXTURE_2D, this->m_sceneDepth.texture);
-    glActiveTexture (GL_TEXTURE0);
-    glBindTexture (GL_TEXTURE_2D, this->m_back.texture);
-    glUniform1i (glGetUniformLocation (program, "u_Back"), 0);
-    glUniform1i (glGetUniformLocation (program, "u_SceneDepth"), 1);
-    glUniformMatrix4fv (
-	glGetUniformLocation (program, "u_LightViewProjection"), 1, GL_FALSE, &lightViewProjection[0][0]
-    );
-
-    if (cookie) {
-	// the light's own cookie texture (light +816, sub_14025D080)
-	const auto texture = this->m_scene.getContext ().resolveTexture (
-	    light.cookie.empty () ? "cookie/flashlight1" : light.cookie, this->m_scene.getScene ().project
-	);
-
-	glActiveTexture (GL_TEXTURE2);
-	glBindTexture (GL_TEXTURE_2D, texture->getTextureID (0));
-	glActiveTexture (GL_TEXTURE0);
-	glUniform1i (glGetUniformLocation (program, "u_Cookie"), 2);
-    }
-    // g_RenderVar0 = the tile's atlas transform, g_RenderVar3 = the point projection, g_AltModelMatrix = the spot's
-    // matrix, the atlas on g_Texture0 with WE's comparison sampler (CFBO::setupDepthOnly)
-    const bool shadowValid = shadowed && shadow != nullptr && shadow->atlasTransform != nullptr;
-
-    glUniform1i (glGetUniformLocation (program, "u_ShadowValid"), shadowValid ? 1 : 0);
-
-    if (shadowValid) {
-	glActiveTexture (GL_TEXTURE3);
-	glBindTexture (GL_TEXTURE_2D, this->m_scene.getShadowAtlas ()->getTextureID (0));
-	glActiveTexture (GL_TEXTURE0);
-	glUniform1i (glGetUniformLocation (program, "u_ShadowAtlas"), 3);
-	glUniformMatrix4fv (glGetUniformLocation (program, "u_ShadowMatrix"), 1, GL_FALSE, &shadow->matrix[0][0]);
-	glUniform4fv (glGetUniformLocation (program, "u_ShadowTransform"), 1, &(*shadow->atlasTransform)[0]);
-	glUniform4fv (glGetUniformLocation (program, "u_PointProjection"), 1, &shadow->pointProjection[0]);
-    }
-
-    glUniformMatrix4fv (glGetUniformLocation (program, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]);
-    glUniformMatrix4fv (glGetUniformLocation (program, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
-    glUniformMatrix4fv (glGetUniformLocation (program, "u_InverseViewProjection"), 1, GL_FALSE, &inverse[0][0]);
-    // volumetricsfront.vert pulls the cone's sides in a little, the sphere stays as it is
-    glUniform3f (glGetUniformLocation (program, "u_MeshScale"), spot ? 0.99f : 1.0f, spot ? 0.99f : 1.0f, 1.0f);
-    glUniform2f (
-	glGetUniformLocation (program, "u_BufferSize"), static_cast<float> (size.x), static_cast<float> (size.y)
-    );
-    glUniform3fv (glGetUniformLocation (program, "u_LightOrigin"), 1, &origin[0]);
-    // g_RenderVar1.x is 99% of the radius, the falloff ends just inside the mesh
-    glUniform1f (glGetUniformLocation (program, "u_Radius"), radius * 0.99f);
-    glUniform1f (glGetUniformLocation (program, "u_Intensity"), light.intensity->value->getFloat ());
-    glUniform1f (glGetUniformLocation (program, "u_Density"), light.density->value->getFloat ());
-    glUniform1f (glGetUniformLocation (program, "u_Exponent"), light.volumetricsExponent->value->getFloat ());
-    glUniform3fv (glGetUniformLocation (program, "u_Color"), 1, &color[0]);
-    // g_RenderVar1.yz are the cosines of the cone angles, g_RenderVar3 the world matrix's x row as it is
-    glUniform1f (
-	glGetUniformLocation (program, "u_SpotInner"), std::cos (light.innerCone->value->getFloat () * 0.017453292f)
-    );
-    glUniform1f (
-	glGetUniformLocation (program, "u_SpotOuter"), std::cos (light.outerCone->value->getFloat () * 0.017453292f)
-    );
-    glUniform3fv (glGetUniformLocation (program, "u_SpotForward"), 1, &spotForward[0]);
-    glUniform3fv (glGetUniformLocation (program, "u_EyePosition"), 1, &fog.eyeWorld[0]);
-    glUniform3fv (glGetUniformLocation (program, "g_FogDistanceColor"), 1, &fog.distanceColor[0]);
-    glUniform4fv (glGetUniformLocation (program, "g_FogDistanceParams"), 1, &fog.distanceParams[0]);
-    glUniform3fv (glGetUniformLocation (program, "g_FogHeightColor"), 1, &fog.heightColor[0]);
-    glUniform4fv (glGetUniformLocation (program, "g_FogHeightParams"), 1, &fog.heightParamsWorld[0]);
-
-    // from inside the volume a triangle covering the screen goes through volumetrics_fullscreen (WE's is (-1,1 / -1,-3
-    // / 3,1) top down, this one is its mirror image)
-    if (inside) {
-	glDisable (GL_CULL_FACE);
-	glBindVertexArray (this->m_fullscreen.vao);
-	glDrawElements (GL_TRIANGLES, this->m_fullscreen.indexCount, GL_UNSIGNED_SHORT, nullptr);
-    } else {
-	glDrawElements (GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
-    }
+    this->drawBackSide (draw, nearIsFront);
+    this->drawFrontSide (draw, nearIsFront);
 
     // passes only switch culling on and off, they expect the back faces to go
     glCullFace (GL_BACK);
@@ -974,7 +1009,7 @@ void Volumetrics::renderLight (
     glDepthFunc (GL_LESS);
     glDisable (GL_BLEND);
     glClearDepth (previousClearDepth);
-    glBindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
     glBindVertexArray (previousVao);
     glViewport (previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 }
@@ -1002,34 +1037,33 @@ void Volumetrics::composite () {
     // volumetrics_blur_h/_v below high quality, buffer A -> B -> A
     if (this->m_quality < 3) {
 	glViewport (0, 0, this->m_size.x, this->m_size.y);
-	glUseProgram (this->m_blurProgram);
-	glUniform1i (glGetUniformLocation (this->m_blurProgram, "g_Texture0"), 0);
+	DrawStats::useProgram (this->m_blurProgram);
+	glUniform1i (this->locate (this->m_blurProgram, "g_Texture0"), 0);
 
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_lightB.framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_lightB.framebuffer);
 	glBindTexture (GL_TEXTURE_2D, this->m_light.texture);
 	glUniform2f (
-	    glGetUniformLocation (this->m_blurProgram, "u_Direction"), 1.0f / static_cast<float> (this->m_size.x), 0.0f
+	    this->locate (this->m_blurProgram, "u_Direction"), 1.0f / static_cast<float> (this->m_size.x), 0.0f
 	);
-	glDrawArrays (GL_TRIANGLES, 0, 3);
+	DrawStats::arrays (GL_TRIANGLES, 0, 3);
 
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
 	glBindTexture (GL_TEXTURE_2D, this->m_lightB.texture);
 	glUniform2f (
-	    glGetUniformLocation (this->m_blurProgram, "u_Direction"), 0.0f, 1.0f / static_cast<float> (this->m_size.y)
+	    this->locate (this->m_blurProgram, "u_Direction"), 0.0f, 1.0f / static_cast<float> (this->m_size.y)
 	);
-	glDrawArrays (GL_TRIANGLES, 0, 3);
+	DrawStats::arrays (GL_TRIANGLES, 0, 3);
     }
 
-    // volumetrics_combine: added onto the scene
-    glBindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
     glViewport (previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
     glEnable (GL_BLEND);
     glBlendEquation (GL_FUNC_ADD);
     glBlendFuncSeparate (GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-    glUseProgram (this->m_compositeProgram);
-    glUniform1i (glGetUniformLocation (this->m_compositeProgram, "g_Texture0"), 0);
+    DrawStats::useProgram (this->m_compositeProgram);
+    glUniform1i (this->locate (this->m_compositeProgram, "g_Texture0"), 0);
     glBindTexture (GL_TEXTURE_2D, this->m_light.texture);
-    glDrawArrays (GL_TRIANGLES, 0, 3);
+    DrawStats::arrays (GL_TRIANGLES, 0, 3);
 
     glDisable (GL_BLEND);
     glBindVertexArray (previousVao);

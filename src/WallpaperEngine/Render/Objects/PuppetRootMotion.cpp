@@ -1,6 +1,7 @@
 #include "PuppetRootMotion.h"
 
 #include <cmath>
+#include <glm/gtc/constants.hpp>
 
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/euler_angles.hpp>
@@ -101,7 +102,7 @@ PuppetRootMotionStep WallpaperEngine::Render::Objects::stepPuppetRootMotion (
 
 glm::vec3 WallpaperEngine::Render::Objects::turnPuppetRootMotion (const glm::vec3& angles, const float yaw) {
     if (std::abs (angles.z) + std::abs (angles.x) < 0.0001f) {
-	return { angles.x, std::fmod (yaw + angles.y, 6.2831855f), angles.z };
+	return { angles.x, std::fmod (yaw + angles.y, glm::two_pi<float> ()), angles.z };
     }
 
     const glm::mat4 turned = glm::rotate (glm::eulerAngleZYX (angles.z, angles.y, angles.x), yaw, glm::vec3 (0, 1, 0));

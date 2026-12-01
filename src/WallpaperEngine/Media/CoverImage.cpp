@@ -8,6 +8,10 @@
 
 #include "stb_image.h"
 
+extern "C" {
+#include <libavutil/base64.h>
+}
+
 using namespace WallpaperEngine::Media;
 
 namespace {
@@ -27,6 +31,23 @@ int hexValue (char c) {
     }
 
     return -1;
+}
+
+std::optional<char> unescape (std::string_view text, size_t& i) {
+    if (text[i] != '%') {
+	return text[i];
+    }
+
+    const int high = i + 2 < text.size () ? hexValue (text[i + 1]) : -1;
+    const int low = i + 2 < text.size () ? hexValue (text[i + 2]) : -1;
+
+    if (high < 0 || low < 0) {
+	return std::nullopt;
+    }
+
+    i += 2;
+
+    return static_cast<char> (high << 4 | low);
 }
 
 bool isWebP (std::span<const uint8_t> bytes) {
@@ -56,32 +77,77 @@ std::optional<std::filesystem::path> WallpaperEngine::Media::localCoverPath (std
     path.reserve (url.size ());
 
     for (size_t i = 0; i < url.size (); i++) {
-	char c = url[i];
-
-	if (c == '?' || c == '#') {
+	if (url[i] == '?' || url[i] == '#') {
 	    break;
 	}
 
-	if (c == '%') {
-	    const int high = i + 2 < url.size () ? hexValue (url[i + 1]) : -1;
-	    const int low = i + 2 < url.size () ? hexValue (url[i + 2]) : -1;
+	const auto c = unescape (url, i);
 
-	    if (high < 0 || low < 0) {
-		return std::nullopt;
-	    }
-
-	    c = static_cast<char> (high << 4 | low);
-	    i += 2;
+	if (!c.has_value () || *c == '\0') {
+	    return std::nullopt;
 	}
+
+	path += *c;
+    }
+
+    return std::filesystem::path (path);
+}
+
+std::optional<std::vector<uint8_t>> WallpaperEngine::Media::decodeDataUrl (std::string_view url) {
+    constexpr std::string_view scheme = "data:";
+    constexpr std::string_view marker = ";base64,";
+
+    if (!url.starts_with (scheme)) {
+	return std::nullopt;
+    }
+
+    const auto separator = url.find (marker);
+
+    if (separator == std::string_view::npos || url.substr (0, separator).find (',') != std::string_view::npos) {
+	return std::nullopt;
+    }
+
+    const auto payload = url.substr (separator + marker.size ());
+
+    if (payload.size () > MAX_COVER_BYTES / 3 * 4 + 16) {
+	return std::nullopt;
+    }
+
+    std::string clean;
+    clean.reserve (payload.size ());
+
+    for (size_t i = 0; i < payload.size (); i++) {
+	const auto unescaped = unescape (payload, i);
+
+	if (!unescaped.has_value ()) {
+	    return std::nullopt;
+	}
+
+	const char c = *unescaped;
 
 	if (c == '\0') {
 	    return std::nullopt;
 	}
 
-	path += c;
+	if (c != '=' && c != '\n' && c != '\r' && c != ' ') {
+	    clean += c;
+	}
     }
 
-    return std::filesystem::path (path);
+    std::vector<uint8_t> bytes (AV_BASE64_DECODE_SIZE (clean.size ()));
+    const int written = av_base64_decode (bytes.data (), clean.c_str (), static_cast<int> (bytes.size ()));
+
+    if (written <= 0) {
+	return std::nullopt;
+    }
+
+    bytes.resize (static_cast<size_t> (written));
+
+    if (bytes.empty () || bytes.size () > MAX_COVER_BYTES) {
+	return std::nullopt;
+    }
+
+    return bytes;
 }
 
 std::optional<CoverImage> WallpaperEngine::Media::decodeCoverImage (std::span<const uint8_t> bytes) {

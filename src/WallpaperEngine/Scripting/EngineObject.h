@@ -45,7 +45,6 @@ protected:
 	float duration;
 	bool interval;
 	v8::Global<v8::Function> callback;
-	// the stop function's data, [id] until the timer is stopped or a timeout ran
 	v8::Global<v8::Array> stopData;
     };
 

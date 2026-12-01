@@ -458,7 +458,7 @@ bool WaylandFullScreenDetector::anythingFullscreen () const {
 	}
     }
 
-    return Desktop::pausesAnyOf (windows (drawn), drawn, getApplicationContext ());
+    return pausedBy (windows (drawn), drawn);
 }
 
 void WaylandFullScreenDetector::reset () { }

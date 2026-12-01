@@ -24,6 +24,29 @@ def read_sized_string(f):
     return f.read(n).decode('utf-8', errors='replace')
 
 
+def entries(pkg_path, suffixes=None):
+    """Yields (name, data) of the files in the package, only those whose name ends with one of `suffixes` (lower case,
+    compared without regard to case) when given, the others are not read; ValueError when it is not a .pkg."""
+    with open(pkg_path, 'rb') as f:
+        header = read_sized_string(f)
+        if not header.startswith('PKGV'):
+            raise ValueError(f"expected PKGV header, got {header!r}")
+
+        listing = []
+        for _ in range(read_u32(f)):
+            name = read_sized_string(f)
+            offset = read_u32(f)
+            length = read_u32(f)
+            listing.append((name, offset, length))
+
+        base = f.tell()
+        for name, offset, length in listing:
+            if suffixes is not None and not name.lower().endswith(suffixes):
+                continue
+            f.seek(base + offset)
+            yield name, f.read(length)
+
+
 def extract(pkg_path, out_dir, name_filters=None):
     with open(pkg_path, 'rb') as f:
         header = read_sized_string(f)

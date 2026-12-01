@@ -1,8 +1,11 @@
 #include "CVideo.h"
+#include "WallpaperEngine/Data/Utils/Trim.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
+#include "WallpaperEngine/Led/LedHub.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
 
@@ -71,6 +74,8 @@ void CVideo::createPlayer () {
 }
 
 CVideo::~CVideo () {
+    Led::releaseFeed (this);
+
     if (this->m_source != nullptr) {
 	std::erase (this->m_source->m_sharers, this);
 
@@ -168,10 +173,10 @@ void CVideo::copyFromSource () {
     glGetBooleanv (GL_COLOR_WRITEMASK, mask);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDisable (GL_SCISSOR_TEST);
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, source.CWallpaper::getWallpaperFramebuffer ());
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->CWallpaper::getWallpaperFramebuffer ());
-    glBlitFramebuffer (0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->CWallpaper::getWallpaperFramebuffer ());
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, source.CWallpaper::getWallpaperFramebuffer ());
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->CWallpaper::getWallpaperFramebuffer ());
+    DrawStats::blit (0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->CWallpaper::getWallpaperFramebuffer ());
     glColorMask (mask[0], mask[1], mask[2], mask[3]);
 
     if (scissor) {
@@ -189,9 +194,64 @@ void CVideo::renderFrame (const glm::ivec4& viewport) {
 	this->drivePlayer ();
     }
 
+    this->feedLeds ();
+
     if (!this->m_hdr) {
 	this->renderImageAdjustments ({ this->getWidth (), this->getHeight () }, GL_RGBA8);
     }
+}
+
+// the plugin gets the player's decoded frame, not the picture after scaling or the image adjustments; --hdr keeps the
+// highlights in half floats the plugin has no counterpart for, so it goes without
+void CVideo::feedLeds () {
+    auto& output = Led::sharedOutput ();
+
+    if (this->m_hdr || !this->acceptsLedFeed (this->getContext ().getApp ().getContext ().settings.leds.video)) {
+	return;
+    }
+
+    this->m_ledFeed.tick (
+	std::chrono::steady_clock::now (),
+	[&] (std::vector<uint8_t>& rgba, int& width, int& height) {
+	    const auto fbo = this->find ("_rt_FullFrameBuffer");
+
+	    if (fbo == nullptr) {
+		return false;
+	    }
+
+	    width = static_cast<int> (fbo->getRealWidth ());
+	    height = static_cast<int> (fbo->getRealHeight ());
+
+	    if (width != this->getWidth () || height != this->getHeight () || width < 2 || height < 2) {
+		return false;
+	    }
+
+	    const size_t stride = static_cast<size_t> (width) * 4;
+
+	    rgba.resize (stride * static_cast<size_t> (height));
+
+	    GLint readFramebuffer = 0;
+	    GLint packAlignment = 4;
+
+	    glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+	    glGetIntegerv (GL_PACK_ALIGNMENT, &packAlignment);
+	    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, fbo->getFramebuffer ());
+	    glPixelStorei (GL_PACK_ALIGNMENT, 1);
+
+	    for (const int row : this->m_ledFeed.rows (width, height)) {
+		glReadPixels (
+		    0, height - 1 - row, width, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+		    rgba.data () + static_cast<size_t> (row) * stride
+		);
+	    }
+
+	    glPixelStorei (GL_PACK_ALIGNMENT, packAlignment);
+	    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, static_cast<GLuint> (readFramebuffer));
+
+	    return true;
+	},
+	[&] (std::span<const uint8_t> rgb) { output.submit (rgb); }
+    );
 }
 
 void CVideo::unshare () {
@@ -369,11 +429,7 @@ std::optional<VideoPlayback::VideoSegments> CVideo::parseSegments (const std::st
     VideoPlayback::VideoSegments segments;
     std::size_t begin = 0;
 
-    const auto trim = [] (const std::string& text) {
-	const auto first = text.find_first_not_of (" \t");
-	const auto last = text.find_last_not_of (" \t");
-	return first == std::string::npos ? std::string () : text.substr (first, last - first + 1);
-    };
+    const auto trim = [] (const std::string& text) { return WallpaperEngine::Data::Utils::trim (text, " \t"); };
 
     while (begin <= value.size ()) {
 	const auto comma = value.find (',', begin);

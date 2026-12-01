@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<body style="margin:0;background:#2040c0">
+<script>
+// reports through the console, the engine's log shows these lines
+var ticks = 0;
+var frames = 0;
+setInterval(function () { ticks++; }, 100);
+(function frame() { frames++; requestAnimationFrame(frame); })();
+window.wallpaperPropertyListener = {
+    applyUserProperties: function () {},
+    applyGeneralProperties: function (properties) {
+        console.log('PROBE general ' + JSON.stringify(properties));
+    },
+    setPaused: function (paused) {
+        console.log('PROBE setPaused ' + paused);
+    }
+};
+setInterval(function () { console.log('PROBE counters ' + ticks + ' ' + frames); }, 500);
+</script>
+</body>
+</html>

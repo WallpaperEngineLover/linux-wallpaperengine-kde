@@ -29,7 +29,6 @@ struct RuntimeDir {
 	std::filesystem::remove_all (path);
     }
 
-    /** a Hyprland instance folder like 0.4x+ writes it; a dead one leaves its socket file behind */
     std::string instance (const std::string& signature, const std::string& display, bool live) {
 	const auto dir = path / "hypr" / signature;
 	std::filesystem::create_directories (dir);

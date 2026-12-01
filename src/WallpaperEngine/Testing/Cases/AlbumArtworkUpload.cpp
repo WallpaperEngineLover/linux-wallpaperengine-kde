@@ -10,7 +10,6 @@
 #include "WallpaperEngine/Render/AlbumTexture.h"
 
 namespace {
-// windowless GL via Mesa's surfaceless platform
 struct SurfacelessContext {
     SurfacelessContext () {
 	const auto getPlatformDisplay
@@ -107,7 +106,6 @@ TEST_CASE ("Covers upload whatever unpack state the frame left, which stays as i
     GLuint textures[3] {};
     glGenTextures (3, textures);
 
-    // state left behind by another upload
     GLuint unpackBuffer = 0;
     glGenBuffers (1, &unpackBuffer);
     glBindBuffer (GL_PIXEL_UNPACK_BUFFER, unpackBuffer);

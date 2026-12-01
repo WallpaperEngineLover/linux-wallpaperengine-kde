@@ -50,7 +50,6 @@ TOOLS = HERE.parent
 DEFAULT_WORKSHOP = Path.home () / '.local/share/Steam/steamapps/workshop/content/431960'
 DEFAULT_ASSETS = Path.home () / '.local/share/Steam/steamapps/common/wallpaper_engine/assets'
 
-# lines worth tracking between builds; everything else in the log is chatter
 ERROR_LINE = re.compile (
     r'error|exception|failed|cannot|can\'t|unsupported|not supported|typeerror|referenceerror|'
     r'syntaxerror|abort|segmentation|falling back',
@@ -251,7 +250,6 @@ def render_once (args, env, folder, shot, log_path, properties, extra = ()):
 
     command += list (extra)
     command.append (str (folder))
-    # private session bus per render unless the caller already gave one
     if 'DBUS_SESSION_BUS_ADDRESS' not in env and shutil.which ('dbus-run-session'):
         command = ['dbus-run-session', '--'] + command
 
@@ -270,7 +268,6 @@ def render_once (args, env, folder, shot, log_path, properties, extra = ()):
             code = process.poll ()
             size = shot.stat ().st_size if shot.exists () else 0
 
-            # the engine keeps running after the screenshot, stop it once the file is complete
             if size > 0 and size == last_size:
                 status = 'ok'
                 break
@@ -333,8 +330,6 @@ def render (args, preload, display, wallpaper):
     env = render_env (args, preload, display)
     status, code, seconds = render_once (args, env, folder, target / 'shot.png', target / 'log.txt', properties)
 
-    # extra renders of the same build show what isn't reproducible (video textures play in real
-    # time), compare ignores those pixels
     if status == 'ok':
         for repeat in range (2, args.repeat + 1):
             render_once (args, env, folder, target / f'shot{repeat}.png', target / f'log{repeat}.txt', properties)
@@ -450,7 +445,6 @@ def strongest_difference (a, b):
     if a.size != b.size:
         b = b.resize (a.size)
 
-    # per pixel, the largest channel difference
     channels = ImageChops.difference (a, b).split ()
     return ImageChops.lighter (ImageChops.lighter (channels[0], channels[1]), channels[2])
 

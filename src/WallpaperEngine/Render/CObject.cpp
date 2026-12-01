@@ -5,7 +5,7 @@ using namespace WallpaperEngine::Render;
 using namespace WallpaperEngine::Render::Wallpapers;
 
 CObject::CObject (Wallpapers::CScene& scene, const Object& object) :
-    Helpers::ContextAware (&scene), m_scene (scene), m_object (object) { }
+    Helpers::ContextAware (&scene), m_scene (scene), m_object (object), m_name (object.name) { }
 
 void CObject::setup () { }
 void CObject::render () { }
@@ -17,3 +17,6 @@ const AssetLocator& CObject::getAssetLocator () const { return this->getScene ()
 int CObject::getId () const { return this->m_object.id; }
 
 const Object& CObject::getObject () const { return this->m_object; }
+const std::string& CObject::getName () const { return this->m_name; }
+
+void CObject::setName (std::string name) { this->m_name = std::move (name); }

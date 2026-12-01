@@ -243,10 +243,12 @@ public:
 
 class AlphaRandomInitializer : public ParticleInitializerBase {
 public:
-    AlphaRandomInitializer (UserSettingUniquePtr min, UserSettingUniquePtr max) :
-	min (std::move (min)), max (std::move (max)) { }
+    AlphaRandomInitializer (UserSettingUniquePtr min, UserSettingUniquePtr max, UserSettingUniquePtr exponent) :
+	min (std::move (min)), max (std::move (max)), exponent (std::move (exponent)) { }
     UserSettingUniquePtr min;
     UserSettingUniquePtr max;
+    /** sub_14023B340 case 6: min + random ^ exponent * (max - min) */
+    UserSettingUniquePtr exponent;
 };
 
 class LifetimeRandomInitializer : public ParticleInitializerBase {
@@ -885,7 +887,6 @@ enum class ParticleChildType {
 struct ParticleChild {
     ParticleChildType type;
     std::string name;
-    /** Most instances of an event child alive at once (static children ignore it) */
     int maxCount;
     float probability;
     /** Bit 0: the parent's particles drive the child's control points, from controlPointStartIndex up */
@@ -905,13 +906,39 @@ struct ParticleInstanceOverride {
     UserSettingUniquePtr count;
     /** Scales the spawn color, only read in HDR scene rendering */
     UserSettingUniquePtr brightness;
-    UserSettingUniquePtr color; // Replaces particle color
-    UserSettingUniquePtr colorn; // Multiplies particle color
+    UserSettingUniquePtr color;
+    UserSettingUniquePtr colorn;
     /** colorn (or the legacy color) was given, WE keeps -1 in it otherwise */
     bool hasColor = false;
     std::array<UserSettingUniquePtr, 8> controlPoints;
     std::array<UserSettingUniquePtr, 8> controlPointAngles;
 };
+
+inline std::vector<std::pair<std::string, DynamicValue*>>
+instanceOverrideProperties (const ParticleInstanceOverride& values) {
+    std::vector<std::pair<std::string, DynamicValue*>> properties;
+    const auto add = [&properties] (const std::string& name, const UserSettingUniquePtr& setting) {
+	if (setting != nullptr) {
+	    properties.emplace_back ("instanceoverride." + name, setting->value.get ());
+	}
+    };
+
+    add ("alpha", values.alpha);
+    add ("size", values.size);
+    add ("lifetime", values.lifetime);
+    add ("rate", values.rate);
+    add ("speed", values.speed);
+    add ("count", values.count);
+    add ("brightness", values.brightness);
+    add ("colorn", values.colorn);
+
+    for (size_t i = 0; i < values.controlPoints.size (); i++) {
+	add ("controlpoint" + std::to_string (i), values.controlPoints[i]);
+	add ("controlpointangle" + std::to_string (i), values.controlPointAngles[i]);
+    }
+
+    return properties;
+}
 
 struct ParticleData {
     UserSettingUniquePtr scale;

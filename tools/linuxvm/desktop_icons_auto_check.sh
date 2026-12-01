@@ -17,7 +17,6 @@ skip() { echo "SKIP $1"; }
 overlay_count() { sshv 'n=0; for p in $(pgrep -x python3); do tr "\0" " " < /proc/$p/cmdline | grep -q desktop-icons-overlay.py && n=$((n+1)); done; echo $n' | tr -d '[:space:]'; }
 engines() { sshv 'pgrep -xc linux-wallpaper || true' | tr -d '\n'; }
 
-# wait_overlay up|down <seconds>
 wait_overlay() {
     local want=$1 end=$((SECONDS + $2)) n
     while [ $SECONDS -lt $end ]; do

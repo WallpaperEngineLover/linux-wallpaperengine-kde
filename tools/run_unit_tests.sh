@@ -22,7 +22,7 @@ done
 
 if [ "$compile" = 1 ]; then
     if ! grep -qs '^BUILD_TESTING:.*=\(1\|ON\)$' "$build/CMakeCache.txt"; then
-        cmake -S "$root" -B "$build" -DBUILD_TESTING=1 || exit 1
+        cmake -S "$root" -B "$build" -DBUILD_TESTING=1 -DLWE_DISABLE_EDITOR=ON || exit 1
     fi
 
     nice cmake --build "$build" --target tests -j "$jobs" || { echo "unit tests: BUILD FAILED"; exit 1; }

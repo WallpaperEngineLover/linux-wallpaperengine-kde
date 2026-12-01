@@ -123,7 +123,7 @@ AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buff
 
     this->m_buffer = buffer;
 
-    this->m_formatContext->pb = avio_alloc_context (
+    this->m_formatContext->pb = avio_alloc_context ( //-V595
 	static_cast<uint8_t*> (av_malloc (4096)), 4096, 0, this, &audio_read_data_callback, nullptr,
 	&audio_seek_data_callback
     );
@@ -132,7 +132,23 @@ AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buff
 	sLog.exception ("Cannot create avio context");
     }
 
-    this->loadCustomContent ();
+    AVIOContext* reader = this->m_formatContext->pb;
+
+    try {
+	this->loadCustomContent ();
+    } catch (...) {
+	// a constructor that throws never runs the destructor: the reader's IO context (a failed avformat_open_input
+	// leaves it alone) and what is left of the format context go here
+	if (this->m_formatContext != nullptr) {
+	    this->m_formatContext->pb = nullptr;
+	    avformat_free_context (this->m_formatContext);
+	    this->m_formatContext = nullptr;
+	}
+
+	av_freep (&reader->buffer);
+	avio_context_free (&reader);
+	throw;
+    }
 }
 
 AudioStream::AudioStream (AudioContext& audioContext, AVCodecContext* context) :
@@ -232,6 +248,18 @@ void AudioStream::loadCustomContent (const char* filename) {
     if (avcodec_parameters_to_context (avCodecContext, this->m_formatContext->streams[this->m_audioStream]->codecpar)
 	!= 0) {
 	sLog.exception ("Cannot initialize audio decoder parameters");
+    }
+
+    // WE's mp3 reader (minimp3) plays from the first frame, so the encoder delay (1105 samples) stays at the start and
+    // is missing at the end; ffmpeg's own cut of both is skipped and the pass capped at the header's length
+    if (const AVStream* stream = this->m_formatContext->streams[this->m_audioStream];
+	stream->codecpar->codec_id == AV_CODEC_ID_MP3 && stream->start_time > 0 && stream->duration > 0
+	&& stream->codecpar->sample_rate > 0) {
+	avCodecContext->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+	this->m_passFrames = static_cast<int64_t> (std::llround (
+	    static_cast<double> (stream->duration) * av_q2d (stream->time_base) * stream->codecpar->sample_rate
+	));
+	this->m_passRemaining = this->m_passFrames;
     }
 
     avcodec_open2 (avCodecContext, aCodec, nullptr);
@@ -521,7 +549,12 @@ int AudioStream::convertInto (const int capacity, const uint8_t** input, const i
 }
 
 bool AudioStream::convertFrame () {
-    const int samples = this->m_decodeFrame->nb_samples;
+    int samples = this->m_decodeFrame->nb_samples;
+
+    if (this->m_passRemaining >= 0) {
+	samples = static_cast<int> (std::min<int64_t> (samples, this->m_passRemaining));
+	this->m_passRemaining -= samples;
+    }
 
     if (samples <= 0) {
 	return false;
@@ -563,6 +596,7 @@ int AudioStream::decodeSource () {
 	    if (this->m_loopDrain) {
 		avcodec_flush_buffers (this->getContext ());
 		this->m_loopDrain = false;
+		this->m_passRemaining = this->m_passFrames;
 		continue;
 	    }
 

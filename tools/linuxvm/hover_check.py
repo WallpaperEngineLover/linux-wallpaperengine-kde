@@ -36,7 +36,7 @@ def dock_rise(path):
         1
         for y in range(int(900 * sy), int(931 * sy))
         for x in range(int(860 * sx), int(1061 * sx))
-        if pixels[x, y] >= 200
+        if pixels[x, y] >= 240
     )
 
 

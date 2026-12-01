@@ -4,8 +4,10 @@
 #include <random>
 
 namespace WallpaperEngine::Maths {
+// the single precision constants WE multiplies angles with
+inline constexpr float DEG_TO_RAD = 0.017453292f;
+inline constexpr float RAD_TO_DEG = 57.29578f;
 float randomFloat (std::mt19937& rng, float min, float max);
-glm::vec3 randomVec3 (std::mt19937& rng, const glm::vec3& min, const glm::vec3& max);
 float lerp (float t, float a, float b);
 float fadeValue (float life, float startTime, float endTime, float startValue, float endValue);
 /** wallpaper64.exe's HSV conversions, all channels 0..1 */

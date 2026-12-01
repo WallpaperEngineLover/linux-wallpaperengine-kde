@@ -7,12 +7,6 @@
 #include <vector>
 
 namespace WallpaperEngine::Scripting {
-/**
- * Hands out values a v8::External can carry in place of a raw pointer to a native record a script may keep using after
- * the record is gone. A released handle (and one of an earlier use of its slot) finds nothing, so the record can be
- * freed while stale JS objects still call into it. The value stays below 2^47, which every pointer-sized External
- * accepts, and is never 0.
- */
 template <typename T> class HandleTable {
 public:
     [[nodiscard]] void* insert (T* object) {

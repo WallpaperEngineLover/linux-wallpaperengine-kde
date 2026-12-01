@@ -56,7 +56,6 @@ __declspec(dllexport) HRESULT WINAPI D3DCompile(
         fflush (fp);
     }
 
-    // includes D3DCOMPILE_DEBUG
     Flags1 |= (1 << 0) | (1 << 2);
 
     return ExternalD3DCompile(pSrcData, SrcDataSize, pSourceName, pDefines, pInclude, pEntrypoint, pTarget, Flags1, Flags2, ppCode, ppErrorMsgs);

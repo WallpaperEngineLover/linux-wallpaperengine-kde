@@ -1,4 +1,5 @@
 #include "ScriptableObjectAdapter.h"
+#include "WallpaperEngine/Maths.h"
 
 #include <algorithm>
 #include <array>
@@ -32,18 +33,18 @@ using WallpaperEngine::Render::Objects::CImage;
 using WallpaperEngine::Render::Objects::CMesh;
 using WallpaperEngine::Render::Objects::CParticle;
 using WallpaperEngine::Render::Objects::CText;
+using WallpaperEngine::Render::Objects::PuppetActiveAnimation;
+using WallpaperEngine::Render::Objects::Effects::CPass;
 
 namespace {
 ScriptEngine& engineOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
     return ScriptEngine::from (info.GetIsolate ());
 }
 
-// the layer a handle in a JS object's data stands for, nullptr once it's gone
 Layer* layerFor (v8::Isolate* isolate, v8::Local<v8::Value> data) {
     return ScriptEngine::from (isolate).getAdapters ().object->layerAt (JS::unwrap<void> (data));
 }
 
-// the object of the layer a method's data points at, nullptr once it's gone
 ScriptableObject* layerObject (v8::Isolate* isolate, v8::Local<v8::Value> data) {
     const auto* layer = layerFor (isolate, data);
 
@@ -86,7 +87,6 @@ v8::Local<v8::Object> makeMat4 (const ScriptEngine& engine, const glm::mat4& mat
     return result;
 }
 
-// m[i] is float i of the native 3x3
 v8::Local<v8::Object> makeMat3 (const ScriptEngine& engine, const std::array<float, 9>& matrix) {
     auto* isolate = engine.getIsolate ();
     const auto context = engine.getContext ();
@@ -423,7 +423,6 @@ void textureanimation_call (const v8::FunctionCallbackInfo<v8::Value>& info, int
 	    info.GetReturnValue ().Set (!animation->detached || animation->playing);
 	    break;
 	case TextureSetFrame:
-	    // an int argument (flag 8), the dispatcher's 0 otherwise
 	    animation->frame = int32Argument (info[0]).value_or (0);
 	    animation->time = 0.0f;
 
@@ -451,89 +450,99 @@ enum EffectCall {
     EffectSetMaterialProperty,
 };
 
-// IEffect (sub_1401EFCA0): one entry per pass. getMaterial takes an index or file name (last match, empty matches all),
-// setMaterialProperty writes every material with that constant
+// getMaterial takes an index or file name (last match, empty matches all)
+void effect_get_material (const v8::FunctionCallbackInfo<v8::Value>& info, ImageEffect& effect, size_t count) {
+    auto& engine = engineOf (info);
+
+    info.GetReturnValue ().SetNull ();
+
+    // int or name, anything else is an empty name
+    if (info[0]->IsInt32 () && !info[0]->IsString ()) {
+	const int index = info[0].As<v8::Int32> ()->Value ();
+
+	if (index >= 0 && static_cast<size_t> (index) < count) {
+	    info.GetReturnValue ().Set (engine.getAdapters ().object->material (effect, index));
+	}
+
+	return;
+    }
+
+    const std::string name = info[0]->IsString () ? JS::toString (info.GetIsolate (), info[0]) : std::string ();
+    std::optional<size_t> found;
+
+    for (size_t index = 0; index < count; index++) {
+	const auto& material = effect.effect->passes[index]->material;
+
+	if (material.has_value () && (name.empty () || (*material)->filename == name)
+	    && engine.getScene ().findEffectMaterial (effect, index) != nullptr) {
+	    found = index;
+	}
+    }
+
+    if (found.has_value ()) {
+	info.GetReturnValue ().Set (engine.getAdapters ().object->material (effect, *found));
+    }
+}
+
+// setMaterialProperty writes every material with that constant; scenescript's dispatcher (sub_1816214A0): int32 is an
+// int, other numbers floats, objects a vec2 of x/y, so a Vec3 never changes a vec3 constant (live WE)
+void effect_set_material_property (const v8::FunctionCallbackInfo<v8::Value>& info, ImageEffect& effect, size_t count) {
+    auto& engine = engineOf (info);
+    const std::string name = info[0]->IsString () ? JS::toString (info.GetIsolate (), info[0]) : std::string ();
+    const auto context = engine.getContext ();
+    const v8::Local<v8::Value> value = info[1];
+    std::optional<float> number;
+    std::optional<glm::vec2> vector;
+
+    if (value->IsNumber ()) {
+	number = value->IsInt32 () ? static_cast<float> (value.As<v8::Int32> ()->Value ())
+				   : static_cast<float> (value.As<v8::Number> ()->Value ());
+    } else if (value->IsObject ()) {
+	glm::vec2 read (0.0f);
+	const auto object = value.As<v8::Object> ();
+
+	for (int axis = 0; axis < 2; axis++) {
+	    const auto component = JS::get (context, object, axis == 0 ? "x" : "y");
+
+	    if (component->IsNumber ()) {
+		read[axis] = static_cast<float> (component.As<v8::Number> ()->Value ());
+	    }
+	}
+
+	vector = read;
+    }
+
+    for (size_t index = 0; index < count && (number.has_value () || vector.has_value ()); index++) {
+	auto* pass = engine.getScene ().findEffectMaterial (effect, index);
+	const int size = pass != nullptr ? pass->getMaterialConstantSize (name) : 0;
+
+	auto* target = size == 1 || size == 2 ? pass->getScriptConstant (name) : nullptr;
+
+	// rad2deg constants take degrees
+	if (target != nullptr && size == 1 && number.has_value ()) {
+	    const float factor = pass->isMaterialConstantInDegrees (name) ? Maths::DEG_TO_RAD : 1.0f;
+	    target->update (*number * factor, DynamicValue::UpdateSource::Script);
+	} else if (target != nullptr && size == 2 && vector.has_value ()) {
+	    target->update (*vector, DynamicValue::UpdateSource::Script);
+	}
+    }
+}
+
+// IEffect (sub_1401EFCA0): one entry per pass
 void effect_method (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* effect = JS::unwrap<ImageEffect> (info.Data ());
-    auto& engine = engineOf (info);
-    auto* isolate = info.GetIsolate ();
     const size_t count = effect->effect != nullptr ? effect->effect->passes.size () : 0;
 
     if (call == EffectGetMaterialCount) {
 	info.GetReturnValue ().Set (static_cast<int32_t> (count));
     } else if (call == EffectExecuteMaterialFunction && effect->effect != nullptr) {
-	const std::string name = info[0]->IsString () ? JS::toString (isolate, info[0]) : std::string ();
+	const std::string name = info[0]->IsString () ? JS::toString (info.GetIsolate (), info[0]) : std::string ();
 
-	engine.getScene ().executeEffectFunction (*effect, name);
+	engineOf (info).getScene ().executeEffectFunction (*effect, name);
     } else if (call == EffectGetMaterial) {
-	info.GetReturnValue ().SetNull ();
-
-	// int or name, anything else is an empty name
-	if (info[0]->IsInt32 () && !info[0]->IsString ()) {
-	    const int index = info[0].As<v8::Int32> ()->Value ();
-
-	    if (index >= 0 && static_cast<size_t> (index) < count) {
-		info.GetReturnValue ().Set (engine.getAdapters ().object->material (*effect, index));
-	    }
-	    return;
-	}
-
-	const std::string name = info[0]->IsString () ? JS::toString (isolate, info[0]) : std::string ();
-	std::optional<size_t> found;
-
-	for (size_t index = 0; index < count; index++) {
-	    const auto& material = effect->effect->passes[index]->material;
-
-	    if (material.has_value () && (name.empty () || (*material)->filename == name)
-		&& engine.getScene ().findEffectMaterial (*effect, index) != nullptr) {
-		found = index;
-	    }
-	}
-
-	if (found.has_value ()) {
-	    info.GetReturnValue ().Set (engine.getAdapters ().object->material (*effect, *found));
-	}
+	effect_get_material (info, *effect, count);
     } else if (call == EffectSetMaterialProperty) {
-	// scenescript's dispatcher (sub_1816214A0): int32 is an int, other numbers floats, objects a vec2 of x/y, so a
-	// Vec3 never changes a vec3 constant (live WE)
-	const std::string name = info[0]->IsString () ? JS::toString (isolate, info[0]) : std::string ();
-	const auto context = engine.getContext ();
-	const v8::Local<v8::Value> value = info[1];
-	std::optional<float> number;
-	std::optional<glm::vec2> vector;
-
-	if (value->IsNumber ()) {
-	    number = value->IsInt32 () ? static_cast<float> (value.As<v8::Int32> ()->Value ())
-				       : static_cast<float> (value.As<v8::Number> ()->Value ());
-	} else if (value->IsObject ()) {
-	    glm::vec2 read (0.0f);
-	    const auto object = value.As<v8::Object> ();
-
-	    for (int axis = 0; axis < 2; axis++) {
-		const auto component = JS::get (context, object, axis == 0 ? "x" : "y");
-
-		if (component->IsNumber ()) {
-		    read[axis] = static_cast<float> (component.As<v8::Number> ()->Value ());
-		}
-	    }
-
-	    vector = read;
-	}
-
-	for (size_t index = 0; index < count && (number.has_value () || vector.has_value ()); index++) {
-	    auto* pass = engine.getScene ().findEffectMaterial (*effect, index);
-	    const int size = pass != nullptr ? pass->getMaterialConstantSize (name) : 0;
-
-	    auto* target = size == 1 || size == 2 ? pass->getScriptConstant (name) : nullptr;
-
-	    // rad2deg constants take degrees
-	    if (target != nullptr && size == 1 && number.has_value ()) {
-		const float factor = pass->isMaterialConstantInDegrees (name) ? 0.017453292f : 1.0f;
-		target->update (*number * factor, DynamicValue::UpdateSource::Script);
-	    } else if (target != nullptr && size == 2 && vector.has_value ()) {
-		target->update (*vector, DynamicValue::UpdateSource::Script);
-	    }
-	}
+	effect_set_material_property (info, *effect, count);
     }
 }
 
@@ -642,7 +651,6 @@ enum AnimationCall {
     AnimationGetAnimation,
 };
 
-// data is [animation system id, clock id]
 AnimationClock* animationClock (v8::Local<v8::Context> context, v8::Local<v8::Value> data) {
     const int systemId = JS::get (context, data, 0u)->Int32Value (context).FromMaybe (0);
     const int clockId = JS::get (context, data, 1u)->Int32Value (context).FromMaybe (0);
@@ -702,14 +710,18 @@ enum AnimationLayerCall {
     LayerSetRate,
     LayerGetBlend,
     LayerSetBlend,
+    LayerGetBlendTime,
+    LayerSetBlendTime,
 };
 
-constexpr const char* AnimationLayerSerialKey = "__animationLayerSerial";
+// the serial rides on the handle as a private value: WE's layer objects have no such member
+v8::Local<v8::Private> animationLayerSerialKey (v8::Isolate* isolate) {
+    return v8::Private::ForApi (isolate, JS::string (isolate, "lwe.animationLayerSerial"));
+}
 constexpr uint32_t LayerFrameSet = 0x2000000;
 constexpr uint32_t LayerPaused = 0x20000000;
 constexpr uint32_t LayerStopped = 0x40000000;
 
-// the skeleton whose animation layers scripts reach: puppet images and models
 WallpaperEngine::Render::Objects::PuppetRig* animationRig (ScriptableObject& object) {
     if (object.is<CImage> ()) {
 	return &object.as<CImage> ()->getRig ();
@@ -722,18 +734,58 @@ WallpaperEngine::Render::Objects::PuppetRig* animationRig (ScriptableObject& obj
     return nullptr;
 }
 
-// data is [the layer, the animation layer's serial]; the methods are sub_14026C420..sub_14026C4F0, the read only
-// numbers sub_14026C3E0/C400/C410 (fps, frameCount, duration)
+// a bool descriptor takes only a boolean
+void assignBool (v8::Isolate* isolate, v8::Local<v8::Value> value, bool& target) {
+    if (value->IsBoolean ()) {
+	target = value->BooleanValue (isolate);
+    }
+}
+
+struct AnimationLayerHandle {
+    ScriptableObject* object = nullptr;
+    size_t serial = 0;
+    // null when the layer was destroyed, or is a scene layer without a clip (WE never creates one)
+    PuppetActiveAnimation* clock = nullptr;
+};
+
+AnimationLayerHandle animationLayerOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    const auto context = engineOf (info).getContext ();
+    AnimationLayerHandle handle;
+
+    handle.object = layerObject (info.GetIsolate (), JS::get (context, info.Data (), 0u));
+    handle.serial = static_cast<size_t> (JS::get (context, info.Data (), 1u)->IntegerValue (context).FromMaybe (0));
+
+    auto* rig = handle.object == nullptr ? nullptr : animationRig (*handle.object);
+    auto* clock = rig == nullptr ? nullptr : rig->findLayer (handle.serial);
+
+    handle.clock = clock == nullptr || clock->clip.fps <= 0.0f ? nullptr : clock;
+
+    return handle;
+}
+
+// additive, blendin and blendout: a bool descriptor takes only a boolean (live WE, api_cases.py animlayer)
+template <bool WallpaperEngine::Render::Objects::PuppetActiveAnimation::* Flag>
+void animation_layer_flag (const v8::FunctionCallbackInfo<v8::Value>& info, int write) {
+    auto* clock = animationLayerOf (info).clock;
+
+    if (clock == nullptr) {
+	return;
+    }
+
+    if (write != 0) {
+	assignBool (info.GetIsolate (), info[0], clock->*Flag);
+    } else {
+	info.GetReturnValue ().Set (clock->*Flag);
+    }
+}
+
+// the methods are sub_14026C420..sub_14026C4F0, the read only numbers sub_14026C3E0/C400/C410 (fps, frameCount,
+// duration)
 void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto& engine = engineOf (info);
-    const auto context = engine.getContext ();
-    auto* object = layerObject (info.GetIsolate (), JS::get (context, info.Data (), 0u));
-    const auto serial = static_cast<size_t> (JS::get (context, info.Data (), 1u)->IntegerValue (context).FromMaybe (0));
-    auto* rig = object == nullptr ? nullptr : animationRig (*object);
-    auto* clock = rig == nullptr ? nullptr : rig->findLayer (serial);
+    const auto [object, serial, clock] = animationLayerOf (info);
 
-    // destroyed, or a scene layer without a clip (WE never creates one)
-    if (clock == nullptr || clock->clip.fps <= 0.0f) {
+    if (clock == nullptr) {
 	if (call == LayerIsPlaying) {
 	    info.GetReturnValue ().Set (false);
 	}
@@ -764,11 +816,20 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 	case LayerSetBlend:
 	    engine.assignPropertyJsValue (info[0], *layer.blend->value, "");
 	    return;
+	// the float descriptor takes only a number (live WE, api_cases.py animlayer)
+	case LayerGetBlendTime:
+	    info.GetReturnValue ().Set (static_cast<double> (clock->blendTime));
+	    return;
+	case LayerSetBlendTime:
+	    if (info[0]->IsNumber ()) {
+		clock->blendTime = static_cast<float> (info[0].As<v8::Number> ()->Value ());
+	    }
+	    return;
 	default:
 	    break;
     }
 
-    const float frameTime = 1.0f / clock->clip.fps;
+    const float frameTime = puppetFrameTime (clock->clip);
 
     switch (call) {
 	case LayerPlay:
@@ -792,10 +853,10 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 	    info.GetReturnValue ().Set (static_cast<double> (clock->time / frameTime));
 	    return;
 	case LayerSetFrame:
-	    if (info[0]->IsNumber ()) {
-		clock->time = frameTime * static_cast<float> (info[0].As<v8::Number> ()->Value ());
-		clock->flags |= LayerFrameSet;
-	    }
+	    // anything but a number is frame 0 (live WE: 'x', true, [7], null and undefined all read back 0)
+	    clock->time
+		= frameTime * (info[0]->IsNumber () ? static_cast<float> (info[0].As<v8::Number> ()->Value ()) : 0.0f);
+	    clock->flags |= LayerFrameSet;
 	    return;
 	case LayerAddEndedCallback:
 	    if (info.Length () > 0) {
@@ -803,13 +864,15 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 	    }
 	    return;
 	case LayerGetFps:
-	    info.GetReturnValue ().Set (static_cast<double> (1.0f / frameTime));
+	    info.GetReturnValue ().Set (
+		static_cast<double> (static_cast<float> (1.0 / static_cast<double> (frameTime)))
+	    );
 	    return;
 	case LayerGetFrameCount:
 	    info.GetReturnValue ().Set (static_cast<int32_t> (clock->clip.frameCount));
 	    return;
 	case LayerGetDuration:
-	    info.GetReturnValue ().Set (static_cast<double> (static_cast<float> (clock->clip.frameCount) * frameTime));
+	    info.GetReturnValue ().Set (static_cast<double> (puppetDuration (clock->clip)));
 	    return;
 	default:
 	    return;
@@ -818,12 +881,8 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 // getAnimation (sub_18162BBE0) on an animation layer's own properties, by animation or property name
 void animation_layer_get_animation (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = engineOf (info);
-    const auto context = engine.getContext ();
-    auto* object = layerObject (info.GetIsolate (), JS::get (context, info.Data (), 0u));
-    const auto serial = static_cast<size_t> (JS::get (context, info.Data (), 1u)->IntegerValue (context).FromMaybe (0));
+    const auto [object, serial, clock] = animationLayerOf (info);
     std::string name;
-
-    info.GetReturnValue ().SetNull ();
 
     if (object == nullptr) {
 	return;
@@ -887,13 +946,27 @@ v8::Local<v8::Value> WallpaperEngine::Scripting::Adapters::makeAnimationLayerHan
     );
     accessor ("rate", JS::bind<animation_layer_call, LayerGetRate>, JS::bind<animation_layer_call, LayerSetRate>);
     accessor ("blend", JS::bind<animation_layer_call, LayerGetBlend>, JS::bind<animation_layer_call, LayerSetBlend>);
+    accessor (
+	"additive", JS::bind<animation_layer_flag<&PuppetActiveAnimation::additive>, 0>,
+	JS::bind<animation_layer_flag<&PuppetActiveAnimation::additive>, 1>
+    );
+    accessor (
+	"blendin", JS::bind<animation_layer_flag<&PuppetActiveAnimation::blendIn>, 0>,
+	JS::bind<animation_layer_flag<&PuppetActiveAnimation::blendIn>, 1>
+    );
+    accessor (
+	"blendout", JS::bind<animation_layer_flag<&PuppetActiveAnimation::blendOut>, 0>,
+	JS::bind<animation_layer_flag<&PuppetActiveAnimation::blendOut>, 1>
+    );
+    accessor (
+	"blendtime", JS::bind<animation_layer_call, LayerGetBlendTime>,
+	JS::bind<animation_layer_call, LayerSetBlendTime>
+    );
     method ("getAnimation", animation_layer_get_animation, 0);
 
     handle
-	->DefineOwnProperty (
-	    context, JS::name (isolate, AnimationLayerSerialKey),
-	    v8::Number::New (isolate, static_cast<double> (serial)),
-	    static_cast<v8::PropertyAttribute> (v8::ReadOnly | v8::DontEnum | v8::DontDelete)
+	->SetPrivate (
+	    context, animationLayerSerialKey (isolate), v8::Number::New (isolate, static_cast<double> (serial))
 	)
 	.Check ();
 
@@ -957,7 +1030,8 @@ void layer_animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info
 	    if (rig == nullptr || info.Length () < 1) {
 		return;
 	    }
-	    if (info[0]->IsNumber ()) {
+	    // an int32 only: 0.5, -0, NaN and big numbers find nothing (live WE, api_cases.py animlayer)
+	    if (info[0]->IsInt32 ()) {
 		info.GetReturnValue ().Set (
 		    handleFor (rig->getLayerAt (info[0]->IntegerValue (context).FromMaybe (-1)))
 		);
@@ -1003,7 +1077,13 @@ void layer_animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info
 		} else if (info[0]->IsString ()) {
 		    info.GetReturnValue ().Set (rig->destroyLayersByName (JS::toString (isolate, info[0])));
 		} else if (info[0]->IsObject ()) {
-		    const auto serial = JS::get (context, info[0], AnimationLayerSerialKey);
+		    v8::Local<v8::Value> serial;
+		    if (!info[0]
+			     .As<v8::Object> ()
+			     ->GetPrivate (context, animationLayerSerialKey (isolate))
+			     .ToLocal (&serial)) {
+			return;
+		    }
 		    info.GetReturnValue ().Set (
 			serial->IsNumber ()
 			&& rig->destroyLayer (static_cast<size_t> (serial->IntegerValue (context).FromMaybe (0)))
@@ -1076,114 +1156,51 @@ void setLocalBoneAngles (glm::mat4& local, const glm::vec3& angles) {
     m[11] = 0.0f;
 }
 
-// thisLayer bone calls (wallpaper64 2.8.42 image methods, sub_140211070). A bone is an index or a name, see
-// indexOrNameArgument. What a call returns when the method leaves its result alone is the dispatcher's
-// initial value for the return type: identity Mat4, zero Vec3, 0
-void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
+// what a bone call returns when the method leaves its result alone is the dispatcher's initial value for the return
+// type: identity Mat4, zero Vec3, 0
+void bone_unset (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
+    auto& engine = engineOf (info);
+
+    switch (call) {
+	case GetBoneCount:
+	    info.GetReturnValue ().Set (0);
+	    return;
+	// both index lookups write -1 before looking at the layer
+	case GetBoneIndex:
+	case GetBoneParentIndex:
+	    info.GetReturnValue ().Set (-1);
+	    return;
+	case GetBoneTransform:
+	case GetLocalBoneTransform:
+	    info.GetReturnValue ().Set (makeMat4 (engine, glm::mat4 (1.0f)));
+	    return;
+	case GetLocalBoneAngles:
+	case GetLocalBoneOrigin:
+	    info.GetReturnValue ().Set (makeVec3 (engine, glm::vec3 (0.0f)));
+	    return;
+	default:
+	    return;
+    }
+}
+
+// the bone a call names, -1 for none: an empty name is the first bone here (sub_140210990, sub_140210E10), the other
+// calls need a match
+int resolve_bone (CImage& image, int call, const std::optional<int>& index, const std::string& name) {
+    if (index.has_value ()) {
+	return *index;
+    }
+
+    if (call == ApplyBonePhysicsImpulse || call == ResetBonePhysicsSimulation) {
+	return name.empty () ? 0 : image.findPuppetBone (name);
+    }
+
+    return !name.empty () ? image.findPuppetBone (name) : -1;
+}
+
+void bone_pose_call (const v8::FunctionCallbackInfo<v8::Value>& info, CImage& imageRef, int bone, int call) {
     auto& engine = engineOf (info);
     const auto context = engine.getContext ();
-    auto* object = layerObject (info.GetIsolate (), info.Data ());
-
-    const auto unset = [&] () {
-	switch (call) {
-	    case GetBoneCount:
-		info.GetReturnValue ().Set (0);
-		return;
-	    // both index lookups write -1 before looking at the layer
-	    case GetBoneIndex:
-	    case GetBoneParentIndex:
-		info.GetReturnValue ().Set (-1);
-		return;
-	    case GetBoneTransform:
-	    case GetLocalBoneTransform:
-		info.GetReturnValue ().Set (makeMat4 (engine, glm::mat4 (1.0f)));
-		return;
-	    case GetLocalBoneAngles:
-	    case GetLocalBoneOrigin:
-		info.GetReturnValue ().Set (makeVec3 (engine, glm::vec3 (0.0f)));
-		return;
-	    default:
-		return;
-	}
-    };
-
-    if (object == nullptr || !object->is<CImage> ()) {
-	unset ();
-	return;
-    }
-
-    auto* image = object->as<CImage> ();
-    const auto& bones = image->getPuppetBones ();
-    const int count = static_cast<int> (bones.size ());
-
-    if (count == 0) {
-	unset ();
-	return;
-    }
-
-    if (call == GetBoneCount) {
-	info.GetReturnValue ().Set (count);
-	return;
-    }
-
-    const auto [index, name] = indexOrNameArgument (info.GetIsolate (), info[0]);
-
-    if (call == GetBoneIndex) {
-	// names only (flag 0x200): an index becomes a string the lookup won't find, an empty name finds nothing
-	if (index.has_value () || name.empty ()) {
-	    unset ();
-	    return;
-	}
-
-	info.GetReturnValue ().Set (image->findPuppetBone (name));
-	return;
-    }
-
-    if (call == GetBoneParentIndex) {
-	// by name the first bone of that name that has a parent (sub_140210860)
-	for (int bone = 0; bone < count; bone++) {
-	    const bool matches = index.has_value () ? bone == *index : !name.empty () && bones[bone].name == name;
-
-	    if (matches && bones[bone].parent != -1) {
-		info.GetReturnValue ().Set (bones[bone].parent);
-		return;
-	    }
-	}
-
-	unset ();
-	return;
-    }
-
-    // an empty name is the first bone here (sub_140210990, sub_140210E10), the other calls need a match
-    int bone = -1;
-    if (index.has_value ()) {
-	bone = *index;
-    } else if (call == ApplyBonePhysicsImpulse || call == ResetBonePhysicsSimulation) {
-	bone = name.empty () ? 0 : image->findPuppetBone (name);
-    } else if (!name.empty ()) {
-	bone = image->findPuppetBone (name);
-    }
-
-    if (bone < 0 || bone >= count) {
-	unset ();
-	return;
-    }
-
-    if (call == ApplyBonePhysicsImpulse) {
-	image->applyPuppetBonePhysicsImpulse (bone, readVec3 (context, info[1]), readVec3 (context, info[2]));
-	return;
-    }
-
-    if (call == ResetBonePhysicsSimulation) {
-	image->resetPuppetBonePhysics (bone);
-	return;
-    }
-
-    if (!image->hasPuppetPose ()) {
-	unset ();
-	return;
-    }
-
+    auto* image = &imageRef;
     const auto value = info[1];
 
     switch (call) {
@@ -1223,6 +1240,85 @@ void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
 	default:
 	    break;
     }
+}
+
+// thisLayer bone calls (wallpaper64 2.8.42 image methods, sub_140211070). A bone is an index or a name, see
+// indexOrNameArgument
+void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
+    auto& engine = engineOf (info);
+    const auto context = engine.getContext ();
+    auto* object = layerObject (info.GetIsolate (), info.Data ());
+
+    if (object == nullptr || !object->is<CImage> ()) {
+	bone_unset (info, call);
+	return;
+    }
+
+    auto* image = object->as<CImage> ();
+    const auto& bones = image->getPuppetBones ();
+    const int count = static_cast<int> (bones.size ());
+
+    if (count == 0) {
+	bone_unset (info, call);
+	return;
+    }
+
+    if (call == GetBoneCount) {
+	info.GetReturnValue ().Set (count);
+	return;
+    }
+
+    const auto [index, name] = indexOrNameArgument (info.GetIsolate (), info[0]);
+
+    if (call == GetBoneIndex) {
+	// names only (flag 0x200): an index becomes a string the lookup won't find, an empty name finds nothing
+	if (index.has_value () || name.empty ()) {
+	    bone_unset (info, call);
+	    return;
+	}
+
+	info.GetReturnValue ().Set (image->findPuppetBone (name));
+	return;
+    }
+
+    if (call == GetBoneParentIndex) {
+	// by name the first bone of that name that has a parent (sub_140210860)
+	for (int bone = 0; bone < count; bone++) {
+	    const bool matches = index.has_value () ? bone == *index : !name.empty () && bones[bone].name == name;
+
+	    if (matches && bones[bone].parent != -1) {
+		info.GetReturnValue ().Set (bones[bone].parent);
+		return;
+	    }
+	}
+
+	bone_unset (info, call);
+	return;
+    }
+
+    const int bone = resolve_bone (*image, call, index, name);
+
+    if (bone < 0 || bone >= count) {
+	bone_unset (info, call);
+	return;
+    }
+
+    if (call == ApplyBonePhysicsImpulse) {
+	image->applyPuppetBonePhysicsImpulse (bone, readVec3 (context, info[1]), readVec3 (context, info[2]));
+	return;
+    }
+
+    if (call == ResetBonePhysicsSimulation) {
+	image->resetPuppetBonePhysics (bone);
+	return;
+    }
+
+    if (!image->hasPuppetPose ()) {
+	bone_unset (info, call);
+	return;
+    }
+
+    bone_pose_call (info, *image, bone, call);
 }
 
 // IObject.getAnimation (scenescript64 sub_18162BBE0): by name, or without a string the property whose script runs,
@@ -1291,8 +1387,17 @@ glm::mat4 layerWorld (const ScriptableObject& object) {
 std::optional<glm::vec2> renderableSize (const ScriptableObject& object) {
     const auto& model = object.getObject ();
 
+    // a script's write stays what it reads back, the text layer included (live WE propfuzz6)
+    if ((model.is<Image> () || model.is<Text> ()) && object.getScriptSize ()) {
+	return object.getScriptSize ();
+    }
+
     if (model.is<Image> ()) {
-	return model.as<Image> ()->size;
+
+	// the layer constructor starts the size at 1 x 1 (sub_1401E6980), a missing key leaves it there
+	const glm::vec2 size = model.as<Image> ()->size;
+
+	return size == glm::vec2 (0.0f) ? glm::vec2 (1.0f) : size;
     }
 
     if (const auto* text = dynamic_cast<const CText*> (&object); text != nullptr) {
@@ -1363,7 +1468,7 @@ const CObject* layerArgument (ScriptEngine& engine, v8::Local<v8::Value> value) 
     const CObject* layer = engine.getAdapters ().object->getObject (value);
 
     if (value->IsInt32 ()) {
-	const auto layers = scene.getLayers ();
+	const auto& layers = scene.getObjectsByRenderOrder ();
 	const int index = value.As<v8::Int32> ()->Value ();
 
 	if (index >= 0 && index < static_cast<int> (layers.size ())) {
@@ -1373,7 +1478,7 @@ const CObject* layerArgument (ScriptEngine& engine, v8::Local<v8::Value> value) 
 	const std::string name = JS::toString (engine.getIsolate (), value);
 
 	for (const auto* candidate : scene.getObjectsByRenderOrder ()) {
-	    if (candidate->getObject ().name == name && candidate->is<ScriptableObject> ()) {
+	    if (candidate->getName () == name && candidate->is<ScriptableObject> ()) {
 		layer = candidate;
 		break;
 	    }
@@ -1524,7 +1629,7 @@ void transform_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) 
 	    info.GetReturnValue ().Set (makeVec3 (engine, glm::vec3 (matrix[3])));
 	    return;
 	case GetAttachmentAngles:
-	    info.GetReturnValue ().Set (makeVec3 (engine, localBoneAngles (matrix) * 57.29578f));
+	    info.GetReturnValue ().Set (makeVec3 (engine, localBoneAngles (matrix) * Maths::RAD_TO_DEG));
 	    return;
 	default:
 	    return;
@@ -1826,9 +1931,7 @@ void layer_get (v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8:
     }
 
     if (name == "name") {
-	info.GetReturnValue ().Set (JS::string (isolate, object.getObject ().name));
-    } else if (name == "id") {
-	info.GetReturnValue ().Set (object.getObject ().id);
+	info.GetReturnValue ().Set (JS::string (isolate, object.getName ()));
     } else if (name == "instance" && object.is<CParticle> ()) {
 	info.GetReturnValue ().Set (engine.getAdapters ().object->particleInstance (*layer));
     } else if (name == "playbackmode" && object.getObject ().is<Sound> ()) {
@@ -1856,6 +1959,16 @@ void layer_set (v8::Local<v8::Name> property, v8::Local<v8::Value> value, const 
 
     if (auto* target = layer->object->tryGetProperty (name); target != nullptr) {
 	ScriptEngine::from (isolate).assignPropertyJsValue (value, *target, name);
+    } else if (
+	name == "size" && (layer->object->getObject ().is<Image> () || layer->object->getObject ().is<Text> ())
+    ) {
+	DynamicValue size (renderableSize (*layer->object).value_or (glm::vec2 (1.0f)));
+
+	ScriptEngine::from (isolate).assignPropertyJsValue (value, size, name);
+	layer->object->setScriptSize (size.getVec2 ());
+    } else if (name == "name" && !value->IsNullOrUndefined ()) {
+	// layers can be renamed, anything but null and undefined is turned into text (live WE 2.8.42)
+	layer->object->setName (JS::toString (isolate, value));
     }
 }
 
@@ -1943,20 +2056,6 @@ v8::Local<v8::Object> ScriptableObjectAdapter::instantiate (ScriptableObject& ob
 		readOnly ? v8::ReadOnly : v8::None
 	    )
 	    .Check ();
-    }
-
-    // ours only, not members: the id, and the calls every layer has here (thisLayer.play () from a base property's
-    // init (), the bone calls answering with their defaults)
-    result->SetNativeDataProperty (context, JS::name (isolate, "id"), layer_get, layer_set, data, v8::DontEnum)
-	.Check ();
-
-    for (const auto& method : LayerMethods) {
-	if ((method.name == "emitParticles" && !particle)
-	    || std::ranges::find (members, method.name, &LayerMember::name) != members.end ()) {
-	    continue;
-	}
-
-	defineMethod (method.name, v8::DontEnum);
     }
 
     layer.instance.Reset (isolate, result);
@@ -2378,8 +2477,11 @@ v8::Local<v8::Value> ScriptableObjectAdapter::effect (ImageEffect& effect) {
 	  .get = [isolate, &effect] () -> v8::Local<v8::Value> {
 	      return v8::Boolean::New (isolate, effect.visible->value->getBool ());
 	  },
-	  .set
-	  = [&effect, &engine] (v8::Local<v8::Value> value) { engine.assignJsValue (value, *effect.visible->value); } },
+	  .set =
+	      [&effect, &engine] (v8::Local<v8::Value> value) {
+		  // the same bool descriptor as a layer's: only a boolean is taken (live probe api_cases.py effects1)
+		  engine.assignPropertyJsValue (value, *effect.visible->value, "visible");
+	      } },
     };
 
     const auto data = JS::external (isolate, &effect);
@@ -2398,12 +2500,72 @@ v8::Local<v8::Value> ScriptableObjectAdapter::effect (ImageEffect& effect) {
 }
 
 v8::Local<v8::Value> ScriptableObjectAdapter::material (ImageEffect& effect, size_t passIndex) {
-    auto* isolate = this->m_engine.getIsolate ();
-    const auto context = this->m_engine.getContext ();
-    const auto key = std::make_pair (static_cast<const ImageEffect*> (&effect), passIndex);
     auto& engine = this->m_engine;
     const auto passOf
 	= [&engine, &effect, passIndex] { return engine.getScene ().findEffectMaterial (effect, passIndex); };
+
+    const auto groupOf = [&engine, &effect, passIndex] {
+	std::string group;
+
+	for (const auto* object : engine.getScene ().getObjectsByRenderOrder ()) {
+	    const auto* effects = effectsOf (object->getObject ());
+
+	    if (effects == nullptr) {
+		continue;
+	    }
+
+	    for (size_t index = 0; index < effects->size (); index++) {
+		if ((*effects)[index].get () != &effect) {
+		    continue;
+		}
+
+		const auto& passes = effect.effect->passes;
+		const auto materialIndex = std::count_if (
+		    passes.begin (), passes.begin () + static_cast<long> (passIndex),
+		    [] (const auto& cur) { return cur->material.has_value (); }
+		);
+		group = "obj" + std::to_string (object->getId ()) + "/fx" + std::to_string (index) + ".p"
+		    + std::to_string (materialIndex) + ".";
+	    }
+	}
+
+	return group;
+    };
+
+    return this->materialObject (&effect, passIndex, passOf, groupOf);
+}
+
+v8::Local<v8::Value> ScriptableObjectAdapter::ownMaterial (int objectId, size_t passIndex) {
+    auto& engine = this->m_engine;
+    const auto imageOf = [&engine, objectId] () -> const CImage* {
+	const auto* object = engine.getScene ().getObject (objectId);
+
+	return object != nullptr && object->is<CImage> () ? object->as<CImage> () : nullptr;
+    };
+    const auto passOf = [imageOf, passIndex] () -> CPass* {
+	const auto* image = imageOf ();
+
+	return image != nullptr ? image->getOwnMaterialPass (passIndex) : nullptr;
+    };
+    const auto* image = imageOf ();
+
+    if (image == nullptr) {
+	return v8::Null (this->m_engine.getIsolate ());
+    }
+
+    return this->materialObject (&image->getImage (), passIndex, passOf, [objectId, passIndex] {
+	return "obj" + std::to_string (objectId) + "/material.p" + std::to_string (passIndex) + ".";
+    });
+}
+
+v8::Local<v8::Value> ScriptableObjectAdapter::materialObject (
+    const void* owner, size_t passIndex, const std::function<CPass*()>& passOf,
+    const std::function<std::string ()>& groupOf
+) {
+    auto* isolate = this->m_engine.getIsolate ();
+    const auto context = this->m_engine.getContext ();
+    const auto key = std::make_pair (owner, passIndex);
+    auto& engine = this->m_engine;
     auto* pass = passOf ();
 
     if (pass == nullptr) {
@@ -2440,7 +2602,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::material (ImageEffect& effect, siz
 		  const glm::vec4 vector
 		      = scalar ? glm::vec4 (value->getFloat (), 0.0f, 0.0f, 0.0f) : value->getVec4 ();
 		  // flag 4 floats and vec3s in degrees (sub_1816208E0)
-		  const float factor = current->isMaterialConstantInDegrees (name) ? 57.29578f : 1.0f;
+		  const float factor = current->isMaterialConstantInDegrees (name) ? Maths::RAD_TO_DEG : 1.0f;
 
 		  switch (size) {
 		      case 2:
@@ -2472,9 +2634,13 @@ v8::Local<v8::Value> ScriptableObjectAdapter::material (ImageEffect& effect, siz
 		      // sub_181620E10
 		      if (current->isMaterialConstantInDegrees (name)) {
 			  if (target->getType () == DynamicValue::Float) {
-			      target->update (target->getFloat () * 0.017453292f, DynamicValue::UpdateSource::Script);
+			      target->update (
+				  target->getFloat () * Maths::DEG_TO_RAD, DynamicValue::UpdateSource::Script
+			      );
 			  } else if (target->getType () == DynamicValue::Vec3) {
-			      target->update (target->getVec3 () * 0.017453292f, DynamicValue::UpdateSource::Script);
+			      target->update (
+				  target->getVec3 () * Maths::DEG_TO_RAD, DynamicValue::UpdateSource::Script
+			      );
 			  }
 		      }
 		  } }
@@ -2514,33 +2680,8 @@ v8::Local<v8::Value> ScriptableObjectAdapter::material (ImageEffect& effect, siz
 	);
     }
 
-    // the group registerEffectConstants used
-    std::string group;
-
-    for (const auto* object : engine.getScene ().getObjectsByRenderOrder ()) {
-	const auto* effects = effectsOf (object->getObject ());
-
-	if (effects == nullptr) {
-	    continue;
-	}
-
-	for (size_t index = 0; index < effects->size (); index++) {
-	    if ((*effects)[index].get () != &effect) {
-		continue;
-	    }
-
-	    const auto& passes = effect.effect->passes;
-	    const auto materialIndex = std::count_if (
-		passes.begin (), passes.begin () + static_cast<long> (passIndex),
-		[] (const auto& cur) { return cur->material.has_value (); }
-	    );
-	    group = "obj" + std::to_string (object->getId ()) + "/fx" + std::to_string (index) + ".p"
-		+ std::to_string (materialIndex) + ".";
-	}
-    }
-
     const std::vector<std::pair<std::string, v8::Local<v8::Function>>> methods = {
-	{ "getAnimation", JS::function (context, material_get_animation, JS::string (isolate, group)) },
+	{ "getAnimation", JS::function (context, material_get_animation, JS::string (isolate, groupOf ())) },
     };
 
     const auto result = this->makeNativeObject (std::move (properties), methods);

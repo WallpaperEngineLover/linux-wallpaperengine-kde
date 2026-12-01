@@ -40,7 +40,6 @@ struct PuppetBone {
     glm::mat4 capsule { 1.0f };
 };
 
-/** MDLS v2+ extra: type 0 IK target, 1 pole */
 struct PuppetExtra {
     uint32_t bone = 0;
     uint32_t type = 0;
@@ -62,13 +61,11 @@ struct PuppetClipEvent {
 };
 
 struct PuppetAnimationClip {
-    /** what animationlayers[].animation refers to */
     uint64_t id = 0;
     std::string name;
     std::string mode;
     float fps = 30.0f;
     uint32_t frameCount = 0;
-    /** [boneIndex][sampleIndex], each track has frameCount+1 samples */
     std::vector<std::vector<PuppetKeyframe>> boneTracks;
     /** per bone, false when its track flags have bit 0 set: the clip leaves that bone alone */
     std::vector<bool> boneAnimated;
@@ -132,6 +129,16 @@ struct PuppetAttachmentPoint {
     glm::mat4 localTransform { 1.0f };
 };
 
+/** The clip clock's frame time and duration like sub_1401A8C10: 1 / fps and frameCount / fps (330 frames at 30 fps are
+ * 11 s exactly) */
+[[nodiscard]] inline float puppetFrameTime (const PuppetAnimationClip& clip) {
+    return static_cast<float> (1.0 / static_cast<double> (clip.fps));
+}
+
+[[nodiscard]] inline float puppetDuration (const PuppetAnimationClip& clip) {
+    return static_cast<float> (clip.frameCount) / clip.fps;
+}
+
 /** One of an object's animationlayers[] entries, paired with the baked clip it plays and its own clock (WE's layer
  *  timeline, sub_1401A8C10 / sub_1401A9F60) */
 struct PuppetActiveAnimation {
@@ -145,6 +152,8 @@ struct PuppetActiveAnimation {
     /** fade flags (+208 bits 4 and 8), blendin drops once a non-single clip has faded in */
     bool blendIn = false;
     bool blendOut = false;
+    bool additive = false;
+    float blendTime = 0.5f;
     /** playSingleAnimation(): removed once it ends (0x8000000) */
     bool autoRemove = false;
     float time = 0.0f;
@@ -187,7 +196,6 @@ struct PuppetLayerSample {
 class PuppetRig {
 public:
     /** Reads MDLS at mdlsOffset and the MDAT/MDLA sections it leads to (sub_140261880). Throws on a broken file */
-    /** sections: start of the sections after the meshes */
     void load (const std::vector<char>& data, size_t sections, uint32_t meshCount, const std::string& name);
     void clear ();
 
@@ -207,14 +215,14 @@ public:
     );
     bool destroyLayersByName (const std::string& name);
     bool destroyLayer (size_t serial);
-    /** Created layers removed since the last call, alive until their property scripts are dropped */
     std::vector<PuppetActiveAnimation> takeRemovedLayers ();
     [[nodiscard]] std::vector<std::string> takeFiredEvents ();
-    /** After the pose: every layer that ended runs dispatch (its ended callbacks), playSingleAnimation() ones go */
     void finishEndedLayers (const std::function<void (size_t)>& dispatch);
 
-    // steps the layer clocks and builds the pose; models pass themselves as host for cross-clip frames and root motion
     void updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* host = nullptr);
+    struct PoseChannel;
+    [[nodiscard]] std::vector<PuppetLayerSample>
+    blendLayers (float dt, PoseChannel& boneChannel, PoseChannel& extraChannel, PuppetRootMotionHost* host);
     void updateMorphWeights (const std::vector<PuppetLayerSample>& samples);
     /** sub_1401FDF90 for meshes with flag 8: every bone's draw order from MDLS, moved by the layers' v6 tracks */
     void updateDrawOrder (const std::vector<PuppetLayerSample>& samples);
@@ -252,11 +260,9 @@ public:
     void setLocalBoneTransform (int bone, const glm::mat4& transform, const glm::mat4& objectWorld);
     void applyBonePhysicsImpulse (int bone, const glm::vec3& directional, const glm::vec3& angularDegrees);
     void resetBonePhysics (int bone);
-    /** model space bone matrices times the inverse bind ones, what the vertices are skinned with */
     [[nodiscard]] std::vector<glm::mat4> skinMatrices () const;
     /** sub_140226A10: union of the visible layers' MDLA v5 boxes, false when none has one */
     [[nodiscard]] bool clipBounds (glm::vec3& min, glm::vec3& max) const;
-    /** Where the file's MDMP section (morph targets) starts, 0 without one */
     [[nodiscard]] size_t getMorphSection () const { return this->morphSection; }
 
     std::vector<PuppetBone> bones = {};
@@ -286,7 +292,6 @@ public:
     PuppetIKRig ik = {};
     /** bind pose in model space (P+808) */
     std::vector<glm::mat4> bindModel = {};
-    /** MDLE0002 local bind matrices */
     std::vector<glm::mat4> layerImageBindLocal = {};
     /** sub_1401D6D30: MDLE0002 locals if any, else MDLS's */
     [[nodiscard]] std::vector<glm::mat4> layerImageBindModel () const;
@@ -298,7 +303,6 @@ public:
     /** this frame's local matrices (P+784) and scene matrices (P+832), empty until the first update */
     std::vector<glm::mat4> boneLocal = {};
     std::vector<glm::mat4> boneScene = {};
-    /** Bone physics state and last frame's scene transforms, empty until the first frame */
     std::vector<PuppetBonePhysicsState> physicsState = {};
     std::vector<glm::mat4> physicsPreviousScene = {};
     /** P+952 */

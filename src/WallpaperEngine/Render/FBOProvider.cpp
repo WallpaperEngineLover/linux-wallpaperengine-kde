@@ -59,6 +59,8 @@ std::shared_ptr<CFBO> FBOProvider::create (const FBO& base, const glm::vec2 obje
     const uint32_t flags = base.repeat ? TextureFlags_NoFlags : TextureFlags_ClampUVs;
     const glm::uvec2 size = base.bufferSize (objectSize);
 
+    s_generation.fetch_add (1, std::memory_order_relaxed);
+
     return this->m_fbos[base.name] = std::make_shared<CFBO> (
 	       base.name, parseFormat (base.format, hdr), flags, std::max (base.scale, 1.0f), size.x, size.y, size.x,
 	       size.y
@@ -69,16 +71,23 @@ std::shared_ptr<CFBO> FBOProvider::create (
     const std::string& name, TextureFormat format, uint32_t flags, float scale, glm::vec2 realSize,
     glm::vec2 textureSize, const glm::vec4& borderColor, const uint32_t mipLevels
 ) {
+    s_generation.fetch_add (1, std::memory_order_relaxed);
+
     return this->m_fbos[name] = std::make_shared<CFBO> (
 	       name, format, flags, scale, realSize.x, realSize.y, textureSize.x, textureSize.y, borderColor, mipLevels
 	   );
 }
 
 std::shared_ptr<CFBO> FBOProvider::alias (const std::string& newName, const std::string& original) {
+    s_generation.fetch_add (1, std::memory_order_relaxed);
+
     return this->m_fbos[newName] = this->m_fbos[original];
 }
 
-void FBOProvider::remove (const std::string& name) { this->m_fbos.erase (name); }
+void FBOProvider::remove (const std::string& name) {
+    s_generation.fetch_add (1, std::memory_order_relaxed);
+    this->m_fbos.erase (name);
+}
 
 std::shared_ptr<CFBO> FBOProvider::find (const std::string& name) const {
     if (const auto it = this->m_fbos.find (name); it != this->m_fbos.end ()) {

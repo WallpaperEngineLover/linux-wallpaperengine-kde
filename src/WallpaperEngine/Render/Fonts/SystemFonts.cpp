@@ -1,4 +1,6 @@
 #include "SystemFonts.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
+#include "WallpaperEngine/FileSystem/StateDirectory.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -121,17 +123,12 @@ namespace {
 		return;
 	    }
 
-	    std::filesystem::path cache;
+	    const std::filesystem::path cache = FileSystem::cacheRoot ();
 
-	    if (const char* home = std::getenv ("XDG_CACHE_HOME"); home != nullptr && home[0] == '/') {
-		cache = home;
-	    } else if (const char* user = std::getenv ("HOME"); user != nullptr && user[0] == '/') {
-		cache = std::filesystem::path (user) / ".cache";
-	    } else {
+	    if (cache.empty ()) {
 		return;
 	    }
 
-	    cache /= "linux-wallpaperengine";
 	    std::filesystem::create_directories (cache, error);
 
 	    const std::filesystem::path file = cache / "fonts.conf";
@@ -148,13 +145,7 @@ namespace {
 		+ xmlEscape (base) + "</include>\n  <dir>" + xmlEscape (directory.string ())
 		+ "</dir>\n</fontconfig>\n";
 
-	    std::string existing;
-
-	    if (std::ifstream in (file); in) {
-		std::stringstream buffer;
-		buffer << in.rdbuf ();
-		existing = buffer.str ();
-	    }
+	    const std::string existing = WallpaperEngine::Data::Utils::readText (file);
 
 	    if (existing != content) {
 		std::ofstream out (file, std::ios::trunc);
@@ -192,15 +183,9 @@ std::filesystem::path userFontDirectory () {
 	return forced;
     }
 
-    if (const char* data = std::getenv ("XDG_DATA_HOME"); data != nullptr && data[0] == '/') {
-	return std::filesystem::path (data) / "linux-wallpaperengine" / "fonts";
-    }
+    const std::filesystem::path root = FileSystem::xdgFolder ("XDG_DATA_HOME", ".local/share");
 
-    if (const char* home = std::getenv ("HOME"); home != nullptr && home[0] == '/') {
-	return std::filesystem::path (home) / ".local/share/linux-wallpaperengine/fonts";
-    }
-
-    return {};
+    return root.empty () ? root : root / "fonts";
 }
 
 std::string fcMatch (const std::string& pattern, const std::string& format) {

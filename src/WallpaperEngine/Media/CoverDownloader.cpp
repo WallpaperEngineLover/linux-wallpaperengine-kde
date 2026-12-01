@@ -1,6 +1,9 @@
 #include "CoverDownloader.h"
 
 #include "CoverImage.h"
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
+#include "WallpaperEngine/FileSystem/StateDirectory.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Logging/ThreadGuard.h"
 
@@ -9,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <system_error>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -21,17 +25,12 @@ using namespace WallpaperEngine::Media;
 namespace {
 constexpr auto DOWNLOAD_DEADLINE = std::chrono::seconds (15);
 constexpr size_t MAX_CACHED_COVERS = 64;
+constexpr auto KEEP_FRESH = std::chrono::minutes (1);
 
 std::filesystem::path cacheDirectory () {
-    if (const char* home = std::getenv ("XDG_CACHE_HOME"); home != nullptr && home[0] == '/') {
-	return std::filesystem::path (home) / "linux-wallpaperengine" / "covers";
-    }
+    const auto root = WallpaperEngine::FileSystem::cacheRoot ();
 
-    if (const char* home = std::getenv ("HOME"); home != nullptr && home[0] != '\0') {
-	return std::filesystem::path (home) / ".cache" / "linux-wallpaperengine" / "covers";
-    }
-
-    return std::filesystem::temp_directory_path () / "linux-wallpaperengine-covers";
+    return root.empty () ? std::filesystem::temp_directory_path () / "linux-wallpaperengine-covers" : root / "covers";
 }
 
 // some FFmpeg builds don't find the CA bundle themselves
@@ -46,17 +45,14 @@ const char* certificateBundle () {
     return nullptr;
 }
 
-std::string hashName (const std::string& url) {
-    uint64_t hash = 0xcbf29ce484222325ULL;
+bool writeCover (const std::filesystem::path& target, std::span<const uint8_t> bytes) {
+    std::error_code error;
+    std::filesystem::create_directories (target.parent_path (), error);
 
-    for (const unsigned char c : url) {
-	hash = (hash ^ c) * 0x100000001b3ULL;
-    }
-
-    char name[17];
-    std::snprintf (name, sizeof (name), "%016llx", static_cast<unsigned long long> (hash));
-
-    return name;
+    // a short write (full disk) must not become a cover that is served from the cache from then on
+    return WallpaperEngine::Data::Utils::writeFileAtomic (
+	target, std::string_view (reinterpret_cast<const char*> (bytes.data ()), bytes.size ())
+    );
 }
 
 struct Interrupt {
@@ -86,23 +82,42 @@ CoverDownloader::~CoverDownloader () {
 }
 
 std::filesystem::path CoverDownloader::cachePath (const std::string& url) const {
-    return this->m_directory / (hashName (url) + ".img");
+    return this->m_directory / (WallpaperEngine::Data::Utils::fnv1aHex (url) + ".img");
 }
 
-std::optional<std::filesystem::path> CoverDownloader::request (const std::string& url) {
+void CoverDownloader::cancelOthers (const std::string& url) {
     for (const auto& job : this->m_jobs) {
 	if (job->url != url) {
 	    job->cancelled = true;
 	}
     }
+}
 
-    auto target = this->cachePath (url);
+std::optional<std::filesystem::path>
+CoverDownloader::cached (const std::string& url, const std::filesystem::path& target) {
+    this->cancelOthers (url);
+
     std::error_code error;
 
-    if (std::filesystem::is_regular_file (target, error)) {
-	std::filesystem::last_write_time (target, std::filesystem::file_time_type::clock::now (), error);
+    if (!std::filesystem::is_regular_file (target, error)) {
+	return std::nullopt;
+    }
 
-	return target;
+    const auto now = std::filesystem::file_time_type::clock::now ();
+    const auto written = std::filesystem::last_write_time (target, error);
+
+    if (!error && now - written > KEEP_FRESH) {
+	std::filesystem::last_write_time (target, now, error);
+    }
+
+    return target;
+}
+
+std::optional<std::filesystem::path> CoverDownloader::request (const std::string& url) {
+    auto target = this->cachePath (url);
+
+    if (const auto hit = this->cached (url, target)) {
+	return hit;
     }
 
     const bool running = std::ranges::any_of (this->m_jobs, [&] (const auto& job) {
@@ -115,11 +130,17 @@ std::optional<std::filesystem::path> CoverDownloader::request (const std::string
 
     auto job = std::make_unique<Job> ();
     job->url = url;
-    job->target = target;
-    job->thread = std::thread ([raw = job.get ()] {
-	WallpaperEngine::Logging::guardThread ("Cover download", [raw] { run (*raw); });
-	raw->finished = true;
-    });
+    job->target = std::move (target);
+
+    try {
+	job->thread = std::thread ([raw = job.get ()] {
+	    WallpaperEngine::Logging::guardThread ("Cover download", [raw] { run (*raw); });
+	    raw->finished = true;
+	});
+    } catch (const std::system_error&) {
+	return std::nullopt;
+    }
+
     this->m_jobs.push_back (std::move (job));
 
     return std::nullopt;
@@ -149,7 +170,7 @@ std::vector<CoverDownloader::Finished> CoverDownloader::collect () {
     return done;
 }
 
-void CoverDownloader::run (Job& job) {
+std::optional<std::vector<uint8_t>> CoverDownloader::download (Job& job) {
     // needed by older FFmpeg builds before the first https connection
     static const int networkReady = avformat_network_init ();
     (void)networkReady;
@@ -177,8 +198,7 @@ void CoverDownloader::run (Job& job) {
 	    sLog.error ("Cannot download the cover art ", job.url, " (FFmpeg error ", opened, ")");
 	}
 
-	job.finished = true;
-	return;
+	return std::nullopt;
     }
 
     std::vector<uint8_t> bytes;
@@ -201,28 +221,23 @@ void CoverDownloader::run (Job& job) {
 
     avio_closep (&io);
 
-    if (!job.cancelled && !bytes.empty () && decodeCoverImage (bytes).has_value ()) {
-	std::error_code error;
-	std::filesystem::create_directories (job.target.parent_path (), error);
+    return bytes;
+}
 
-	// two jobs for one url can overlap
-	static std::atomic<unsigned> counter = 0;
-	auto partial = job.target;
-	partial += "." + std::to_string (counter++) + ".part";
+void CoverDownloader::run (Job& job) {
+    const bool embedded = job.url.starts_with ("data:");
+    const auto bytes = embedded ? decodeDataUrl (job.url) : download (job);
 
-	{
-	    std::ofstream file (partial, std::ios::binary | std::ios::trunc);
-	    file.write (reinterpret_cast<const char*> (bytes.data ()), static_cast<std::streamsize> (bytes.size ()));
+    if (bytes.has_value () && !job.cancelled) {
+	if (!bytes->empty () && decodeCoverImage (*bytes).has_value ()) {
+	    job.succeeded = writeCover (job.target, *bytes);
+	} else if (embedded) {
+	    sLog.error ("The embedded cover art is not a usable image");
+	} else {
+	    sLog.error ("The cover art ", job.url, " is not a usable image");
 	}
-
-	std::filesystem::rename (partial, job.target, error);
-	job.succeeded = !error;
-
-	if (error) {
-	    std::filesystem::remove (partial, error);
-	}
-    } else if (!job.cancelled) {
-	sLog.error ("The cover art ", job.url, " is not a usable image");
+    } else if (embedded && !job.cancelled) {
+	sLog.error ("The embedded cover art is not base64 data of a size that is kept");
     }
 
     job.finished = true;

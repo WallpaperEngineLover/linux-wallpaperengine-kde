@@ -42,9 +42,7 @@ class CWallpaper : public Helpers::ContextAware, public FBOProvider, public Type
 public:
     struct SpanInfo {
 	std::vector<std::string> screens;
-	/** Bounding box of the group's outputs (x, y, width, height) in global desktop coordinates, gaps included */
 	glm::ivec4 totalBounds;
-	/** Buffer pixels per desktop unit the group renders at, the highest of its outputs */
 	double scale = 1.0;
     };
 
@@ -66,7 +64,6 @@ public:
 
     virtual void setAudioPolicy (bool muted, std::optional<int> ambientVolume);
 
-    /** Silences the wallpaper right away, on top of the audio policy, and gives it back when called with false */
     virtual void setAudioHushed (bool hushed);
 
     [[nodiscard]] const AssetLocator& getAssetLocator () const;
@@ -84,7 +81,6 @@ public:
     void setCornerColor (const glm::vec4& color);
 
     void setImageAdjustments (const ImageAdjustments& adjustments);
-    /** what was set, in WE's slider units: scripts see these as wec_*, wcc_* and alignmentfliph */
     [[nodiscard]] const ImageAdjustments& getImageAdjustments () const { return this->m_imageAdjustments; }
     [[nodiscard]] bool isFlippedHorizontally () const { return this->m_flipHorizontal; }
     [[nodiscard]] bool hasImageAdjustments () const;
@@ -93,12 +89,7 @@ public:
 	this->m_outputLuminance = luminance;
     }
     [[nodiscard]] bool isOutputHDR () const { return this->m_outputHDR; }
-    /** The output's reference white and peak in nits while it runs in HDR, zero when unknown */
     [[nodiscard]] const glm::vec2& getOutputLuminance () const { return this->m_outputLuminance; }
-    /**
-     * The last frame with the image adjustments applied, same size and orientation as the wallpaper's own
-     * framebuffer (what screenshots read). Just the wallpaper's framebuffer when nothing is adjusted
-     */
     [[nodiscard]] GLuint renderAdjustedFramebuffer ();
 
     [[nodiscard]] virtual GLuint getWallpaperFramebuffer () const;
@@ -109,7 +100,8 @@ public:
     void updateUVs (const glm::ivec4& viewport, bool vflip);
     void setDestinationFramebuffer (GLuint framebuffer);
     void setSpanInfo (const SpanInfo& spanInfo);
-    [[nodiscard]] const SpanInfo* getSpanInfo () const;
+    [[nodiscard]] const std::vector<std::string>& getSpanScreens () const;
+    [[nodiscard]] bool acceptsLedFeed (bool kindEnabled) const;
     [[nodiscard]] glm::dvec2 cursorPosition () const;
     [[nodiscard]] Input::MouseClickStatus cursorLeftClick () const;
     [[nodiscard]] Input::MouseClickStatus cursorRightClick () const;
@@ -119,7 +111,6 @@ public:
 
     [[nodiscard]] virtual int getWidth () const = 0;
     [[nodiscard]] virtual int getHeight () const = 0;
-    /** Size of the framebuffer the wallpaper renders into, only a scene can make this bigger than getWidth/getHeight */
     [[nodiscard]] virtual int getCanvasWidth () const { return this->getWidth (); }
     [[nodiscard]] virtual int getCanvasHeight () const { return this->getHeight (); }
     /** 0 when any size fits (web pages); sizes split slots */
@@ -129,7 +120,6 @@ public:
     }
     [[nodiscard]] virtual bool rendersAtOutputSize () const { return false; }
     [[nodiscard]] virtual bool wantsPointerButtons () const { return false; }
-    /** The part of the framebuffer the output shows as ustart, uend, vstart, vend */
     [[nodiscard]] glm::vec4 getOutputUVs () const;
     [[nodiscard]] int getFramebufferWidth () const;
     [[nodiscard]] int getFramebufferHeight () const;
@@ -139,7 +129,6 @@ public:
     [[nodiscard]] const std::filesystem::path& getSceneFile () const;
     [[nodiscard]] int getSupersampling () const { return this->m_supersampling; }
 
-    // maxRenderSize: the largest size a Web wallpaper renders at (a span's bounding box), ignored otherwise
     static std::unique_ptr<CWallpaper> fromWallpaper (
 	const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
 	const std::filesystem::path& resolvedBackgroundPath, const WallpaperState::TextureUVsScaling& scalingMode,
@@ -174,11 +163,6 @@ protected:
     BackBuffer m_backBuffer;
     bool m_presentBackBuffer = false;
     /** WE's COL combo (sub_140181F30) */
-    [[nodiscard]] bool isColorEnabled () const { return this->m_colorEnabled; }
-    [[nodiscard]] const glm::vec4& getColorParams () const { return this->m_colorParams; }
-    [[nodiscard]] GLuint getLutTexture () const { return this->m_lutTexture; }
-    /** wcc_amt / 100 */
-    [[nodiscard]] float getLutStrength () const { return this->m_lutStrength; }
 
     const Wallpaper& m_wallpaperData;
 
@@ -202,7 +186,6 @@ private:
     GLint a_TexCoord = GL_NONE;
     GLuint m_destFramebuffer = GL_NONE;
     void setupShaders ();
-    // UVs last uploaded, NaN so the first render() uploads
     float m_uploadedUstart = std::numeric_limits<float>::quiet_NaN ();
     float m_uploadedUend = std::numeric_limits<float>::quiet_NaN ();
     float m_uploadedVstart = std::numeric_limits<float>::quiet_NaN ();
@@ -232,7 +215,6 @@ private:
     GLint u_Supersample = GL_NONE;
     void loadLut (const std::string& name);
     void drawOutputQuad (int supersample);
-    /** --ssaa factor reduced to fit the GL size limits */
     [[nodiscard]] int supersamplingFor (const glm::ivec2& outputSize);
     int m_supersampling = 1;
     int m_supersamplingLogged = 0;
@@ -241,7 +223,6 @@ private:
     glm::dvec2 m_spanCursor = { 0, 0 };
     void updateSpanBounds ();
     void updateSpanCursor (const glm::ivec4& viewport, const glm::ivec2& globalPosition, const glm::ivec2& logicalSize);
-    // renders once per frame when shared across span viewports
     uint32_t m_lastRenderedFrame = UINT32_MAX;
     glm::ivec2 m_screenSize = { 0, 0 };
     std::string m_storageScreen;

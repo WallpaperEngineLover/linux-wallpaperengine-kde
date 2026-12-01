@@ -24,13 +24,11 @@ private_pactl load-module module-null-sink sink_name=lwe_mic rate=44100 channels
 failures=0
 fail () { echo "FAIL $1"; failures=$((failures + 1)); }
 
-# a 440 Hz tone (sine's 1/8 amplitude times the given factor) into the "microphone" sink for 14 seconds
 play_tone () {
     PULSE_SERVER=$HEADLESS_RENDER_PULSE_SERVER ffmpeg -loglevel quiet -f lavfi -i "sine=frequency=440:sample_rate=44100" -af "volume=$1,aformat=channel_layouts=stereo" \
         -t 14 -f pulse -device lwe_mic tone > /dev/null 2>&1 &
 }
 
-# runs the engine for a few seconds and keeps its capture statistics lines in $work/<label>.stats
 run_engine () {
     local label=$1
     shift
@@ -42,7 +40,6 @@ run_engine () {
 }
 
 field () {
-    # the largest value of the last three statistics lines, $1 label, $2 field name
     local pattern="$2 \\([0-9.e+-]*\\)"
     [ "$2" = blocks ] && pattern="\\([0-9]*\\) blocks"
     grep "Audio capture:" "$work/$1.stats" | tail -3 | sed -n "s/.*[ ,]$pattern.*/\\1/p" | sort -g | tail -1

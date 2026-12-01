@@ -27,7 +27,7 @@ build)
     cat > "$B/build.sh" <<'EOS'
 #!/bin/bash
 set -e
-cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DDISABLE_KDE_FEATURES=OFF -DBUILD_TESTING=0 \
+cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DLWE_DISABLE_EDITOR=ON -DDISABLE_KDE_FEATURES=OFF -DBUILD_TESTING=0 \
     "-DCMAKE_CXX_FLAGS=--coverage -U_FORTIFY_SOURCE -ffile-prefix-map=/src=/workspace/linux-wallpaperengine-kde" \
     "-DCMAKE_C_FLAGS=--coverage -ffile-prefix-map=/src=/workspace/linux-wallpaperengine-kde" \
     -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_SHARED_LINKER_FLAGS=--coverage > /build/configure.log 2>&1

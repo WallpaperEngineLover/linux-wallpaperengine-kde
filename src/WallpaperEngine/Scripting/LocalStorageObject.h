@@ -21,9 +21,7 @@ class LocalStorageObject {
 public:
     struct Host {
 	std::function<std::string ()> identity;
-	/** appended for the screen store; lazy, the screen is known after the engine */
 	std::function<std::string ()> screen;
-	/** calls throw while a module body runs */
 	std::function<bool ()> evaluatingModuleBody;
     };
 

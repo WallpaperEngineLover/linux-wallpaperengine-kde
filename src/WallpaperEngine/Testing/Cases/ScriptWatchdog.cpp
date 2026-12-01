@@ -49,11 +49,9 @@ TEST_CASE ("a script that never returns is terminated once its budget is gone", 
 
     REQUIRE_FALSE (finished);
     REQUIRE (watchdog.end ());
-    // the budget plus the polling interval, with room for a busy machine
     REQUIRE (took >= 150ms);
     REQUIRE (took < 3s);
 
-    // a termination can still be pending after the call (the watchdog fires as it ends), the embedder clears it
     engine.isolate->CancelTerminateExecution ();
 
     std::string result;
@@ -80,7 +78,6 @@ TEST_CASE ("a disarmed watchdog never terminates anything", "[script][watchdog]"
     watchdog.begin (50ms);
     REQUIRE_FALSE (watchdog.end ());
 
-    // longer than the polling interval and the old budget
     std::this_thread::sleep_for (400ms);
 
     REQUIRE (engine.runScript ("1 + 1", &result));

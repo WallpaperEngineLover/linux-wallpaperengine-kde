@@ -81,6 +81,7 @@ X11BackgroundWindow::X11BackgroundWindow (int x, int y, int width, int height, c
     if (!visible.empty () && !(visible.size () == 1 && visible[0] == glm::ivec4 (x, y, width, height))) {
 	std::vector<XRectangle> rectangles;
 
+	rectangles.reserve (visible.size ());
 	for (const auto& area : visible) {
 	    rectangles.push_back (
 		{ static_cast<short> (area.x - x), static_cast<short> (area.y - y),
@@ -124,7 +125,6 @@ X11BackgroundWindow::~X11BackgroundWindow () {
     }
 
     if (this->m_image != nullptr) {
-	// frees m_imageData as well
 	XDestroyImage (static_cast<XImage*> (this->m_image));
 	this->m_image = nullptr;
 	this->m_imageData = nullptr;
@@ -168,7 +168,6 @@ bool X11BackgroundWindow::desktopWindowBelowUs () const {
 	return false;
     }
 
-    // bottom to top
     const auto* windows = reinterpret_cast<const Window*> (data);
     unsigned long ours = count;
 

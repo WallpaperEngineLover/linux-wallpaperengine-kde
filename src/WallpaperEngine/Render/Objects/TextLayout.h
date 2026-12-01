@@ -160,6 +160,30 @@ private:
     std::vector<ShapedGlyph> shape (const std::u32string& line, const TextLayoutParams& params);
     /** right edge of the last glyph of a shaped string, what WE measures an ellipsis candidate by */
     float measureRight (const std::u32string& line);
+
+    struct LayoutLine {
+	std::vector<ShapedGlyph> glyphs;
+	float width;
+    };
+    struct LineExtent {
+	float minX, minY, maxX, maxY;
+    };
+    struct Overflow {
+	bool reshape;
+	bool lastLine;
+    };
+    static std::vector<std::u32string> splitLines (const std::u32string& text, const TextLayoutParams& params);
+    static LineExtent measureLine (
+	std::vector<ShapedGlyph>& kept, const std::u32string& line, bool wrapped, const TextLayoutParams& params
+    );
+    Overflow wrapAtOverflow (
+	std::vector<std::u32string>& lines, std::vector<bool>& wrapped, std::vector<ShapedGlyph>& kept, size_t i,
+	const ShapedGlyph& glyph, size_t finishedRows, const TextLayoutParams& params
+    );
+    void placeQuads (
+	const std::vector<LayoutLine>& finished, float widest, float pitch, const TextLayoutParams& params,
+	TextLayoutResult& result
+    );
     const GlyphBox* glyphBox (size_t face, uint32_t glyph);
     AtlasGlyph* atlasGlyph (size_t face, uint32_t glyph);
     static bool renderPlainGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out);

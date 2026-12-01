@@ -1,4 +1,5 @@
 #include "HostWayland.h"
+#include "WallpaperEngine/FileSystem/SelfPath.h"
 
 #include "GnomeShell.h"
 #include "SessionBus.h"
@@ -50,7 +51,7 @@ bool sandboxSocketHasLayerShell () {
 
 std::string hostHelperPath () {
     std::error_code error;
-    const auto exe = std::filesystem::read_symlink ("/proc/self/exe", error);
+    const auto exe = WallpaperEngine::FileSystem::selfExecutable (error);
     const auto helper = exe.parent_path () / HELPER;
     const std::string appPath = WallpaperEngine::Desktop::flatpakInfo ("app-path");
 

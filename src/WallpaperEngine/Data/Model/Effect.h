@@ -60,11 +60,24 @@ struct EffectPass {
     EffectConditions conditions;
     std::optional<MaterialUniquePtr> material;
     TextureMap binds;
+    std::map<int, EffectConditions> bindConditions;
     std::optional<PassCommandType> command;
     std::optional<std::string> source;
     std::optional<std::string> target;
     /** counted into the layer's buffer passes (sub_1401E7170) */
     bool compose = false;
+
+    [[nodiscard]] TextureMap activeBinds (const ComboMap& combos) const {
+	TextureMap result = this->binds;
+
+	for (const auto& [index, conditions] : this->bindConditions) {
+	    if (!conditions.holds (combos)) {
+		result.erase (index);
+	    }
+	}
+
+	return result;
+    }
 };
 
 struct Effect {

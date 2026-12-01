@@ -26,8 +26,15 @@ void BrowserApp::OnContextInitialized () {
 void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, CefRefPtr<CefCommandLine> command_line) {
     command_line->AppendSwitchWithValue (
 	"--disable-features",
-	"IsolateOrigins,HardwareMediaKeyHandling,WebContentsOcclusion,RendererCodeIntegrityEnabled,site-per-process"
+	"IsolateOrigins,HardwareMediaKeyHandling,WebContentsOcclusion,RendererCodeIntegrityEnabled,site-per-process,"
+	"Autofill,PrivacySandboxAdsAPIs"
     );
+    // the rest of webwallpaper64.exe's own list (sub_14000DE50)
+    command_line->AppendSwitch ("--disable-extensions");
+    command_line->AppendSwitch ("--disable-pdf-extension");
+    command_line->AppendSwitch ("--disable-plugins-discovery");
+    command_line->AppendSwitch ("--disable-default-apps");
+    command_line->AppendSwitch ("--disable-sync");
     command_line->AppendSwitch ("--disable-gpu-shader-disk-cache");
     // no keyring is ever needed, and without this every process tries (and fails) to reach kwalletd
     command_line->AppendSwitchWithValue ("--password-store", "basic");

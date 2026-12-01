@@ -15,7 +15,6 @@ protected:
     RenderHarness (std::unique_ptr<ApplicationContext> context, std::unique_ptr<WallpaperApplication> app);
 
 private:
-    // the driver refers to the other two, it has to go first
     std::unique_ptr<ApplicationContext> m_context;
     std::unique_ptr<WallpaperApplication> m_app;
     TestingOpenGLDriver m_driver;

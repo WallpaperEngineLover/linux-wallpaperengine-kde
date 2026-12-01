@@ -3,7 +3,6 @@
 #include <string>
 
 namespace WallpaperEngine::Audio {
-/** WE's audioinputdevice, audioinputvolume and audioinputthreshold */
 struct AudioInput {
     /** a source (microphone, line in, a monitor) by name or description, a sink by name for its monitor; empty or
      * "default" is the default sink's monitor */

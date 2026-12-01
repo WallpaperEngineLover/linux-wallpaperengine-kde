@@ -5,13 +5,15 @@ S=${WE_LIVE_DIR:-$HOME/.local/share/we_live}
 R=$S/run
 mkdir -p $R && chmod 700 $R
 [ -f $S/weston.ini ] || printf '[core]\nxwayland=false\n[output]\nname=headless\nmode=1920x1080\n' > $S/weston.ini
-if ! pgrep -x weston >/dev/null; then
+# a killed weston/Xwayland stays a zombie when PID 1 does not reap (the sandbox), which the process list still shows
+alive() { local p; for p in $(pgrep "$@"); do [ "$(ps -o stat= -p "$p" | cut -c1)" != Z ] && return 0; done; return 1; }
+if ! alive -x weston; then
     rm -f $R/we-wl*
     env -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR=$R setsid nohup weston --backend=headless --renderer=gl \
         --width=1920 --height=1080 --socket=we-wl --config=$S/weston.ini --log=$R/weston.log >/dev/null 2>&1 &
     sleep 3
 fi
-if ! pgrep -f "Xwayland :98" >/dev/null; then
+if ! alive -f "[X]wayland :98"; then
     env -u DISPLAY XDG_RUNTIME_DIR=$R WAYLAND_DISPLAY=we-wl setsid nohup Xwayland :98 -geometry 1920x1080 -nolisten tcp \
         > $R/xwayland.log 2>&1 &
     sleep 3

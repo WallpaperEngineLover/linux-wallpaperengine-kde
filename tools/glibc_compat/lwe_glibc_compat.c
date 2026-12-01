@@ -23,7 +23,6 @@ void arc4random_buf (void* buffer, size_t size) {
         if (got < 0) {
             if (errno == EINTR)
                 continue;
-            // no fallback: getrandom exists since Linux 3.17
             __builtin_trap ();
         }
 
@@ -43,7 +42,6 @@ uint32_t arc4random_uniform (uint32_t upper) {
     if (upper < 2)
         return 0;
 
-    // rejection sampling to avoid the modulo bias
     uint32_t min = -upper % upper;
     uint32_t value;
 

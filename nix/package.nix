@@ -48,9 +48,11 @@
   libva,
   vulkan-loader,
   pipewire,
+  qt6,
   src,
   version,
   disableKdeFeatures ? false,
+  withEditor ? true,
 }:
 
 let
@@ -112,7 +114,8 @@ stdenv.mkDerivation {
     autoPatchelfHook
     wayland-scanner
     binutils
-  ];
+  ]
+  ++ lib.optional withEditor qt6.wrapQtAppsHook;
 
   buildInputs = [
     glm
@@ -164,7 +167,11 @@ stdenv.mkDerivation {
     libXfixes
     libxshmfence
     libxcb
-  ]);
+  ])
+  ++ lib.optionals withEditor [
+    qt6.qtbase
+    qt6.qtwayland
+  ];
 
   # loaded at runtime with dlopen (GL dispatch, Vulkan for CEF, VA-API, the audio backends SDL picks)
   runtimeDependencies = map lib.getLib [
@@ -180,6 +187,7 @@ stdenv.mkDerivation {
 
   cmakeFlags = [
     (lib.cmakeBool "DISABLE_KDE_FEATURES" disableKdeFeatures)
+    (lib.cmakeBool "LWE_DISABLE_EDITOR" (!withEditor))
     (lib.cmakeFeature "CMAKE_BUILD_TYPE" "Release")
     (lib.cmakeFeature "V8_INCLUDE_DIR" "${libnode}/include/node")
     # relative, package_release.sh installs into a prefix of its own
@@ -205,7 +213,18 @@ stdenv.mkDerivation {
     tar -xzf "$TMPDIR/dist/linux-wallpaperengine-kde.tar.gz" -C $out/opt
     ln -s $out/opt/linux-wallpaperengine-kde/linux-wallpaperengine $out/bin/linux-wallpaperengine
     cp -r $out/opt/linux-wallpaperengine-kde/share $out/share
+    ${lib.optionalString withEditor ''
+      ln -s $out/opt/linux-wallpaperengine-kde/lwe-editor $out/bin/lwe-editor
+    ''}
     runHook postInstall
+  '';
+
+  # the editor sits next to the engine in opt/, the wrapper puts Qt's plugin path in front of it (the engine itself
+  # takes no part of Qt)
+  dontWrapQtApps = true;
+  # the preview's engine gets a private session bus: the editor starts dbus-daemon from its PATH
+  postFixup = lib.optionalString withEditor ''
+    wrapQtApp $out/opt/linux-wallpaperengine-kde/lwe-editor --prefix PATH : ${lib.makeBinPath [ dbus ]}
   '';
 
   dontStrip = true;

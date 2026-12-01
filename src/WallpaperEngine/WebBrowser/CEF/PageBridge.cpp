@@ -1,5 +1,6 @@
 #include "PageBridge.h"
 #include "PropertyAccess.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <sstream>
 
 #include "BrowserClient.h"
+#include "WallpaperEngine/Data/Parsers/Localization.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "include/cef_parser.h"
 
@@ -33,13 +36,7 @@ std::string toJson (const nlohmann::json& value) {
     return value.dump (-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
-std::string lowerExtension (const std::filesystem::path& path) {
-    std::string extension = path.extension ().string ();
-
-    std::ranges::transform (extension, extension.begin (), [] (unsigned char c) { return std::tolower (c); });
-
-    return extension;
-}
+using WallpaperEngine::Data::Utils::lowerExtension;
 
 // Same split Wallpaper Engine makes for directory properties: images unless the project asks for videos
 bool matchesFileType (const std::filesystem::path& path, const std::string& fileType) {
@@ -89,8 +86,7 @@ std::string coverDataUrl (const std::string& path) {
 	return "";
     }
 
-    std::ifstream file (path, std::ios::binary);
-    const std::string data ((std::istreambuf_iterator<char> (file)), std::istreambuf_iterator<char> ());
+    const std::string data = WallpaperEngine::Data::Utils::readText (path);
     const char* mime = imageMimeType (data);
 
     if (mime == nullptr) {
@@ -124,6 +120,16 @@ void PageBridge::update () {
 
     const auto now = std::chrono::steady_clock::now ();
 
+    if (const uint32_t loads = this->m_client.loadCount (); loads != this->m_seenLoads) {
+	this->m_seenLoads = loads;
+	this->m_started = false;
+	this->m_lastPaused = false;
+	this->m_lastFps.reset ();
+	this->m_lastMediaSeq = 0;
+	this->m_lastCoverVersion = 0;
+	this->m_directories.clear ();
+    }
+
     if (!this->m_started) {
 	this->m_started = true;
 	this->m_lastDirectoryScan = now;
@@ -135,6 +141,8 @@ void PageBridge::update () {
 	runScript (frame, "window.__lweDirectoriesReady&&window.__lweDirectoriesReady();");
     }
 
+    this->forwardGeneral (frame);
+    this->forwardPause (frame);
     this->forwardAudio (frame);
     this->forwardMedia (frame);
     this->forwardProperties (frame);
@@ -143,6 +151,42 @@ void PageBridge::update () {
 	this->m_lastDirectoryScan = now;
 	this->scanDirectories (frame);
     }
+}
+
+// webwallpaper64 sub_14001FDA0 message 3: a changed pause state calls the page's setPaused(state) unless a pause locked
+// it, and
+// ___wpxPause/___wpxUnpause stop and start the page's timers, animations and media (the page shim does it in
+// __lwePause)
+void PageBridge::forwardPause (const CefRefPtr<CefFrame>& frame) {
+    const bool paused = this->m_shm.paused.load (std::memory_order_relaxed);
+
+    if (paused == this->m_lastPaused) {
+	return;
+    }
+
+    this->m_lastPaused = paused;
+    runScript (
+	frame, paused ? "window.__lwePause&&window.__lwePause(true);" : "window.__lwePause&&window.__lwePause(false);"
+    );
+}
+
+// message 6: the general settings go to window.wallpaperPropertyListener.applyGeneralProperties, with the language
+// replaced by one of WE's language codes (sub_14001FDA0). The shim keeps them until the page has a listener. The host
+// of WE calls applyGeneralProperties for every message 6 and only reads the fps key afterwards, so an fps of 0 still
+// delivers the language
+void PageBridge::forwardGeneral (const CefRefPtr<CefFrame>& frame) {
+    const uint32_t fps = this->m_shm.fps.load (std::memory_order_relaxed);
+
+    if (this->m_lastFps == fps) {
+	return;
+    }
+
+    this->m_lastFps = fps;
+    runScript (
+	frame,
+	"window.__lweGeneral&&window.__lweGeneral({fps:" + std::to_string (fps) + ",language:\""
+	    + WallpaperEngine::Data::Parsers::Localization::interfaceLanguage () + "\"});"
+    );
 }
 
 // WE sends the latest 128 bands unprocessed every 33 ms (sub_14011AF50, webwallpaper64 sub_14000F090)
@@ -186,7 +230,6 @@ void PageBridge::forwardProperties (const CefRefPtr<CefFrame>& frame) {
 
     this->m_lastPropertiesSeq = seq;
 
-    // only what changed goes to the page
     nlohmann::json changed = nlohmann::json::object ();
     std::istringstream lines (text);
     std::string line;
@@ -247,7 +290,6 @@ void PageBridge::forwardMedia (const CefRefPtr<CefFrame>& frame) {
     std::copy (&shm.mediaPalette[0][0], &shm.mediaPalette[0][0] + 15, &palette[0][0]);
     std::atomic_thread_fence (std::memory_order_seq_cst);
 
-    // written to while we were reading, try again next time round
     if (shm.mediaSeq.load (std::memory_order_acquire) != seq) {
 	return;
     }

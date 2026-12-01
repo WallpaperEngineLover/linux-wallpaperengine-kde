@@ -49,10 +49,20 @@ ProjectUniquePtr ProjectParser::parse (const JSON& data, AssetLocatorUniquePtr c
     return result;
 }
 
+bool ProjectParser::isWebAddress (const std::string& file) {
+    return file.starts_with ("http://") || file.starts_with ("https://") || file.starts_with ("www.");
+}
+
 // sub_14011D7D0 / sub_14011E520: Wallpaper Engine never reads the "type" key, it works the type out of the main file's
-// extension (.json .pkg .gif scene, .html web, .exe application, .mp4 .wmv .avi .m4v .mov .webm .mkv video) and writes
-// that into the key. The declared type is only used here for a file it has no rule for.
+// extension (.json .pkg .gif scene, .html web, .exe application, .mp4 .wmv .avi .m4v .mov .webm .mkv video, .png .bmp
+// .jpeg .jpg .jfif still image) and writes that into the key. The declared type is only used here for a file it has no
+// rule for.
 std::optional<Project::Type> ProjectParser::typeOfFile (const std::string& file) {
+    // sub_140018980: a page address is a web wallpaper whatever it ends with (edge:// pages need WebView2, left out)
+    if (isWebAddress (file)) {
+	return Project::Type_Web;
+    }
+
     const auto dot = file.rfind ('.');
 
     if (dot == std::string::npos) {
@@ -73,6 +83,11 @@ std::optional<Project::Type> ProjectParser::typeOfFile (const std::string& file)
     if (extension == ".mp4" || extension == ".wmv" || extension == ".avi" || extension == ".m4v" || extension == ".mov"
 	|| extension == ".webm" || extension == ".mkv") {
 	return Project::Type_Video;
+    }
+
+    if (extension == ".png" || extension == ".bmp" || extension == ".jpeg" || extension == ".jpg"
+	|| extension == ".jfif") {
+	return Project::Type_StillImage;
     }
 
     return std::nullopt;
@@ -121,20 +136,16 @@ std::optional<Project::Type> ProjectParser::typeOfName (const std::string& type)
 	return Project::Type_Web;
     }
 
+    if (type == "image") {
+	return Project::Type_StillImage;
+    }
+
     return std::nullopt;
 }
 
 Project::Type ProjectParser::parseType (const std::string& type) {
-    if (type == "scene") {
-	return Project::Type_Scene;
-    }
-
-    if (type == "video") {
-	return Project::Type_Video;
-    }
-
-    if (type == "web") {
-	return Project::Type_Web;
+    if (const auto known = typeOfName (type)) {
+	return *known;
     }
 
     sLog.exception ("Unsupported project type ", type);

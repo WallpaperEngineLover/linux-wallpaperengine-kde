@@ -11,6 +11,8 @@ using namespace WallpaperEngine::Data::Model;
 class MaterialParser {
 public:
     static MaterialUniquePtr load (const Project& project, const std::string& filename);
+    /** materials/util/effectpassthrough, the _4 variant for scene version 3 and later */
+    static MaterialUniquePtr loadPassthrough (const Project& project);
     /** The textures the first pass names, without building the material: safe off the main thread, nothing is connected
      * to the project's properties */
     static std::vector<std::string> textureNames (const Project& project, const std::string& filename);

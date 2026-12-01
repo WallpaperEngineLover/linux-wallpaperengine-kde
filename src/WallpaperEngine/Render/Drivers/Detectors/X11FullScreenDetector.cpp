@@ -74,9 +74,14 @@ bool X11FullScreenDetector::anythingFullscreen () const {
     }
 
     const Window ourWindow = glfwGetX11Window (dynamic_cast<GLFWOpenGLDriver&> (this->m_driver).getWindow ());
-    const auto& context = this->getApplicationContext ();
-    const auto& render = context.settings.render;
-    const bool windowsPause = Desktop::pausesAnyOf (this->windowStates (ourWindow), this->ownOutputs (), context);
+    const auto& render = this->getApplicationContext ().settings.render;
+    const auto windows = this->windowStates (ourWindow);
+    const auto outputs = this->ownOutputs ();
+    // a plain window is not one of the outputs, a window on any of them pauses it
+    const bool windowsPause = !outputs.empty () ? this->pausedBy (windows, outputs)
+						: std::ranges::any_of (this->m_screens, [&] (const auto& screen) {
+						      return this->pausedBy (windows, { screen.first });
+						  });
 
     bool galaFocused = false;
     const bool galaCovers = this->galaWindowCovers (galaFocused);
@@ -90,13 +95,6 @@ std::vector<std::string> X11FullScreenDetector::ownOutputs () const {
 
     for (const auto& [name, viewport] : dynamic_cast<GLFWOpenGLDriver&> (this->m_driver).getOutput ().getViewports ()) {
 	if (this->m_screens.contains (name)) {
-	    names.push_back (name);
-	}
-    }
-
-    // a plain window is not one of the outputs, a window on any of them pauses it
-    if (names.empty ()) {
-	for (const auto& [name, area] : this->m_screens) {
 	    names.push_back (name);
 	}
     }
@@ -408,7 +406,6 @@ void X11FullScreenDetector::initialize () {
 	return;
     }
 
-    // recover from X disconnections instead of aborting
 #ifdef HAVE_XSETIOERROREXITHANDLER
     XSetIOErrorExitHandler (this->m_display, CustomXIOErrorExitHandler, this);
 #endif

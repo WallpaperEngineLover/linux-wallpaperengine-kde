@@ -1,0 +1,53 @@
+#pragma once
+
+#include <QList>
+#include <QWidget>
+
+#include "WallpaperEngine/Editor/VideoWallpaper.h"
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
+class QSlider;
+
+namespace Editor {
+class VideoPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit VideoPanel (QWidget* parent = nullptr);
+
+    void setSettings (const WallpaperEngine::Editor::VideoWallpaper::Settings& settings);
+    [[nodiscard]] WallpaperEngine::Editor::VideoWallpaper::Settings settings () const;
+    void setInfo (const QString& text);
+    void setWeb (bool web);
+
+signals:
+    void changed ();
+    void previewFractionChanged (double fraction);
+    void usePreviewRequested ();
+    void replaceVideoRequested ();
+    void optimizeRequested ();
+    void choosePreviewRequested ();
+    void propertiesRequested ();
+
+private:
+    void chooseColor ();
+    void showColor ();
+
+    WallpaperEngine::Editor::VideoWallpaper::Settings m_settings;
+    QLineEdit* m_title = nullptr;
+    QPlainTextEdit* m_description = nullptr;
+    QLineEdit* m_tags = nullptr;
+    QComboBox* m_rating = nullptr;
+    QPushButton* m_color = nullptr;
+    QLabel* m_info = nullptr;
+    QSlider* m_frame = nullptr;
+    QList<QWidget*> m_videoOnly;
+    QList<QWidget*> m_webOnly;
+    QLabel* m_kind = nullptr;
+    bool m_filling = false;
+};
+}

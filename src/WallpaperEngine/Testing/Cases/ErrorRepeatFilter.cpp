@@ -45,7 +45,6 @@ TEST_CASE ("Scripts are told apart and memory stays bounded") {
 	CHECK (filter.admit ("one", "error " + std::to_string (i), suppressed));
     }
 
-    // the oldest ones fell out of the window
     CHECK (filter.admit ("one", "same", suppressed));
 
     for (std::size_t i = 0; i < ErrorRepeatFilter::MAX_SCRIPTS * 2; i++) {

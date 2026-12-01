@@ -26,6 +26,7 @@ import struct
 import sys
 
 import numpy as np
+import unpack_pkg
 
 
 def read_cstr(data, offset):
@@ -104,31 +105,20 @@ def read_bones(data, mdls_offset):
 
 def scan(workshop):
     for pkg in sorted(glob.glob(os.path.join(workshop, '*', 'scene.pkg'))):
-        with open(pkg, 'rb') as f:
-            f.read(struct.unpack('<I', f.read(4))[0])
-            entries = []
-            for _ in range(struct.unpack('<I', f.read(4))[0]):
-                name = f.read(struct.unpack('<I', f.read(4))[0]).decode('utf-8', errors='replace')
-                entries.append((name, *struct.unpack('<II', f.read(8))))
-            base = f.tell()
-            for name, offset, length in entries:
-                if not name.endswith('.mdl'):
-                    continue
-                f.seek(base + offset)
-                data = f.read(length)
-                mdls = data.find(b'MDLS')
-                if mdls < 0:
-                    continue
-                try:
-                    _, bones, rest = read_bones(data, mdls)
-                except (ValueError, struct.error) as ex:
-                    print(pkg.split(os.sep)[-2], name, 'ERROR', ex)
-                    continue
-                if rest is None:
-                    continue
-                difference = max(np.abs(r - b[2]).max() for r, b in zip(rest, bones) if b[2] is not None)
-                if difference > 0.01:
-                    print(pkg.split(os.sep)[-2], name, f'rest pose differs from bind pose by up to {difference:.1f}')
+        for name, data in unpack_pkg.entries(pkg, ('.mdl',)):
+            mdls = data.find(b'MDLS')
+            if mdls < 0:
+                continue
+            try:
+                _, bones, rest = read_bones(data, mdls)
+            except (ValueError, struct.error) as ex:
+                print(pkg.split(os.sep)[-2], name, 'ERROR', ex)
+                continue
+            if rest is None:
+                continue
+            difference = max(np.abs(r - b[2]).max() for r, b in zip(rest, bones) if b[2] is not None)
+            if difference > 0.01:
+                print(pkg.split(os.sep)[-2], name, f'rest pose differs from bind pose by up to {difference:.1f}')
 
 
 def main(path):

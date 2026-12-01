@@ -1,9 +1,12 @@
 #!/bin/sh
-# linux-wallpaperengine of the portable release (tools/package_release.sh --portable). Starts the engine with the
-# bundled lib/fallback/<soname> copies on the library path, only for sonames the system doesn't have.
+# linux-wallpaperengine and lwe-editor of the portable release (tools/package_release.sh --portable). Starts the
+# program (`<name>.bin` next to this script, the editor is a copy of it named lwe-editor) with the bundled
+# lib/fallback/<soname> copies on the library path, only for sonames the system doesn't have.
 #
-# --check-libraries prints `ldd -r` of the engine and the web helper with that path and exits.
-here=$(dirname "$(readlink -f "$0")")
+# --check-libraries prints `ldd -r` of the program (and for the engine the web helper) with that path and exits.
+self=$(readlink -f "$0")
+here=$(dirname "$self")
+program="$here/$(basename "$self").bin"
 
 system_has() {
     for ldconfig in /sbin/ldconfig /usr/sbin/ldconfig /usr/bin/ldconfig; do
@@ -32,12 +35,14 @@ fi
 
 if [ "$1" = --check-libraries ]; then
     helpers=
-    for helper in "$here/linux-wallpaperengine-web-helper" "$here/linux-wallpaperengine-kwin-janitor"; do
-        [ -e "$helper" ] && helpers="$helpers $helper"
-    done
+    if [ "$(basename "$self")" = linux-wallpaperengine ]; then
+        for helper in "$here/linux-wallpaperengine-web-helper" "$here/linux-wallpaperengine-kwin-janitor"; do
+            [ -e "$helper" ] && helpers="$helpers $helper"
+        done
+    fi
     # shellcheck disable=SC2086
-    ldd -r "$here/linux-wallpaperengine.bin" $helpers
+    ldd -r "$program" $helpers
     exit
 fi
 
-exec "$here/linux-wallpaperengine.bin" "$@"
+exec "$program" "$@"

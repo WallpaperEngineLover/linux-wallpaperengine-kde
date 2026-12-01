@@ -28,7 +28,6 @@ shim() {
     mkdir -p "$root/shim/bin" "$P/steam"
     cat > "$root/shim/bin/wine" <<SH
 #!/bin/bash
-# WINEPREFIX=<compat dir>/pfx as the we_*.sh scripts set it from WE_PREFIX
 export STEAM_COMPAT_DATA_PATH=\${WINEPREFIX%/pfx} STEAM_COMPAT_CLIENT_INSTALL_PATH=$P/steam
 export SteamAppId=\${SteamAppId:-431960} SteamGameId=\${SteamGameId:-431960}
 mkdir -p "\$STEAM_COMPAT_DATA_PATH"

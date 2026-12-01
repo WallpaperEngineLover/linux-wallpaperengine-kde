@@ -151,3 +151,59 @@ def test_dmabuf_frames_survive_a_hotswap_between_web_wallpapers(desktop, engine,
     finally:
         process.terminate()
         process.wait(10)
+
+
+PAUSE_PAGE = Path(__file__).parent / "fixtures/webpause"
+
+
+def _probe_lines(log):
+    return [line.split("PROBE ", 1)[1] for line in log.read_text(errors="replace").splitlines() if "PROBE " in line]
+
+
+@pytest.mark.parametrize("desktop", ["sway"], indirect=True)
+def test_web_pause_and_general_properties_reach_the_page(desktop, engine, tmp_path):
+    """the page gets applyGeneralProperties (fps, language) and setPaused while a fullscreen window pauses it, and its
+    own timers and animation frames stop meanwhile"""
+    log = tmp_path / "engine.log"
+    process = desktop.client(
+        [engine["binary"], "--assets-dir", engine["assets"], "--screen-root", desktop.output_names()[0], "--silent",
+         "--fps", "30", "--web-frames", "shm", str(PAUSE_PAGE)],
+        log=log, env=_env(engine),
+    )
+    probe = None
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not any(line.startswith("general") for line in _probe_lines(log)):
+            time.sleep(1)
+            assert process.poll() is None, log.read_text()[-1500:]
+        general = [line for line in _probe_lines(log) if line.startswith("general")]
+        assert general, f"no applyGeneralProperties:\n{log.read_text(errors='replace')[-1500:]}"
+        assert '"fps":30' in general[0] and '"language":"' in general[0], general[0]
+
+        from desktops.runner import Userland, terminate
+        from conftest import REPO
+
+        probe = desktop.spawn("fullscreen-probe", ["python3", str(REPO / "tools/desktops/wayland_window.py"), "fullscreen"],
+                              userland=Userland("native"))
+        time.sleep(6)
+        lines = _probe_lines(log)
+        assert "setPaused true" in lines, lines[-10:]
+        counters = [line for line in lines if line.startswith("counters")]
+        time.sleep(3)
+        still = [line for line in _probe_lines(log) if line.startswith("counters")]
+        # nothing counts while paused: the report itself is a held timer, so no new line shows up at all
+        assert still[-1] == counters[-1], (counters[-1], still[-1])
+
+        terminate([probe.pid])
+        probe = None
+        time.sleep(6)
+        assert "setPaused false" in _probe_lines(log)
+        after = [line for line in _probe_lines(log) if line.startswith("counters")]
+        assert after[-1] != counters[-1], "the page's timers did not resume"
+    finally:
+        if probe is not None:
+            from desktops.runner import terminate as stop
+
+            stop([probe.pid])
+        process.terminate()
+        process.wait(10)

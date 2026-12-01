@@ -20,7 +20,6 @@ public:
     DlopenX11 (const DlopenX11&) = delete;
     DlopenX11& operator= (const DlopenX11&) = delete;
 
-    /** Loads both libraries, false when any of it is missing */
     bool load (const char* extensionLibrary) {
 	if (this->m_x11 != nullptr && this->m_extension != nullptr) {
 	    return true;
@@ -51,7 +50,6 @@ public:
 	return true;
     }
 
-    /** Opens the display, once the caller found every symbol it needs */
     bool connect () {
 	if (this->m_display == nullptr && this->m_openDisplay != nullptr) {
 	    this->m_display = this->m_openDisplay (nullptr);

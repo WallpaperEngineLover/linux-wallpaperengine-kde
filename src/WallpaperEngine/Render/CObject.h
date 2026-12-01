@@ -23,9 +23,12 @@ public:
     [[nodiscard]] const AssetLocator& getAssetLocator () const;
     [[nodiscard]] int getId () const;
     [[nodiscard]] const Object& getObject () const;
+    [[nodiscard]] const std::string& getName () const;
+    void setName (std::string name);
 
 private:
     Wallpapers::CScene& m_scene;
     const Object& m_object;
+    std::string m_name;
 };
 }

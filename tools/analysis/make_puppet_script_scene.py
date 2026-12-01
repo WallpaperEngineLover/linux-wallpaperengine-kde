@@ -68,7 +68,6 @@ export function update(value) {
     t(() => thisLayer.destroyAnimationLayer());
   }
   if (frame === 11) {
-    // lasting layers over the puppet: additive ones and normal ones at several blends, so the pose has to weigh them
     ANIMATIONS.forEach((id, i) => {
       t(() => thisLayer.createAnimationLayer({ animation: id, additive: i % 2 === 0, blend: 0.3 + 0.2 * i, rate: 1 + i,
                                                visible: true, name: 'lasting' + i }));

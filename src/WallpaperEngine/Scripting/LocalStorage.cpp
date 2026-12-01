@@ -1,5 +1,7 @@
 #include "LocalStorage.h"
 
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
+#include "WallpaperEngine/FileSystem/ScopedFileLock.h"
 #include "WallpaperEngine/FileSystem/StateDirectory.h"
 #include "WallpaperEngine/Logging/Log.h"
 
@@ -100,31 +102,6 @@ size_t storedBytes (const std::vector<std::pair<std::string, std::string>>& entr
 
     return total;
 }
-
-/** Locks the directory since store files are replaced by rename */
-class DirectoryLock {
-public:
-    explicit DirectoryLock (const std::filesystem::path& directory) {
-	this->m_fd = ::open ((directory / ".lock").c_str (), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-
-	if (this->m_fd >= 0) {
-	    flock (this->m_fd, LOCK_EX);
-	}
-    }
-
-    ~DirectoryLock () {
-	if (this->m_fd >= 0) {
-	    flock (this->m_fd, LOCK_UN);
-	    close (this->m_fd);
-	}
-    }
-
-    DirectoryLock (const DirectoryLock&) = delete;
-    DirectoryLock& operator= (const DirectoryLock&) = delete;
-
-private:
-    int m_fd = -1;
-};
 }
 
 std::string LocalStorage::sha1Hex (const std::string_view data) {
@@ -170,6 +147,12 @@ std::string LocalStorage::sha1Hex (const std::string_view data) {
 std::filesystem::path LocalStorage::directory () {
     if (g_directoryOverride.has_value ()) {
 	return *g_directoryOverride;
+    }
+
+    // a tool that runs the engine for somebody else's project (the editor's preview) keeps that project's stores in a
+    // folder of its own
+    if (const char* folder = std::getenv ("LWE_LOCALSTORAGE_DIR"); folder != nullptr && folder[0] == '/') {
+	return folder;
     }
 
     const auto root = FileSystem::stateRoot ();
@@ -239,27 +222,7 @@ bool LocalStorage::writeFile (
 	data += value;
     }
 
-    const auto temporary = file.string () + ".tmp" + std::to_string (getpid ());
-
-    {
-	std::ofstream out (temporary, std::ios::binary | std::ios::trunc);
-
-	if (!out.write (data.data (), static_cast<std::streamsize> (data.size ())) || !out.flush ()) {
-	    std::error_code ignored;
-	    std::filesystem::remove (temporary, ignored);
-	    return false;
-	}
-    }
-
-    std::error_code error;
-    std::filesystem::rename (temporary, file, error);
-
-    if (error) {
-	std::filesystem::remove (temporary, error);
-	return false;
-    }
-
-    return true;
+    return WallpaperEngine::Data::Utils::writeFileAtomic (file, data);
 }
 
 LocalStorage::Store::Store (std::string name) : m_name (std::move (name)) {
@@ -338,7 +301,8 @@ void LocalStorage::Store::flush () {
 	return;
     }
 
-    const DirectoryLock lock (dir);
+    // store files are replaced by rename, so the directory is locked
+    const FileSystem::ScopedFileLock lock (dir / ".lock");
     const auto file = dir / (this->m_name + ".bin");
     auto entries = this->m_cleared ? std::vector<std::pair<std::string, std::string>> {} : readFile (file);
 

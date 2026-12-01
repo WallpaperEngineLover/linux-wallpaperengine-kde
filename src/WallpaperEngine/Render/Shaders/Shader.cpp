@@ -1,4 +1,5 @@
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include <WallpaperEngine/Render/Shaders/Shader.h>
@@ -50,11 +51,24 @@ Shader::Shader (
 
 const std::string& Shader::vertex () { return this->m_vertex.compile (); }
 
-const std::string& Shader::fragment () { return this->m_fragment.compile (); }
+const std::string& Shader::fragment () { return this->withVertexLengths (this->m_fragment, this->m_fragmentSized); }
 
 const std::string& Shader::geometry () {
     static const std::string none;
-    return this->m_geometry ? this->m_geometry->compile () : none;
+    return this->m_geometry ? this->withVertexLengths (*this->m_geometry, this->m_geometrySized) : none;
+}
+
+const std::string& Shader::withVertexLengths (ShaderUnit& unit, bool& sized) {
+    // the vertex unit decides which varying arrays shrink, whichever stage is asked for first
+    std::ignore = this->m_vertex.compile ();
+    const std::string& text = unit.compile ();
+
+    if (!sized) {
+	sized = true;
+	unit.applyVaryingLengths (this->m_vertex.getTrimmedVaryingArrays ());
+    }
+
+    return text;
 }
 
 void Shader::releaseSources () {

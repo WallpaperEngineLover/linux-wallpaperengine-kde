@@ -23,7 +23,9 @@
 using namespace WallpaperEngine::Media;
 
 namespace {
-// 4x2, red with the bottom right pixel blue
+const std::string PNG_COVER_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/"
+				     "qH1jAAAAF0lEQVR4nGP8z8DwnwEJMCFzGBn+MwAAQSkDArYvZO4AAAAASUVORK5CYII=";
+
 const std::vector<uint8_t> PNG_COVER = {
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x7f, 0xa8, 0x7d,
@@ -50,7 +52,6 @@ void expectRedWithBlueCorner (const std::optional<CoverImage>& image) {
     CHECK (image->rgba[corner + 2] == 255);
 }
 
-// answers every request on localhost with one canned response chosen by the path
 class CoverServer {
 public:
     CoverServer () {
@@ -171,6 +172,33 @@ TEST_CASE ("Cover URLs are percent decoded and only file:// ones are local paths
     CHECK_FALSE (localCoverPath ("").has_value ());
 }
 
+TEST_CASE ("Embedded covers are read from base64 data URLs") {
+    const std::string payload = PNG_COVER_BASE64;
+
+    const auto bytes = decodeDataUrl ("data:image/png;base64," + payload);
+    REQUIRE (bytes.has_value ());
+    CHECK (*bytes == PNG_COVER);
+    expectRedWithBlueCorner (decodeCoverImage (*bytes));
+
+    CHECK (decodeDataUrl ("data:;base64," + payload) == bytes);
+    CHECK (decodeDataUrl ("data:image/png;base64," + payload.substr (0, 20) + "\n" + payload.substr (20)) == bytes);
+    CHECK (decodeDataUrl ("data:image/png;base64," + payload.substr (0, payload.size () - 1) + "%3D") == bytes);
+
+    auto unpadded = payload;
+    while (!unpadded.empty () && unpadded.back () == '=') {
+	unpadded.pop_back ();
+    }
+    CHECK (decodeDataUrl ("data:image/png;base64," + unpadded) == bytes);
+    CHECK_FALSE (decodeDataUrl ("data:image/png;base64,QUJD%00REVG").has_value ());
+
+    CHECK_FALSE (decodeDataUrl ("data:image/png,rawtext").has_value ());
+    CHECK_FALSE (decodeDataUrl ("data:image/png;base64,").has_value ());
+    CHECK_FALSE (decodeDataUrl ("data:image/png;base64,@@@@").has_value ());
+    CHECK_FALSE (decodeDataUrl ("data:text/plain,hello;base64,aGVsbG8=").has_value ());
+    CHECK_FALSE (decodeDataUrl ("https://example.com/cover.png").has_value ());
+    CHECK_FALSE (decodeDataUrl ("").has_value ());
+}
+
 TEST_CASE ("Covers decode by their bytes, not their extension") {
     expectRedWithBlueCorner (decodeCoverImage (PNG_COVER));
     expectRedWithBlueCorner (decodeCoverImage (WEBP_COVER));
@@ -275,5 +303,28 @@ TEST_CASE ("Cover art is downloaded in the background and kept in the cache") {
 	    CHECK_FALSE (finished->path.has_value ());
 	    CHECK_FALSE (std::filesystem::exists (downloader.cachePath (url)));
 	}
+    }
+
+    SECTION ("an embedded image is stored under its data url and an unusable one is refused") {
+	const std::string unusable = "data:image/png;base64,aGVsbG8gd29ybGQ=";
+
+	CHECK_FALSE (downloader.request (unusable).has_value ());
+
+	const auto refused = waitFor (&downloader, unusable);
+	REQUIRE (refused.has_value ());
+	CHECK_FALSE (refused->path.has_value ());
+	CHECK_FALSE (std::filesystem::exists (downloader.cachePath (unusable)));
+
+	const std::string url = "data:image/png;base64," + PNG_COVER_BASE64;
+
+	CHECK_FALSE (downloader.request (url).has_value ());
+
+	const auto stored = waitFor (&downloader, url);
+	REQUIRE (stored.has_value ());
+	REQUIRE (stored->path.has_value ());
+	CHECK (*stored->path == downloader.cachePath (url));
+	expectRedWithBlueCorner (loadCoverImage (*stored->path));
+
+	CHECK (downloader.request (url) == stored->path);
     }
 }

@@ -4,7 +4,7 @@ gcovr drops some of those files and the host's gcov cannot read the data, so the
 .gcda of the folder (tools/analysis/gcov_deb12.sh, text output with preserved paths) and the .gcov files are read here.
 
 Usage: gcov12_report.py <folder with the .gcno and .gcda files> <out.json> [source prefix, default src/WallpaperEngine/]"""
-import glob, json, os, re, subprocess, sys, tempfile
+import glob, json, os, subprocess, sys, tempfile
 
 folder, out = sys.argv[1:3]
 prefix = sys.argv[3] if len(sys.argv) > 3 else 'src/WallpaperEngine/'

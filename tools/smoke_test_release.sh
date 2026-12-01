@@ -54,7 +54,6 @@ install_desktop_runtime() {
     esac
 }
 
-# packages providing the given sonames, through each package manager's file index
 install_sonames() {
     . /etc/os-release
     local pkgs=() so pkg
@@ -109,9 +108,13 @@ check_libraries() {
     if [ -e "$dir/linux-wallpaperengine.bin" ]; then
         # the launcher puts the fallback copies the system lacks on the path, like when it starts the engine
         "$dir/linux-wallpaperengine" --check-libraries 2>&1 || true
+        if [ -e "$dir/lwe-editor.bin" ]; then
+            "$dir/lwe-editor" --check-libraries 2>&1 || true
+        fi
     else
         local programs=("$dir/linux-wallpaperengine" "$dir/linux-wallpaperengine-web-helper")
         [ -e "$dir/linux-wallpaperengine-kwin-janitor" ] && programs+=("$dir/linux-wallpaperengine-kwin-janitor")
+        [ -e "$dir/lwe-editor" ] && programs+=("$dir/lwe-editor")
         ldd -r "${programs[@]}" 2>&1 || true
     fi
 }
@@ -125,8 +128,8 @@ if [ "$install_deps" = 1 ] && [ ! -e "$dir/linux-wallpaperengine.bin" ]; then
     fi
 fi
 missing="$(grep -E 'not found' <<<"$out" | sort -u || true)"
-ours="$(grep -E 'undefined symbol: .*/(linux-wallpaperengine[^/]*|liblinux-wallpaperengine-lib\.so)\)' <<<"$out" || true)"
-lazy="$(grep -E 'undefined symbol' <<<"$out" | grep -vE '/(linux-wallpaperengine[^/]*|liblinux-wallpaperengine-lib\.so)\)' |
+ours="$(grep -E 'undefined symbol: .*/(linux-wallpaperengine[^/]*|lwe-editor[^/]*|liblinux-wallpaperengine-lib\.so)\)' <<<"$out" || true)"
+lazy="$(grep -E 'undefined symbol' <<<"$out" | grep -vE '/(linux-wallpaperengine[^/]*|lwe-editor[^/]*|liblinux-wallpaperengine-lib\.so)\)' |
     sed -E 's/^\s*undefined symbol: (\S+).*\/([^/)]+)\)$/\2: \1/' | sort -u || true)"
 if [ -n "$missing$ours" ]; then
     echo "-- missing"
@@ -148,6 +151,18 @@ elif ! grep -q -- '--screen-root' <<<"$help"; then
     echo "-- linux-wallpaperengine --help printed something unexpected:"
     sed 's/^/   /' <<<"$help" | head -20
     failed=1
+fi
+
+# the editor starts and draws its window with the offscreen platform (the bundled Qt and its plugin folder)
+if [ -e "$dir/lwe-editor" ] || [ -e "$dir/lwe-editor.bin" ]; then
+    editor_work="$(mktemp -d)"
+    if ! editor_out="$(cd / && QT_QPA_PLATFORM=offscreen HOME="$editor_work" XDG_RUNTIME_DIR="$editor_work" \
+        timeout 120 "$dir/lwe-editor" --new-picture "$editor_work/new.png" 2>&1)" || [ ! -s "$editor_work/new.png" ]; then
+        echo "-- lwe-editor did not draw a window:"
+        sed 's/^/   /' <<<"$editor_out" | tail -20
+        failed=1
+    fi
+    rm -rf "$editor_work"
 fi
 
 if [ "$failed" = 0 ]; then

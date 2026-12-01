@@ -177,6 +177,90 @@ private:
     bool m_good = true;
 };
 
+bool readHrtfFields (Reader& data, Store& store, unsigned fdCount) {
+    for (unsigned f = 0; f < fdCount; f++) {
+	const unsigned distance = data.read (2);
+	const unsigned evCount = data.read (1);
+
+	if (!data.good () || distance < 50 || distance > 2500 || evCount < 5 || evCount > 181) {
+	    return false;
+	}
+
+	store.fields.push_back ({ static_cast<float> (distance) / 1000.0f, static_cast<uint8_t> (evCount) });
+
+	if (f > 0 && store.fields[f].distance > store.fields[f - 1].distance) {
+	    return false;
+	}
+
+	for (unsigned e = 0; e < evCount; e++) {
+	    const auto azCount = static_cast<uint16_t> (data.read (1));
+
+	    if (azCount < 1) {
+		return false;
+	    }
+
+	    store.elevations.push_back ({ azCount, 0 });
+	}
+    }
+
+    return data.good ();
+}
+
+bool readHrtfResponses (Reader& data, Store& store, unsigned channelType) {
+    for (size_t e = 1; e < store.elevations.size (); e++) {
+	const auto& last = store.elevations[e - 1];
+
+	store.elevations[e].irOffset = static_cast<uint16_t> (last.azCount + last.irOffset);
+    }
+
+    const auto irTotal = static_cast<size_t> (store.elevations.back ().azCount + store.elevations.back ().irOffset);
+
+    store.coeffs.assign (irTotal, HrirArray {});
+    store.delays.assign (irTotal, {});
+
+    for (auto& hrir : store.coeffs) {
+	for (unsigned k = 0; k < store.irSize; k++) {
+	    hrir[k][0] = static_cast<float> (data.read24 ()) / 8388608.0f;
+
+	    if (channelType == 1) {
+		hrir[k][1] = static_cast<float> (data.read24 ()) / 8388608.0f;
+	    }
+	}
+    }
+
+    for (auto& delay : store.delays) {
+	delay[0] = static_cast<uint8_t> (data.read (1));
+
+	if (channelType == 1) {
+	    delay[1] = static_cast<uint8_t> (data.read (1));
+	}
+    }
+
+    if (!data.good ()) {
+	return false;
+    }
+
+    return std::none_of (store.delays.begin (), store.delays.end (), [] (const auto& delay) {
+	return delay[0] > MaxHrirDelay * HrirDelayFracOne || delay[1] > MaxHrirDelay * HrirDelayFracOne;
+    });
+}
+
+// left ear only: the right ear's response is the left one mirrored around the median plane
+void mirrorLeftEar (Store& store) {
+    for (const auto& elevation : store.elevations) {
+	for (size_t j = 0; j < elevation.azCount; j++) {
+	    const size_t left = elevation.irOffset + j;
+	    const size_t right = elevation.irOffset + (elevation.azCount - j) % elevation.azCount;
+
+	    for (size_t k = 0; k < HrirLength; k++) {
+		store.coeffs[right][k][1] = store.coeffs[left][k][0];
+	    }
+
+	    store.delays[right][1] = store.delays[left][0];
+	}
+    }
+}
+
 std::unique_ptr<Store> loadHrtf03 (Reader& data) {
     auto store = std::make_unique<Store> ();
 
@@ -190,88 +274,12 @@ std::unique_ptr<Store> loadHrtf03 (Reader& data) {
 	return nullptr;
     }
 
-    for (unsigned f = 0; f < fdCount; f++) {
-	const unsigned distance = data.read (2);
-	const unsigned evCount = data.read (1);
-
-	if (!data.good () || distance < 50 || distance > 2500 || evCount < 5 || evCount > 181) {
-	    return nullptr;
-	}
-
-	store->fields.push_back ({ static_cast<float> (distance) / 1000.0f, static_cast<uint8_t> (evCount) });
-
-	if (f > 0 && store->fields[f].distance > store->fields[f - 1].distance) {
-	    return nullptr;
-	}
-
-	for (unsigned e = 0; e < evCount; e++) {
-	    const auto azCount = static_cast<uint16_t> (data.read (1));
-
-	    if (azCount < 1) {
-		return nullptr;
-	    }
-
-	    store->elevations.push_back ({ azCount, 0 });
-	}
-    }
-
-    if (!data.good ()) {
+    if (!readHrtfFields (data, *store, fdCount) || !readHrtfResponses (data, *store, channelType)) {
 	return nullptr;
     }
 
-    for (size_t e = 1; e < store->elevations.size (); e++) {
-	const auto& last = store->elevations[e - 1];
-
-	store->elevations[e].irOffset = static_cast<uint16_t> (last.azCount + last.irOffset);
-    }
-
-    const auto irTotal = static_cast<size_t> (store->elevations.back ().azCount + store->elevations.back ().irOffset);
-
-    store->coeffs.assign (irTotal, HrirArray {});
-    store->delays.assign (irTotal, {});
-
-    for (auto& hrir : store->coeffs) {
-	for (unsigned k = 0; k < store->irSize; k++) {
-	    hrir[k][0] = static_cast<float> (data.read24 ()) / 8388608.0f;
-
-	    if (channelType == 1) {
-		hrir[k][1] = static_cast<float> (data.read24 ()) / 8388608.0f;
-	    }
-	}
-    }
-
-    for (auto& delay : store->delays) {
-	delay[0] = static_cast<uint8_t> (data.read (1));
-
-	if (channelType == 1) {
-	    delay[1] = static_cast<uint8_t> (data.read (1));
-	}
-    }
-
-    if (!data.good ()) {
-	return nullptr;
-    }
-
-    for (const auto& delay : store->delays) {
-	if (delay[0] > MaxHrirDelay * HrirDelayFracOne || delay[1] > MaxHrirDelay * HrirDelayFracOne) {
-	    return nullptr;
-	}
-    }
-
-    // left ear only: the right ear's response is the left one mirrored around the median plane
     if (channelType == 0) {
-	for (const auto& elevation : store->elevations) {
-	    for (size_t j = 0; j < elevation.azCount; j++) {
-		const size_t left = elevation.irOffset + j;
-		const size_t right = elevation.irOffset + (elevation.azCount - j) % elevation.azCount;
-
-		for (size_t k = 0; k < HrirLength; k++) {
-		    store->coeffs[right][k][1] = store->coeffs[left][k][0];
-		}
-
-		store->delays[right][1] = store->delays[left][0];
-	    }
-	}
+	mirrorLeftEar (*store);
     }
 
     return store;

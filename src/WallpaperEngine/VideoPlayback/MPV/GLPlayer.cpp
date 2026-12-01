@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <mpv/render_gl.h>
 #include <string_view>
 #include <thread>
@@ -68,6 +70,9 @@ static void resetUnpackState () {
     glPixelStorei (GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei (GL_UNPACK_SKIP_PIXELS, 0);
 }
+
+constexpr std::uintmax_t WHOLE_FILE_CACHE_LIMIT = 128ull * 1024 * 1024;
+constexpr std::uintmax_t WHOLE_FILE_CACHE_MARGIN = 8ull * 1024 * 1024;
 
 // the synchronous mpv_set_property/mpv_command wait for mpv's core thread, which can take a few hundred ms
 // while it's busy, and these are called from the render thread (scripts pausing/seeking videos on click)
@@ -141,14 +146,6 @@ void GLPlayer::decrementUsageCount () {
     }
 }
 
-void GLPlayer::setUntimed () {
-    if (this->m_handle) {
-	sLog.exception ("Cannot set untimed mode after playback has started");
-    }
-
-    this->m_untimed = true;
-}
-
 void GLPlayer::disableAudio () {
     if (this->m_handle) {
 	sLog.exception ("Cannot disable audio after playback has started");
@@ -158,14 +155,6 @@ void GLPlayer::disableAudio () {
 }
 
 void GLPlayer::setLinearOutput () { this->m_linearOutput = true; }
-
-void GLPlayer::clearUntimed () {
-    if (this->m_handle) {
-	sLog.exception ("Cannot set untimed mode after playback has started");
-    }
-
-    this->m_untimed = false;
-}
 
 void GLPlayer::setMuted () {
     this->m_muted = true;
@@ -272,7 +261,6 @@ void GLPlayer::setLoop (bool loop) {
     }
 }
 
-// eof-reached uses 0
 static constexpr uint64_t TIME_POS_OBSERVER = 1;
 static constexpr uint64_t FPS_OBSERVER = 2;
 static constexpr uint64_t POSITION_OBSERVER = 3;
@@ -292,7 +280,6 @@ static std::pair<std::string, std::string> abLoopPoints (const VideoSegments& se
 }
 
 void GLPlayer::setSegments (const VideoSegments& segments) {
-    // re-sending the same parts must not interrupt playback
     if (this->m_handle != nullptr && segments == this->m_segments) {
 	return;
     }
@@ -345,14 +332,14 @@ void GLPlayer::observePosition () const {
     mpv_unobserve_property (this->m_handle, FPS_OBSERVER);
     this->m_skipping = false;
 
+    mpv_observe_property (this->m_handle, FPS_OBSERVER, "container-fps", MPV_FORMAT_DOUBLE);
+
     if (this->m_segments.size () > 1) {
 	mpv_observe_property (this->m_handle, TIME_POS_OBSERVER, "time-pos", MPV_FORMAT_DOUBLE);
-	mpv_observe_property (this->m_handle, FPS_OBSERVER, "container-fps", MPV_FORMAT_DOUBLE);
     }
 }
 
 std::optional<double> GLPlayer::skipTarget (const double position) const {
-    // jump when the next frame would be past the end
     const double next = position + this->m_frameDuration * 0.99;
 
     for (const auto& segment : this->m_segments) {
@@ -365,7 +352,6 @@ std::optional<double> GLPlayer::skipTarget (const double position) const {
 	}
     }
 
-    // past the last part the A-B loop goes back to the first
     return std::nullopt;
 }
 
@@ -413,6 +399,67 @@ void GLPlayer::applyDisplaySize () const {
     }
 }
 
+void GLPlayer::onTimePosition (const mpv_event_property& property) const {
+    if (property.format != MPV_FORMAT_DOUBLE || this->m_skipping || !this->m_fileLoaded) {
+	return;
+    }
+
+    if (const auto target = this->skipTarget (*static_cast<const double*> (property.data))) {
+	const std::string position = std::to_string (*target);
+	const char* command[] = { "seek", position.c_str (), "absolute+exact", nullptr };
+
+	this->m_skipping = true;
+	mpv_command_async (this->m_handle, 0, command);
+    }
+}
+
+void GLPlayer::onPropertyChange (const mpv_event& event) const {
+    const auto* property = static_cast<const mpv_event_property*> (event.data);
+
+    if (event.reply_userdata == POSITION_OBSERVER) {
+	if (property->format == MPV_FORMAT_DOUBLE) {
+	    this->m_position = *static_cast<const double*> (property->data);
+	}
+    } else if (event.reply_userdata == WIDTH_OBSERVER || event.reply_userdata == HEIGHT_OBSERVER) {
+	const int64_t value = property->format == MPV_FORMAT_INT64 ? *static_cast<const int64_t*> (property->data) : 0;
+
+	(event.reply_userdata == WIDTH_OBSERVER ? this->m_displayWidth : this->m_displayHeight) = value;
+	this->applyDisplaySize ();
+    } else if (event.reply_userdata == FPS_OBSERVER) {
+	const double fps = property->format == MPV_FORMAT_DOUBLE ? *static_cast<const double*> (property->data) : 0.0;
+
+	this->m_frameDuration = fps > 0.0 ? 1.0 / fps : 0.0;
+    } else if (event.reply_userdata == TIME_POS_OBSERVER) {
+	this->onTimePosition (*property);
+    } else if (
+	property->format == MPV_FORMAT_FLAG && std::string_view (property->name) == "eof-reached"
+	&& *static_cast<const int*> (property->data) && !this->m_loop
+    ) {
+	this->m_ended = true;
+    }
+}
+
+void GLPlayer::onFileLoaded () const {
+    this->m_fileLoaded = true;
+
+    if (this->dropSegmentsPastEnd ()) {
+	const auto [a, b] = abLoopPoints (this->m_segments);
+
+	setPropertyAsync (this->m_handle, "ab-loop-a", a.c_str ());
+	setPropertyAsync (this->m_handle, "ab-loop-b", b.c_str ());
+	this->observePosition ();
+	this->m_pendingSeek = this->m_segments.empty () ? 0.0 : this->m_segments.front ().start;
+    }
+
+    if (this->m_pendingSeek.has_value ()) {
+	const std::string target = std::to_string (*this->m_pendingSeek);
+	const char* command[] = { "seek", target.c_str (), "absolute+exact", nullptr };
+
+	this->m_pendingSeek.reset ();
+	mpv_command_async (this->m_handle, 0, command);
+    }
+}
+
 bool GLPlayer::pumpEvents (double timeout) const {
     bool restarted = false;
 
@@ -428,86 +475,97 @@ bool GLPlayer::pumpEvents (double timeout) const {
 	if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
 	    this->m_skipping = false;
 	    restarted = true;
-	    continue;
-	}
-
-	if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
-	    const auto* property = static_cast<const mpv_event_property*> (event->data);
-
-	    if (event->reply_userdata == POSITION_OBSERVER) {
-		if (property->format == MPV_FORMAT_DOUBLE) {
-		    this->m_position = *static_cast<const double*> (property->data);
-		}
-
-		continue;
-	    }
-
-	    if (event->reply_userdata == WIDTH_OBSERVER || event->reply_userdata == HEIGHT_OBSERVER) {
-		const int64_t value
-		    = property->format == MPV_FORMAT_INT64 ? *static_cast<const int64_t*> (property->data) : 0;
-
-		(event->reply_userdata == WIDTH_OBSERVER ? this->m_displayWidth : this->m_displayHeight) = value;
-		this->applyDisplaySize ();
-		continue;
-	    }
-
-	    if (event->reply_userdata == FPS_OBSERVER) {
-		const double fps
-		    = property->format == MPV_FORMAT_DOUBLE ? *static_cast<const double*> (property->data) : 0.0;
-
-		this->m_frameDuration = fps > 0.0 ? 1.0 / fps : 0.0;
-		continue;
-	    }
-
-	    if (event->reply_userdata == TIME_POS_OBSERVER) {
-		if (property->format != MPV_FORMAT_DOUBLE || this->m_skipping || !this->m_fileLoaded) {
-		    continue;
-		}
-
-		if (const auto target = this->skipTarget (*static_cast<const double*> (property->data))) {
-		    const std::string position = std::to_string (*target);
-		    const char* command[] = { "seek", position.c_str (), "absolute+exact", nullptr };
-
-		    this->m_skipping = true;
-		    mpv_command_async (this->m_handle, 0, command);
-		}
-
-		continue;
-	    }
-
-	    if (property->format == MPV_FORMAT_FLAG && std::string_view (property->name) == "eof-reached"
-		&& *static_cast<const int*> (property->data) && !this->m_loop) {
-		this->m_ended = true;
-	    }
-
-	    continue;
-	}
-
-	if (event->event_id == MPV_EVENT_FILE_LOADED) {
-	    this->m_fileLoaded = true;
-
-	    if (this->dropSegmentsPastEnd ()) {
-		const auto [a, b] = abLoopPoints (this->m_segments);
-
-		setPropertyAsync (this->m_handle, "ab-loop-a", a.c_str ());
-		setPropertyAsync (this->m_handle, "ab-loop-b", b.c_str ());
-		this->observePosition ();
-		this->m_pendingSeek = this->m_segments.empty () ? 0.0 : this->m_segments.front ().start;
-	    }
-
-	    if (this->m_pendingSeek.has_value ()) {
-		const std::string target = std::to_string (*this->m_pendingSeek);
-		const char* command[] = { "seek", target.c_str (), "absolute+exact", nullptr };
-
-		this->m_pendingSeek.reset ();
-		mpv_command_async (this->m_handle, 0, command);
-	    }
-
-	    continue;
+	} else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+	    this->onPropertyChange (*event);
+	} else if (event->event_id == MPV_EVENT_FILE_LOADED) {
+	    this->onFileLoaded ();
 	}
     }
 
     return restarted;
+}
+
+bool GLPlayer::frameWanted (uint64_t updateFlags) const {
+    if (this->m_doWeOwnFramebuffer) {
+	// WE's pause stops the thread that copies frames into the texture (sub_1400F3030), so a seek or stop while
+	// paused keeps showing the last frame until play
+	if (this->m_paused) {
+	    return false;
+	}
+
+	if (!(updateFlags & MPV_RENDER_UPDATE_FRAME) && !this->m_needsRedraw) {
+	    return false;
+	}
+
+	// before the first decoded frame mpv only queues redraws of nothing, which it draws black. WE's texture
+	// keeps its zeros until the first TransferVideoFrame (sub_1400F3480). They still have to be consumed, or
+	// mpv's VO waits 200 ms for each one
+	if (!this->m_hasFrame) {
+	    mpv_render_frame_info info {};
+	    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
+
+	    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
+		this->m_hasFrame = true;
+	    } else {
+		int skip = 1;
+		mpv_render_param params[]
+		    = { { MPV_RENDER_PARAM_SKIP_RENDERING, &skip }, { MPV_RENDER_PARAM_INVALID, nullptr } };
+
+		if (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) {
+		    mpv_render_context_render (this->m_renderContext, params);
+		    resetUnpackState ();
+		}
+
+		return false;
+	    }
+	}
+
+	this->m_needsRedraw = false;
+    } else if (this->m_renderOnlyNew) {
+	if (!this->m_needsRedraw) {
+	    if (!(updateFlags & MPV_RENDER_UPDATE_FRAME)) {
+		return false;
+	    }
+
+	    // mpv queues the next frame once one was drawn, so the output rendering second would take it and the
+	    // outputs would show every other frame; a call within half a frame of the last draw is the same tick and
+	    // shows what was drawn; a faster playback brings the frames closer together
+	    const auto sinceLast
+		= std::chrono::duration<double> (std::chrono::steady_clock::now () - this->m_lastSharedFrame);
+	    const double frameGap = this->m_frameDuration / std::max (this->m_speed, 1.0);
+
+	    if (frameGap > 0.0 && sinceLast.count () < frameGap * 0.5) {
+		return false;
+	    }
+	}
+
+	this->m_needsRedraw = false;
+    }
+
+    return true;
+}
+
+void GLPlayer::drawQueuedFrames (mpv_render_param* params) const {
+    // one seek can queue more than one frame, the last of them is the sought one
+    using Clock = std::chrono::steady_clock;
+
+    // the first seeks of a file leave frames behind that arrive late
+    const auto settle = std::chrono::milliseconds (this->m_stepCount++ < 3 ? 300 : 30);
+
+    for (auto quiet = Clock::now () + settle; Clock::now () < quiet;) {
+	if (mpv_render_context_update (this->m_renderContext) & MPV_RENDER_UPDATE_FRAME) {
+	    mpv_render_frame_info info {};
+	    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
+
+	    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
+		mpv_render_context_render (this->m_renderContext, params);
+		resetUnpackState ();
+		quiet = Clock::now () + settle;
+	    }
+	}
+
+	std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
 }
 
 void GLPlayer::render () const {
@@ -535,48 +593,20 @@ void GLPlayer::render () const {
 	updateFlags |= this->stepToFrame ();
     }
 
-    if (this->m_doWeOwnFramebuffer) {
-	// WE's pause stops the thread that copies frames into the texture (sub_1400F3030), so a seek or stop while
-	// paused keeps showing the last frame until play
-	if (this->m_paused) {
-	    return;
-	}
+    if (!this->frameWanted (updateFlags)) {
+	return;
+    }
 
-	if (!(updateFlags & MPV_RENDER_UPDATE_FRAME) && !this->m_needsRedraw) {
-	    return;
-	}
+    struct DrawStamp {
+	std::chrono::steady_clock::time_point& stamp;
+	bool active;
 
-	// before the first decoded frame mpv only queues redraws of nothing, which it draws black. WE's texture
-	// keeps its zeros until the first TransferVideoFrame (sub_1400F3480). They still have to be consumed, or
-	// mpv's VO waits 200 ms for each one
-	if (!this->m_hasFrame) {
-	    mpv_render_frame_info info {};
-	    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
-
-	    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
-		this->m_hasFrame = true;
-	    } else {
-		int skip = 1;
-		mpv_render_param params[]
-		    = { { MPV_RENDER_PARAM_SKIP_RENDERING, &skip }, { MPV_RENDER_PARAM_INVALID, nullptr } };
-
-		if (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) {
-		    mpv_render_context_render (this->m_renderContext, params);
-		    resetUnpackState ();
-		}
-
-		return;
+	~DrawStamp () {
+	    if (this->active) {
+		this->stamp = std::chrono::steady_clock::now ();
 	    }
 	}
-
-	this->m_needsRedraw = false;
-    } else if (this->m_renderOnlyNew) {
-	if (!(updateFlags & MPV_RENDER_UPDATE_FRAME) && !this->m_needsRedraw) {
-	    return;
-	}
-
-	this->m_needsRedraw = false;
-    }
+    } drawStamp { this->m_lastSharedFrame, this->m_renderOnlyNew };
 
     // scene passes leave their own mask behind, and a frame drawn without alpha leaves the texture transparent
     struct FullColorMask {
@@ -595,7 +625,6 @@ void GLPlayer::render () const {
     mpv_opengl_fbo fbo { static_cast<int> (this->m_fbo), static_cast<int> (this->m_width),
 			 static_cast<int> (this->m_height), this->m_linearOutput ? GL_RGBA16F : GL_RGBA8 };
 
-    // flipped by the wallpaper rendering
     int flip_y = 0;
     // by default mpv sleeps in here until the frame's display time, stalling the whole scene
     // (~20ms of every 33ms frame per texture video). A texture is just sampled later, so don't wait
@@ -613,26 +642,7 @@ void GLPlayer::render () const {
 	resetUnpackState ();
 
 	if (stepped) {
-	    // one seek can queue more than one frame, the last of them is the sought one
-	    using Clock = std::chrono::steady_clock;
-
-	    // the first seeks of a file leave frames behind that arrive late
-	    const auto settle = std::chrono::milliseconds (this->m_stepCount++ < 3 ? 300 : 30);
-
-	    for (auto quiet = Clock::now () + settle; Clock::now () < quiet;) {
-		if (mpv_render_context_update (this->m_renderContext) & MPV_RENDER_UPDATE_FRAME) {
-		    mpv_render_frame_info info {};
-		    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
-
-		    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
-			mpv_render_context_render (this->m_renderContext, params);
-			resetUnpackState ();
-			quiet = Clock::now () + settle;
-		    }
-		}
-
-		std::this_thread::sleep_for (std::chrono::milliseconds (1));
-	    }
+	    this->drawQueuedFrames (params);
 	}
 
 	return;
@@ -782,7 +792,6 @@ void GLPlayer::init () {
     }
     mpv_set_option_string (this->m_handle, "vo", "libmpv");
     mpv_set_option_string (this->m_handle, "profile", "fast");
-    mpv_set_option_string (this->m_handle, "untimed", this->m_untimed ? "yes" : "no");
     if (!this->m_audio) {
 	mpv_set_option_string (this->m_handle, "aid", "no");
     }
@@ -897,6 +906,20 @@ void GLPlayer::play () {
 	    this->m_position = *start;
 	}
 
+	// by default mpv reads a local file about a second ahead and goes back to the disk for the rest and for every
+	// loop restart; after a long blank a spun-down HDD stalls the picture. A small file is demuxed into memory once
+	std::error_code sizeError;
+	const auto fileSize = std::filesystem::file_size (path, sizeError);
+
+	if (!sizeError && fileSize > 0 && fileSize <= WHOLE_FILE_CACHE_LIMIT) {
+	    const auto cacheBytes = std::to_string (fileSize + fileSize / 4 + WHOLE_FILE_CACHE_MARGIN);
+
+	    mpv_set_property_string (this->m_handle, "cache", "yes");
+	    mpv_set_property_string (this->m_handle, "demuxer-max-bytes", cacheBytes.c_str ());
+	    mpv_set_property_string (this->m_handle, "demuxer-max-back-bytes", cacheBytes.c_str ());
+	    mpv_set_property_string (this->m_handle, "demuxer-readahead-secs", "86400");
+	}
+
 	const char* command[] = { "loadfile", path.c_str (), "replace", nullptr };
 
 	if (mpv_command (this->m_handle, command) < 0) {
@@ -916,7 +939,6 @@ void GLPlayer::play () {
 }
 
 void GLPlayer::stop () {
-    // unregister, unless a newer player for the path took over
     if (this->m_file.has_value ()) {
 	if (const auto it = s_activePlayers.find (this->m_file.value ());
 	    it != s_activePlayers.end () && it->second == this) {

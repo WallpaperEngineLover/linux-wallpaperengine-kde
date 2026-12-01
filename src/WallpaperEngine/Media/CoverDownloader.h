@@ -39,7 +39,10 @@ private:
 	bool succeeded = false;
     };
 
+    static std::optional<std::vector<uint8_t>> download (Job& job);
     static void run (Job& job);
+    void cancelOthers (const std::string& url);
+    std::optional<std::filesystem::path> cached (const std::string& url, const std::filesystem::path& target);
     void prune () const;
 
     std::filesystem::path m_directory;

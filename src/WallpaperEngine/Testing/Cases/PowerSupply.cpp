@@ -56,7 +56,6 @@ TEST_CASE ("Charging, full or plugged in is not battery power") {
 
     CHECK (sysfsOnBattery (supplies.path) == false);
 
-    // a weak USB-C charger can still leave the battery discharging
     supplies.supply ("BAT0", { { "type", "Battery" }, { "status", "Discharging" } });
     supplies.supply ("ucsi-source-psy-USBC000:001", { { "type", "USB" }, { "online", "1" } });
 

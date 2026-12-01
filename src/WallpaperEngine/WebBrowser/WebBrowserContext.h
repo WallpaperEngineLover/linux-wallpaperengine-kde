@@ -25,11 +25,9 @@ public:
     static int runSubprocess (int argc, char* argv[]);
 
 private:
-    /** creates the profile folder with a lock file held until this process ends, the mark that it is in use */
     void lockProfile ();
 
     CefRefPtr<CefApp> m_browserApplication = nullptr;
-    CefRefPtr<CefCommandLine> m_commandLine = nullptr;
     std::string m_cachePath;
     int m_profileLock = -1;
     WallpaperEngine::Application::WallpaperApplication& m_wallpaperApplication;

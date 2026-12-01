@@ -22,6 +22,8 @@ public:
 private:
     static ObjectUniquePtr parseObject (const JSON& it, const Project& project);
     static std::vector<int> parseDependencies (const JSON& it);
+    static Model::ObjectData makeBaseData (const JSON& it, const Model::Project& project, int id, std::string name);
+    static Model::ObjectData readBaseData (const JSON& it, const Model::Project& project);
     static std::vector<ObjectComponentDependency> parseComponentDependencies (const JSON& it);
     static RenderableSettings parseRenderable (const JSON& it, const Project& project);
     static SoundUniquePtr parseSound (const JSON& it, const Project& project, ObjectData base);

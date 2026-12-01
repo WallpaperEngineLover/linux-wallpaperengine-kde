@@ -117,7 +117,6 @@ public:
     [[nodiscard]] Desktop::GnomeShell* getGnomeShell () const { return this->m_gnomeShell.get (); }
     [[nodiscard]] bool hasCapturedCursor () const;
     [[nodiscard]] std::optional<glm::dvec2> capturedCursorPosition () const;
-    /** runs outside event dispatch */
     void reapClosedOutputs ();
     Output::WaylandOutputViewport* surfaceToViewport (const wl_surface*) const;
     [[nodiscard]] std::vector<std::string> drawnOutputs () const;

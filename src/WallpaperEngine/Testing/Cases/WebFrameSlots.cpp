@@ -13,7 +13,6 @@ namespace {
 constexpr uint32_t WIDTH = 8;
 constexpr uint32_t HEIGHT = 4;
 
-// both mappings of the segment, like CWeb and runWebHost
 struct Segment {
     Segment () {
 	main = IPC::createSharedMemory (name, WIDTH, HEIGHT);
@@ -50,7 +49,6 @@ TEST_CASE ("Web frames hand over through three slots that are never shared") {
     REQUIRE (segment.host != nullptr);
 
     CefRefPtr<CEF::SharedMemoryRenderHandler> handler = new CEF::SharedMemoryRenderHandler (segment.host);
-    // CWeb starts on slot 2, the host on 0, slot 1 sits in between
     uint32_t front = 2;
 
     CHECK_FALSE (segment.main->takeFrame (front).has_value ());
@@ -64,7 +62,6 @@ TEST_CASE ("Web frames hand over through three slots that are never shared") {
     CHECK (segment.main->slotWidth[front].load () == WIDTH);
     CHECK_FALSE (segment.main->takeFrame (front).has_value ());
 
-    // two frames published: the newer one is taken, the older slot returns to the host
     paint (*handler, 20);
     paint (*handler, 30);
 
@@ -76,7 +73,6 @@ TEST_CASE ("Web frames hand over through three slots that are never shared") {
     for (uint8_t value = 40; value < 100; value += 10) {
 	paint (*handler, value);
 
-	// the host never paints into the held front slot
 	CHECK (segment.main->frameBuffer (front)[0] == 30);
     }
 
@@ -103,7 +99,6 @@ TEST_CASE ("Web paints that don't fit the segment are dropped") {
 
     CHECK (segment.main->frameSlot.load () == before);
 
-    // sizes must be nonzero and fit the segment
     CefRect rect;
     segment.main->desiredWidth = 0;
     segment.main->desiredHeight = 0;
@@ -124,7 +119,6 @@ TEST_CASE ("The web host keeps painting after the main process let go of the seg
 
     segment.main->desiredWidth = WIDTH;
     segment.main->desiredHeight = HEIGHT;
-    // CEF may still paint after CWeb unmaps and unlinks
     segment.releaseMain ();
 
     paint (*handler, 50);

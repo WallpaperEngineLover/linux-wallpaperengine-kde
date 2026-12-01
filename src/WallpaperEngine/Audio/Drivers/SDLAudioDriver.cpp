@@ -83,161 +83,183 @@ void SDLAudioDriver::render (float* out, int frames) {
     SDL_UnlockMutex (this->m_streamListMutex);
 }
 
+void SDLAudioDriver::fillVoiceUpdate (
+    SDLAudioBuffer* buffer, const int frames, const int channels, const bool detached, const bool pausing,
+    const bool viaHrtf
+) {
+    auto& update = this->m_update;
+
+    update.assign (static_cast<size_t> (frames) * channels, 0.0f);
+
+    // a resumed voice replays audio it already read, its passes are not known any more
+    if (viaHrtf) {
+	buffer->hrtfPasses
+	    = !detached && !buffer->replay.empty () ? std::vector { frames } : buffer->stream->passes (frames);
+    }
+
+    if (detached) {
+	// alSourceStop detaches the buffer before the update (ProcessVoiceChanges), so the voice plays out what it
+	// loaded last time instead
+	buffer->stream->stopTail (update.data (), frames);
+    } else {
+	const size_t replayed = std::min (buffer->replay.size (), update.size ());
+
+	std::copy_n (buffer->replay.begin (), replayed, update.begin ());
+	buffer->replay.erase (buffer->replay.begin (), buffer->replay.begin () + static_cast<long> (replayed));
+
+	int filled = static_cast<int> (replayed) / channels;
+
+	while (filled < frames && this->getApplicationContext ().state.general.keepRunning) {
+	    const int read
+		= buffer->stream->read (update.data () + static_cast<size_t> (filled) * channels, frames - filled);
+
+	    if (read <= 0) {
+		if (read == 0) {
+		    SDL_CondSignal (buffer->stream->getWaitCondition ());
+		}
+
+		break;
+	    }
+
+	    filled += read;
+	}
+
+	// a stopping voice doesn't advance, a resumed one plays this update again
+	if (pausing) {
+	    buffer->replay.insert (
+		buffer->replay.begin (), update.begin (), update.begin () + static_cast<long> (filled) * channels
+	    );
+	}
+    }
+}
+
+void SDLAudioDriver::deliverVoice (
+    SDLAudioBuffer* buffer, float* out, const int frames, const int channels, const bool ending, const bool detached,
+    const bool viaHrtf
+) {
+    const auto& update = this->m_update;
+
+    const int streamVolume = buffer->volume.load (std::memory_order_relaxed);
+    const int volume = streamVolume >= 0 ? streamVolume : this->getApplicationContext ().state.audio.volume;
+    const float scale = static_cast<float> (volume) / static_cast<float> (SDL_MIX_MAXVOLUME);
+    const int counter = detached ? std::min (frames, static_cast<int> (StopFadeSamples)) : frames;
+
+    if (viaHrtf) {
+	for (int channel = 0; channel < buffer->hrtfMixing.channels; channel++) {
+	    auto& samples = buffer->hrtfSamples[channel];
+
+	    samples.resize (frames);
+
+	    for (int i = 0; i < frames; i++) {
+		samples[i] = update[static_cast<size_t> (i) * channels + channel] * scale;
+	    }
+
+	    if (ending) {
+		buffer->hrtfMixing.filters[channel].gain = 0.0f;
+	    }
+	}
+
+	buffer->hrtfCounter = counter;
+	this->m_hrtfVoices.push_back (buffer);
+    } else {
+	const float targetLeft = ending ? 0.0f : buffer->gainLeft.load (std::memory_order_relaxed);
+	const float targetRight = ending ? 0.0f : buffer->gainRight.load (std::memory_order_relaxed);
+
+	// a voice's first update starts at its target gains, the later ones ramp over the update
+	if (!buffer->mixed) {
+	    buffer->currentLeft = targetLeft;
+	    buffer->currentRight = targetRight;
+	}
+
+	const GainRamp ramp { buffer->currentLeft, buffer->currentRight, targetLeft, targetRight, counter };
+
+	buffer->currentLeft = targetLeft;
+	buffer->currentRight = targetRight;
+
+	for (int i = 0; i < frames; i++) {
+	    for (int channel = 0; channel < channels; channel++) {
+		const size_t index = static_cast<size_t> (i) * channels + channel;
+
+		out[index] += update[index] * ramp.at (channel, i) * scale;
+	    }
+	}
+    }
+}
+
+void SDLAudioDriver::mixVoice (SDLAudioBuffer* buffer, float* out, const int frames, Hrtf::Mixer* hrtf) {
+    const int channels = this->m_audioSpec.channels;
+
+    if (!buffer->stream->isInitialized () || buffer->finished.load (std::memory_order_relaxed)) {
+	return;
+    }
+
+    // OpenAL's Stopping state: alSourceStop and alSourcePause both mix one more update with the gain going to 0,
+    // and so does a voice whose file ran out in the last update
+    const bool stopping = buffer->stopping.load (std::memory_order_acquire);
+    const bool pausing = !stopping && buffer->paused.load (std::memory_order_relaxed);
+    const bool runOut = !stopping && !pausing && buffer->stream->ended ();
+
+    if (buffer->over || (stopping && buffer->pauseFaded)) {
+	if (stopping) {
+	    buffer->finished.store (true, std::memory_order_release);
+	}
+
+	return;
+    }
+
+    if (pausing && buffer->pauseFaded) {
+	return;
+    }
+
+    buffer->pauseFaded = false;
+
+    // a stopping voice that never mixed has no gains to fade from (Counter 0), it goes silent right away
+    if ((stopping || runOut) && !buffer->mixed) {
+	if (stopping) {
+	    buffer->finished.store (true, std::memory_order_release);
+	} else {
+	    buffer->over = true;
+	}
+
+	return;
+    }
+
+    const bool ending = stopping || pausing || runOut;
+    // without a buffer the fade is cut short, a paused voice keeps its buffer and fades over the whole update
+    const bool detached = stopping || runOut;
+    bool viaHrtf = false;
+
+    if (hrtf != nullptr) {
+	Debugging::LockGuard lock (buffer->hrtfMutex);
+
+	if (buffer->hrtfSet) {
+	    buffer->hrtfMixing = buffer->hrtf;
+	    viaHrtf = true;
+	}
+    }
+
+    this->fillVoiceUpdate (buffer, frames, channels, detached, pausing, viaHrtf);
+    this->deliverVoice (buffer, out, frames, channels, ending, detached, viaHrtf);
+
+    buffer->mixed = true;
+
+    if (pausing) {
+	buffer->pauseFaded = true;
+    } else if (stopping) {
+	buffer->finished.store (true, std::memory_order_release);
+    } else if (runOut) {
+	buffer->over = true;
+    }
+}
+
 void SDLAudioDriver::mixUpdate (float* out, int frames) {
     const int channels = this->m_audioSpec.channels;
     Hrtf::Mixer* hrtf = channels >= 2 ? this->getHrtfMixer () : nullptr;
-    auto& update = this->m_update;
 
     this->m_hrtfVoices.clear ();
 
     for (auto* buffer : this->m_streams | std::views::values) {
-	if (!buffer->stream->isInitialized () || buffer->finished.load (std::memory_order_relaxed)) {
-	    continue;
-	}
-
-	// OpenAL's Stopping state: alSourceStop and alSourcePause both mix one more update with the gain going to 0,
-	// and so does a voice whose file ran out in the last update
-	const bool stopping = buffer->stopping.load (std::memory_order_acquire);
-	const bool pausing = !stopping && buffer->paused.load (std::memory_order_relaxed);
-	const bool runOut = !stopping && !pausing && buffer->stream->ended ();
-
-	if (buffer->over || (stopping && buffer->pauseFaded)) {
-	    if (stopping) {
-		buffer->finished.store (true, std::memory_order_release);
-	    }
-
-	    continue;
-	}
-
-	if (pausing && buffer->pauseFaded) {
-	    continue;
-	}
-
-	buffer->pauseFaded = false;
-
-	// a stopping voice that never mixed has no gains to fade from (Counter 0), it goes silent right away
-	if ((stopping || runOut) && !buffer->mixed) {
-	    if (stopping) {
-		buffer->finished.store (true, std::memory_order_release);
-	    } else {
-		buffer->over = true;
-	    }
-
-	    continue;
-	}
-
-	const bool ending = stopping || pausing || runOut;
-	// without a buffer the fade is cut short, a paused voice keeps its buffer and fades over the whole update
-	const bool detached = stopping || runOut;
-	bool viaHrtf = false;
-
-	if (hrtf != nullptr) {
-	    Debugging::LockGuard lock (buffer->hrtfMutex);
-
-	    if (buffer->hrtfSet) {
-		buffer->hrtfMixing = buffer->hrtf;
-		viaHrtf = true;
-	    }
-	}
-
-	update.assign (static_cast<size_t> (frames) * channels, 0.0f);
-
-	// a resumed voice replays audio it already read, its passes are not known any more
-	if (viaHrtf) {
-	    buffer->hrtfPasses
-		= !detached && !buffer->replay.empty () ? std::vector { frames } : buffer->stream->passes (frames);
-	}
-
-	if (detached) {
-	    // alSourceStop detaches the buffer before the update (ProcessVoiceChanges), so the voice plays out what it
-	    // loaded last time instead
-	    buffer->stream->stopTail (update.data (), frames);
-	} else {
-	    const size_t replayed = std::min (buffer->replay.size (), update.size ());
-
-	    std::copy_n (buffer->replay.begin (), replayed, update.begin ());
-	    buffer->replay.erase (buffer->replay.begin (), buffer->replay.begin () + static_cast<long> (replayed));
-
-	    int filled = static_cast<int> (replayed) / channels;
-
-	    while (filled < frames && this->getApplicationContext ().state.general.keepRunning) {
-		const int read
-		    = buffer->stream->read (update.data () + static_cast<size_t> (filled) * channels, frames - filled);
-
-		if (read <= 0) {
-		    if (read == 0) {
-			SDL_CondSignal (buffer->stream->getWaitCondition ());
-		    }
-
-		    break;
-		}
-
-		filled += read;
-	    }
-
-	    // a stopping voice doesn't advance, a resumed one plays this update again
-	    if (pausing) {
-		buffer->replay.insert (
-		    buffer->replay.begin (), update.begin (), update.begin () + static_cast<long> (filled) * channels
-		);
-	    }
-	}
-
-	const int streamVolume = buffer->volume.load (std::memory_order_relaxed);
-	const int volume = streamVolume >= 0 ? streamVolume : this->getApplicationContext ().state.audio.volume;
-	const float scale = static_cast<float> (volume) / static_cast<float> (SDL_MIX_MAXVOLUME);
-	const int counter = detached ? std::min (frames, static_cast<int> (StopFadeSamples)) : frames;
-
-	if (viaHrtf) {
-	    for (int channel = 0; channel < buffer->hrtfMixing.channels; channel++) {
-		auto& samples = buffer->hrtfSamples[channel];
-
-		samples.resize (frames);
-
-		for (int i = 0; i < frames; i++) {
-		    samples[i] = update[static_cast<size_t> (i) * channels + channel] * scale;
-		}
-
-		if (ending) {
-		    buffer->hrtfMixing.filters[channel].gain = 0.0f;
-		}
-	    }
-
-	    buffer->hrtfCounter = counter;
-	    this->m_hrtfVoices.push_back (buffer);
-	} else {
-	    const float targetLeft = ending ? 0.0f : buffer->gainLeft.load (std::memory_order_relaxed);
-	    const float targetRight = ending ? 0.0f : buffer->gainRight.load (std::memory_order_relaxed);
-
-	    // a voice's first update starts at its target gains, the later ones ramp over the update
-	    if (!buffer->mixed) {
-		buffer->currentLeft = targetLeft;
-		buffer->currentRight = targetRight;
-	    }
-
-	    const GainRamp ramp { buffer->currentLeft, buffer->currentRight, targetLeft, targetRight, counter };
-
-	    buffer->currentLeft = targetLeft;
-	    buffer->currentRight = targetRight;
-
-	    for (int i = 0; i < frames; i++) {
-		for (int channel = 0; channel < channels; channel++) {
-		    const size_t index = static_cast<size_t> (i) * channels + channel;
-
-		    out[index] += update[index] * ramp.at (channel, i) * scale;
-		}
-	    }
-	}
-
-	buffer->mixed = true;
-
-	if (pausing) {
-	    buffer->pauseFaded = true;
-	} else if (stopping) {
-	    buffer->finished.store (true, std::memory_order_release);
-	} else if (runOut) {
-	    buffer->over = true;
-	}
+	this->mixVoice (buffer, out, frames, hrtf);
     }
 
     // the accumulator carries the tail of the last updates, so it runs even with no voice left

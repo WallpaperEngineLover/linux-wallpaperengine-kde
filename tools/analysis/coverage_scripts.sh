@@ -36,7 +36,6 @@ PY
 )
 render errors 200 LWE_HEADLESS_CURSOR_PATH="$path" LWE_FIXED_TIMESTEP=0.05
 
-# a library puppet with a script on its layer: animation layer and bone calls, effect and blend mode changes
 item=${LWE_WORKSHOP_DIR:-/workspace/SteamLibrary/steamapps/workshop/content/431960}/2997511253
 if [ -f "$item/scene.pkg" ]; then
     python3 -I "$HERE/analysis/make_puppet_script_scene.py" "$item" 81 "$work/scenes/puppet" > /dev/null \
@@ -50,7 +49,6 @@ for i in range(60):
 print(";".join(steps))')"
 fi
 
-# a video file as an image layer's texture, a script calls the video texture API (mpeg4: this sandbox has no H.264)
 if command -v ffmpeg > /dev/null; then
     ffmpeg -loglevel error -y -f lavfi -i "testsrc=s=320x180:r=30" -t 1 -c:v mpeg4 "$work/clip.mp4" \
         && python3 -I "$HERE/analysis/make_video_texture_scene.py" "$work/scenes/videotexture" "$work/clip.mp4" > /dev/null \

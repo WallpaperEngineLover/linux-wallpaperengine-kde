@@ -214,8 +214,6 @@ void applyZoomToAxis (float& start, float& end, float zoom) {
     end = center + half / zoom;
 }
 
-// Slides the UV window toward one edge without changing its size, offset in [-1, 1]; no-op when nothing is cropped on
-// the axis
 void applyOffsetToAxis (float& start, float& end, float offset) {
     if (WallpaperEngine::Data::Utils::isZero (offset)) {
 	return;
@@ -262,8 +260,6 @@ void WallpaperState::setOffset (float offsetX, float offsetY) {
     this->m_offsetY = offsetY;
     this->m_uvsDirty = true;
 }
-
-const WallpaperState::Alignment& WallpaperState::getAlignment () const { return this->m_alignment; }
 
 void WallpaperState::setAlignment (const Alignment& alignment) {
     if (this->m_alignment == alignment) {

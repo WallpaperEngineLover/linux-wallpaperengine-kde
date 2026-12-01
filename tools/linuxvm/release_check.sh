@@ -14,6 +14,8 @@
 #   --wem-only       only we_manager's checks (clean install, update and downgrade, install/launch): boot, candidate, then wem.txt
 #   COLLECT_GCOV=dir copies the guest's /tmp/lwe-gcov (profile data of a coverage candidate) to dir/<vm>,
 #                    COVERAGE_STEP=cmd runs `cmd <vm>` before that
+#   --editor-only    only the editor's checks (editor_check.sh on the candidate's lwe-editor, plus editor_flatpak_check.sh with --flatpak on
+#                    FLATPAK=1 profiles): boot, candidate, then editor.txt. The full run does them too (EDITOR_CHECK=0 in a profile leaves them out)
 #   --quick          for daily runs: the engine level groups (video, automute) only on profiles with FULL_ENGINE=1, the hotswap
 #                    cycle only its first 3 swaps elsewhere; the release candidate gets the full run
 # A profile (profiles/<vm>.sh) sets: VM, SCREEN (as --screen-root names it), SHOT_CMD (command with $SHOT_FILE, or
@@ -22,7 +24,7 @@
 # gets the VM name; prints PASS/FAIL lines).
 HERE=$(cd "$(dirname "$0")" && pwd)
 LINUXVM=${LINUXVM:-$HOME/.local/share/linuxvm}
-vms=() candidate="" app="" flatpak="" overlay=1 tarball="" quick=0 wemonly=0
+vms=() candidate="" app="" flatpak="" overlay=1 tarball="" quick=0 wemonly=0 editoronly=0
 while [ $# -gt 0 ]; do
     case $1 in
     --vm) vms+=("$2"); shift ;;
@@ -33,6 +35,7 @@ while [ $# -gt 0 ]; do
     --no-overlay) overlay=0 ;;
     --quick) quick=1 ;;
     --wem-only) wemonly=1 ;;
+    --editor-only) wemonly=1; editoronly=1 ;;
     *) sed -n '2,20p' "$0"; exit 2 ;;
     esac
     shift
@@ -73,7 +76,6 @@ wait_off() {
     lv kill "$VM"; sleep 2
 }
 
-# the guest_test.sh group a result line belongs to, empty when unknown (the whole run is repeated then)
 group_of() {
     case $1 in
     "TIME "*) set -- $1; echo "$2" ;;
@@ -166,7 +168,6 @@ for VM in "${vms[@]}"; do
             sshv "$BOOT_PREP"
         fi
         for _ in $(seq 60); do
-            # a greeter without autologin (COSMIC): type the password once the VM answers
             if [ -n "$LOGIN_PASSWORD" ] && [ $logged_in = 0 ] && sshv true 2>/dev/null; then
                 sleep 25; lv type "$VM" "$LOGIN_PASSWORD"; lv keys "$VM" ret; logged_in=1
             fi
@@ -269,7 +270,7 @@ for VM in "${vms[@]}"; do
                 grep -E '^(PASS|FAIL|SKIP)' "$report/$VM/icons.txt" >> "$report/$VM/checks.txt"
             fi
             tmark icons
-            if [ $fatal = 0 ] && [ -n "$app" ] && [ "${WEM:-none}" != none ]; then
+            if [ $fatal = 0 ] && [ $editoronly = 0 ] && [ -n "$app" ] && [ "${WEM:-none}" != none ]; then
                 # with the candidate's engine tarball the update check installs it (as a v99 release), we_manager's own
                 # checks then run on it instead of the last published engine
                 {
@@ -284,17 +285,25 @@ for VM in "${vms[@]}"; do
             tmark wem
             if [ $fatal = 0 ] && [ -z "$flatpak" ] && [ "${FLATPAK:-0}" = 1 ] && [ $quick = 0 ] && [ $wemonly = 0 ] && [ -z "$COLLECT_GCOV" ]; then
                 echo "FAIL flatpak: no bundle given, the Flatpak checks did not run (build one with build_flatpak_bundle.sh, pass --flatpak)" > "$report/$VM/flatpak.txt"
-            elif [ $fatal = 0 ] && [ -n "$flatpak" ] && [ "${FLATPAK:-0}" = 1 ]; then
+            elif [ $fatal = 0 ] && [ $editoronly = 0 ] && [ -n "$flatpak" ] && [ "${FLATPAK:-0}" = 1 ]; then
                 {
                     once_more "$HERE/flatpak_check.sh" "$VM" "$flatpak" "$SCREEN"
                     once_more "$HERE/wem_features_check.sh" "$VM" "flatpak:installed" "$SCREEN"
                 } > "$report/$VM/flatpak.txt" 2>&1
             fi
             tmark flatpak
+            if [ $fatal = 0 ] && [ -n "$candidate" ] && [ "${EDITOR_CHECK:-1}" = 1 ] && [ $quick = 0 ] && [ -z "$COLLECT_GCOV" ]; then
+                {
+                    once_more "$HERE/editor_check.sh" "$VM" "$report/$VM/shots"
+                    if [ "${FLATPAK:-0}" = 1 ] && { [ $editoronly = 0 ] || [ -n "$flatpak" ]; }; then
+                        EDITOR_SHOTS="$report/$VM/shots" once_more "$HERE/editor_flatpak_check.sh" "$VM" io.github.WallpaperEngineLover.we_manager $([ $editoronly = 1 ] && echo "$flatpak")
+                    fi
+                } > "$report/$VM/editor.txt" 2>&1
+            fi
+            tmark editor
             [ $fatal = 0 ] && [ $wemonly = 0 ] && [ -n "$EXTRA" ] && $EXTRA "$VM" > "$report/$VM/extra.txt" 2>&1
             tmark extra
             sshv "cat /tmp/lwe-test/engine-*.log 2>/dev/null | tail -n 200" > "$report/$VM/engine-tail.log" 2>&1
-            # a coverage candidate (tools/analysis, launcher exports GCOV_PREFIX): an extra step of the run, then the profile data
             [ -n "$COVERAGE_STEP" ] && $COVERAGE_STEP "$VM" > "$report/$VM/coverage-step.txt" 2>&1
             if [ -n "$COLLECT_GCOV" ]; then
                 mkdir -p "$COLLECT_GCOV/$VM"
@@ -307,14 +316,14 @@ for VM in "${vms[@]}"; do
         fi
         tmark shutdown
     } > "$log" 2>&1
-    pass=$(cat "$report/$VM"/{checks,wem,flatpak,extra}.txt 2>/dev/null | grep -c '^PASS')
-    failed=$(cat "$report/$VM"/{checks,wem,flatpak,extra}.txt 2>/dev/null | grep -E '^(FAIL|FATAL)'; grep -E '^(FAIL|FATAL)' "$log")
+    pass=$(cat "$report/$VM"/{checks,wem,flatpak,editor,extra}.txt 2>/dev/null | grep -c '^PASS')
+    failed=$(cat "$report/$VM"/{checks,wem,flatpak,editor,extra}.txt 2>/dev/null | grep -E '^(FAIL|FATAL)'; grep -E '^(FAIL|FATAL)' "$log")
     {
         echo; echo "## $VM"
         if [ -z "$failed" ]; then echo "$pass checks passed."; else
             echo "$pass checks passed, failed:"; echo; echo "$failed" | sed 's/^/- /'; total_status=1
         fi
-        for f in "$report/$VM"/{checks,wem,flatpak,extra}.txt; do grep -h '^SKIP' "$f" 2>/dev/null | sed 's/^/- /'; done
+        for f in "$report/$VM"/{checks,wem,flatpak,editor,extra}.txt; do grep -h '^SKIP' "$f" 2>/dev/null | sed 's/^/- /'; done
         echo "- time $((SECONDS - T_START)) s: $(awk '{printf "%s%s %d", (NR > 1 ? ", " : ""), $1, $2}' "$report/$VM/timing.txt"); groups: $(grep -h '^TIME' "$report/$VM/checks.txt" 2>/dev/null | awk '{printf "%s%s %d", (NR > 1 ? ", " : ""), $2, $3}')"
     } >> "$summary"
     echo "   $pass passed$([ -n "$failed" ] && echo ", FAILED")"

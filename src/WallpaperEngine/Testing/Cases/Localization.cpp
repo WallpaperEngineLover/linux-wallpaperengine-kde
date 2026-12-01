@@ -1,5 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
+#include <string>
+
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Parsers/Localization.h"
 #include "WallpaperEngine/Data/Parsers/PropertyParser.h"
@@ -93,4 +96,70 @@ TEST_CASE ("Property texts and combo labels of a whole project are localized") {
     combo->relabel ([&] (const std::string& label) { return localization.resolve (label); });
 
     CHECK (combo->dump ().find ("Only in English") != std::string::npos);
+}
+
+TEST_CASE ("A table that is not an object or a text that is not a string is ignored") {
+    const JSON data {
+	{ "localization",
+	  { { "en-us", { { "ui_a", "Alpha" }, { "ui_b", 5 }, { "ui_c", JSON::array () } } }, { "de-de", "kaputt" } } },
+    };
+    const Localization localization (data, "de-de");
+
+    CHECK (localization.resolve ("ui_a") == "Alpha");
+    CHECK (localization.resolve ("ui_b") == "B");
+}
+
+TEST_CASE ("Any English table serves when en-us is missing") {
+    const JSON data {
+	{ "localization",
+	  { { "en-gb", { { "ui_mode", "Colour mode" } } }, { "de-de", { { "ui_other", "Anderes" } } } } },
+    };
+    const Localization localization (data, "fr-fr");
+
+    CHECK (localization.resolve ("ui_mode") == "Colour mode");
+}
+
+TEST_CASE ("Without any English table the first table of the project answers") {
+    const JSON data {
+	{ "localization", { { "de-de", { { "ui_mode", "Modus" } } }, { "ja-jp", { { "ui_mode", "モード" } } } } },
+    };
+    const Localization localization (data, "fr-fr");
+
+    CHECK (localization.resolve ("ui_mode") == "Modus");
+}
+
+TEST_CASE ("The system locale comes from the first variable that is set") {
+    const auto restore = [] (const char* name, const char* value) {
+	if (value == nullptr) {
+	    unsetenv (name);
+	} else {
+	    setenv (name, value, 1);
+	}
+    };
+    const char* all = getenv ("LC_ALL");
+    const char* messages = getenv ("LC_MESSAGES");
+    const char* lang = getenv ("LANG");
+    const std::string savedAll = all != nullptr ? all : "";
+    const std::string savedMessages = messages != nullptr ? messages : "";
+    const std::string savedLang = lang != nullptr ? lang : "";
+
+    unsetenv ("LC_ALL");
+    unsetenv ("LC_MESSAGES");
+    setenv ("LANG", "de_DE.UTF-8", 1);
+    CHECK (Localization::systemLocale () == "de-de");
+
+    setenv ("LC_MESSAGES", "pt_BR@euro", 1);
+    CHECK (Localization::systemLocale () == "pt-br");
+
+    setenv ("LC_ALL", "C", 1);
+    CHECK (Localization::systemLocale () == "en-us");
+
+    setenv ("LC_ALL", "", 1);
+    unsetenv ("LC_MESSAGES");
+    unsetenv ("LANG");
+    CHECK (Localization::systemLocale () == "en-us");
+
+    restore ("LC_ALL", all != nullptr ? savedAll.c_str () : nullptr);
+    restore ("LC_MESSAGES", messages != nullptr ? savedMessages.c_str () : nullptr);
+    restore ("LANG", lang != nullptr ? savedLang.c_str () : nullptr);
 }

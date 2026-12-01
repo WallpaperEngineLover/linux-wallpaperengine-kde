@@ -49,7 +49,6 @@ struct PuppetClipping {
 	NestedMask = 2,
     };
 
-    // what follows a puppet's index buffer (offset = its end), nullopt without clipping records
     static std::optional<PuppetClipping>
     read (const std::vector<char>& data, size_t offset, int version, size_t indexCount);
     static std::vector<Part> readParts (const std::vector<char>& data, size_t offset, int version, size_t indexCount);
@@ -57,7 +56,6 @@ struct PuppetClipping {
     void build (const std::vector<uint16_t>& meshIndices);
 
     std::vector<Part> parts;
-    /** parts in drawing order (indices into parts), file order unless the draw order animates; build () walks it */
     std::vector<uint32_t> order;
     std::vector<Record> records;
     std::vector<uint16_t> indices;

@@ -1,7 +1,9 @@
 #include "CMesh.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Render/DepthRange.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
+#include <array>
 #include <bit>
 #include <map>
 
@@ -248,6 +250,82 @@ std::vector<MdlMesh> readMdlMeshes (
     return meshes;
 }
 
+struct MorphBlobs {
+    std::vector<std::vector<char>> positions;
+    std::vector<std::vector<char>> normals;
+};
+
+MorphBlobs readMorphBlobs (MdlReader& reader, const uint32_t flags, const uint16_t targets) {
+    MorphBlobs blobs;
+
+    for (uint16_t target = 0; target < targets; target++) {
+	reader.skip (sizeof (uint64_t));
+	reader.string ();
+	blobs.positions.push_back (reader.bytes (reader.u32 ()));
+
+	if (flags & 0x400) {
+	    blobs.normals.push_back (reader.bytes (reader.u32 ()));
+	}
+	if (flags & 0x800) {
+	    reader.skip (reader.u32 ());
+	}
+	if (flags & 0x1000) {
+	    reader.skip (reader.u32 ());
+	}
+	if (flags & 0x2000) {
+	    reader.skip (sizeof (uint32_t) * 4);
+	}
+    }
+
+    return blobs;
+}
+
+// the counts come from the file and multiply: 32 bit products wrapped, the packing loops then wrote far past the
+// texture's memory
+size_t morphTexelCount (const size_t vertices, const uint16_t targets, const uint32_t flags) {
+    const size_t perTarget = vertices * targets;
+    size_t units = (flags & 0x400) ? perTarget * 2 : perTarget;
+
+    if (flags & 0x800) {
+	units += perTarget;
+    }
+
+    return (3 * units + 3) / 4;
+}
+
+std::vector<uint16_t> packMorphHalfs (
+    const MorphBlobs& blobs, const uint16_t targets, const uint32_t flags, const size_t vertices, const int side
+) {
+    std::vector<uint16_t> halfs (static_cast<size_t> (side) * side * 4, 0);
+    size_t out = 0;
+
+    for (uint16_t target = 0; target < targets && (flags & 0x800) == 0; target++) {
+	const auto& positionBlob = blobs.positions[target];
+	const auto* position = reinterpret_cast<const uint16_t*> (positionBlob.data ());
+	const size_t available = positionBlob.size () / sizeof (uint16_t);
+
+	if ((flags & 0x400) == 0) {
+	    std::copy_n (
+		position, std::min<size_t> (available, 3 * vertices), halfs.begin () + static_cast<long> (out)
+	    );
+	    out += 3 * vertices;
+	    continue;
+	}
+
+	const auto* normal = reinterpret_cast<const uint16_t*> (blobs.normals[target].data ());
+	const size_t normalsAvailable = blobs.normals[target].size () / sizeof (uint16_t);
+
+	for (size_t i = 0; i + 2 < 3 * vertices && i + 2 < available && i + 2 < normalsAvailable; i += 3) {
+	    std::copy_n (position + i, 3, halfs.begin () + static_cast<long> (out + 2 * i));
+	    std::copy_n (normal + i, 3, halfs.begin () + static_cast<long> (out + 2 * i + 3));
+	}
+
+	out += 6 * vertices;
+    }
+
+    return halfs;
+}
+
 // MDMP (sub_140261880): per mesh a u16 target count, then scale, vertex count and per target a u64, name and snorm16
 // blobs (positions, normals with 0x400, more with 0x800/0x1000, four with 0x2000) sub_1401D7760 packs every target's
 // deltas into a square texture, positions or positions+normals interleaved, empty with 0x800; scaled by
@@ -271,45 +349,15 @@ void loadMorphTargets (
 	const float scale = reader.f32 ();
 	reader.u32 ();
 
-	std::vector<std::vector<char>> positions;
-	std::vector<std::vector<char>> normals;
-
-	for (uint16_t target = 0; target < targets; target++) {
-	    reader.skip (sizeof (uint64_t));
-	    reader.string ();
-	    positions.push_back (reader.bytes (reader.u32 ()));
-
-	    if (flags & 0x400) {
-		normals.push_back (reader.bytes (reader.u32 ()));
-	    }
-	    if (flags & 0x800) {
-		reader.skip (reader.u32 ());
-	    }
-	    if (flags & 0x1000) {
-		reader.skip (reader.u32 ());
-	    }
-	    if (flags & 0x2000) {
-		reader.skip (sizeof (uint32_t) * 4);
-	    }
-	}
-
+	const MorphBlobs blobs = readMorphBlobs (reader, flags, targets);
 	const auto mesh = std::ranges::find (meshes, index, &MdlMesh::index);
 
 	if (mesh == meshes.end () || mesh->stride == 0) {
 	    continue;
 	}
 
-	// the counts come from the file and multiply: 32 bit products wrapped, the packing loops below then wrote far
-	// past the texture's memory
 	const size_t vertices = mesh->vertices.size () / mesh->stride;
-	const size_t perTarget = vertices * targets;
-	size_t units = (flags & 0x400) ? perTarget * 2 : perTarget;
-
-	if (flags & 0x800) {
-	    units += perTarget;
-	}
-
-	const size_t texels = (3 * units + 3) / 4;
+	const size_t texels = morphTexelCount (vertices, targets, flags);
 
 	if (texels > MAX_MORPH_TEXELS) {
 	    sLog.error (
@@ -325,34 +373,9 @@ void loadMorphTargets (
 	    side++;
 	}
 
-	std::vector<uint16_t> halfs (static_cast<size_t> (side) * side * 4, 0);
-	size_t out = 0;
-
-	for (uint16_t target = 0; target < targets && (flags & 0x800) == 0; target++) {
-	    const auto* position = reinterpret_cast<const uint16_t*> (positions[target].data ());
-	    const size_t available = positions[target].size () / sizeof (uint16_t);
-
-	    if ((flags & 0x400) == 0) {
-		std::copy_n (
-		    position, std::min<size_t> (available, 3 * vertices), halfs.begin () + static_cast<long> (out)
-		);
-		out += 3 * vertices;
-		continue;
-	    }
-
-	    const auto* normal = reinterpret_cast<const uint16_t*> (normals[target].data ());
-	    const size_t normalsAvailable = normals[target].size () / sizeof (uint16_t);
-
-	    for (size_t i = 0; i + 2 < 3 * vertices && i + 2 < available && i + 2 < normalsAvailable; i += 3) {
-		std::copy_n (position + i, 3, halfs.begin () + static_cast<long> (out + 2 * i));
-		std::copy_n (normal + i, 3, halfs.begin () + static_cast<long> (out + 2 * i + 3));
-	    }
-
-	    out += 6 * vertices;
-	}
-
 	mesh->morphScale = scale;
-	mesh->morphTexture = std::make_shared<MorphTexture> (side, halfs);
+	mesh->morphTexture
+	    = std::make_shared<MorphTexture> (side, packMorphHalfs (blobs, targets, flags, vertices, side));
     }
 }
 }
@@ -389,9 +412,12 @@ public:
     void setup () override {
 	this->detectTexture ();
 
-	// a model textured by a missing file still has a shape worth drawing
+	// an unbound g_Texture0 falls back to WE's yellow and black missing texture, live WE draws a model whose
+	// material file is missing (the "error" shader) as that checker (904493969's grid with skin 1,
+	// materials/grid/grid2.json is not shipped)
 	if (this->m_texture == nullptr) {
-	    this->m_texture = this->getContext ().resolveTexture ("util/white", this->getScene ().getScene ().project);
+	    sLog.error ("Mesh part without a texture, drawing the missing texture");
+	    this->m_texture = this->getScene ().getMissingTexture ();
 	}
 
 	CRenderable::setup ();
@@ -483,12 +509,12 @@ public:
 		    if (this->m_mesh.morphTexture != nullptr && this->m_owner.getBoneCount () > 0) {
 			GLint program = 0;
 			glGetIntegerv (GL_CURRENT_PROGRAM, &program);
-			this->uploadMorphWeights (program);
+			this->uploadMorphWeights (this->casterLocations (static_cast<GLuint> (program)));
 		    }
 		    // WE is D3D: front faces wind clockwise on screen, and the scene buffer is drawn upside down here
 		    glFrontFace (GL_CW);
 		},
-		[this] () { this->draw (); },
+		[this, pass] () { this->draw (pass->getInstanceCount ()); },
 		[this] () {
 		    glFrontFace (GL_CCW);
 		    glBindVertexArray (this->m_previousVAO);
@@ -526,7 +552,7 @@ public:
 	}
     }
 
-    void renderShadowCaster (const GLuint program, const GLint alphaTest) {
+    void renderShadowCaster (const GLuint program, const GLint alphaTest, const glm::mat4& viewProjection) {
 	const BlendingMode blending
 	    = this->m_material.passes.empty () ? BlendingMode_Normal : this->m_material.passes.front ()->blending;
 
@@ -542,33 +568,33 @@ public:
 	    this->bindAttributes (program);
 	}
 
+	const CasterLocations& at = this->casterLocations (program);
 	const bool alphaToCoverage = blending == BlendingMode_AlphaToCoverage && this->getTexture () != nullptr;
 
 	glUniform1i (alphaTest, alphaToCoverage ? 1 : 0);
-	glUniform1i (glGetUniformLocation (program, "u_Skinning"), this->m_skinned ? 1 : 0);
+	glUniform1i (at.skinning, this->m_skinned ? 1 : 0);
 	this->uploadBones ();
 
 	// the caster gets the pass's MORPHING combos and its morph texture too (sub_140155FC0)
 	const bool morphing = this->m_mesh.morphTexture != nullptr && this->m_owner.getBoneCount () > 0;
 
-	glUniform1i (glGetUniformLocation (program, "u_Morphing"), morphing ? 1 : 0);
-	glUniform1i (glGetUniformLocation (program, "u_MorphingNormals"), (this->m_mesh.flags & 0x400) != 0 ? 1 : 0);
+	glUniform1i (at.morphing, morphing ? 1 : 0);
+	glUniform1i (at.morphingNormals, (this->m_mesh.flags & 0x400) != 0 ? 1 : 0);
 
 	if (morphing) {
-	    glUniform4fv (
-		glGetUniformLocation (program, "g_Texture1Resolution"), 1,
-		&this->m_mesh.morphTexture->getResolution ()->x
-	    );
+	    glUniform4fv (at.morphResolution, 1, &this->m_mesh.morphTexture->getResolution ()->x);
 	    glActiveTexture (GL_TEXTURE1);
 	    glBindTexture (GL_TEXTURE_2D, this->m_mesh.morphTexture->getTextureID (0));
 	    glActiveTexture (GL_TEXTURE0);
-	    this->uploadMorphWeights (static_cast<GLint> (program));
+	    this->uploadMorphWeights (at);
 	}
 
 	if (alphaToCoverage) {
 	    glActiveTexture (GL_TEXTURE0);
 	    glBindTexture (GL_TEXTURE_2D, this->getTexture ()->getTextureID (0));
 	}
+
+	this->uploadFoliage (at, viewProjection);
 
 	glBindVertexArray (this->m_casterVAO);
 	this->draw ();
@@ -582,6 +608,105 @@ public:
     [[nodiscard]] const glm::vec3& getCompositeColor () const override { return this->getColor (); }
 
 private:
+    struct CasterLocations {
+	GLint skinning = -1;
+	GLint morphing = -1;
+	GLint morphingNormals = -1;
+	GLint morphResolution = -1;
+	GLint morphOffsets = -1;
+	GLint morphWeights = -1;
+	GLint foliage = -1;
+	GLint model = -1;
+	GLint viewProjection = -1;
+	GLint leavesUVMode = -1;
+	GLint time = -1;
+	GLint foliageSpeeds = -1;
+	GLint foliageShape = -1;
+	GLint foliageMisc = -1;
+    };
+
+    const CasterLocations& casterLocations (const GLuint program) {
+	const auto found = this->m_casterLocations.find (program);
+
+	if (found != this->m_casterLocations.end ()) {
+	    return found->second;
+	}
+
+	const auto at = [program] (const char* name) { return glGetUniformLocation (program, name); };
+
+	return this->m_casterLocations
+	    .emplace (
+		program,
+		CasterLocations {
+		    .skinning = at ("u_Skinning"),
+		    .morphing = at ("u_Morphing"),
+		    .morphingNormals = at ("u_MorphingNormals"),
+		    .morphResolution = at ("g_Texture1Resolution"),
+		    .morphOffsets = at ("g_MorphOffsets"),
+		    .morphWeights = at ("g_MorphWeights"),
+		    .foliage = at ("u_Foliage"),
+		    .model = at ("u_Model"),
+		    .viewProjection = at ("u_ViewProjection"),
+		    .leavesUVMode = at ("u_LeavesUVMode"),
+		    .time = at ("u_Time"),
+		    .foliageSpeeds = at ("u_FoliageSpeeds"),
+		    .foliageShape = at ("u_FoliageShape"),
+		    .foliageMisc = at ("u_FoliageMisc"),
+		}
+	    )
+	    .first->second;
+    }
+
+    // shadowcasterfoliage4.vert sways the shadow like the foliage4 pass sways the mesh, from the pass's foliage
+    // constants
+    void uploadFoliage (const CasterLocations& at, const glm::mat4& viewProjection) const {
+	const Effects::CPass* pass = this->m_passes.empty () ? nullptr : this->m_passes.front ();
+	const bool foliage = pass != nullptr && !this->m_material.passes.empty ()
+	    && this->m_material.passes.front ()->shader == "foliage4";
+
+	glUniform1i (at.foliage, foliage ? 1 : 0);
+
+	if (!foliage) {
+	    return;
+	}
+
+	// the pass's foliage constants in the order of u_FoliageSpeeds, u_FoliageShape and the first two of
+	// u_FoliageMisc
+	static const std::array<std::pair<std::string, float>, 10> constants { {
+	    { "foliagespeedleaves", 1.0f },
+	    { "foliagespeedbase", 1.0f },
+	    { "strengthleaves", 1.0f },
+	    { "strengthbase", 1.0f },
+	    { "foliagephase", 0.0f },
+	    { "foliagescale", 1.0f },
+	    { "foliagecutoff", 0.0f },
+	    { "foliageheight", 1.0f },
+	    { "foliageradius", 1.0f },
+	    { "scrolldirection", 0.0f },
+	} };
+	std::array<float, constants.size ()> values {};
+
+	for (size_t index = 0; index < constants.size (); index++) {
+	    const DynamicValue* value = pass->getMaterialConstant (constants[index].first);
+
+	    values[index] = value != nullptr ? value->getFloat () : constants[index].second;
+	}
+
+	static const std::string boundsName = "foliageuvbounds";
+	static const std::string leavesUVMode = "LEAVESUVMODE";
+
+	const DynamicValue* bounds = pass->getMaterialConstant (boundsName);
+	const glm::vec2 uvBounds = bounds != nullptr ? bounds->getVec2 () : glm::vec2 (0.0f);
+
+	glUniformMatrix4fv (at.model, 1, GL_FALSE, &this->m_owner.getModelMatrix ()[0][0]);
+	glUniformMatrix4fv (at.viewProjection, 1, GL_FALSE, &viewProjection[0][0]);
+	glUniform1i (at.leavesUVMode, pass->getComboValue (leavesUVMode));
+	glUniform1f (at.time, g_Time);
+	glUniform4fv (at.foliageSpeeds, 1, &values[0]);
+	glUniform4fv (at.foliageShape, 1, &values[4]);
+	glUniform4f (at.foliageMisc, values[8], values[9], uvBounds.x, uvBounds.y);
+    }
+
     void uploadBones () {
 	if (!this->m_skinned) {
 	    return;
@@ -605,7 +730,7 @@ private:
 
     // sub_1402222A0: the mesh's active targets in index order (at most 11), sorted by weight from the largest down
     // (stable), g_MorphOffsets = (count, vertex count * target, ...), g_MorphWeights = (the deltas' scale, weights...)
-    void uploadMorphWeights (GLint program) const {
+    void uploadMorphWeights (const CasterLocations& at) const {
 	std::vector<std::pair<uint32_t, float>> active;
 	const auto& morphs = this->m_owner.getRig ().morphWeights;
 
@@ -631,15 +756,15 @@ private:
 	    weights[1 + i] = active[i].second;
 	}
 
-	glUniform1uiv (glGetUniformLocation (program, "g_MorphOffsets"), 12, offsets);
-	glUniform1fv (glGetUniformLocation (program, "g_MorphWeights"), 12, weights);
+	glUniform1uiv (at.morphOffsets, 12, offsets);
+	glUniform1fv (at.morphWeights, 12, weights);
     }
 
-    void draw () const {
+    void draw (const int instances = 1) const {
 	if (this->m_mesh.indexed) {
-	    glDrawElements (GL_TRIANGLES, this->m_indexCount, this->m_indexType, nullptr);
+	    DrawStats::elementsInstanced (GL_TRIANGLES, this->m_indexCount, this->m_indexType, nullptr, instances);
 	} else {
-	    glDrawArrays (GL_TRIANGLES, 0, this->m_vertexCount);
+	    DrawStats::arraysInstanced (GL_TRIANGLES, 0, this->m_vertexCount, instances);
 	}
     }
 
@@ -727,6 +852,7 @@ private:
     ImageEffectPassOverride m_skinning {};
     bool m_skinned = false;
     std::map<GLint, GLint> m_boneLocations = {};
+    std::map<GLuint, CasterLocations> m_casterLocations = {};
     const ModelData::Mesh* m_source = nullptr;
     uint64_t m_sourceRevision = 0;
     GLsizei m_vertexCount = 0;
@@ -1099,7 +1225,7 @@ void CMesh::renderShadowCaster (
     glUniformMatrix4fv (modelViewProjection, 1, GL_FALSE, &matrix[0][0]);
 
     for (const auto& part : this->m_parts) {
-	part->renderShadowCaster (program, alphaTest);
+	part->renderShadowCaster (program, alphaTest, viewProjection);
     }
 }
 

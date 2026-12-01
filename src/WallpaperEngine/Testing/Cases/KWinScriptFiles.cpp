@@ -75,14 +75,12 @@ TEST_CASE ("A script file a running engine holds is left alone") {
     const auto pid = deadPid ();
     const auto held = dir.make ("lwe-cursor-input-" + pid + ".js");
 
-    // what KWinScript does for as long as the engine lives
     const int lock = open (held.c_str (), O_RDONLY);
     REQUIRE (lock >= 0);
     REQUIRE (flock (lock, LOCK_SH) == 0);
 
     CHECK_FALSE (contains (KWinScript::findStale (dir.path), "lwe-cursor-input-" + pid));
 
-    // the engine ends, however it does
     close (lock);
 
     CHECK (contains (KWinScript::findStale (dir.path), "lwe-cursor-input-" + pid));
@@ -102,7 +100,6 @@ TEST_CASE ("A file an engine is still starting up with is not taken for stale") 
 TEST_CASE ("The script of an older engine that still runs is left alone") {
     const Directory dir;
 
-    // no lock to be seen, the pid is what says it lives (this process stands in for it)
     dir.make ("lwe-cursor-input-" + std::to_string (getpid ()) + ".js");
 
     CHECK (KWinScript::findStale (dir.path).empty ());

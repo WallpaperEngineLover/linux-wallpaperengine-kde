@@ -8,7 +8,6 @@ A WE particle system keeps the countdown to the next history push at +588 and th
 segment count at +584 equal to the renderer's length, with pointers where a ropetrail object has them, then +588 is read every millisecond: each frame lowers it by that frame's dt, a push resets it to the interval.
 Prints one line per detected frame: time (ms), dt (ms) or PUSH.
 """
-import re
 import struct
 import subprocess
 import sys

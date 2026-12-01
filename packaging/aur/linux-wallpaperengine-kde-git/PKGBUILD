@@ -10,7 +10,7 @@ license=('GPL-3.0-only')
 depends=('libnode' 'mpv' 'ffmpeg' 'glew' 'glfw' 'sdl2' 'freeglut' 'glu' 'fftw' 'lz4' 'freetype2' 'harfbuzz' 'gmp'
     'dbus' 'wayland' 'libpulse' 'libglvnd' 'libx11' 'libxext' 'libxrandr' 'libxinerama' 'libxcursor' 'libxi' 'libxxf86vm'
     'nss' 'at-spi2-core' 'libcups' 'libxcomposite' 'libxdamage' 'libxkbcommon' 'pango' 'cairo' 'alsa-lib' 'libdrm'
-    'mesa' 'libxshmfence')
+    'mesa' 'libxshmfence' 'qt6-base')
 makedepends=('git' 'cmake' 'glm' 'wayland-protocols' 'python')
 provides=('linux-wallpaperengine')
 conflicts=('linux-wallpaperengine' 'linux-wallpaperengine-git' 'linux-wallpaperengine-kde-bin')
@@ -50,6 +50,7 @@ package() {
 
     install -d "$pkgdir/usr/bin"
     ln -s "/opt/$_pkgname/linux-wallpaperengine" "$pkgdir/usr/bin/linux-wallpaperengine"
+    ln -s "/opt/$_pkgname/lwe-editor" "$pkgdir/usr/bin/lwe-editor"
     install -d "$pkgdir/usr/share"
     cp -a "$pkgdir/opt/$_pkgname/share/icons" "$pkgdir/opt/$_pkgname/share/applications" "$pkgdir/usr/share/"
     install -Dm644 "$_pkgname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

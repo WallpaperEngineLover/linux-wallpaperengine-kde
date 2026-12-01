@@ -53,10 +53,17 @@ if [ -e linux-wallpaperengine-kwin-janitor ]; then
     helpers+=(linux-wallpaperengine-kwin-janitor)
 fi
 
-# icon and hidden desktop entry, for packages to put on the system's paths
+# the wallpaper editor, missing in builds made with -DLWE_DISABLE_EDITOR=ON
+editor=0
+if [ -e lwe-editor ]; then
+    editor=1
+    cp -a lwe-editor "$pkg/"
+fi
+
 mkdir -p "$pkg/share/applications"
 cp -a share/icons "$pkg/share/"
 cp -a share/applications/linux-wallpaperengine.desktop "$pkg/share/applications/"
+[ "$editor" = 1 ] && cp -a share/applications/lwe-editor.desktop "$pkg/share/applications/"
 
 # GNUInstallDirs puts kissfft in lib64 on Fedora and lib elsewhere, the runpath covers both
 kissfft=(lib*/libkissfft-float.so*)
@@ -72,18 +79,16 @@ cp -a "${kissfft[@]}" "$pkg/$libdir/"
 # CEF ships libcef.so with debug symbols, 1.4 GB instead of about 220 MB
 strip --strip-unneeded "$pkg/linux-wallpaperengine" "${helpers[@]/#/$pkg/}" \
     "$pkg/liblinux-wallpaperengine-lib.so" "$pkg/libcef.so"
+[ "$editor" = 1 ] && strip --strip-unneeded "$pkg/lwe-editor"
 
 if [ "$portable" = 1 ]; then
-    # sonames (extended regexes) left to the system, everything else gets bundled
     system_libs=(
-        # glibc and the compiler runtime
         'ld-linux-x86-64' 'libc' 'libm' 'libdl' 'libpthread' 'librt' 'libresolv' 'libutil' 'libanl' 'libmvec'
         'libBrokenLocale' 'libnsl' 'libstdc\+\+' 'libgcc_s'
-        # GPU, display servers, input
         'libGL' 'libGLX' 'libGLdispatch' 'libEGL' 'libGLESv1_CM' 'libGLESv2' 'libgbm' 'libdrm.*'
         'libvulkan' 'libwayland-.*' 'libX11' 'libX11-xcb' 'libXau'
         'libXdmcp' 'libXext' 'libXrender' 'libXfixes' 'libXrandr' 'libXi' 'libXcursor' 'libXinerama' 'libXdamage'
-        'libXcomposite' 'libXxf86vm' 'libxkbcommon.*' 'libxshmfence' 'libudev' 'libinput'
+        'libXcomposite' 'libXxf86vm' 'libxkbcommon' 'libxshmfence' 'libudev' 'libinput'
         'libevdev'
         # xcb extensions Mesa and cairo use
         'libxcb' 'libxcb-(dri2|dri3|present|sync|xfixes|randr|shm|glx|xkb|render|xinput|composite|damage)'
@@ -92,7 +97,7 @@ if [ "$portable" = 1 ]; then
         # what CEF and the system's GTK stack link themselves
         'libnss3' 'libnssutil3' 'libsmime3' 'libssl3' 'libnspr4' 'libplc4' 'libplds4' 'libcups' 'libatk-1\.0'
         'libatk-bridge-2\.0' 'libatspi' 'libpango.*' 'libcairo.*' 'libpixman-1' 'libgdk_pixbuf-2\.0' 'libgtk-3' 'libgdk-3'
-        'libglib-2\.0' 'libgobject-2\.0' 'libgio-2\.0' 'libgmodule-2\.0' 'libgthread-2\.0' 'libffi' 'libpcre2-.*'
+        'libglib-2\.0' 'libgobject-2\.0' 'libgio-2\.0' 'libgmodule-2\.0' 'libgthread-2\.0' 'libffi' 'libpcre2-8'
         'libmount' 'libblkid' 'libselinux' 'libuuid' 'libz' 'libthai' 'libdatrie' 'libavahi-.*'
     )
     system_re="^($(IFS='|'; echo "${system_libs[*]}"))\.so(\..*)?$"
@@ -109,12 +114,61 @@ if [ "$portable" = 1 ]; then
         # start, a minimal Debian XFCE no libasound.
         # The system's copy wins where there is one, it loads the system's plugins
         'libpipewire-0\.3' 'libasound'
+        # Qt's string classes, a desktop without Qt has no 16 bit one
+        'libpcre2-(16|32)'
+        # the editor's xcb platform plugin links it; Arch and openSUSE XFCE ship libxkbcommon without it, so the editor did not start there
+        'libxkbcommon-x11'
     )
     fallback_re="^($(IFS='|'; echo "${fallback_libs[*]}"))\.so(\..*)?$"
 
     mkdir -p "$pkg/lib/fallback"
     elves=("$pkg/linux-wallpaperengine" "${helpers[@]/#/$pkg/}" "$pkg/liblinux-wallpaperengine-lib.so"
         "$pkg"/lib/libkissfft-float.so*)
+    plugins=()
+    if [ "$editor" = 1 ]; then
+        elves+=("$pkg/lwe-editor")
+        # Qt's plugins (platforms, image formats, the Wayland pieces, the desktop portal theme) go to plugins/, found
+        # through the qt.conf next to the program, never through the environment (the editor starts other Qt programs)
+        qt_plugins=
+        for qtpaths in qtpaths6 qtpaths-qt6 /usr/lib/qt6/bin/qtpaths6 /usr/lib64/qt6/bin/qtpaths6; do
+            if command -v "$qtpaths" >/dev/null 2>&1; then
+                qt_plugins="$("$qtpaths" --plugin-dir 2>/dev/null || true)"
+                [ -d "$qt_plugins" ] && break
+            fi
+        done
+        if [ ! -d "$qt_plugins" ]; then
+            qt_core="$(ldd "$pkg/lwe-editor" | awk '$1 ~ /^libQt6Core\.so/ { print $3; exit }')"
+            for qt_plugins in "$(dirname "$qt_core")"/qt6/plugins "$(dirname "$qt_core")"/../plugins; do
+                [ -d "$qt_plugins" ] && break
+            done
+        fi
+        [ -d "$qt_plugins" ] || { echo "the Qt 6 plugin folder was not found" >&2; exit 1; }
+        # only what a desktop needs: not the embedded and remote platforms, the virtual keyboard or the SVG pieces, each
+        # of which would pull more of Qt (Quick, QML, Svg) into the tarball
+        wanted=(
+            'platforms/libqxcb.so' 'platforms/libqwayland*.so' 'platforms/libqoffscreen.so'
+            'imageformats/libqjpeg.so' 'imageformats/libqgif.so' 'imageformats/libqwebp.so' 'imageformats/libqico.so'
+            'platforminputcontexts/libcomposeplatforminputcontextplugin.so'
+            'platforminputcontexts/libibusplatforminputcontextplugin.so'
+            'platforminputcontexts/libfcitx5platforminputcontextplugin.so'
+            'platformthemes/libqxdgdesktopportal.so'
+            'xcbglintegrations/*.so' 'wayland-decoration-client/*.so' 'wayland-graphics-integration-client/*.so'
+            'wayland-shell-integration/*.so'
+        )
+        for pattern in "${wanted[@]}"; do
+            for plugin in "$qt_plugins"/$pattern; do
+                [ -e "$plugin" ] || continue
+                kind="$(basename "$(dirname "$plugin")")"
+                mkdir -p "$pkg/plugins/$kind"
+                cp -L "$plugin" "$pkg/plugins/$kind/"
+                plugins+=("$pkg/plugins/$kind/$(basename "$plugin")")
+            done
+        done
+        [ -e "$pkg/plugins/platforms/libqxcb.so" ] || { echo "Qt's xcb platform plugin is missing" >&2; exit 1; }
+        chmod u+w "${plugins[@]}"
+        elves+=("${plugins[@]}")
+        printf '[Paths]\nPlugins = plugins\n' >"$pkg/qt.conf"
+    fi
     declare -A seen=()
     : >"$work/system"
     while [ "${#elves[@]}" -gt 0 ]; do
@@ -143,6 +197,14 @@ if [ "$portable" = 1 ]; then
         done < <(LD_LIBRARY_PATH="$pkg:$pkg/lib:$(find "$pkg/lib/fallback" -mindepth 1 -type d | paste -sd:)" ldd "$elf" |
             awk '$2 == "=>" { print $1, $3 }')
     done
+    # libxkbcommon-x11 has to run against the libxkbcommon it was built with (a newer system one crashed it in xkb_state_update_mask on
+    # Arch XFCE): where the launcher uses the fallback copy of the x11 library it gets the matching base library from the same folder
+    if [ -d "$pkg/lib/fallback/libxkbcommon-x11.so.0" ]; then
+        xkb_base=$(ldd "$pkg/lib/fallback/libxkbcommon-x11.so.0/libxkbcommon-x11.so.0" | awk '$1 == "libxkbcommon.so.0" { print $3 }')
+        [ -n "$xkb_base" ] || { echo "libxkbcommon.so.0 not found for the bundled libxkbcommon-x11" >&2; exit 1; }
+        cp -L "$xkb_base" "$pkg/lib/fallback/libxkbcommon-x11.so.0/libxkbcommon.so.0"
+        chmod u+w "$pkg/lib/fallback/libxkbcommon-x11.so.0/libxkbcommon.so.0"
+    fi
     mapfile -t bundled < <(find "$pkg/lib" -name '*.so*' -type f)
 
     command -v patchelf >/dev/null || { echo "--portable needs patchelf" >&2; exit 1; }
@@ -169,11 +231,23 @@ if [ "$portable" = 1 ]; then
     for f in linux-wallpaperengine "${helpers[@]}" liblinux-wallpaperengine-lib.so; do
         patchelf --set-rpath '$ORIGIN:$ORIGIN/lib' "$pkg/$f"
     done
+    if [ "$editor" = 1 ]; then
+        patchelf --set-rpath '$ORIGIN:$ORIGIN/lib' "$pkg/lwe-editor"
+        for f in "${plugins[@]}"; do
+            patchelf --set-rpath '$ORIGIN/../../lib' "$f"
+        done
+        strip --strip-unneeded "${plugins[@]}" 2>/dev/null || true
+    fi
     sort -u "$work/system" | grep -v '^libcef.so$' >"$pkg/lib/SYSTEM_LIBS"
 
     mv "$pkg/linux-wallpaperengine" "$pkg/linux-wallpaperengine.bin"
     cp "$tools_dir/portable_launcher.sh" "$pkg/linux-wallpaperengine"
     chmod 755 "$pkg/linux-wallpaperengine"
+    if [ "$editor" = 1 ]; then
+        mv "$pkg/lwe-editor" "$pkg/lwe-editor.bin"
+        cp "$tools_dir/portable_launcher.sh" "$pkg/lwe-editor"
+        chmod 755 "$pkg/lwe-editor"
+    fi
 
     glibc=$(find "$pkg" -maxdepth 4 -type f \( -name '*.so*' -o -name '*.bin' -o -name '*-helper' \) \
         -exec objdump -T {} + 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true)

@@ -1,4 +1,5 @@
 #include "FrameMaterial.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
 #include "WallpaperEngine/Logging/Log.h"
@@ -141,25 +142,9 @@ FrameMaterial::~FrameMaterial () {
 }
 
 void FrameMaterial::link (const std::string& vertex, const std::string& fragment, const std::string& name) {
-    const GLuint vertexShader = Helpers::compileLogged (GL_VERTEX_SHADER, vertex.c_str (), "Frame material " + name);
-    const GLuint fragmentShader
-	= Helpers::compileLogged (GL_FRAGMENT_SHADER, fragment.c_str (), "Frame material " + name);
-    this->m_program = glCreateProgram ();
-    glAttachShader (this->m_program, vertexShader);
-    glAttachShader (this->m_program, fragmentShader);
-    glLinkProgram (this->m_program);
-    glDeleteShader (vertexShader);
-    glDeleteShader (fragmentShader);
+    this->m_program = Helpers::linkLogged (vertex.c_str (), fragment.c_str (), "Frame material " + name);
 
-    GLint linked = GL_FALSE;
-    glGetProgramiv (this->m_program, GL_LINK_STATUS, &linked);
-
-    if (linked == GL_FALSE) {
-	char log[2048] = {};
-	glGetProgramInfoLog (this->m_program, sizeof (log) - 1, nullptr, log);
-	sLog.error ("Frame material ", name, " failed to link: ", log);
-	glDeleteProgram (this->m_program);
-	this->m_program = GL_NONE;
+    if (this->m_program == GL_NONE) {
 	return;
     }
 
@@ -171,7 +156,7 @@ void FrameMaterial::link (const std::string& vertex, const std::string& fragment
     this->a_TexCoord = glGetAttribLocation (this->m_program, "a_TexCoord");
 
     // translated GLSL collapses sampler bindings to 0
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
 
     for (int index = 0; index <= 9; index++) {
 	const std::string sampler = "g_Texture" + std::to_string (index);
@@ -241,9 +226,9 @@ void FrameMaterial::draw (const GLuint framebuffer, const glm::ivec2& size) cons
 	return;
     }
 
-    glBindFramebuffer (GL_FRAMEBUFFER, framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, framebuffer);
     glViewport (0, 0, size.x, size.y);
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
 
     // util materials: no cull, no depth; additive (bloom), translucent (fade), else replace
     glDisable (GL_DEPTH_TEST);
@@ -306,7 +291,7 @@ void FrameMaterial::draw (const GLuint framebuffer, const glm::ivec2& size) cons
     GLint previousVao = 0;
     glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &previousVao);
     glBindVertexArray (this->m_vao);
-    glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+    DrawStats::arrays (GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray (previousVao);
     glDisable (GL_BLEND);
 }

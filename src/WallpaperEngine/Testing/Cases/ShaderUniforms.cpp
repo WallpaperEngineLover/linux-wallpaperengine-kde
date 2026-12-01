@@ -46,7 +46,6 @@ struct Unit {
 }
 
 TEST_CASE ("A uniform that names a material constant needs no default") {
-    // the shape of shadowcasterfoliage4.vert: the material provides the value
     const Unit unit (
 	{ "speed", "color", "size", "tint", "steps" },
 	"uniform float g_Speed; // {\"material\":\"speed\"}\n"
@@ -84,7 +83,6 @@ TEST_CASE ("A uniform with neither a default nor a constant to take the value fr
 }
 
 TEST_CASE ("A uniform declaration padded with spaces or tabs keeps its type and name") {
-    // dqss2 writes "uniform vec3  u_sunColor;", the type used to come out empty
     const Unit unit (
 	{ "sun", "ray", "tint" },
 	"uniform vec3  u_sunColor; // {\"material\":\"sun\",\"default\":\"1.0 0.95 0.85\"}\n"
@@ -100,7 +98,6 @@ TEST_CASE ("A uniform declaration padded with spaces or tabs keeps its type and 
 }
 
 TEST_CASE ("A combo line that is not valid JSON is skipped and the others still count") {
-    // procedural_noise: {Color":0 lacks its opening quote
     const Unit unit (
 	{},
 	"// [COMBO] {\"material\":\"Category\",\"combo\":\"CATEGORY\",\"default\":1,\"options\":{Color\":0,\"UV\":1}}\n"
@@ -111,4 +108,16 @@ TEST_CASE ("A combo line that is not valid JSON is skipped and the others still 
     CHECK_FALSE (unit.unit->getDiscoveredCombos ().contains ("CATEGORY"));
     REQUIRE (unit.unit->getDiscoveredCombos ().contains ("MODE"));
     CHECK (unit.unit->getDiscoveredCombos ().at ("MODE") == 2);
+}
+
+TEST_CASE ("A uniform comment with a leading zero number still binds its material constant") {
+    // the shift_hue effect (workshop 2114826643) writes "range":[0,01], WE binds Speed from it anyway
+    const Unit unit (
+	{ "Speed" },
+	"uniform float u_userSpeed; // {\"material\":\"Speed\",\"default\":1,\"range\":[0,01]}\n"
+	"uniform float u_other; // {\"material\":\"Speed\",\"default\":0.50,\"range\":[00,010.5,-01]}\n"
+	"void main () { }\n"
+    );
+
+    REQUIRE (unit.unit->getParameters ().size () == 2);
 }

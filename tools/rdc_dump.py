@@ -26,7 +26,6 @@ names need a manual resourceId->name dict from controller.GetResources() since t
 GetResourceName(), etc).
 """
 import os
-import sys
 import struct
 
 import renderdoc as rd

@@ -4,7 +4,6 @@
 #include <X11/extensions/Xrandr.h>
 
 namespace WallpaperEngine::Render::Drivers {
-/** Calls visit with the info and crtc of every connected output that has one */
 template <typename Visitor>
 void forEachConnectedOutput (Display* display, XRRScreenResources* resources, Visitor&& visit) {
     for (int i = 0; i < resources->noutput; i++) {

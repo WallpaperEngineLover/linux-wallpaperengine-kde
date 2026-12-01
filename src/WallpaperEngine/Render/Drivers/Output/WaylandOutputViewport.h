@@ -70,7 +70,6 @@ namespace Output {
 	/** GNOME: toplevel the Shell extension turns into a desktop window */
 	xdg_surface* xdgSurface = nullptr;
 	xdg_toplevel* xdgToplevel = nullptr;
-	/** 0 = ours to pick */
 	glm::ivec2 pendingToplevelSize = {};
 	bool toplevelConfigured = false;
 	wl_callback* frameCallback = nullptr;

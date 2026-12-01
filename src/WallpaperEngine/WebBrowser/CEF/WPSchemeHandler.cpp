@@ -6,8 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <sstream>
 
 #include "MimeTypes.h"
+#include "WebCompat.h"
 #include "include/cef_parser.h"
 
 #include "WallpaperEngine/Data/Model/Project.h"
@@ -78,8 +81,8 @@ bool isPropertyFile (const Project& project, const std::filesystem::path& path) 
 }
 }
 
-WPSchemeHandler::WPSchemeHandler (const Project& project) :
-    m_project (project), m_assetLoader (*this->m_project.assetLocator) { }
+WPSchemeHandler::WPSchemeHandler (const Project& project, std::shared_ptr<const std::vector<CompatAction>> compat) :
+    m_project (project), m_compat (std::move (compat)), m_assetLoader (*this->m_project.assetLocator) { }
 
 bool WPSchemeHandler::Open (CefRefPtr<CefRequest> request, bool& handle_request, CefRefPtr<CefCallback> callback) {
     DCHECK (!CefCurrentlyOn (TID_UI) && !CefCurrentlyOn (TID_IO));
@@ -121,6 +124,7 @@ bool WPSchemeHandler::Open (CefRefPtr<CefRequest> request, bool& handle_request,
 	    this->m_contents = std::make_shared<std::ifstream> (local, std::ios::binary);
 	} else {
 	    this->m_contents = this->m_assetLoader.read (file);
+	    this->applyCompat (file);
 	}
 
 	// Chromium can't demux WebM (Cues at the end) without a length and Range support
@@ -235,4 +239,31 @@ bool WPSchemeHandler::Read (
     }
 
     return true;
+}
+// WE's page fixes for a few old workshop items (assets/zcompat/web/<id>.json), done on the way out instead of on disk
+void WPSchemeHandler::applyCompat (const std::string& file) {
+    if (this->m_compat->empty ()) {
+	return;
+    }
+
+    const auto wanted = std::filesystem::path (file).lexically_normal ();
+    std::string content;
+    bool read = false;
+
+    for (const auto& action : *this->m_compat) {
+	if (action.file != wanted) {
+	    continue;
+	}
+
+	if (!read) {
+	    content.assign (std::istreambuf_iterator<char> (*this->m_contents), std::istreambuf_iterator<char> ());
+	    read = true;
+	}
+
+	content = applyCompatAction (std::move (content), action);
+    }
+
+    if (read) {
+	this->m_contents = std::make_shared<std::istringstream> (std::move (content), std::ios::binary);
+    }
 }

@@ -1,4 +1,6 @@
 #include "CSplat.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include <algorithm>
 #include <cmath>
@@ -432,8 +434,6 @@ float quantile (const std::vector<float>& sorted, float fraction) {
     return sorted[std::clamp<long> (index, 0, static_cast<long> (sorted.size ()) - 1)];
 }
 
-// Horizontal/vertical extent of the frustum at unit distance, given the wallpaper camera's fov
-// (horizontal for landscape viewports, vertical for portrait, matching the viewer)
 glm::vec2 frustumTangents (float fovDegrees, int width, int height) {
     const float w = static_cast<float> (std::max (width, 1));
     const float h = static_cast<float> (std::max (height, 1));
@@ -457,7 +457,6 @@ CSplat::CSplat (
     this->setupFramebuffers ();
     this->loadCloud ();
 
-    // pick the data loadCloud () reads, the rest is read every frame
     for (const char* name : { "sogPreset", "sogmeta", "sogdirectory" }) {
 	if (const auto property = this->getWallpaperData ().project.properties.find (name);
 	    property != this->getWallpaperData ().project.properties.end ()) {
@@ -467,7 +466,6 @@ CSplat::CSplat (
 }
 
 CSplat::~CSplat () {
-    // stops the worker before the buffers it never touches are freed
     this->m_sorter.reset ();
 
     glDeleteProgram (this->m_program);
@@ -559,13 +557,13 @@ void CSplat::loadCloud () {
 	    sLog.exception ("Cannot read ", name, " from the splat data folder ", directory);
 	}
 
-	std::ifstream file (resolved, std::ios::binary);
+	auto text = WallpaperEngine::Data::Utils::tryReadText (resolved);
 
-	if (!file) {
+	if (!text) {
 	    sLog.exception ("Cannot read ", resolved.string ());
 	}
 
-	return { std::istreambuf_iterator<char> (file), std::istreambuf_iterator<char> () };
+	return std::move (*text);
     };
 
     Splat::SplatCloud cloud;
@@ -576,7 +574,6 @@ void CSplat::loadCloud () {
 	sLog.exception ("Cannot load the splat cloud from ", directory, ": ", e.what ());
     }
 
-    this->m_cloudCount = cloud.count;
     this->m_textureWidth = cloud.textureWidth;
 
     // the viewer's entity is rotated 180 degrees around z (photo y points down), so its camera math is in that frame:
@@ -780,7 +777,6 @@ void CSplat::resizeOutput (int width, int height) {
 std::vector<CSplat::ClockPoint> CSplat::buildClockPoints (
     const std::string& text, float aspect, float size, float originXPercent, float originYPercent
 ) {
-    // seven segment layout in a digit's own units: segments a-g as (x1, y1, x2, y2)
     static constexpr float SEGMENT_LINES[7][4] = {
 	{ 0.18f, 0.00f, 0.82f, 0.00f }, { 1.00f, 0.14f, 1.00f, 0.68f }, { 1.00f, 0.92f, 1.00f, 1.46f },
 	{ 0.18f, 1.60f, 0.82f, 1.60f }, { 0.00f, 0.92f, 0.00f, 1.46f }, { 0.00f, 0.14f, 0.00f, 0.68f },
@@ -1364,24 +1360,7 @@ CSplat::posePlacement (const BaseCamera& base, glm::vec2 tilt, glm::vec2 orbit, 
     return pose;
 }
 
-void CSplat::renderFrame (const glm::ivec4& viewport) {
-    if (viewport.z <= 0 || viewport.w <= 0) {
-	return;
-    }
-
-    const bool performanceMode
-	= WallpaperEngine::Data::Utils::isNonZero (this->numberProperty ("performanceMode", 1.0));
-    const int targetWidth = performanceMode ? (viewport.z + 1) / 2 : viewport.z;
-    const int targetHeight = performanceMode ? (viewport.w + 1) / 2 : viewport.w;
-
-    if (targetWidth != this->m_width || targetHeight != this->m_height) {
-	this->resizeOutput (targetWidth, targetHeight);
-    }
-
-    const bool depthEnabled = WallpaperEngine::Data::Utils::isNonZero (this->numberProperty ("depthEnabled", 1.0));
-    const float focusDepth = static_cast<float> (this->numberProperty ("focusDepth", 30.0));
-    const float fovProperty = static_cast<float> (this->numberProperty ("cameraFov", 60.0));
-
+void CSplat::updateBaseCamera (const float focusDepth, const float fovProperty) {
     if (!this->m_hasBase || this->m_base.viewport != glm::ivec2 (this->m_width, this->m_height)
 	|| !WallpaperEngine::Data::Utils::sameFloat (this->m_base.focusDepth, focusDepth)
 	|| !WallpaperEngine::Data::Utils::sameFloat (this->m_base.fovProperty, fovProperty)) {
@@ -1394,14 +1373,11 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
 
 	this->m_hasBase = true;
     }
+}
 
-    const auto now = std::chrono::steady_clock::now ();
-    const float elapsed = this->m_hasLastFrame ? std::chrono::duration<float> (now - this->m_lastFrame).count () : 0.0f;
-    const float delta = std::clamp (elapsed, 0.0f, 0.05f);
-
-    this->m_lastFrame = now;
-    this->m_hasLastFrame = true;
-
+glm::vec2 CSplat::followPointer (
+    const glm::ivec4& viewport, const std::chrono::steady_clock::time_point now, const bool depthEnabled
+) {
     glm::vec2 targetTilt (0.0f);
     const auto& settings = this->getContext ().getApp ().getContext ().settings;
 
@@ -1430,6 +1406,10 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
 	    = glm::clamp (glm::vec2 (normalizedX * 2.0f - 1.0f, normalizedY * 2.0f - 1.0f) * sensitivity, -1.0f, 1.0f);
     }
 
+    return targetTilt;
+}
+
+void CSplat::easeTilt (const glm::vec2& targetTilt, const float delta) {
     // the viewer eases toward the target by 14% per 60Hz frame
     const float inertia = 1.0f - std::pow (1.0f - 0.14f, delta * 60.0f);
 
@@ -1440,14 +1420,9 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
 	    this->m_tilt[axis] = targetTilt[axis];
 	}
     }
+}
 
-    glm::vec2 tilt = this->m_tilt;
-    const float tiltLength = glm::length (tilt);
-
-    if (tiltLength > 0.55f) {
-	tilt *= 0.55f / tiltLength;
-    }
-
+glm::vec2 CSplat::advanceOrbit (const bool depthEnabled, const float delta) {
     glm::vec2 orbit (0.0f);
 
     if (depthEnabled && WallpaperEngine::Data::Utils::isNonZero (this->numberProperty ("orbitEnabled", 0.0))) {
@@ -1459,38 +1434,14 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
 	orbit = { std::cos (this->m_orbitPhase) * amount, std::sin (this->m_orbitPhase) * amount * 0.47f };
     }
 
-    const float parallaxStrength = static_cast<float> (this->numberProperty ("parallaxStrength", 0.08));
-    const Pose pose = this->posePlacement (this->m_base, tilt, orbit, parallaxStrength);
+    return orbit;
+}
 
-    const glm::vec3 forward = glm::normalize (pose.target - pose.position);
-
-    // the splats stay in the photo frame, the viewer's world flip goes into the view matrix
-    const glm::mat4 flip = glm::scale (glm::mat4 (1.0f), glm::vec3 (-1.0f, -1.0f, 1.0f));
-    const glm::mat4 view = glm::lookAt (pose.position, pose.target, glm::vec3 (0.0f, 1.0f, 0.0f)) * flip;
-
-    const glm::vec2 tangents = frustumTangents (this->m_base.fov, this->m_width, this->m_height);
-    constexpr float nearPlane = 0.05f;
-    constexpr float farPlane = 200.0f;
-    glm::mat4 projection (0.0f);
-    projection[0][0] = 1.0f / tangents.x;
-    projection[1][1] = 1.0f / tangents.y;
-    projection[2][2] = -(farPlane + nearPlane) / (farPlane - nearPlane);
-    projection[2][3] = -1.0f;
-    projection[3][2] = -2.0f * farPlane * nearPlane / (farPlane - nearPlane);
-
-    const glm::vec2 focal (
-	static_cast<float> (this->m_width) * 0.5f / tangents.x, static_cast<float> (this->m_height) * 0.5f / tangents.y
-    );
-
-    const bool moved = !this->m_hasOrder
-	|| glm::distance (pose.position, this->m_sortedPosition) > this->m_base.distance * 0.0002f
-	|| glm::dot (forward, this->m_sortedForward) < 0.99999f;
-
+bool CSplat::updateDrawOrder (const Pose& pose, const glm::vec3& forward, const bool moved) {
     std::vector<uint32_t> order;
     bool haveNewOrder = false;
 
     if (!this->m_hasOrder) {
-	// nothing to draw yet: this one has to be synchronous
 	this->m_sorter->sortNow (pose.position, forward, order);
 	this->m_hasOrder = true;
 	haveNewOrder = true;
@@ -1513,24 +1464,13 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
 	this->m_drawCount = static_cast<uint32_t> (order.size ());
     }
 
-    const bool clockChanged
-	= this->updateClock (static_cast<float> (this->m_width) / static_cast<float> (this->m_height));
+    return haveNewOrder;
+}
 
-    const bool rippleChanged = this->m_rippleActive || this->m_rippleWasActive;
-
-    this->m_rippleWasActive = this->m_rippleActive;
-
-    // a still camera and clock produce the exact same frame, which is still sitting in the output texture
-    if (this->m_hasDrawn && !haveNewOrder && !clockChanged && !rippleChanged && view == this->m_drawnView
-	&& projection == this->m_drawnProjection) {
-	return;
-    }
-
-    this->m_drawnView = view;
-    this->m_drawnProjection = projection;
-    this->m_hasDrawn = true;
-
-    glBindFramebuffer (GL_FRAMEBUFFER, this->getWallpaperFramebuffer ());
+void CSplat::drawSplats (
+    const glm::ivec4& viewport, const glm::mat4& view, const glm::mat4& projection, const glm::vec2& focal
+) {
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getWallpaperFramebuffer ());
     glViewport (0, 0, this->m_width, this->m_height);
     glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
     glClear (GL_COLOR_BUFFER_BIT);
@@ -1545,7 +1485,7 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
     // splats arrive back to front; keep the cleared alpha so the finished frame stays opaque
     glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
 
     glActiveTexture (GL_TEXTURE0);
     glBindTexture (GL_TEXTURE_2D, this->m_centerTexture);
@@ -1578,9 +1518,98 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
     glUniform1f (this->u_ClockDistance, this->m_clockDistance);
 
     glBindVertexArray (this->m_vao);
-    glDrawArraysInstanced (GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei> (this->m_drawCount));
+    DrawStats::arraysInstanced (GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei> (this->m_drawCount));
     glBindVertexArray (GL_NONE);
 
     glDisable (GL_BLEND);
     glActiveTexture (GL_TEXTURE0);
+}
+
+void CSplat::renderFrame (const glm::ivec4& viewport) {
+    if (viewport.z <= 0 || viewport.w <= 0) {
+	return;
+    }
+
+    const bool performanceMode
+	= WallpaperEngine::Data::Utils::isNonZero (this->numberProperty ("performanceMode", 1.0));
+    const int targetWidth = performanceMode ? (viewport.z + 1) / 2 : viewport.z;
+    const int targetHeight = performanceMode ? (viewport.w + 1) / 2 : viewport.w;
+
+    if (targetWidth != this->m_width || targetHeight != this->m_height) {
+	this->resizeOutput (targetWidth, targetHeight);
+    }
+
+    const bool depthEnabled = WallpaperEngine::Data::Utils::isNonZero (this->numberProperty ("depthEnabled", 1.0));
+    const float focusDepth = static_cast<float> (this->numberProperty ("focusDepth", 30.0));
+    const float fovProperty = static_cast<float> (this->numberProperty ("cameraFov", 60.0));
+
+    this->updateBaseCamera (focusDepth, fovProperty);
+
+    const auto now = std::chrono::steady_clock::now ();
+    const float elapsed = this->m_hasLastFrame ? std::chrono::duration<float> (now - this->m_lastFrame).count () : 0.0f;
+    const float delta = std::clamp (elapsed, 0.0f, 0.05f);
+
+    this->m_lastFrame = now;
+    this->m_hasLastFrame = true;
+
+    const glm::vec2 targetTilt = this->followPointer (viewport, now, depthEnabled);
+
+    this->easeTilt (targetTilt, delta);
+
+    glm::vec2 tilt = this->m_tilt;
+    const float tiltLength = glm::length (tilt);
+
+    if (tiltLength > 0.55f) {
+	tilt *= 0.55f / tiltLength;
+    }
+
+    const glm::vec2 orbit = this->advanceOrbit (depthEnabled, delta);
+
+    const float parallaxStrength = static_cast<float> (this->numberProperty ("parallaxStrength", 0.08));
+    const Pose pose = this->posePlacement (this->m_base, tilt, orbit, parallaxStrength);
+
+    const glm::vec3 forward = glm::normalize (pose.target - pose.position);
+
+    // the splats stay in the photo frame, the viewer's world flip goes into the view matrix
+    const glm::mat4 flip = glm::scale (glm::mat4 (1.0f), glm::vec3 (-1.0f, -1.0f, 1.0f));
+    const glm::mat4 view = glm::lookAt (pose.position, pose.target, glm::vec3 (0.0f, 1.0f, 0.0f)) * flip;
+
+    const glm::vec2 tangents = frustumTangents (this->m_base.fov, this->m_width, this->m_height);
+    constexpr float nearPlane = 0.05f;
+    constexpr float farPlane = 200.0f;
+    glm::mat4 projection (0.0f);
+    projection[0][0] = 1.0f / tangents.x;
+    projection[1][1] = 1.0f / tangents.y;
+    projection[2][2] = -(farPlane + nearPlane) / (farPlane - nearPlane);
+    projection[2][3] = -1.0f;
+    projection[3][2] = -2.0f * farPlane * nearPlane / (farPlane - nearPlane);
+
+    const glm::vec2 focal (
+	static_cast<float> (this->m_width) * 0.5f / tangents.x, static_cast<float> (this->m_height) * 0.5f / tangents.y
+    );
+
+    const bool moved = !this->m_hasOrder
+	|| glm::distance (pose.position, this->m_sortedPosition) > this->m_base.distance * 0.0002f
+	|| glm::dot (forward, this->m_sortedForward) < 0.99999f;
+
+    const bool haveNewOrder = this->updateDrawOrder (pose, forward, moved);
+
+    const bool clockChanged
+	= this->updateClock (static_cast<float> (this->m_width) / static_cast<float> (this->m_height));
+
+    const bool rippleChanged = this->m_rippleActive || this->m_rippleWasActive;
+
+    this->m_rippleWasActive = this->m_rippleActive;
+
+    // a still camera and clock produce the exact same frame, which is still sitting in the output texture
+    if (this->m_hasDrawn && !haveNewOrder && !clockChanged && !rippleChanged && view == this->m_drawnView
+	&& projection == this->m_drawnProjection) {
+	return;
+    }
+
+    this->m_drawnView = view;
+    this->m_drawnProjection = projection;
+    this->m_hasDrawn = true;
+
+    this->drawSplats (viewport, view, projection, focal);
 }

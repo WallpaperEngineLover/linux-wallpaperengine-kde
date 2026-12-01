@@ -21,6 +21,9 @@ public:
     [[nodiscard]] std::shared_ptr<const TextureProvider> getTexture () const;
 
     [[nodiscard]] double getAnimationTime () const;
+    /** sub_14015F0D0 when every frame time is 0: each rendered frame moves on one frame (back when the clock runs
+     *  backwards), a clock that did not move keeps it */
+    [[nodiscard]] int zeroLengthTextureFrame (int count) const;
 
     void setup () override;
 
@@ -48,6 +51,8 @@ protected:
     void detectTexture ();
 
     double m_animationTime = 0.0;
+    mutable int m_zeroLengthFrame = 0;
+    mutable std::optional<float> m_zeroLengthClock = std::nullopt;
 
     std::shared_ptr<const TextureProvider> m_texture = nullptr;
     const Material& m_material;

@@ -237,13 +237,14 @@ bool GifAnimation::decodeRaster () {
     }
 }
 
-// sub_180007800, stbi__gif_load_next with a restart flag
-GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool restart) {
-    bool firstFrame = false;
+// the canvas of the next frame: a fresh one on the first frame or a restart, else the last frame's disposal. False when
+// the header is unreadable
+bool GifAnimation::prepareCanvas (const uint8_t* twoBack, const bool restart, bool& firstFrame) {
+    firstFrame = false;
 
     if (m_out.empty () || restart) {
 	if (!readHeader ()) {
-	    return Result::Error;
+	    return false;
 	}
 
 	const size_t count = static_cast<size_t> (m_width) * m_height;
@@ -289,6 +290,105 @@ GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool 
 
     std::fill (m_history.begin (), m_history.end (), 0);
 
+    return true;
+}
+
+// an extension block: only the graphic control one (0xF9) is read, the sub blocks of any of them are skipped
+void GifAnimation::readExtension () {
+    const uint8_t extension = get8 ();
+
+    if (extension == 0xF9) {
+	const uint8_t length = get8 ();
+
+	if (length != 4) {
+	    skip (length);
+	    return;
+	}
+
+	m_eflags = get8 ();
+	m_delay = 10 * get16le ();
+
+	if (m_transparent >= 0) {
+	    m_palette[m_transparent][3] = 255;
+	}
+
+	if (m_eflags & 1) {
+	    m_transparent = get8 ();
+	    m_palette[m_transparent][3] = 0;
+	} else {
+	    skip (1);
+	    m_transparent = -1;
+	}
+    }
+
+    int length;
+
+    while ((length = get8 ()) != 0) {
+	skip (length);
+    }
+}
+
+GifAnimation::Result GifAnimation::readImage (const bool firstFrame) {
+    const int x = get16le ();
+    const int y = get16le ();
+    const int w = get16le ();
+    const int h = get16le ();
+
+    if (x + w > m_width || y + h > m_height) {
+	return Result::Error;
+    }
+
+    m_lineSize = m_width * 4;
+    m_startX = x * 4;
+    m_startY = y * m_lineSize;
+    m_maxX = m_startX + w * 4;
+    m_maxY = m_startY + h * m_lineSize;
+    m_curX = m_startX;
+    m_curY = w == 0 ? m_maxY : m_startY;
+
+    const int localFlags = get8 ();
+
+    if (localFlags & 0x40) {
+	m_step = 8 * m_lineSize;
+	m_parse = 3;
+    } else {
+	m_step = m_lineSize;
+	m_parse = 0;
+    }
+
+    if (localFlags & 0x80) {
+	readColorTable (m_localPalette, 2 << (localFlags & 7), m_eflags & 1 ? m_transparent : -1);
+	m_colorTable = &m_localPalette[0][0];
+    } else if (m_flags & 0x80) {
+	m_colorTable = &m_palette[0][0];
+    } else {
+	return Result::Error;
+    }
+
+    if (!decodeRaster ()) {
+	return Result::Error;
+    }
+
+    // first frame without transparency: pixels it doesn't draw get the background entry, alpha as stored
+    if (firstFrame && m_bgIndex >= 0 && (m_eflags & 1) == 0) {
+	for (size_t i = 0; i < m_history.size (); i++) {
+	    if (!m_history[i]) {
+		memcpy (&m_out[i * 4], m_palette[m_bgIndex], 4);
+	    }
+	}
+    }
+
+    return Result::Frame;
+}
+
+// sub_180007800, stbi__gif_load_next with a restart flag
+GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool restart) {
+    bool firstFrame = false;
+
+    if (!prepareCanvas (twoBack, restart, firstFrame)) {
+	return Result::Error;
+    }
+
     for (;;) {
 	if (m_cursor >= m_data.size ()) {
 	    return Result::Error;
@@ -297,38 +397,7 @@ GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool 
 	const uint8_t tag = get8 ();
 
 	if (tag == 0x21) {
-	    const uint8_t extension = get8 ();
-
-	    if (extension == 0xF9) {
-		const uint8_t length = get8 ();
-
-		if (length != 4) {
-		    skip (length);
-		    continue;
-		}
-
-		m_eflags = get8 ();
-		m_delay = 10 * get16le ();
-
-		if (m_transparent >= 0) {
-		    m_palette[m_transparent][3] = 255;
-		}
-
-		if (m_eflags & 1) {
-		    m_transparent = get8 ();
-		    m_palette[m_transparent][3] = 0;
-		} else {
-		    skip (1);
-		    m_transparent = -1;
-		}
-	    }
-
-	    int length;
-
-	    while ((length = get8 ()) != 0) {
-		skip (length);
-	    }
-
+	    readExtension ();
 	    continue;
 	}
 
@@ -340,56 +409,7 @@ GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool 
 	    return Result::Error;
 	}
 
-	const int x = get16le ();
-	const int y = get16le ();
-	const int w = get16le ();
-	const int h = get16le ();
-
-	if (x + w > m_width || y + h > m_height) {
-	    return Result::Error;
-	}
-
-	m_lineSize = m_width * 4;
-	m_startX = x * 4;
-	m_startY = y * m_lineSize;
-	m_maxX = m_startX + w * 4;
-	m_maxY = m_startY + h * m_lineSize;
-	m_curX = m_startX;
-	m_curY = w == 0 ? m_maxY : m_startY;
-
-	const int localFlags = get8 ();
-
-	if (localFlags & 0x40) {
-	    m_step = 8 * m_lineSize;
-	    m_parse = 3;
-	} else {
-	    m_step = m_lineSize;
-	    m_parse = 0;
-	}
-
-	if (localFlags & 0x80) {
-	    readColorTable (m_localPalette, 2 << (localFlags & 7), m_eflags & 1 ? m_transparent : -1);
-	    m_colorTable = &m_localPalette[0][0];
-	} else if (m_flags & 0x80) {
-	    m_colorTable = &m_palette[0][0];
-	} else {
-	    return Result::Error;
-	}
-
-	if (!decodeRaster ()) {
-	    return Result::Error;
-	}
-
-	// first frame without transparency: pixels it doesn't draw get the background entry, alpha as stored
-	if (firstFrame && m_bgIndex >= 0 && (m_eflags & 1) == 0) {
-	    for (size_t i = 0; i < m_history.size (); i++) {
-		if (!m_history[i]) {
-		    memcpy (&m_out[i * 4], m_palette[m_bgIndex], 4);
-		}
-	    }
-	}
-
-	return Result::Frame;
+	return readImage (firstFrame);
     }
 }
 

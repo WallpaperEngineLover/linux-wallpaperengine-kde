@@ -24,6 +24,7 @@ wem_install() {
     "$HERE/linuxvm.sh" scp "$vm" "$HERE/cdp.py" wem/cdp.py
     if [[ $app == *.deb ]]; then
         "$HERE/linuxvm.sh" scp "$vm" "$app" wem/app.deb
+        sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 -y install coreutils >/dev/null 2>&1; true'
         if ! sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --allow-downgrades ./wem/app.deb >/tmp/wem-deb.log 2>&1'; then
             fail "the .deb did not install: $(sshv 'tail -3 /tmp/wem-deb.log')"
             return 1

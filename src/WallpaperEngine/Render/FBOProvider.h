@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 
@@ -21,10 +22,15 @@ public:
     );
     std::shared_ptr<CFBO> alias (const std::string& newName, const std::string& original);
     [[nodiscard]] std::shared_ptr<CFBO> find (const std::string& name) const;
-    /** Drops this provider's name for a buffer, whoever else holds it keeps it alive */
     void remove (const std::string& name);
 
+    // counts every create, alias and remove of any provider: a pointer found earlier is still the one `find` gives
+    // while this has not moved
+    [[nodiscard]] static uint64_t generation () { return s_generation.load (std::memory_order_relaxed); }
+
 private:
+    static inline std::atomic<uint64_t> s_generation { 0 };
+
     const FBOProvider* m_parent;
     std::map<std::string, std::shared_ptr<CFBO>> m_fbos = {};
 };

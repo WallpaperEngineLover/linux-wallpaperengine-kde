@@ -2,6 +2,8 @@
 
 #include "ScriptEngine.h"
 #include "WallpaperEngine/Data/Model/Object.h"
+#include "WallpaperEngine/Render/Objects/Effects/CPass.h"
+#include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h"
 
 #include <cstdint>
@@ -70,12 +72,37 @@ std::vector<std::string> ScriptableObject::registerPassConstants (
 
 void ScriptableObject::registerEffectConstants (const std::vector<ImageEffectUniquePtr>& effects) {
     for (size_t effectIndex = 0; effectIndex < effects.size (); effectIndex++) {
+	// an effect's own visible can carry a script too (3151551777's night / sunset LUT effects follow
+	// shared.shownight)
+	if (auto& visible = *effects[effectIndex]->visible->value;
+	    visible.getScriptSource ().has_value () || visible.getAnimation () != nullptr) {
+	    const std::string name = "fx" + std::to_string (effectIndex) + ".visible";
+
+	    this->registerProperty (name, visible, "obj" + std::to_string (this->getId ()) + "/" + name, "visible");
+	    this->getScene ().getScriptEngine ().setThisObjectFactory (
+		this->m_properties.at (name).key, [&effect = *effects[effectIndex]] (ScriptEngine& engine) {
+		    return engine.getAdapters ().object->effect (effect);
+		}
+	    );
+	}
+
 	const auto& passes = effects[effectIndex]->passOverrides;
 
 	for (size_t passIndex = 0; passIndex < passes.size (); passIndex++) {
 	    const std::string prefix = "fx" + std::to_string (effectIndex) + ".p" + std::to_string (passIndex) + ".";
 
 	    this->registerPassConstants (prefix, passes[passIndex]->constants, [&] (const std::string& property) {
+		const std::string constant = property.substr (prefix.size ());
+
+		this->getScene ().getScriptEngine ().setPropertyDegreesProbe (
+		    this->m_properties.at (property).key, [this, &effect = *effects[effectIndex], passIndex, constant] {
+			const auto* pass = this->getScene ().findEffectMaterial (effect, passIndex);
+
+			return pass == nullptr ? std::nullopt
+					       : std::optional<bool> (pass->isMaterialConstantInDegrees (constant));
+		    }
+		);
+
 		// live WE: an effect constant's script gets the pass's IMaterial as thisObject
 		this->getScene ().getScriptEngine ().setThisObjectFactory (
 		    this->m_properties.at (property).key,

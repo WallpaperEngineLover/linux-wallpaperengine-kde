@@ -1,10 +1,13 @@
 #include "CRenderable.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include "WallpaperEngine/Data/Model/Effect.h"
 #include "WallpaperEngine/Data/Model/Material.h"
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
 #include "WallpaperEngine/Render/TextureNames.h"
+
+extern float g_Time;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render::Objects;
@@ -41,6 +44,24 @@ std::shared_ptr<const TextureProvider> CRenderable::getTexture () const { return
 
 double CRenderable::getAnimationTime () const { return this->m_animationTime; }
 
+int CRenderable::zeroLengthTextureFrame (int count) const {
+    if (count <= 0) {
+	return 0;
+    }
+
+    if (!this->m_zeroLengthClock.has_value ()) {
+	this->m_zeroLengthClock = g_Time;
+    } else if (g_Time != *this->m_zeroLengthClock) {
+	const int step = g_Time > *this->m_zeroLengthClock ? 1 : -1;
+	this->m_zeroLengthClock = g_Time;
+	this->m_zeroLengthFrame += step;
+    }
+
+    this->m_zeroLengthFrame = ((this->m_zeroLengthFrame % count) + count) % count;
+
+    return this->m_zeroLengthFrame;
+}
+
 namespace {
 void clearBuffer (const CFBO& buffer, const glm::vec4& color) {
     GLint previousFramebuffer = 0;
@@ -50,14 +71,14 @@ void clearBuffer (const CFBO& buffer, const glm::vec4& color) {
     glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
     glGetBooleanv (GL_COLOR_WRITEMASK, previousColorMask);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, buffer.getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, buffer.getFramebuffer ());
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor (color.r, color.g, color.b, color.a);
     glClear (GL_COLOR_BUFFER_BIT);
 
     glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
     glColorMask (previousColorMask[0], previousColorMask[1], previousColorMask[2], previousColorMask[3]);
-    glBindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
 }
 }
 

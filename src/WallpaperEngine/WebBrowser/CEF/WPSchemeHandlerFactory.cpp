@@ -2,6 +2,7 @@
 #include "WPSchemeHandler.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Data/Model/Project.h"
+#include "WallpaperEngine/Logging/Log.h"
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_helpers.h"
 #include <iostream>
@@ -35,7 +36,24 @@ CefRefPtr<CefResourceHandler> WPSchemeHandlerFactory::Create (
 
     for (const auto& info : this->m_application.getBackgrounds () | std::views::values) {
 	if (info->workshopId == workshopId) {
-	    return new WPSchemeHandler (*info);
+	    auto& compat = this->m_compat[workshopId];
+
+	    if (compat == nullptr) {
+		std::vector<CompatAction> actions;
+
+		try {
+		    actions = loadCompatActions (
+			this->m_application.getContext ().settings.general.assets,
+			info->assetLocator->physicalPath ("project.json").parent_path ()
+		    );
+		} catch (const std::exception& error) {
+		    sLog.error ("Cannot read the web page patches of ", workshopId, ": ", error.what ());
+		}
+
+		compat = std::make_shared<const std::vector<CompatAction>> (std::move (actions));
+	    }
+
+	    return new WPSchemeHandler (*info, compat);
 	}
     }
 

@@ -17,7 +17,6 @@
 using namespace WallpaperEngine::Render::Objects;
 
 namespace {
-// position, blend indices, blend weights, uv: 52 bytes
 constexpr uint32_t SKINNED = 0x1 | 0x800000 | 0x1000000 | 0x8;
 
 struct Builder {
@@ -46,14 +45,10 @@ struct Options {
     uint32_t format = SKINNED;
     uint32_t flags = 0;
     std::string material = "materials/puppet.json";
-    /** padding before the UVs, a stride the format doesn't describe */
     size_t padding = 0;
     std::vector<uint16_t> indices = { 0, 1, 2 };
-    /** v21 auxiliary block and its declared size */
     std::optional<uint32_t> auxBytes;
-    /** v21 part ranges as (bone, order, first, count) */
     std::vector<std::array<uint32_t, 4>> parts;
-    /** v23 clipping records: targets, then sources */
     std::vector<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>> records;
     bool skeleton = false;
     bool attachmentsFirst = false;
@@ -221,7 +216,6 @@ Fixture puppet (const Options& options = {}) {
     fixture.skeleton = out.size ();
 
     if (options.skeleton) {
-	// one root bone: no name, parent -1, identity bind matrix, no physics
 	out.text ("MDLS0001");
 	out.u32 (0);
 	out.u32 (1);
@@ -276,7 +270,6 @@ TEST_CASE ("MDLS bytes in a material name or the vertices don't frame the skelet
 
     CHECK (findPuppetSkeleton (withSkeleton.bytes) == withSkeleton.skeleton);
 
-    // the padding in every vertex spells MDLS too
     auto inVertices = puppet ({ .padding = 4, .skeleton = true });
     const uint32_t stride = 56;
 
@@ -316,7 +309,6 @@ TEST_CASE ("MDLS is found among the sections after the meshes in any order") {
 }
 
 TEST_CASE ("Meshes the header doesn't describe fall back to the stride search") {
-    // UVs not last (a colour follows), so the declared format isn't used
     const auto colourLast = puppet ({ .format = SKINNED | 0x8000 });
     auto mesh = readPuppetMeshFile (colourLast.bytes);
 
@@ -326,7 +318,6 @@ TEST_CASE ("Meshes the header doesn't describe fall back to the stride search") 
     const auto padded = puppet ({ .padding = 4 });
     mesh = readPuppetMeshFile (padded.bytes);
 
-    // one triangle can't rank strides, any usable mesh will do
     REQUIRE (mesh.has_value ());
     CHECK_FALSE (mesh->declaredLayout);
     CHECK (mesh->indices.size () == 3);
@@ -355,7 +346,6 @@ TEST_CASE ("Broken puppet meshes are refused without throwing") {
 	CHECK_NOTHROW (findPuppetSkeleton (cut));
     }
 
-    // the version number is read from the tag, which a file shorter than the tag or without its NUL doesn't have
     for (size_t length = 1; length <= 12; length++) {
 	INFO ("prefix of " << length);
 	const std::vector<char> prefix (good.bytes.begin (), good.bytes.begin () + static_cast<long> (length));
@@ -373,13 +363,11 @@ TEST_CASE ("A header that declares more index bytes than the file holds is refus
     auto bytes = puppet ().bytes;
     const auto good = puppet ();
 
-    // the index byte count sits right before the three indices
     const size_t countAt = good.indexEnd - 3 * sizeof (uint16_t) - sizeof (uint32_t);
     uint32_t declared = 0;
     std::memcpy (&declared, bytes.data () + countAt, sizeof (declared));
     REQUIRE (declared == 3 * sizeof (uint16_t));
 
-    // about 2.9 GB of indices in a few hundred bytes used to be reserved before anything was read
     const uint32_t huge = 0xAFB8C39A;
     std::memcpy (bytes.data () + countAt, &huge, sizeof (huge));
 
@@ -388,8 +376,6 @@ TEST_CASE ("A header that declares more index bytes than the file holds is refus
 }
 
 TEST_CASE ("The stride search of a damaged file gives up instead of trying every offset") {
-    // no readable header, and every word says 600000 bytes: each offset looks like a mesh that fits a dozen strides
-    // (a truncated 33 MB model ran for minutes)
     std::vector<char> bytes (8 * 1024 * 1024);
     const std::string tag ("MDLV0013");
 
@@ -411,7 +397,6 @@ TEST_CASE ("The stride search of a damaged file gives up instead of trying every
 }
 
 TEST_CASE ("Bad optional puppet data leaves the plain mesh") {
-    // an auxiliary block shorter than one vec3 per vertex is dropped with a warning
     const auto shortAux = puppet ({ .version = 21, .auxBytes = 12 });
     auto mesh = readPuppetMeshFile (shortAux.bytes);
 
@@ -427,7 +412,6 @@ TEST_CASE ("Bad optional puppet data leaves the plain mesh") {
     CHECK (mesh->auxPositions.size () == 9);
     CHECK (mesh->auxPositions[8] == 8.0f);
 
-    // bad part ranges or records throw, CImage draws the mesh without them
     const auto badParts = puppet ({ .flags = 8, .parts = { { 0, 0, 0, 9 } } });
     mesh = readPuppetMeshFile (badParts.bytes);
 
@@ -448,7 +432,6 @@ TEST_CASE ("Bad optional puppet data leaves the plain mesh") {
     REQUIRE (clipping.has_value ());
     CHECK (clipping->records.size () == 1);
 
-    // truncated skeleton fails, CImage keeps the bind pose
     auto cutSkeleton = puppet ({ .skeleton = true });
     cutSkeleton.bytes.resize (cutSkeleton.skeleton + 20);
     mesh = readPuppetMeshFile (cutSkeleton.bytes);

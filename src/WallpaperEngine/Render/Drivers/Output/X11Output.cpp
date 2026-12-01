@@ -200,6 +200,7 @@ void X11Output::initX11Background () {
     if (desktopHidesRootWindow ()) {
 	std::vector<glm::ivec4> visible;
 
+	visible.reserve (this->m_screens.size ());
 	for (const auto* screen : this->m_screens) {
 	    visible.push_back (screen->viewport);
 	}

@@ -37,7 +37,6 @@ protected:
     friend class CWallpaper;
 
 private:
-    // what the camera needs from the cloud, in the viewer's frame (rotated 180 degrees around z, see loadCloud())
     struct SceneProfile {
 	glm::vec3 direction = { 0.0f, 0.0f, 1.0f };
 	float depthMin = 1.0f;
@@ -104,6 +103,13 @@ private:
 
     BaseCamera buildBaseCamera (int width, int height, float focusDepth) const;
     Pose posePlacement (const BaseCamera& base, glm::vec2 tilt, glm::vec2 orbit, float parallaxStrength) const;
+    void updateBaseCamera (float focusDepth, float fovProperty);
+    glm::vec2 followPointer (const glm::ivec4& viewport, std::chrono::steady_clock::time_point now, bool depthEnabled);
+    void easeTilt (const glm::vec2& targetTilt, float delta);
+    glm::vec2 advanceOrbit (bool depthEnabled, float delta);
+    bool updateDrawOrder (const Pose& pose, const glm::vec3& forward, bool moved);
+    void
+    drawSplats (const glm::ivec4& viewport, const glm::mat4& view, const glm::mat4& projection, const glm::vec2& focal);
     bool viewFitsFrontFace (const glm::vec3& position, const glm::vec3& target, const BaseCamera& base) const;
 
     [[nodiscard]] double numberProperty (const std::string& name, double fallback) const;
@@ -116,7 +122,6 @@ private:
     bool m_containFraming = false;
 
     std::unique_ptr<SplatSorter> m_sorter;
-    uint32_t m_cloudCount = 0;
     uint32_t m_textureWidth = 0;
     uint32_t m_drawCount = 0;
 
@@ -178,7 +183,6 @@ private:
     glm::vec3 m_sortedForward = {};
     bool m_hasOrder = false;
 
-    // the frame currently in the output texture; nothing is redrawn while the camera stands still
     glm::mat4 m_drawnView = glm::mat4 (0.0f);
     glm::mat4 m_drawnProjection = glm::mat4 (0.0f);
     bool m_hasDrawn = false;

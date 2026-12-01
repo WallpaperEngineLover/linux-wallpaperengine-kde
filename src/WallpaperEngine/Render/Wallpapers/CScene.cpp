@@ -1,6 +1,8 @@
 #include "WallpaperEngine/Data/Model/Property.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Render/DepthRange.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 #include "WallpaperEngine/Render/MissingTexture.h"
 #include "WallpaperEngine/Render/Objects/CCamera.h"
 #include "WallpaperEngine/Render/Objects/CImage.h"
@@ -21,6 +23,7 @@
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/LedFrameGrabber.h"
 #include "WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h"
+#include "WallpaperEngine/Scripting/SceneSettings.h"
 #include "WallpaperEngine/Scripting/ScriptableObject.h"
 #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
 
@@ -32,6 +35,7 @@
 
 #include "WallpaperEngine/Data/Utils/FloatCompare.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -41,827 +45,18 @@
 #include <ranges>
 #include <regex>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 extern float g_Time;
 extern float g_TimeLast;
+extern float g_RealTime;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
 using namespace WallpaperEngine::Data::Model;
 using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Render::Wallpapers;
-
-namespace {
-// general properties go through sub_1401A4DB0 like object ones with the scene as owner, so they run scripts too
-class SceneSettingsScripts final : public Scripting::ScriptableObject {
-public:
-    SceneSettingsScripts (CScene& owner, const Object& object, const Scene& scene) :
-	CObject (owner, object), ScriptableObject (owner, object) {
-	const std::pair<const char*, const UserSettingUniquePtr&> settings[] = {
-	    { "ambientcolor", scene.colors.ambient },
-	    { "skylightcolor", scene.colors.skylight },
-	    { "clearcolor", scene.colors.clear },
-	    { "fogdistance", scene.fog.distanceEnabled },
-	    { "fogdistancecolor", scene.fog.distanceColor },
-	    { "fogdistancestart", scene.fog.distanceStart },
-	    { "fogdistanceend", scene.fog.distanceEnd },
-	    { "fogdistancestartdensity", scene.fog.distanceStartDensity },
-	    { "fogdistanceenddensity", scene.fog.distanceEndDensity },
-	    { "fogheight", scene.fog.heightEnabled },
-	    { "fogheightcolor", scene.fog.heightColor },
-	    { "fogheightstart", scene.fog.heightStart },
-	    { "fogheightend", scene.fog.heightEnd },
-	    { "fogheightstartdensity", scene.fog.heightStartDensity },
-	    { "fogheightenddensity", scene.fog.heightEndDensity },
-	    { "camerafade", scene.camera.fade },
-	    { "bloom", scene.camera.bloom.enabled },
-	    { "bloomstrength", scene.camera.bloom.strength },
-	    { "bloomthreshold", scene.camera.bloom.threshold },
-	    { "hdr", scene.camera.bloom.hdr },
-	    { "bloomhdrstrength", scene.camera.bloom.hdrStrength },
-	    { "bloomhdrthreshold", scene.camera.bloom.hdrThreshold },
-	    { "bloomhdrfeather", scene.camera.bloom.hdrFeather },
-	    { "bloomhdrscatter", scene.camera.bloom.hdrScatter },
-	    { "bloomhdriterations", scene.camera.bloom.hdrIterations },
-	    { "bloomtint", scene.camera.bloom.tint },
-	    { "cameraparallax", scene.camera.parallax.enabled },
-	    { "cameraparallaxamount", scene.camera.parallax.amount },
-	    { "cameraparallaxdelay", scene.camera.parallax.delay },
-	    { "cameraparallaxmouseinfluence", scene.camera.parallax.mouseInfluence },
-	    { "camerashake", scene.camera.shake.enabled },
-	    { "camerashakeamplitude", scene.camera.shake.amplitude },
-	    { "camerashakeroughness", scene.camera.shake.roughness },
-	    { "camerashakespeed", scene.camera.shake.speed },
-	    { "nearz", scene.camera.projection.nearz },
-	    { "farz", scene.camera.projection.farz },
-	    { "fov", scene.camera.projection.fov },
-	    { "perspectiveoverridefov", scene.camera.projection.perspectiveOverrideFov },
-	    { "zoom", scene.camera.projection.zoom },
-	    { "transparentsorting", scene.transparentSorting },
-	    { "gravitydirection", scene.physics.gravityDirection },
-	    { "gravitystrength", scene.physics.gravityStrength },
-	    { "windenabled", scene.physics.windEnabled },
-	    { "winddirection", scene.physics.windDirection },
-	    { "windstrength", scene.physics.windStrength },
-	};
-
-	for (const auto& [name, setting] : settings) {
-	    this->registerProperty (name, *setting->value);
-	}
-    }
-};
-}
-
-namespace {
-void collectMaterialTextures (const Material* material, std::vector<std::string>& names) {
-    if (material == nullptr) {
-	return;
-    }
-
-    for (const auto& pass : material->passes) {
-	for (const auto& texture : pass->textures | std::views::values) {
-	    names.push_back (texture);
-	}
-    }
-}
-
-struct ShaderRequest {
-    const Assets::AssetLocator* locator = nullptr;
-    std::string name;
-    ComboMap combos;
-    ComboMap overrideCombos;
-    TextureMap textures;
-    TextureMap overrideTextures;
-};
-
-void addShaderRequest (
-    const Assets::AssetLocator& locator, const MaterialPass& pass, const ImageEffectPassOverride* override,
-    const bool orthographic, const bool hdr, std::map<std::string, ShaderRequest>& requests
-) {
-    ShaderRequest request;
-
-    request.locator = &locator;
-    request.name
-	= override != nullptr && override->shaderOverride.has_value () ? *override->shaderOverride : pass.shader;
-    request.combos = pass.combos;
-    request.textures = pass.textures;
-
-    if (override != nullptr) {
-	request.overrideCombos = override->combos;
-	request.overrideTextures = override->textures;
-    }
-
-    const auto enabled = [&request] (const std::string& name) {
-	if (const auto found = request.overrideCombos.find (name); found != request.overrideCombos.end ()) {
-	    return found->second != 0;
-	}
-
-	const auto found = request.combos.find (name);
-	return found != request.combos.end () && found->second != 0;
-    };
-
-    if ((enabled ("LIGHTING") || enabled ("REFLECTION")) && !request.overrideCombos.contains ("PRELIGHTING")) {
-	request.combos.insert_or_assign ("PRELIGHTING", 1);
-    }
-
-    if (hdr) {
-	request.combos.insert_or_assign ("HDR", 1);
-    }
-
-    if (pass.blending == BlendingMode_AlphaToCoverage) {
-	request.combos.insert_or_assign ("ALPHATOCOVERAGE", 1);
-    }
-
-    if (orthographic) {
-	request.combos.insert_or_assign ("SCENE_ORTHO", 1);
-    }
-
-    std::string key = request.name;
-
-    for (const auto* combos : { &request.combos, &request.overrideCombos }) {
-	key += '\1';
-
-	for (const auto& [name, value] : *combos) {
-	    key += name + '=' + std::to_string (value) + ';';
-	}
-    }
-
-    for (const auto* textures : { &request.textures, &request.overrideTextures }) {
-	key += '\1';
-
-	for (const auto& entry : *textures) {
-	    key += std::to_string (entry.first) + ';';
-	}
-    }
-
-    requests.emplace (std::move (key), std::move (request));
-}
-
-void collectMaterialShaders (
-    const Assets::AssetLocator& locator, const Material* material, const ImageEffectPassOverride* override,
-    const bool orthographic, const bool hdr, std::map<std::string, ShaderRequest>& requests
-) {
-    if (material == nullptr) {
-	return;
-    }
-
-    for (const auto& pass : material->passes) {
-	addShaderRequest (locator, *pass, override, orthographic, hdr, requests);
-    }
-}
-
-std::vector<ShaderRequest> sceneShaderRequests (const Scene& scene, const bool orthographic, const bool hdr) {
-    std::map<std::string, ShaderRequest> requests;
-
-    if (!scene.project.assetLocator) {
-	return {};
-    }
-
-    const auto& locator = *scene.project.assetLocator;
-
-    for (const auto& object : scene.objects) {
-	if (object->is<Image> ()) {
-	    const auto* image = object->as<Image> ();
-
-	    if (image->model) {
-		collectMaterialShaders (locator, image->model->material.get (), nullptr, orthographic, hdr, requests);
-	    }
-
-	    for (const auto& imageEffect : image->effects) {
-		const auto& passes = imageEffect->effect->passes;
-
-		for (size_t index = 0; index < passes.size (); index++) {
-		    if (!passes[index]->conditions.holds (imageEffect->combos)
-			|| !passes[index]->material.has_value ()) {
-			continue;
-		    }
-
-		    const auto* override = index < imageEffect->passOverrides.size ()
-			? imageEffect->passOverrides[index].get ()
-			: nullptr;
-
-		    collectMaterialShaders (
-			locator, passes[index]->material->get (), override, orthographic, hdr, requests
-		    );
-		}
-	    }
-	} else if (object->is<Particle> ()) {
-	    const auto* particle = object->as<Particle> ();
-
-	    if (particle->material) {
-		collectMaterialShaders (
-		    locator, particle->material->material.get (), nullptr, orthographic, hdr, requests
-		);
-	    }
-	}
-    }
-
-    std::vector<ShaderRequest> result;
-
-    for (auto& request : requests | std::views::values) {
-	result.push_back (std::move (request));
-    }
-
-    return result;
-}
-
-// parses and translates a shader the way CPass will, so that the memos behind both (the source rewrites, the GLSL
-// translation) are filled by the time the main thread asks; nothing is kept
-void warmShader (const ShaderRequest& request) {
-    LWE_ZONE_TEXT ("shader warm", request.name);
-    static const ShaderConstantMap noConstants;
-
-    try {
-	Shaders::Shader shader (
-	    *request.locator, request.name, request.combos, request.overrideCombos, request.textures,
-	    request.overrideTextures, noConstants
-	);
-
-	const auto glsl = WallpaperEngine::Render::Shaders::GLSLContext::toGlsl (
-	    shader.vertex (), shader.fragment (), request.name, shader.geometry ()
-	);
-
-	if (glsl.fragment.empty ()) {
-	    sLog.debug ("Shader ", request.name, " has no fragment shader");
-	}
-    } catch (const std::exception& e) {
-	sLog.debug ("Cannot warm up shader ", request.name, ": ", e.what ());
-    }
-}
-
-bool isTextureFile (const std::string& name) { return !name.empty () && !isFramebufferName (name); }
-
-std::vector<std::string> sceneTextureNames (const Scene& scene) {
-    std::vector<std::string> names;
-
-    for (const auto& object : scene.objects) {
-	if (object->is<Image> ()) {
-	    const auto* image = object->as<Image> ();
-
-	    if (image->model) {
-		collectMaterialTextures (image->model->material.get (), names);
-	    }
-
-	    for (const auto& imageEffect : image->effects) {
-		for (const auto& pass : imageEffect->effect->passes) {
-		    if (pass->material.has_value ()) {
-			collectMaterialTextures (pass->material->get (), names);
-		    }
-		}
-
-		for (const auto& override : imageEffect->passOverrides) {
-		    for (const auto& texture : override->textures | std::views::values) {
-			names.push_back (texture);
-		    }
-		}
-	    }
-	} else if (object->is<Particle> ()) {
-	    const auto* particle = object->as<Particle> ();
-
-	    if (particle->material) {
-		collectMaterialTextures (particle->material->material.get (), names);
-	    }
-	} else if (object->is<Light> ()) {
-	    const auto* light = object->as<Light> ();
-
-	    if (light->type == LightType::Spot && !light->cookie.empty ()) {
-		names.push_back (light->cookie);
-	    }
-	}
-    }
-
-    std::erase_if (names, [] (const std::string& name) { return !isTextureFile (name); });
-
-    return names;
-}
-
-// the materials of a model are named inside its .mdl; loaded is shared by the models of a scene, every material is
-// read once
-using LoadedMaterials = std::set<std::string>;
-
-std::vector<std::string> meshTextureNames (
-    const Scene& scene, const Mesh& mesh, LoadedMaterials& loaded,
-    const std::function<std::shared_ptr<const std::vector<char>> (const std::string&)>& readModel
-) {
-    LWE_ZONE_TEXT ("model texture names", mesh.model);
-    std::vector<std::string> names;
-
-    try {
-	const auto file = readModel (mesh.model);
-
-	for (const auto& record : Objects::readMdlvMeshes (*file).meshes) {
-	    if (record.materials.empty ()) {
-		continue;
-	    }
-
-	    const auto& name = record.materials[std::min<size_t> (mesh.skin, record.materials.size () - 1)];
-
-	    if (!loaded.insert (name).second) {
-		continue;
-	    }
-
-	    for (auto& texture : MaterialParser::textureNames (scene.project, name)) {
-		names.push_back (std::move (texture));
-	    }
-	}
-    } catch (const std::exception& e) {
-	sLog.debug ("Cannot list the scene's textures: ", e.what ());
-    }
-
-    std::erase_if (names, [] (const std::string& name) { return !isTextureFile (name); });
-
-    return names;
-}
-}
-
-CScene::CScene (
-    const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
-    const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode
-) : CWallpaper (wallpaper, context, audioContext, scalingMode, clampMode) {
-    LWE_ZONE ("scene construct");
-    // the caller checks this, std::bad_cast otherwise
-    auto scene = wallpaper.as<Scene> ();
-    this->m_startTime = g_Time;
-
-    this->m_scriptEngine = std::make_unique<Scripting::ScriptEngine> (*this, context.getMediaSource ());
-    this->m_camera = std::make_unique<Camera> (*this, scene->camera);
-    // shaders get FOG_DIST/FOG_HEIGHT from the renderer flags set when the scene loads (sub_140186440, sub_1401A5C40)
-    this->m_fogDistance = scene->fog.distanceEnabled->value->getBool ();
-    this->m_fogHeight = scene->fog.heightEnabled->value->getBool ();
-
-    auto width = static_cast<float> (scene->camera.projection.width);
-    auto height = static_cast<float> (scene->camera.projection.height);
-
-    // "auto" always matches the output resolution, same as real Wallpaper Engine
-    if (scene->camera.projection.isAuto) {
-	width = static_cast<float> (this->getContext ().getOutput ().getFullWidth ());
-	height = static_cast<float> (this->getContext ().getOutput ().getFullHeight ());
-    }
-
-    this->m_cameraParallax = { 0, 0 };
-    this->m_parallaxBias = { 0, 0 };
-    this->m_parallaxPosition = { 0.5f, 0.5f };
-
-    const bool perspective = scene->camera.projection.isPerspective;
-
-    if (perspective) {
-	// 3D scenes render at the output's size, the perspective camera stretches to whatever aspect that has
-	this->m_camera->setPerspectiveProjection (width, height);
-    } else {
-	float canvasWidth = width;
-	float canvasHeight = height;
-
-	if (this->getContext ().getApp ().getContext ().settings.general.expandCanvas) {
-	    this->expandCanvasToContent (*scene, width, height, canvasWidth, canvasHeight);
-	}
-
-	this->m_camera->setOrthogonalProjection (width, height, canvasWidth, canvasHeight);
-    }
-
-    // HDR rendering needs WE's "ultra" post processing plus bloom and hdr in the scene (sub_14010DF40), then the
-    // scene and layer buffers are 16 bit float and bloom is the HDR mip chain (sub_140183610)
-    this->m_hdr = this->getContext ().getApp ().getContext ().settings.general.ultraPostProcessing
-	&& scene->camera.bloom.enabled->value->getBool () && scene->camera.bloom.hdr->value->getBool ();
-    // postprocessing "displayhdr" sets 0x6000 instead of 0x2000 (sub_14010DF40): the same HDR scene with the
-    // combine_dhdr_upsample combine
-    this->m_displayHDR = this->m_hdr && this->getContext ().getApp ().getContext ().settings.general.displayHDR;
-    // HDR combine writes WE's FP16 swapchain format (sub_14012AC60)
-    this->setScRGBInput (this->m_hdr);
-    this->m_volumetrics = std::make_unique<Volumetrics> (*this);
-
-    // lightconfig as the scene constructor packs it (sub_140186C90): with WE's shadow setting off spotshadowcookie
-    // folds into spotcookie and the other shadow counts are dropped. Passes read these when they're built
-    const auto& lightConfig = this->getScene ().lightConfig;
-    this->m_shadowQuality = this->getContext ().getApp ().getContext ().settings.general.shadowQuality;
-    this->m_lightingV1.points = lightConfig.point;
-    this->m_lightingV1.spots = lightConfig.spot;
-    this->m_lightingV1.tubes = lightConfig.tube;
-    this->m_lightingV1.directionals = lightConfig.directional;
-
-    if (this->m_shadowQuality > 0) {
-	this->m_lightingV1.spotCookies = lightConfig.spotCookie;
-	this->m_lightingV1.spotShadowCookies = lightConfig.spotShadowCookie;
-	this->m_lightingV1.spotShadows = lightConfig.spotShadow;
-	this->m_lightingV1.directionalShadows = lightConfig.directionalShadow;
-	this->m_lightingV1.pointShadows = lightConfig.pointShadow;
-    } else {
-	this->m_lightingV1.spotCookies = lightConfig.spotCookie | lightConfig.spotShadowCookie;
-    }
-
-    const bool hasModels
-	= std::ranges::any_of (scene->objects, [] (const auto& object) { return object->template is<Mesh> (); });
-
-    this->setupFramebuffers (
-	perspective || hasModels, this->m_hdr ? TextureFormat_RGBA16161616f : TextureFormat_ARGB8888
-    );
-
-    this->followOutputSize (this->find ("_rt_FullFrameBuffer"), 1);
-
-    // wallpaper64.exe 2.8.42 sub_14010DF40 flags a scene when an object has a "model", only then the device gets the
-    // msaa setting's sample count (sub_140110630, sub_14012AC60) and sub_140181AF0 makes the multisampled target
-    if (hasModels) {
-	this->m_msaaSamples = this->getContext ().getApp ().getContext ().settings.general.msaaSamples;
-    }
-
-    const auto sceneWidth = static_cast<uint32_t> (this->m_camera->getCanvasWidth ());
-    const auto sceneHeight = static_cast<uint32_t> (this->m_camera->getCanvasHeight ());
-
-    // WE creates it on the first frame with shadows at the size the tiles need (sub_140190C80), it only grows
-    this->_rt_shadowAtlas
-	= this->create ("_rt_shadowAtlas", TextureFormat_D32f, TextureFlags_ClampUVsBorder, 1.0, { 2, 2 }, { 2, 2 });
-    this->alias ("_alias_lightCookie", "_rt_shadowAtlas");
-    this->m_shadowMapping = std::make_unique<ShadowMapping> (*this, this->_rt_shadowAtlas);
-
-    const glm::vec3 clearColor = scene->colors.clear->value->getVec3 ();
-
-    glClearColor (clearColor.r, clearColor.g, clearColor.b, 1.0f);
-
-    // general section loads before the objects, its scripts update first
-    this->m_settingsScriptsData = ObjectParser::parse ({ { "id", -1 }, { "name", "" } }, scene->project);
-    this->m_settingsScripts = std::make_unique<SceneSettingsScripts> (*this, *this->m_settingsScriptsData, *scene);
-
-    // a constructor that throws never runs the destructor: the objects made so far (a sound's reader thread among
-    // them) would leak and keep running
-    struct ObjectsGuard {
-	CScene& scene;
-	bool armed = true;
-
-	~ObjectsGuard () {
-	    if (armed) {
-		scene.destroyObjects ();
-	    }
-	}
-    } objectsGuard { *this };
-
-    // a chain of parents that comes back to its start never reaches a root, and every walk along it (a layer's buffer
-    // name, its world matrix) would go on forever: break it before any object is made
-    std::unordered_map<int, const Object*> objectsById;
-
-    for (const auto& object : scene->objects) {
-	objectsById.emplace (object->id, object.get ());
-    }
-
-    for (const auto& object : scene->objects) {
-	int steps = 0;
-
-	for (auto current = object->parent; current.has_value () && steps < 4096; steps++) {
-	    if (*current == object->id) {
-		sLog.error ("Parent loop through object ", object->id, " (", object->name, "), dropping its parent");
-		object->parent.reset ();
-		object->attachment.reset ();
-		break;
-	    }
-
-	    const auto next = objectsById.find (*current);
-
-	    if (next == objectsById.end ()) {
-		break;
-	    }
-
-	    current = next->second->parent;
-	}
-    }
-
-    {
-	LWE_ZONE ("create objects");
-	// the prefetch reads the scene's data, it has to be over before the constructor is, however that happens
-	struct PrefetchGuard {
-	    const RenderContext& context;
-	    ~PrefetchGuard () { this->context.endTexturePrefetch (); }
-	} prefetchGuard { context };
-
-	// a worker works out the texture names and loads them ahead, the models' materials are read from the models
-	// themselves, which takes a while, so the names of the rest are handed over first
-	context.beginTexturePrefetch (
-	    scene->project, [this, scene] (const std::function<bool (std::vector<std::string>)>& found) {
-		if (!found (sceneTextureNames (*scene))) {
-		    return;
-		}
-
-		LoadedMaterials loaded;
-		std::set<std::string> parsedModels;
-
-		for (const auto& object : scene->objects) {
-		    if (object->is<Mesh> () && !object->as<Mesh> ()->model.empty ()) {
-			const auto& model = object->as<Mesh> ()->model;
-
-			if (!found (meshTextureNames (
-				*scene, *object->as<Mesh> (), loaded,
-				[this] (const std::string& file) { return this->readModelFile (file); }
-			    ))) {
-			    return;
-			}
-
-			// taken once, a second layer of the same file parses it itself
-			if (parsedModels.insert (model).second) {
-			    try {
-				this->storeParsedModel (
-				    model, Objects::CMesh::parseModel (*this->readModelFile (model))
-				);
-			    } catch (const std::exception& e) {
-				sLog.debug ("Cannot prefetch model ", model, ": ", e.what ());
-			    }
-			}
-		    }
-		}
-	    }
-	);
-
-	// behind the texture scan: the workers take the queue in order and the scan is what the first objects wait for
-	if (std::getenv ("LWE_NO_SHADER_WARM") == nullptr) {
-	    for (auto& request : sceneShaderRequests (*scene, this->m_camera->isOrthogonal (), this->m_hdr)) {
-		context.queueBackgroundTask ([request = std::move (request)] { warmShader (request); });
-	    }
-	}
-
-	if (std::getenv ("LWE_NO_FONT_WARM") == nullptr) {
-	    std::set<std::string> fonts { "systemfont_arial" };
-
-	    for (const auto& object : scene->objects) {
-		if (object->is<Text> () && object->as<Text> ()->font.starts_with ("systemfont_")) {
-		    fonts.insert (object->as<Text> ()->font);
-		}
-	    }
-
-	    if (std::ranges::any_of (scene->objects, [] (const auto& object) {
-		    return object->template is<Text> ();
-		})) {
-		for (auto& lookup : Objects::CText::fontLookups ({ fonts.begin (), fonts.end () })) {
-		    context.queueBackgroundTask (std::move (lookup));
-		}
-	    }
-	}
-
-	for (const auto& object : scene->objects) {
-	    this->createObject (*object);
-	}
-    }
-
-    for (const auto& object : scene->objects) {
-	if (object->parent.has_value ()) {
-	    this->m_children[*object->parent].push_back (object->id);
-	}
-    }
-
-    // real Wallpaper Engine draws its object list in scene.json array order unless the scene sets
-    // customsortorder (then by each object's sortorder); parent/attachment links don't reorder anything
-    std::vector<std::pair<const Object*, int>> objectsByPaintOrder;
-    objectsByPaintOrder.reserve (scene->objects.size ());
-    for (int index = 0; index < static_cast<int> (scene->objects.size ()); index++) {
-	const Object* object = scene->objects[index].get ();
-	objectsByPaintOrder.emplace_back (object, object->sortOrder.value_or (index));
-    }
-    std::ranges::stable_sort (objectsByPaintOrder, [] (const auto& a, const auto& b) { return a.second < b.second; });
-
-    for (const auto& [object, sortKey] : objectsByPaintOrder) {
-	this->addObjectToRenderOrder (*object);
-    }
-
-    // LDR bloom buffers, output sized (sub_14017F1B0); HDR scenes use the mip chain instead
-    if (!this->m_hdr) {
-	for (const auto& [name, divisor] : { std::pair<const char*, uint32_t> { "_rt_4FrameBuffer", 4 },
-					     { "_rt_8FrameBuffer", 8 },
-					     { "_rt_Bloom", 8 } }) {
-	    const glm::vec2 size (sceneWidth / divisor, sceneHeight / divisor);
-	    this->followOutputSize (
-		this->create (name, TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, size, size),
-		static_cast<float> (divisor)
-	    );
-	}
-    }
-
-    this->m_loading = false;
-    this->m_modelFiles.clear ();
-    this->m_parsedModels.clear ();
-    objectsGuard.armed = false;
-}
-
-CScene::~CScene () {
-    Led::releaseFeed (this);
-    Objects::Effects::CPass::dropRecentShaders ();
-
-    if (this->m_nullTexture != GL_NONE) {
-	glDeleteTextures (1, &this->m_nullTexture);
-    }
-
-    this->destroyObjects ();
-
-    this->releaseMultisample ();
-}
-
-void CScene::destroyObjects () {
-    for (const auto& val : this->m_objects | std::views::values) {
-	delete val;
-    }
-
-    for (const auto* object : this->m_destroyedObjects) {
-	delete object;
-    }
-
-    this->m_destroyedObjects.clear ();
-
-    for (const auto& layer : this->m_releasableLayers) {
-	delete layer.object;
-    }
-
-    this->m_releasableLayers.clear ();
-    this->m_objectsByRenderOrder.clear ();
-    this->m_objects.clear ();
-}
-
-Render::CObject* CScene::createObject (const Object& object) {
-    Render::CObject* renderObject = nullptr;
-
-    if (const auto current = this->m_objects.find (object.id); current != this->m_objects.end ()) {
-	return current->second;
-    }
-
-    // dependency/parent loops spanning several objects exist in the wild (a model that samples its own child layer's
-    // composite, 3734636606's skybox: the child needs the composite's owner as parent), the object further up the
-    // stack finishes creating itself once this call unwinds and they render right that way
-    if (!this->m_objectsInCreation.insert (object.id).second) {
-	sLog.out ("Dependency or parent cycle through object ", object.id, ", ignoring the back reference");
-	return nullptr;
-    }
-
-    bool dependenciesReady = false;
-
-    try {
-	dependenciesReady = this->createObjectDependencies (object);
-    } catch (...) {
-	this->m_objectsInCreation.erase (object.id);
-	throw;
-    }
-
-    this->m_objectsInCreation.erase (object.id);
-
-    if (!dependenciesReady) {
-	return nullptr;
-    }
-
-    {
-	LWE_ZONE_TEXT ("create object", object.name);
-	renderObject = this->dispatchObjectType (object);
-    }
-
-    if (renderObject != nullptr) {
-	this->m_objects.emplace (renderObject->getId (), renderObject);
-    }
-
-    return renderObject;
-}
-
-bool CScene::createObjectDependencies (const Object& object) {
-    for (const auto& cur : object.dependencies) {
-	if (cur == object.id) {
-	    continue;
-	}
-
-	const auto dep
-	    = std::ranges::find_if (this->getScene ().objects, [&cur] (const auto& o) { return o->id == cur; });
-
-	if (dep != this->getScene ().objects.end ()) {
-	    this->createObject (**dep);
-	}
-    }
-
-    if (object.parent.has_value ()) {
-	int parentId = object.parent.value ();
-
-	const auto dep = std::ranges::find_if (this->getScene ().objects, [&parentId] (const auto& o) {
-	    return o->id == parentId;
-	});
-
-	if (dep == this->getScene ().objects.end ()) {
-	    // one object without its parent has nowhere to go, the rest of the scene still loads
-	    sLog.error (
-		"Cannot find parent ", parentId, " for object ", object.id, " (", object.name, "), skipping it"
-	    );
-	    return false;
-	}
-
-	this->createObject (**dep);
-    }
-
-    return true;
-}
-
-Render::CObject* CScene::dispatchObjectType (const Object& object) {
-    Render::CObject* renderObject = nullptr;
-    const auto scriptMark = this->getScriptEngine ().moduleMark ();
-
-    try {
-	LWE_ZONE_TEXT ("construct", object.name);
-	renderObject = this->constructObject (object);
-    } catch (const std::exception& e) {
-	// the half built object is gone, the scripts its constructor queued still point at it
-	sLog.error ("Failed to create object ", object.id, " (", object.name, "): ", e.what ());
-	this->getScriptEngine ().dropModulesSince (scriptMark);
-
-	return nullptr;
-    }
-
-    if (renderObject == nullptr) {
-	return nullptr;
-    }
-
-    try {
-	LWE_ZONE_TEXT ("setup", object.name);
-	renderObject->setup ();
-    } catch (const std::exception& e) {
-	sLog.error ("Failed to setup object ", object.id, ": ", e.what ());
-	if (auto* scriptable = dynamic_cast<Scripting::ScriptableObject*> (renderObject); scriptable != nullptr) {
-	    this->getScriptEngine ().dropObjectScripts (*scriptable);
-	}
-	std::erase (this->m_sceneCameras, renderObject);
-	delete renderObject;
-	renderObject = nullptr;
-    }
-
-    return renderObject;
-}
-
-Render::CObject* CScene::constructObject (const Object& object) {
-    Render::CObject* renderObject = nullptr;
-
-    if (object.is<Image> ()) {
-	renderObject = new Objects::CImage (*this, *object.as<Image> ());
-    } else if (object.is<Sound> ()) {
-	renderObject = new Objects::CSound (*this, *object.as<Sound> ());
-    } else if (object.is<Text> ()) {
-	renderObject = new Objects::CText (*this, *object.as<Text> ());
-    } else if (object.is<Light> ()) {
-	renderObject = new Objects::CLight (*this, *object.as<Light> (), this->nextFreeLightSlot ());
-    } else if (object.is<SceneCamera> ()) {
-	auto* camera = new Objects::CCamera (*this, *object.as<SceneCamera> ());
-	this->m_sceneCameras.push_back (camera);
-	renderObject = camera;
-    } else if (object.is<Mesh> ()) {
-	renderObject = new Objects::CMesh (*this, *object.as<Mesh> ());
-    } else if (object.is<Particle> ()) {
-	const auto& particleData = *object.as<Particle> ();
-
-	if (this->getContext ().getApp ().getContext ().settings.general.disableParticles == true) {
-	    sLog.debug ("Ignoring particle system (disabled in settings): ", particleData.name);
-	    return nullptr;
-	}
-
-	if (!particleData.material || !particleData.material->material) {
-	    sLog.error ("Ignoring particle system with no usable material: ", particleData.name);
-	    return nullptr;
-	}
-
-	renderObject = new Objects::CParticle (*this, particleData);
-    } else {
-	// group/locator nodes can still carry scripts, and the shared-state bootstrap script often lives on one
-	sLog.debug ("Creating group object without renderable: ", object.id);
-	renderObject = new Scripting::ScriptableObject (*this, object);
-    }
-
-    return renderObject;
-}
-
-void CScene::addObjectToRenderOrder (const Object& object) {
-    const auto obj = this->m_objects.find (object.id);
-
-    if (obj == this->m_objects.end ()) {
-	return;
-    }
-
-    if (!this->m_objectsInRenderOrderWalk.insert (object.id).second) {
-	return;
-    }
-
-    for (const auto& dep : object.dependencies) {
-	if (dep == object.id) {
-	    continue;
-	}
-
-	auto depIt = std::ranges::find_if (this->getScene ().objects, [&dep] (const auto& o) { return o->id == dep; });
-
-	if (depIt != this->getScene ().objects.end ()) {
-	    this->addObjectToRenderOrder (**depIt);
-
-	    if (const auto created = this->m_objects.find (dep);
-		created != this->m_objects.end () && created->second->is<Objects::CImage> ()) {
-		created->second->as<Objects::CImage> ()->markAsDependency ();
-	    }
-	} else {
-	    sLog.error ("Cannot find dependency ", dep, " for object ", object.id);
-	}
-    }
-
-    const auto renderIt = std::ranges::find_if (this->m_objectsByRenderOrder, [&object] (const auto& o) {
-	return o->getId () == object.id;
-    });
-
-    if (renderIt == this->m_objectsByRenderOrder.end ()) {
-	this->m_objectsByRenderOrder.emplace_back (obj->second);
-    }
-
-    this->m_objectsInRenderOrderWalk.erase (object.id);
-}
 
 ScriptEngine& CScene::getScriptEngine () const { return *this->m_scriptEngine; }
 Camera& CScene::getCamera () const { return *this->m_camera; }
@@ -907,6 +102,32 @@ template <typename Step> void timeStep (const std::string& label, Step&& step) {
 }
 }
 
+int CScene::reductionScale (
+    const int resolution, const float outputWidth, const float outputHeight, const bool orthographic,
+    const int fixedWidth, const int fixedHeight
+) {
+    if (resolution <= 0) {
+	return 1;
+    }
+
+    // quarter always, half by the output's area for a 3D scene and by the scene's for an orthographic one (an "auto"
+    // scene has no fixed size, so half never reduces it)
+    if (resolution >= 2) {
+	return 2;
+    }
+
+    const float outputArea = outputHeight * outputWidth;
+
+    if (orthographic) {
+	const auto sceneArea
+	    = static_cast<int32_t> (static_cast<uint32_t> (fixedWidth) * static_cast<uint32_t> (fixedHeight));
+
+	return static_cast<float> (sceneArea) > outputArea * 3.9000001f ? 2 : 1;
+    }
+
+    return outputArea < 1969920.0f ? 2 : 1;
+}
+
 void CScene::renderFrame (const glm::ivec4& viewport) {
     // WE draws its scenes with a reversed float depth buffer, so does this where the driver can map clip z to 0..1
     const DepthRange::Scope depthRange;
@@ -922,6 +143,8 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     this->resizeOutputBuffers (this->m_outputSize);
     // wallpaper64.exe sub_14017FA70 counts every frame (scene render object +340, zeroed by sub_14017C6D0) before
     // anything is simulated, boids pick their sample block with it
+    this->m_realClock.update (g_RealTime, 0.25f);
+
     this->m_frameCounter++;
     VideoPlayback::MPV::GLPlayer::advanceFrame ();
     timeStep ("updateMouse", [&] { this->updateMouse (this->cursorViewport ()); });
@@ -941,7 +164,18 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 	} else if (cur->is<Objects::CMesh> ()) {
 	    cur->as<Objects::CMesh> ()->updateAnimation ();
 	} else if (cur->is<Objects::CParticle> ()) {
+	    const bool timed = Render::DrawStats::collecting ();
+	    const auto simulationStart
+		= timed ? std::chrono::steady_clock::now () : std::chrono::steady_clock::time_point {};
+
 	    cur->as<Objects::CParticle> ()->simulate ();
+
+	    if (timed) {
+		cur->as<Objects::CParticle> ()->noteStats (
+		    std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now () - simulationStart)
+			.count ()
+		);
+	    }
 	} else if (cur->is<Objects::CSound> ()) {
 	    cur->as<Objects::CSound> ()->update (WallpaperEngine::Render::Wallpapers::CScene::getDeltaTime ());
 	}
@@ -949,7 +183,21 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 
     // after the tick, so a layer a script moves this frame (e.g. onto input.cursorWorldPosition) is hit tested where it
     // is now
-    timeStep ("script tick", [&] { this->getScriptEngine ().tick (); });
+    timeStep ("script tick", [&] {
+	const bool timed = Render::DrawStats::collecting ();
+	const auto scriptStart = timed ? std::chrono::steady_clock::now () : std::chrono::steady_clock::time_point {};
+
+	this->getScriptEngine ().tick ();
+
+	if (timed) {
+	    Render::DrawStats::scriptTime (
+		static_cast<uint64_t> (std::chrono::duration_cast<std::chrono::nanoseconds> (
+					   std::chrono::steady_clock::now () - scriptStart
+		)
+					   .count ())
+	    );
+	}
+    });
     // WE runs the object updates first, then the camera, then the parallax camera
     this->updateCamera ();
     this->updateParallax ();
@@ -982,7 +230,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 
     glBindVertexArray (this->m_vaoBuffer);
     this->renderReflection ();
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
     glViewport (
 	0, 0, static_cast<GLsizei> (this->m_sceneFBO->getRealWidth ()),
 	static_cast<GLsizei> (this->m_sceneFBO->getRealHeight ())
@@ -993,7 +241,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     this->m_msaaActive = this->m_msaaSamples > 1 && this->prepareMultisample ();
 
     if (this->m_msaaActive) {
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_msaaFramebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_msaaFramebuffer);
     }
 
     // passes leave their depthwrite and color mask behind and glClear skips masked channels; composites write rgb only,
@@ -1032,7 +280,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     if (this->m_msaaActive) {
 	this->resolveMultisample ();
 	this->m_msaaActive = false;
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
     }
 
     this->updateMipMappedFrameBuffer ();
@@ -1045,7 +293,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 void CScene::feedLeds () {
     auto& output = Led::sharedOutput ();
 
-    if (!output.running () || !Led::claimFeed (this)) {
+    if (!this->acceptsLedFeed (this->getContext ().getApp ().getContext ().settings.leds.scene)) {
 	return;
     }
 
@@ -1127,7 +375,7 @@ void CScene::paintLetterbox () const {
     const GLint top = std::clamp (rowOf (height), 0, static_cast<GLint> (bufferHeight));
     const glm::vec4& color = this->getCornerColor ();
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor (color.r, color.g, color.b, color.a);
     glEnable (GL_SCISSOR_TEST);
@@ -1250,8 +498,8 @@ glm::uvec2 CScene::OutputSizedBuffer::sizeFor (const glm::ivec2 output) const {
 	return this->base->bufferSize (output);
     }
 
-    return { std::max (static_cast<uint32_t> (static_cast<float> (output.x) / this->divisor), 1u),
-	     std::max (static_cast<uint32_t> (static_cast<float> (output.y) / this->divisor), 1u) };
+    return { std::max (static_cast<uint32_t> (static_cast<float> (output.x) / this->divisor), 2u),
+	     std::max (static_cast<uint32_t> (static_cast<float> (output.y) / this->divisor), 2u) };
 }
 
 void CScene::resizeOutputBuffers (const glm::ivec2 size) {
@@ -1354,7 +602,7 @@ void CScene::renderReflection () {
 	camera.updatePerspectiveLayers ();
     }
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->_rt_Reflection->getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->_rt_Reflection->getFramebuffer ());
     glViewport (
 	0, 0, static_cast<GLsizei> (this->_rt_Reflection->getRealWidth ()),
 	static_cast<GLsizei> (this->_rt_Reflection->getRealHeight ())
@@ -1465,7 +713,7 @@ bool CScene::prepareMultisample () {
 
     glBindRenderbuffer (GL_RENDERBUFFER, 0);
     glGenFramebuffers (1, &this->m_msaaFramebuffer);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_msaaFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_msaaFramebuffer);
     glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, this->m_msaaColor);
 
     if (this->m_msaaDepth != GL_NONE) {
@@ -1474,7 +722,7 @@ bool CScene::prepareMultisample () {
 
     const bool complete = glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
 
     if (!complete) {
 	sLog.error ("Cannot create the MSAA x", this->m_msaaSamples, " scene buffer, drawing without");
@@ -1518,17 +766,19 @@ void CScene::resolveMultisample () const {
 
     const GLbitfield mask = GL_COLOR_BUFFER_BIT | (this->m_msaaDepth != GL_NONE ? GL_DEPTH_BUFFER_BIT : 0);
 
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, this->m_msaaFramebuffer);
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
-    glBlitFramebuffer (
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, this->m_msaaFramebuffer);
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+    DrawStats::blit (
 	0, 0, this->m_msaaSize.x, this->m_msaaSize.y, 0, 0, this->m_msaaSize.x, this->m_msaaSize.y, mask, GL_NEAREST
     );
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, readFramebuffer);
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, drawFramebuffer);
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, readFramebuffer);
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, drawFramebuffer);
 }
 
 void CScene::updateMipMappedFrameBuffer () const {
-    if (this->_rt_MipMappedFrameBuffer == nullptr) {
+    // the renderer's reflection flag (0x80 of +280): without it the buffer is never copied into
+    if (this->_rt_MipMappedFrameBuffer == nullptr
+	|| !this->getContext ().getApp ().getContext ().settings.general.reflections) {
 	return;
     }
 
@@ -1536,11 +786,11 @@ void CScene::updateMipMappedFrameBuffer () const {
     const auto height = static_cast<GLint> (this->m_sceneFBO->getRealHeight ());
 
     this->resolveMultisample ();
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
-    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->_rt_MipMappedFrameBuffer->getFramebuffer ());
-    glBlitFramebuffer (0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->_rt_MipMappedFrameBuffer->getFramebuffer ());
+    DrawStats::blit (0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     this->_rt_MipMappedFrameBuffer->generateMipmaps ();
-    glBindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
 }
 
 glm::ivec2 CScene::getOutputResolution () const {
@@ -1687,9 +937,9 @@ void CScene::renderCameraFade () {
     this->prepareBackBuffer (this->backBufferSize (), this->m_hdr ? GL_RGBA16F : GL_RGBA8);
 
     if (!this->m_presentBackBuffer) {
-	glBindFramebuffer (GL_READ_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
-	glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_backBuffer.framebuffer);
-	glBlitFramebuffer (
+	DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+	DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_backBuffer.framebuffer);
+	DrawStats::blit (
 	    0, 0, this->m_backBuffer.size.x, this->m_backBuffer.size.y, 0, 0, this->m_backBuffer.size.x,
 	    this->m_backBuffer.size.y, GL_COLOR_BUFFER_BIT, GL_NEAREST
 	);
@@ -1773,7 +1023,6 @@ void CScene::renderHDRBloom () {
 	material.draw (target);
     };
 
-    // threshold into level 0, halve down the chain, add back up (last two bicubic)
     draw (*materials.hdrDownsampleBloom, this->m_sceneFBO->getTextureID (0), *this->m_hdrBloomLevels[0], 1.0f);
 
     for (int level = 1; level < levels; level++) {
@@ -2055,22 +1304,46 @@ int CScene::passthroughDepth (const CObject& object, const int level) const {
     return depth;
 }
 
+namespace {
+// an index without a point keeps the identity like WE
+std::optional<std::string> attachmentNameOf (const CObject* parent, int attachment) {
+    if (parent == nullptr || attachment < 0) {
+	return std::nullopt;
+    }
+
+    const Objects::PuppetRig* rig = parent->is<Objects::CImage> () ? &parent->as<Objects::CImage> ()->getRig ()
+	: parent->is<Objects::CMesh> ()                            ? &parent->as<Objects::CMesh> ()->getRig ()
+								   : nullptr;
+
+    if (rig != nullptr && static_cast<size_t> (attachment) < rig->attachmentPoints.size ()) {
+	return rig->attachmentPoints[attachment].name;
+    }
+
+    return std::nullopt;
+}
+}
+
+// the chain of parents ends at a root, unless it comes back to the object (or loops among others, which only the step
+// count stops: a loop of plain groups never raises parentDepth)
+void CScene::walkParents (
+    const CObject& object, const CObject* parent, int& parentDepth, int& steps, bool& loops
+) const {
+    parentDepth = 0;
+    steps = 0;
+    loops = false;
+
+    for (const CObject* ancestor = parent; ancestor != nullptr && parentDepth < 64 && steps < 1024; steps++) {
+	loops = loops || ancestor == &object;
+	parentDepth += isPassthroughImage (*ancestor) ? 1 : 0;
+	const auto& next = ancestor->getObject ().parent;
+	ancestor = next.has_value () ? this->getObject (*next) : nullptr;
+    }
+}
+
 bool CScene::setObjectParent (CObject& object, const CObject* parent, int attachment, bool adjustTransforms) {
     const Object& data = object.getObject ();
     const CObject* current = data.parent.has_value () ? this->getObject (*data.parent) : nullptr;
-
-    // an index without a point keeps the identity like WE
-    std::optional<std::string> attachmentName;
-
-    if (parent != nullptr && attachment >= 0) {
-	const Objects::PuppetRig* rig = parent->is<Objects::CImage> () ? &parent->as<Objects::CImage> ()->getRig ()
-	    : parent->is<Objects::CMesh> ()                            ? &parent->as<Objects::CMesh> ()->getRig ()
-								       : nullptr;
-
-	if (rig != nullptr && static_cast<size_t> (attachment) < rig->attachmentPoints.size ()) {
-	    attachmentName = rig->attachmentPoints[attachment].name;
-	}
-    }
+    const std::optional<std::string> attachmentName = attachmentNameOf (parent, attachment);
 
     if (current == parent && (parent == nullptr || data.attachment == attachmentName)) {
 	return true;
@@ -2081,15 +1354,7 @@ bool CScene::setObjectParent (CObject& object, const CObject* parent, int attach
     int steps = 0;
     bool loops = false;
 
-    // the chain of parents ends at a root, unless it comes back to the object (or loops among others, which only the
-    // step count stops: a loop of plain groups never raises parentDepth)
-    for (const CObject* ancestor = parent; ancestor != nullptr && parentDepth < 64 && steps < 1024; steps++) {
-	loops = loops || ancestor == &object;
-	parentDepth += isPassthroughImage (*ancestor) ? 1 : 0;
-	const auto& next = ancestor->getObject ().parent;
-	ancestor = next.has_value () ? this->getObject (*next) : nullptr;
-    }
-
+    this->walkParents (object, parent, parentDepth, steps, loops);
     this->detachChild (object);
 
     if (parent != nullptr && (loops || steps >= 1024)) {
@@ -2104,16 +1369,32 @@ bool CScene::setObjectParent (CObject& object, const CObject* parent, int attach
 	return false;
     }
 
+    if (adjustTransforms) {
+	this->keepWorldPlace (object, parent, attachment, attachmentName);
+    } else {
+	data.parent = parent != nullptr ? std::optional (parent->getId ()) : std::nullopt;
+	data.attachment = attachmentName;
+	this->attachChild (object);
+    }
+
+    return true;
+}
+
+void CScene::keepWorldPlace (
+    CObject& object, const CObject* parent, int attachment, const std::optional<std::string>& attachmentName
+) {
+    const Object& data = object.getObject ();
     auto* scriptable = dynamic_cast<Scripting::ScriptableObject*> (&object);
     DynamicValue* origin = scriptable != nullptr ? scriptable->tryGetProperty ("origin") : nullptr;
     DynamicValue* angles = scriptable != nullptr ? scriptable->tryGetProperty ("angles") : nullptr;
     DynamicValue* scale = scriptable != nullptr ? scriptable->tryGetProperty ("scale") : nullptr;
 
-    if (!adjustTransforms || origin == nullptr || angles == nullptr || scale == nullptr) {
+    if (origin == nullptr || angles == nullptr || scale == nullptr) {
 	data.parent = parent != nullptr ? std::optional (parent->getId ()) : std::nullopt;
 	data.attachment = attachmentName;
 	this->attachChild (object);
-	return true;
+
+	return;
     }
 
     const glm::mat4 world = this->objectWorldMatrix (data);
@@ -2128,7 +1409,8 @@ bool CScene::setObjectParent (CObject& object, const CObject* parent, int attach
     if (parent != nullptr && attachment >= 0) {
 	origin->update (glm::vec3 (0.0f), DynamicValue::UpdateSource::Script);
 	angles->update (glm::vec3 (0.0f), DynamicValue::UpdateSource::Script);
-	return true;
+
+	return;
     }
 
     const glm::mat4 parentWorld = parent != nullptr ? this->objectWorldMatrix (parent->getObject ()) : glm::mat4 (1.0f);
@@ -2148,12 +1430,12 @@ bool CScene::setObjectParent (CObject& object, const CObject* parent, int attach
 
     for (int axis = 0; axis < 3; axis++) {
 	const float length = glm::length (newUnscaledWorld[axis]);
+
 	adjusted[axis]
 	    = savedScale[axis] * glm::length (unscaledWorld[axis]) * (length > 1.1920929e-7f ? 1.0f / length : 1.0f);
     }
 
     scale->update (adjusted, DynamicValue::UpdateSource::Script);
-    return true;
 }
 
 void CScene::updateCameraPath (const float dt, glm::vec3& eye, glm::vec3& center, glm::vec3& up, float& zoom) {
@@ -2248,7 +1530,16 @@ void CScene::updateFog (const glm::vec3& eye) {
     this->m_fog.eyeWorld = eye;
     this->m_fog.eyeLocal = eye;
 
-    if (!this->m_camera->isPerspective ()) {
+    if (this->m_camera->isPerspective ()) {
+	const glm::mat4& view = this->m_camera->getView ();
+	this->m_fog.viewForward = -glm::vec3 (view[0][2], view[1][2], view[2][2]);
+	this->m_fog.viewRight = glm::vec3 (view[0][0], view[1][0], view[2][0]);
+	this->m_fog.viewUp = glm::vec3 (view[0][1], view[1][1], view[2][1]);
+    } else {
+	this->m_fog.viewForward = glm::vec3 (0.0f, 0.0f, -1.0f);
+	this->m_fog.viewRight = glm::vec3 (1.0f, 0.0f, 0.0f);
+	this->m_fog.viewUp = glm::vec3 (0.0f, 1.0f, 0.0f);
+
 	// 2D scenes: WE's eye sits 2000 units out over the scene center plus the camera (end of sub_1401891A0), and
 	// a height of y here is H/2 - y there
 	const auto height = static_cast<float> (this->getHeight ());
@@ -2352,6 +1643,59 @@ void CScene::updateCamera () {
     this->m_camera->updatePerspectiveLayers ();
 }
 
+namespace {
+struct CursorTarget {
+    Scripting::ScriptableObject* scriptable = nullptr;
+    bool hit = false;
+    bool visible = false;
+    // the event's localPosition is whatever the object's hit test left behind (sub_14019DBB0 / sub_140185520), quads
+    // fill it in off the quad too
+    glm::vec3 local {};
+    std::optional<std::string> hitBox;
+};
+
+CursorTarget
+cursorTargetOf (CObject& cur, const glm::vec2& ndc, bool wantsHitBox, const glm::vec2& mousePositionViewport) {
+    CursorTarget target;
+
+    if (cur.is<Objects::CImage> ()) {
+	auto* image = cur.as<Objects::CImage> ();
+
+	target.scriptable = image;
+	target.hit = image->hitTest (ndc);
+	// fullscreen layers get the cursor in window pixels: WE stores ScreenToClient / client size and multiplies it
+	// back by the client size (sub_140110630, sub_14017F1B0)
+	target.local = image->getImage ().model->fullscreen ? glm::vec3 (mousePositionViewport, 0.0f)
+							    : glm::vec3 (image->cursorLocalPosition (ndc), 0.0f);
+	target.visible = image->getImage ().visible->value->getBool ();
+
+	if (wantsHitBox) {
+	    target.hitBox = image->cursorHitBox (ndc);
+	}
+    } else if (cur.is<Objects::CText> ()) {
+	auto* text = cur.as<Objects::CText> ();
+
+	target.scriptable = text;
+	target.hit = text->hitTest (ndc);
+	target.local = glm::vec3 (text->cursorLocalPosition (ndc), 0.0f);
+	target.visible = text->getText ().visible->value->getBool ();
+    } else if (cur.is<Objects::CMesh> ()) {
+	auto* mesh = cur.as<Objects::CMesh> ();
+
+	target.scriptable = mesh;
+	target.hit = mesh->hitTest (ndc);
+	target.local = mesh->cursorLocalPosition (ndc);
+	target.visible = mesh->getMesh ().groupVisible->value->getBool ();
+
+	if (wantsHitBox) {
+	    target.hitBox = mesh->cursorHitBox (ndc, target.local);
+	}
+    }
+
+    return target;
+}
+}
+
 void CScene::dispatchCursorEvents () {
     if (!this->getContext ().getApp ().getContext ().settings.mouse.enabled) {
 	return;
@@ -2376,7 +1720,6 @@ void CScene::dispatchCursorEvents () {
     // WE (sub_140189E10) checks for a drag before the pass: while the button is held on something pressed,
     // only the pressed objects hear about it, and only through cursorMove
     const bool dragging = down && !this->m_cursorPressed.empty ();
-    // hitBox only while pressed or the button changed
     const bool wantsHitBox = !this->m_cursorPressed.empty () || pressed || released;
     // scene buffer clip space, what the objects' matrices project to (clip y grows towards the bottom of the screen);
     // m_cursorScreen.y is mirrored on flipped outputs, the hover zones of 3599498791 picked the opposite weekday on
@@ -2391,49 +1734,17 @@ void CScene::dispatchCursorEvents () {
 	    continue;
 	}
 
-	Scripting::ScriptableObject* scriptable = nullptr;
-	bool hit = false;
-	bool visible = false;
-	// the event's localPosition is whatever the object's hit test left behind (sub_14019DBB0 / sub_140185520),
-	// quads fill it in off the quad too
-	glm::vec3 local {};
-	std::optional<std::string> hitBox;
+	const auto target = cursorTargetOf (*cur, ndc, wantsHitBox, this->m_mousePositionViewport);
 
-	if (cur->is<Objects::CImage> ()) {
-	    auto* image = cur->as<Objects::CImage> ();
-
-	    scriptable = image;
-	    hit = image->hitTest (ndc);
-	    // fullscreen layers get the cursor in window pixels: WE stores ScreenToClient / client size and multiplies
-	    // it back by the client size (sub_140110630, sub_14017F1B0)
-	    local = image->getImage ().model->fullscreen ? glm::vec3 (this->m_mousePositionViewport, 0.0f)
-							 : glm::vec3 (image->cursorLocalPosition (ndc), 0.0f);
-	    visible = image->getImage ().visible->value->getBool ();
-
-	    if (wantsHitBox) {
-		hitBox = image->cursorHitBox (ndc);
-	    }
-	} else if (cur->is<Objects::CText> ()) {
-	    auto* text = cur->as<Objects::CText> ();
-
-	    scriptable = text;
-	    hit = text->hitTest (ndc);
-	    local = glm::vec3 (text->cursorLocalPosition (ndc), 0.0f);
-	    visible = text->getText ().visible->value->getBool ();
-	} else if (cur->is<Objects::CMesh> ()) {
-	    auto* mesh = cur->as<Objects::CMesh> ();
-
-	    scriptable = mesh;
-	    hit = mesh->hitTest (ndc);
-	    local = mesh->cursorLocalPosition (ndc);
-	    visible = mesh->getMesh ().groupVisible->value->getBool ();
-
-	    if (wantsHitBox) {
-		hitBox = mesh->cursorHitBox (ndc, local);
-	    }
-	} else {
+	if (target.scriptable == nullptr) {
 	    continue;
 	}
+
+	Scripting::ScriptableObject* const scriptable = target.scriptable;
+	const bool hit = target.hit;
+	const bool visible = target.visible;
+	const glm::vec3 local = target.local;
+	const std::optional<std::string>& hitBox = target.hitBox;
 
 	const int id = cur->getId ();
 	const bool handlers = withHandlers.contains (scriptable);
@@ -2515,10 +1826,8 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
 	mouseX = 1.0 - mouseX;
     }
 
-    // GL convention, 0 bottom 1 top
     double normalizedMouseY = (position.y - viewport.y) / viewport.w;
 
-    // the scene buffer holds what the output shows, the visible region maps the cursor onto the scene
     const glm::vec4 output = this->getOutputUVs ();
     const glm::vec4 visible = this->getVisibleUVs ();
 
@@ -2534,6 +1843,15 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
     // uniform 105 reads renderer +140 in sub_1400D8300)
     const float pointerX = this->isFlippedHorizontally () ? 1.0f - this->m_mousePosition.x : this->m_mousePosition.x;
     this->m_pointerPosition = { pointerX, this->m_mousePosition.y };
+
+    // WE keeps the button in bit 0 and "was down at the end of the last frame" in bit 1 of renderer +164
+    // (sub_14010DAB0, sub_14017FA70); the uniform is 1 in z only on the frame the press lands
+    const bool down = this->cursorLeftClick () == Input::MouseClickStatus::Clicked;
+    const float button = down ? 1.0f : 0.0f;
+
+    const bool wasDown = this->m_pointerState.x != 0.0f;
+
+    this->m_pointerState = { button, button, down && !wasDown ? 1.0f : 0.0f, 0.0f };
 }
 
 glm::vec4 CScene::getVisibleUVs () const {
@@ -2674,6 +1992,8 @@ const glm::vec2* CScene::getPointerPosition () const { return &this->m_pointerPo
 
 const glm::vec2* CScene::getPointerPositionLast () const { return &this->m_pointerPositionLast; }
 
+const glm::vec4* CScene::getPointerState () const { return &this->m_pointerState; }
+
 glm::vec3 CScene::unprojectCursor () const {
     // WE unprojects the cursor (x, 1 - y) through the view and projection on top of the renderer's stacks, with glm's
     // unProject (depth 0.5 -> NDC 0) for scripts (sub_14018E070 -> sub_14019DF90) and NDC depth 0 for particle control
@@ -2777,131 +2097,6 @@ glm::vec2 CScene::getParallaxOffset (const Object& object) const {
 }
 
 const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
-
-int CScene::nextFreeLightSlot () const {
-    int used = 0;
-
-    for (const auto* object : this->m_objects | std::views::values) {
-	if (object->is<Objects::CLight> ()) {
-	    used |= 1 << object->as<Objects::CLight> ()->getSlot ();
-	}
-    }
-
-    for (int slot = 0; slot < 4; slot++) {
-	if ((used & (1 << slot)) == 0) {
-	    return slot;
-	}
-    }
-
-    return 0;
-}
-
-void CScene::updateLights () {
-    // an empty slot is black with radius 1, WE parks it at (0, 100, 0)
-    glm::vec4 colors[4];
-    glm::vec3 positions[4];
-
-    std::ranges::fill (colors, glm::vec4 (0.0f, 0.0f, 0.0f, 1.0f));
-    std::ranges::fill (positions, glm::vec3 (0.0f, 100.0f, 0.0f));
-
-    for (const auto* object : this->m_objects | std::views::values) {
-	if (!object->is<Objects::CLight> ()) {
-	    continue;
-	}
-
-	const auto* light = object->as<Objects::CLight> ();
-	const auto& data = light->getLight ();
-
-	if (data.type != LightType::Legacy) {
-	    continue;
-	}
-
-	const auto override = this->getContext ().getApp ().getContext ().resolveObjectVisibility (data.id, data.name);
-	const bool visible = override.has_value () ? override.value () : data.visible->value->getBool ();
-
-	if (!visible || this->isHiddenByAncestor (*light)) {
-	    continue;
-	}
-
-	const int slot = light->getSlot ();
-	const float intensity = data.intensity->value->getFloat ();
-
-	colors[slot]
-	    = glm::vec4 (glm::vec3 (data.color->value->getVec3 ()) * intensity, data.radius->value->getFloat ());
-	positions[slot] = data.origin->value->getVec3 ();
-    }
-
-    std::ranges::copy (colors, this->m_lightsColorRadius);
-
-    // radiance is color / distance^2 in the shader, so the color is scaled by radius^2; the fourth light's
-    // color rides in the .w of the other three
-    for (int i = 0; i < 3; i++) {
-	this->m_lightsColorPremultiplied[i] = glm::vec4 (glm::vec3 (colors[i]) * colors[i].w * colors[i].w, 0.0f);
-	this->m_lightsColorPremultiplied[i].w = colors[3][i] * colors[3].w * colors[3].w;
-    }
-
-    std::ranges::copy (positions, this->m_lightsPosition);
-}
-
-std::vector<const Light*> CScene::sortedLightingV1Lights () const {
-    // sub_140186990 orders the visible lights by type, then shadow/cookie flags (set ones first), then by their own
-    // origin along the camera's forward axis
-    const auto& camera = this->getCamera ();
-    const glm::vec3 forward = camera.isOrthogonal ()
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
-    struct Entry {
-	int type;
-	int flags;
-	float depth;
-	const Light* light;
-    };
-    std::vector<Entry> entries;
-
-    for (const auto* object : this->m_objects | std::views::values) {
-	if (!object->is<Objects::CLight> ()) {
-	    continue;
-	}
-
-	const auto& data = object->as<Objects::CLight> ()->getLight ();
-
-	if (data.type == LightType::Legacy) {
-	    continue;
-	}
-
-	const auto override = this->getContext ().getApp ().getContext ().resolveObjectVisibility (data.id, data.name);
-	const bool visible = override.has_value () ? override.value () : data.visible->value->getBool ();
-
-	if (!visible || this->isHiddenByAncestor (*object)) {
-	    continue;
-	}
-
-	entries.push_back (
-	    { static_cast<int> (data.type),
-	      (data.castShadow->value->getBool () ? 1 : 0) | (data.useCookie->value->getBool () ? 2 : 0),
-	      glm::dot (data.origin->value->getVec3 (), forward), &data }
-	);
-    }
-
-    std::ranges::stable_sort (entries, [] (const Entry& a, const Entry& b) {
-	if (a.type != b.type) {
-	    return a.type < b.type;
-	}
-	if (a.flags != b.flags) {
-	    return a.flags > b.flags;
-	}
-	return a.depth < b.depth;
-    });
-
-    std::vector<const Light*> lights;
-    lights.reserve (entries.size ());
-
-    for (const auto& entry : entries) {
-	lights.push_back (entry.light);
-    }
-
-    return lights;
-}
 
 std::shared_ptr<const TextureProvider> CScene::getMissingTexture () const {
     if (this->m_missingTexture == nullptr) {
@@ -3011,289 +2206,6 @@ std::shared_ptr<const TextureProvider> CScene::getLightCookie () const {
     );
 }
 
-namespace {
-// point light cube faces as assets/shaders/common_pbr_2.h picks them (CalculateProjectedCoordsPoint), the same
-// matrices sub_140190C80 renders the six viewports with: +x, -x, +y, -y, +z, -z
-glm::mat4 pointFaceView (const int face, const glm::vec3& o) {
-    switch (face) {
-	case 0:
-	    return { { 0, 0, -1, 0 }, { 0, 1, 0, 0 }, { 1, 0, 0, 0 }, { -o.z, -o.y, o.x, 1 } };
-	case 1:
-	    return { { 0, 0, 1, 0 }, { 0, 1, 0, 0 }, { -1, 0, 0, 0 }, { o.z, -o.y, -o.x, 1 } };
-	case 2:
-	    return { { 1, 0, 0, 0 }, { 0, 0, -1, 0 }, { 0, 1, 0, 0 }, { -o.x, -o.z, o.y, 1 } };
-	case 3:
-	    return { { 1, 0, 0, 0 }, { 0, 0, 1, 0 }, { 0, -1, 0, 0 }, { -o.x, o.z, -o.y, 1 } };
-	case 4:
-	    return { { -1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, -1, 0 }, { o.x, -o.y, o.z, 1 } };
-	default:
-	    return { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { -o.x, -o.y, -o.z, 1 } };
-    }
-}
-
-// WE's device projections have 1 at the near plane (sub_14009A360); Volumetrics::spotViewProjection keeps the usual
-// 0 there, this turns one into the other (depth' = 1 - depth)
-glm::mat4 reverseDepth (const glm::mat4& projection) {
-    glm::mat4 reverse (1.0f);
-    reverse[2][2] = -1.0f;
-    reverse[3][2] = 1.0f;
-    return reverse * projection;
-}
-}
-
-void CScene::updateLightingV1 () {
-    auto& lighting = this->m_lightingV1;
-    const LightingV1 counts = lighting;
-
-    lighting = LightingV1 {};
-    lighting.points = counts.points;
-    lighting.spots = counts.spots;
-    lighting.tubes = counts.tubes;
-    lighting.directionals = counts.directionals;
-    lighting.spotCookies = counts.spotCookies;
-    lighting.spotShadowCookies = counts.spotShadowCookies;
-    lighting.spotShadows = counts.spotShadows;
-    lighting.directionalShadows = counts.directionalShadows;
-    lighting.pointShadows = counts.pointShadows;
-    this->m_shadowEntries.clear ();
-    this->m_volumeShadows.clear ();
-
-    if (lighting.points + lighting.spots + lighting.tubes + lighting.directionals == 0) {
-	return;
-    }
-
-    const auto& camera = this->getCamera ();
-    const bool orthographic = camera.isOrthogonal ();
-    const std::vector<const Light*> lights = this->sortedLightingV1Lights ();
-    const bool shadows = this->m_shadowQuality > 0;
-    const int tile = ShadowMapping::tileSize (this->m_shadowQuality);
-    // renderer +104 (eye) and +352 (camera forward) as sub_14017FA70 leaves them
-    const glm::vec3 eye = this->m_fog.eyeWorld;
-    const glm::vec3 forward = orthographic
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
-    const int ssc = lighting.spotShadowCookies;
-    const int sc = lighting.spotCookies;
-    const int ss = lighting.spotShadows;
-
-    // next slot per light class (sub_140190C80): shadowed points first, spots shadow+cookie / cookie / shadow / plain
-    // by castshadow | usecookie << 1, shadowed directionals first; ShadowProjection follows the spot classes, cascades
-    // after them, a directional light takes one feature for its three cascades
-    int pointsLeft = lighting.points;
-    int pointSlot[2] = { lighting.pointShadows, 0 };
-    int pointShadowsLeft = lighting.pointShadows;
-    int pointShadow = 0;
-    int spotsLeft = lighting.spots;
-    int spotSlot[4] = { ssc + sc + ss, ssc + sc, ssc, 0 };
-    int featureSlot[4] = { ssc + sc + ss, ssc + sc, ssc, 0 };
-    int featuresLeft = lighting.features ();
-    int tube = 0;
-    int directionalsLeft = lighting.directionals;
-    int directionalSlot[2] = { lighting.directionalShadows, 0 };
-    const int featureCapacity = static_cast<int> (std::size (lighting.featureProjection));
-
-    for (const Light* entry : lights) {
-	const Light& light = *entry;
-	const glm::mat4 world = this->objectWorldMatrix (light);
-	const glm::vec3 color = light.color->value->getVec3 () * light.intensity->value->getFloat ();
-	const float radius = light.radius->value->getFloat ();
-	const float exponent = light.exponent->value->getFloat ();
-	const glm::vec3 origin (world[3]);
-	const bool shadowed = shadows && light.castShadow->value->getBool ();
-
-	switch (light.type) {
-	    case LightType::Point:
-		{
-		    if (pointsLeft == 0) {
-			break;
-		    }
-
-		    pointsLeft--;
-
-		    if (const int slot = pointSlot[shadowed ? 1 : 0]++; slot < lighting.points) {
-			lighting.pointColor[slot] = glm::vec4 (color, radius);
-			lighting.pointOrigin[slot] = glm::vec4 (origin, exponent);
-		    }
-
-		    if (!shadowed || pointShadowsLeft == 0) {
-			break;
-		    }
-
-		    // sub_14025D420: a fov a bit over 90 degrees per quality, aspect 1, near the light source size (1
-		    // in orthographic scenes), far the radius
-		    pointShadowsLeft--;
-
-		    const int quality = this->m_shadowQuality;
-		    const float fov = quality <= 2 ? 94.0f : quality == 3 ? 92.0f : 91.2f;
-		    const float near
-			= orthographic ? 1.0f : std::max (0.05f, light.lightSourceSize->value->getFloat ());
-		    const float far = std::max (radius, near + 0.01f);
-		    const glm::mat4 projection = ShadowMapping::perspective (fov * 0.017453292f, 1.0f, near, far);
-		    ShadowMapping::Entry shadow { .point = true, .size = tile };
-
-		    lighting.pointShadowProjection[pointShadow]
-			= glm::vec4 (projection[2][2], projection[3][2], projection[2][3], projection[3][3]);
-		    shadow.transform = &lighting.pointShadowProjectionTransform[pointShadow];
-		    pointShadow++;
-
-		    for (int face = 0; face < 6; face++) {
-			shadow.viewProjection[face] = projection * pointFaceView (face, origin);
-		    }
-
-		    this->m_volumeShadows[&light]
-			= { .atlasTransform = shadow.transform,
-			    .pointProjection = lighting.pointShadowProjection[pointShadow - 1] };
-		    this->m_shadowEntries.push_back (shadow);
-		    break;
-		}
-	    case LightType::Spot:
-		{
-		    if (spotsLeft == 0) {
-			break;
-		    }
-
-		    spotsLeft--;
-
-		    const int type
-			= (light.castShadow->value->getBool () ? 1 : 0) | (light.useCookie->value->getBool () ? 2 : 0);
-		    const int kind = type & (shadows ? 3 : 2);
-
-		    // cosines of the cone angles in the .w, the direction is the world matrix's x column as it is
-		    if (const int slot = spotSlot[kind]++; slot < lighting.spots) {
-			lighting.spotColor[slot] = glm::vec4 (color, radius);
-			lighting.spotOrigin[slot]
-			    = glm::vec4 (origin, std::cos (light.innerCone->value->getFloat () * 0.017453292f));
-			lighting.spotDirection[slot] = glm::vec4 (
-			    glm::vec3 (world[0]), std::cos (light.outerCone->value->getFloat () * 0.017453292f)
-			);
-			lighting.spotExponent[slot] = glm::vec4 (exponent, 0.0f, 0.0f, 0.0f);
-		    }
-
-		    if ((!shadowed && !light.useCookie->value->getBool ()) || featuresLeft == 0) {
-			break;
-		    }
-
-		    featuresLeft--;
-
-		    const int feature = featureSlot[kind]++;
-
-		    if (feature >= featureCapacity) {
-			break;
-		    }
-
-		    lighting.featureProjection[feature]
-			= reverseDepth (Volumetrics::spotViewProjection (light, world, orthographic));
-
-		    if (shadowed) {
-			ShadowMapping::Entry shadow { .size = tile,
-						      .transform = &lighting.featureProjectionTransform[feature] };
-			shadow.viewProjection[0] = lighting.featureProjection[feature];
-			this->m_volumeShadows[&light]
-			    = { .matrix = lighting.featureProjection[feature], .atlasTransform = shadow.transform };
-			this->m_shadowEntries.push_back (shadow);
-		    }
-		    break;
-		}
-	    case LightType::Tube:
-		if (tube < lighting.tubes) {
-		    lighting.tubeColor[tube] = glm::vec4 (color, radius);
-		    lighting.tubeOriginA[tube] = glm::vec4 (origin, exponent);
-		    lighting.tubeOriginB[tube]
-			= glm::vec4 (glm::vec3 (world * glm::vec4 (light.controlPoint->value->getVec3 (), 1.0f)), 0.0f);
-		    tube++;
-		}
-		break;
-	    case LightType::Directional:
-		{
-		    if (directionalsLeft == 0) {
-			break;
-		    }
-
-		    directionalsLeft--;
-
-		    if (const int slot = directionalSlot[shadowed ? 1 : 0]++; slot < lighting.directionals) {
-			lighting.directionalColor[slot] = glm::vec4 (color, 1.0f);
-			lighting.directionalDirection[slot] = glm::vec4 (-glm::vec3 (world[0]), 0.0f);
-		    }
-
-		    if (!shadowed || featuresLeft == 0) {
-			break;
-		    }
-
-		    featuresLeft--;
-
-		    // sub_14025D370 / sub_140190C80: each cascade is a square of its distance, centered half of it
-		    // ahead of the eye (forward along the light half counted, z 0 in 2D), snapped to texels on the
-		    // light's y/z; view down the light's x axis like a spot, ortho box (sub_14009A630) of +-distance/2
-		    // and depth +-range/2
-		    const float cascade0 = light.cascadeDistance[0]->value->getFloat ();
-		    const float cascade1 = light.cascadeDistance[1]->value->getFloat ();
-		    const float cascade2 = light.cascadeDistance[2]->value->getFloat ();
-		    const glm::vec2 ranges[3] = {
-			{ cascade0, cascade1 * 4.0f },
-			{ cascade1, cascade1 * 4.0f },
-			{ cascade2, std::max (cascade2 * 1.5f, cascade1 * 4.0f) },
-		    };
-		    const glm::vec3 direction = glm::normalize (glm::vec3 (world[0]));
-		    const glm::vec3 y (world[1]);
-		    const glm::vec3 z (world[2]);
-		    const glm::vec3 rows[3]
-			= { Volumetrics::approximateNormalize (z), Volumetrics::approximateNormalize (y),
-			    Volumetrics::approximateNormalize (-glm::vec3 (world[0])) };
-		    const glm::vec3 ahead = forward - direction * (glm::dot (forward, direction) * 0.5f);
-
-		    for (const glm::vec2& range : ranges) {
-			const float half = range.x * 0.5f;
-			glm::vec3 center = eye + ahead * half;
-
-			if (orthographic) {
-			    center.z = 0.0f;
-			}
-
-			const float texel = range.x / static_cast<float> (tile);
-			const float alongZ = glm::dot (z, center);
-			const float alongY = glm::dot (y, center);
-
-			center -= y * std::fmod (alongY, texel);
-			center -= z * std::fmod (alongZ, texel);
-
-			glm::mat4 view (1.0f);
-
-			for (int row = 0; row < 3; row++) {
-			    for (int column = 0; column < 3; column++) {
-				view[column][row] = rows[row][column];
-			    }
-
-			    view[3][row] = -glm::dot (rows[row], center);
-			}
-
-			glm::mat4 projection (1.0f);
-			projection[0][0] = 1.0f / half;
-			projection[1][1] = 1.0f / half;
-			projection[2][2] = 1.0f / range.y;
-			projection[3][2] = 0.5f;
-
-			const int feature = featureSlot[0]++;
-
-			if (feature >= featureCapacity) {
-			    continue;
-			}
-
-			lighting.featureProjection[feature] = projection * view;
-
-			ShadowMapping::Entry shadow { .size = tile,
-						      .transform = &lighting.featureProjectionTransform[feature] };
-			shadow.viewProjection[0] = lighting.featureProjection[feature];
-			this->m_shadowEntries.push_back (shadow);
-		    }
-		    break;
-		}
-	    default:
-		break;
-	}
-    }
-}
-
 const CScene::LayerTarget* CScene::getLayerTarget () const {
     return this->m_layerTargets.empty () ? nullptr : &this->m_layerTargets.back ();
 }
@@ -3309,7 +2221,6 @@ bool CScene::isDrawnByPassthroughLayer (const CObject& object) const {
 	    return false;
 	}
 
-	// one set up without children leaves later ones to the scene
 	if (isPassthroughImage (*parent)) {
 	    return parent->as<Objects::CImage> ()->drawsPassthroughChildren ();
 	}
@@ -3333,7 +2244,6 @@ std::vector<CObject*> CScene::childrenOf (int id) const {
 	}
     }
 
-    // unlisted objects after the listed ones
     for (auto* object : this->m_objectsByRenderOrder) {
 	if (object->getObject ().parent == id && std::ranges::find (children, object) == children.end ()) {
 	    children.push_back (object);
@@ -3700,145 +2610,6 @@ std::optional<float> CScene::spriteSheetSyncDelay () const {
     return 0.0f;
 }
 
-std::vector<CObject*> CScene::getLayers () const { return this->m_objectsByRenderOrder; }
-
-int CScene::getObjectIndex (const CObject* object) const {
-    const auto layers = this->getLayers ();
-    const auto it = std::ranges::find (layers, object);
-
-    if (it == layers.end ()) {
-	return -1;
-    }
-
-    return static_cast<int> (std::distance (layers.begin (), it));
-}
-
-void CScene::appendLayer (CObject* object) { this->m_objectsByRenderOrder.push_back (object); }
-
-Render::CObject* CScene::buildLayer (JSON layerJson) {
-    const int id = this->m_nextDynamicLayerId++;
-
-    layerJson["id"] = id;
-    if (!layerJson.contains ("name") || !layerJson["name"].is_string ()) {
-	layerJson["name"] = "scriptlayer_" + std::to_string (id);
-    }
-    if (!layerJson.contains ("visible")) {
-	layerJson["visible"] = true;
-    }
-
-    auto objectData = ObjectParser::parse (layerJson, this->getScene ().project);
-    Render::CObject* renderObject = this->createObject (*objectData);
-
-    if (renderObject == nullptr) {
-	return nullptr;
-    }
-
-    this->m_dynamicObjectData.emplace (id, std::move (objectData));
-    this->appendLayer (renderObject);
-
-    return renderObject;
-}
-
-// scripts write into createLayer()'s result without a null check, so failures get a scriptable, non-rendering
-// placeholder
-Render::CObject* CScene::createPlaceholderLayer () {
-    try {
-	const int id = this->m_nextDynamicLayerId++;
-	const JSON placeholderJson
-	    = { { "id", id }, { "name", "scriptlayer_" + std::to_string (id) }, { "visible", true } };
-	auto objectData = ObjectParser::parse (placeholderJson, this->getScene ().project);
-	auto* renderObject = new Scripting::ScriptableObject (*this, *objectData);
-
-	this->m_objects.emplace (renderObject->getId (), renderObject);
-	this->m_dynamicObjectData.emplace (id, std::move (objectData));
-	this->appendLayer (renderObject);
-
-	return renderObject;
-    } catch (const std::exception& placeholderError) {
-	sLog.error ("createLayer placeholder fallback also failed: ", placeholderError.what ());
-	return nullptr;
-    }
-}
-
-Render::CObject* CScene::createLayer (const std::string& imagePath) {
-    // createObject() throws on a missing asset, and unwinding a C++ exception through the V8 callback is undefined
-    // behavior
-    try {
-	if (const auto cached = this->m_createLayerAliases.find (imagePath);
-	    cached != this->m_createLayerAliases.end ()) {
-	    return this->buildLayer ({ { "image", cached->second } });
-	}
-
-	return this->buildLayer ({ { "image", imagePath } });
-    } catch (const std::exception& e) {
-	// scripts written against a workshop dependency's original layout use the un-prefixed name, try the prefixed
-	// copy first
-	if (const auto alias = this->getScene ().project.assetLocator->resolveWorkshopDependencyAlias (imagePath);
-	    alias.has_value () && !this->m_createLayerAliases.contains (imagePath)) {
-	    try {
-		sLog.out (
-		    "createLayer: '", imagePath, "' not found, found and using workshop-dependency copy '",
-		    alias->string (), "' instead"
-		);
-		auto* layer = this->buildLayer ({ { "image", alias->string () } });
-		this->m_createLayerAliases.emplace (imagePath, alias->string ());
-		return layer;
-	    } catch (const std::exception& aliasError) {
-		sLog.error (
-		    "createLayer: workshop-dependency copy '", alias->string (), "' also failed: ", aliasError.what ()
-		);
-	    }
-	} else {
-	    sLog.error (
-		"createLayer failed for '", imagePath, "', falling back to an invisible placeholder: ", e.what ()
-	    );
-	}
-
-	return this->createPlaceholderLayer ();
-    }
-}
-
-Render::CObject* CScene::createLayerFromConfig (JSON config) {
-    // WE (scenescript64 sub_180011340): a config with "color" and no layer type key becomes a solid layer
-    static constexpr std::array layerTypes
-	= { "model", "particle", "sprite", "image", "text", "light", "sound", "camera" };
-
-    if (config.contains ("color")
-	&& std::ranges::none_of (layerTypes, [&config] (const char* key) { return config.contains (key); })) {
-	// ortho scenes get the depth tested material (sub_181633290)
-	config["image"] = this->getCamera ().isOrthogonal () ? "models/util/solidlayer_depthtest.json"
-							     : "models/util/solidlayer.json";
-    }
-
-    try {
-	return this->buildLayer (config);
-    } catch (const std::exception& e) {
-	sLog.error (
-	    "createLayer failed for ", config.dump (), ", falling back to an invisible placeholder: ", e.what ()
-	);
-	return this->createPlaceholderLayer ();
-    }
-}
-
-void CScene::sortLayer (CObject* object, int index) {
-    const auto current = std::ranges::find (this->m_objectsByRenderOrder, object);
-
-    if (current == this->m_objectsByRenderOrder.end ()) {
-	return;
-    }
-
-    this->m_objectsByRenderOrder.erase (current);
-
-    // index counts script-visible layers, so place it before whichever layer currently holds that slot
-    const auto layers = this->getLayers ();
-    const int clampedIndex = std::clamp (index, 0, static_cast<int> (layers.size ()));
-    const auto before = clampedIndex < static_cast<int> (layers.size ())
-	? std::ranges::find (this->m_objectsByRenderOrder, layers[clampedIndex])
-	: this->m_objectsByRenderOrder.end ();
-
-    this->m_objectsByRenderOrder.insert (before, object);
-}
-
 void CScene::loadStaticCamera () {
     if (this->m_staticCameraLoaded) {
 	return;
@@ -3856,197 +2627,6 @@ void CScene::loadStaticCamera () {
 	this->m_staticCamera.center = this->m_camera->getCenter ();
 	this->m_staticCamera.up = this->m_camera->getUp ();
     }
-}
-
-uint32_t CScene::createModelData (const ModelData::Config& config, ModelData::Error& error) {
-    return this->m_modelData.create (
-	config,
-	[this] (const std::string& material, uint32_t format) {
-	    return this->checkModelDataMaterial (material, format);
-	},
-	error
-    );
-}
-
-void CScene::applyModelData (uint32_t token, const ModelData::Config& config, bool replace, ModelData::Error& error) {
-    this->m_modelData.apply (
-	token, config, replace,
-	[this] (const std::string& material, uint32_t format) {
-	    return this->checkModelDataMaterial (material, format);
-	},
-	error
-    );
-}
-
-void CScene::destroyModelData (uint32_t token) { this->m_modelData.release (token); }
-
-std::shared_ptr<ModelData::Model> CScene::acquireModelData (int token) { return this->m_modelData.acquire (token); }
-
-void CScene::storeParsedModel (const std::string& filename, std::shared_ptr<Objects::ParsedModel> parsed) {
-    const Debugging::LockGuard lock (this->m_modelFilesMutex);
-
-    this->m_parsedModels.emplace (filename, std::move (parsed));
-}
-
-std::shared_ptr<Objects::ParsedModel> CScene::takeParsedModel (const std::string& filename) {
-    const Debugging::LockGuard lock (this->m_modelFilesMutex);
-    const auto found = this->m_parsedModels.find (filename);
-
-    if (found == this->m_parsedModels.end ()) {
-	return nullptr;
-    }
-
-    auto parsed = std::move (found->second);
-
-    this->m_parsedModels.erase (found);
-
-    return parsed;
-}
-
-std::shared_ptr<const std::vector<char>> CScene::readModelFile (const std::string& filename) {
-    {
-	const Debugging::LockGuard lock (this->m_modelFilesMutex);
-
-	if (const auto it = this->m_modelFiles.find (filename); it != this->m_modelFiles.end ()) {
-	    return it->second;
-	}
-    }
-
-    const auto stream = this->getScene ().project.assetLocator->read (filename);
-    auto data = std::make_shared<std::vector<char>> ();
-
-    stream->seekg (0, std::ios::end);
-
-    if (const auto size = stream->tellg (); size > 0) {
-	data->resize (static_cast<size_t> (size));
-	stream->seekg (0, std::ios::beg);
-	stream->read (data->data (), size);
-	data->resize (static_cast<size_t> (stream->gcount ()));
-    } else {
-	stream->clear ();
-	stream->seekg (0, std::ios::beg);
-    }
-
-    char buffer[65536];
-
-    while (stream->read (buffer, sizeof (buffer)) || stream->gcount () > 0) {
-	data->insert (data->end (), buffer, buffer + stream->gcount ());
-    }
-
-    if (this->m_loading) {
-	const Debugging::LockGuard lock (this->m_modelFilesMutex);
-
-	return this->m_modelFiles.emplace (filename, data).first->second;
-    }
-
-    return data;
-}
-
-void CScene::releaseModelData (uint32_t token) { this->m_modelData.release (token); }
-
-ModelData::Error CScene::checkModelDataMaterial (const std::string& material, uint32_t format) {
-    const auto key = std::make_pair (material, format);
-
-    if (const auto cached = this->m_modelDataMaterialChecks.find (key);
-	cached != this->m_modelDataMaterialChecks.end ()) {
-	return cached->second;
-    }
-
-    // semantic of every vertex format bit and of every attribute name WE's shader translation knows (0x140482AF0,
-    // 0x140484A90), sub_1400D7B60 only compares semantic names
-    static const std::pair<uint32_t, const char*> formatSemantics[] = {
-	{ 0x1, "POSITION" },      { 0x10000, "POSITION" },      { 0x2000000, "POSITION" },    { 0x2, "NORMAL" },
-	{ 0x4, "TANGENT" },       { 0x800000, "BLENDINDICES" }, { 0x1000000, "BLENDWEIGHT" }, { 0x8, "TEXCOORD" },
-	{ 0x10, "TEXCOORD" },     { 0x20, "TEXCOORD" },         { 0x40, "TEXCOORD" },         { 0x80, "TEXCOORD" },
-	{ 0x100, "TEXCOORD" },    { 0x200, "TEXCOORD" },        { 0x400, "TEXCOORD" },        { 0x800, "TEXCOORD" },
-	{ 0x1000, "TEXCOORD" },   { 0x2000, "TEXCOORD" },       { 0x4000, "TEXCOORD" },       { 0x20000, "TEXCOORD" },
-	{ 0x40000, "TEXCOORD" },  { 0x80000, "TEXCOORD" },      { 0x100000, "TEXCOORD" },     { 0x200000, "TEXCOORD" },
-	{ 0x400000, "TEXCOORD" }, { 0x8000, "COLOR" },
-    };
-    static const std::map<std::string, std::string> attributeSemantics = {
-	{ "a_Position", "POSITION" },        { "a_PositionVec4", "POSITION" },
-	{ "a_PositionC1", "POSITION" },      { "a_Normal", "NORMAL" },
-	{ "a_Tangent4", "TANGENT" },         { "a_BlendIndices", "BLENDINDICES" },
-	{ "a_BlendWeights", "BLENDWEIGHT" }, { "a_TexCoord", "TEXCOORD" },
-	{ "a_TexCoordVec3", "TEXCOORD" },    { "a_TexCoordVec4", "TEXCOORD" },
-	{ "a_TexCoordC1", "TEXCOORD" },      { "a_TexCoordVec3C1", "TEXCOORD" },
-	{ "a_TexCoordVec4C1", "TEXCOORD" },  { "a_TexCoordC2", "TEXCOORD" },
-	{ "a_TexCoordVec3C2", "TEXCOORD" },  { "a_TexCoordVec4C2", "TEXCOORD" },
-	{ "a_TexCoordC3", "TEXCOORD" },      { "a_TexCoordVec3C3", "TEXCOORD" },
-	{ "a_TexCoordVec4C3", "TEXCOORD" },  { "a_TexCoordC4", "TEXCOORD" },
-	{ "a_TexCoordVec3C4", "TEXCOORD" },  { "a_TexCoordVec4C4", "TEXCOORD" },
-	{ "a_TexCoordC5", "TEXCOORD" },      { "a_TexCoordVec3C5", "TEXCOORD" },
-	{ "a_TexCoordVec4C5", "TEXCOORD" },  { "a_Color", "COLOR" },
-    };
-    static const std::regex input (R"(\bin\s+\w+\s+(a_\w+)\s*;)");
-
-    ModelData::Error result = ModelData::Error::None;
-    const auto& project = this->getScene ().project;
-    const auto loaded = Data::Parsers::MaterialParser::load (project, material);
-
-    if (loaded == nullptr || loaded->passes.empty ()) {
-	result = ModelData::Error::InvalidMaterial;
-    } else {
-	// the program WE compiles for the material by itself (sub_1401A5C40): the pass's combos plus the scene wide
-	// defines every pass gets
-	const auto& pass = *loaded->passes.front ();
-	ComboMap combos = pass.combos;
-	const ComboMap overrideCombos;
-	const TextureMap overrideTextures;
-	static const ShaderConstantMap noConstants;
-
-	if (this->getCamera ().isOrthogonal ()) {
-	    combos.insert_or_assign ("SCENE_ORTHO", 1);
-	}
-
-	if (this->isHDR ()) {
-	    combos.insert_or_assign ("HDR", 1);
-	}
-
-	try {
-	    Shaders::Shader shader (
-		*project.assetLocator, pass.shader, combos, overrideCombos, pass.textures, overrideTextures, noConstants
-	    );
-	    const auto sources = WallpaperEngine::Render::Shaders::GLSLContext::toGlsl (
-		shader.vertex (), shader.fragment (), pass.shader
-	    );
-	    std::set<std::string> provided;
-
-	    for (const auto& [bit, semantic] : formatSemantics) {
-		if (format & bit) {
-		    provided.insert (semantic);
-		}
-	    }
-
-	    // the translation keeps the original source in an "#if 0" block at the end, that doesn't count
-	    const std::string code = sources.vertex.substr (0, sources.vertex.rfind ("\n#if 0"));
-
-	    for (std::sregex_iterator it (code.begin (), code.end (), input), end; it != end; ++it) {
-		const std::string name = (*it)[1].str ();
-		const auto semantic = attributeSemantics.find (name);
-		const std::regex use ("\\b" + name + "\\b");
-		const auto uses
-		    = std::distance (std::sregex_iterator (code.begin (), code.end (), use), std::sregex_iterator ());
-
-		// the D3D input signature only has the inputs the shader reads: live WE takes a position-only shape
-		// with util/flat.json, whose flat.vert declares a_Color but only reads it with VERTEXCOLOR
-		if (uses < 2) {
-		    continue;
-		}
-
-		if (semantic != attributeSemantics.end () && !provided.contains (semantic->second)) {
-		    result = ModelData::Error::ShaderExpectingMoreVertexData;
-		    break;
-		}
-	    }
-	} catch (const std::exception& e) {
-	    sLog.error ("Model data material ", material, " has no usable shader: ", e.what ());
-	    result = ModelData::Error::InvalidMaterial;
-	}
-    }
-
-    this->m_modelDataMaterialChecks.emplace (key, result);
-    return result;
 }
 
 bool CScene::wantsPointerButtons () const {

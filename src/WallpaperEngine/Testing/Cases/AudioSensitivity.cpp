@@ -1,18 +1,14 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "WallpaperEngine/Application/ApplicationContext.h"
+#include "TestContext.h"
 #include "WallpaperEngine/Data/Utils/AudioSensitivity.h"
+#include "WallpaperEngine/Render/Objects/AudioBandRange.h"
 
 using WallpaperEngine::Application::ApplicationContext;
 using WallpaperEngine::Data::Utils::scaleAudioRange;
-
-namespace {
-ApplicationContext makeContext () {
-    static const char* argv[] = { "linux-wallpaperengine" };
-    return { 1, const_cast<char**> (argv) };
-}
-}
+using WallpaperEngine::Render::Objects::audioBandRange;
+using WallpaperEngine::Testing::makeContext;
 
 TEST_CASE ("resolveAudioSensitivity matches by object id") {
     auto context = makeContext ();
@@ -90,4 +86,14 @@ TEST_CASE ("scaleAudioRange works for a midpoint other than 1.0") {
 
     CHECK (min == Catch::Approx (0.4f));
     CHECK (max == Catch::Approx (0.6f));
+}
+
+TEST_CASE ("An audio band range is clamped to 15 and swapped like WE's parser leaves it") {
+    CHECK (audioBandRange (0, 1) == std::pair (0, 1));
+    // 1326866242's operator names start 4 and end 1, WE samples bands 1 to 4
+    CHECK (audioBandRange (4, 1) == std::pair (1, 4));
+    CHECK (audioBandRange (0, 16) == std::pair (0, 15));
+    // compared as unsigned: a negative index is above 15
+    CHECK (audioBandRange (-1, 3) == std::pair (3, 15));
+    CHECK (audioBandRange (15, 15) == std::pair (15, 15));
 }

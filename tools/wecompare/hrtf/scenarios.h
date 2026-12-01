@@ -14,7 +14,6 @@ struct Block {
 constexpr int UpdateSize = 1024;
 constexpr int Blocks = 60;
 
-/** a 440 Hz tone with LCG noise on top, the same bits on both sides */
 inline std::vector<float> signal (int frames, uint32_t seed) {
     std::vector<float> samples (frames);
 
@@ -35,7 +34,6 @@ inline std::vector<float> impulse (int frames) {
     return samples;
 }
 
-/** moves around the listener: every azimuth, elevations up and down, 0.3 to 4.3 units away, now and then on it */
 inline std::vector<Block> movingPath () {
     std::vector<Block> path;
 
@@ -58,7 +56,6 @@ struct Scenario {
     std::vector<Block> path;
 };
 
-/** moving | center | impulse | stereo */
 inline Scenario scenario (const std::string& name) {
     Scenario s { name == "stereo", {}, {} };
 

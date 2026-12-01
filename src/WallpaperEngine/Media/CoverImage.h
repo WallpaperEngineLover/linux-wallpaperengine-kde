@@ -16,6 +16,8 @@ struct CoverImage {
 
 std::optional<std::filesystem::path> localCoverPath (std::string_view url);
 
+std::optional<std::vector<uint8_t>> decodeDataUrl (std::string_view url);
+
 /** Format is sniffed, browsers write WebP into .jpg files. Refuses sides over 4096 */
 std::optional<CoverImage> decodeCoverImage (std::span<const uint8_t> bytes);
 

@@ -1,5 +1,10 @@
 #include "ShaderCache.h"
 
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
+#include "WallpaperEngine/FileSystem/StateDirectory.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -14,16 +19,6 @@ namespace {
 constexpr char MAGIC[8] = { 'L', 'W', 'E', 'S', 'H', 'C', '0', '1' };
 // pruned to 3/4 of this on a run's first write and again every 1/16 of it written
 constexpr uint64_t SIZE_LIMIT = 256ull * 1024 * 1024;
-
-uint64_t fnv1a (const std::string& data) {
-    uint64_t hash = 0xcbf29ce484222325ull;
-
-    for (const unsigned char c : data) {
-	hash = (hash ^ c) * 0x100000001b3ull;
-    }
-
-    return hash;
-}
 
 uint64_t mix64 (const std::string& data) {
     uint64_t hash = 0x9e3779b97f4a7c15ull ^ data.size ();
@@ -79,15 +74,9 @@ bool readString (const std::string& in, size_t& offset, std::string& value) {
 }
 
 std::filesystem::path cacheDirectory () {
-    if (const char* home = std::getenv ("XDG_CACHE_HOME"); home != nullptr && home[0] == '/') {
-	return std::filesystem::path (home) / "linux-wallpaperengine" / "shaders";
-    }
+    const auto root = WallpaperEngine::FileSystem::cacheRoot ();
 
-    if (const char* home = std::getenv ("HOME"); home != nullptr && home[0] != '\0') {
-	return std::filesystem::path (home) / ".cache" / "linux-wallpaperengine" / "shaders";
-    }
-
-    return {};
+    return root.empty () ? root : root / "shaders";
 }
 }
 
@@ -110,20 +99,18 @@ std::optional<ShaderCache::Entry> ShaderCache::entry (const std::string& kind, c
 	return std::nullopt;
     }
 
-    char name[17];
-    snprintf (name, sizeof (name), "%016llx", static_cast<unsigned long long> (fnv1a (key)));
-
-    return Entry { .path = this->m_directory / kind / name, .check = mix64 (key) };
+    return Entry { .path = this->m_directory / kind / WallpaperEngine::Data::Utils::fnv1aHex (key),
+		   .check = mix64 (key) };
 }
 
 std::optional<std::string> ShaderCache::read (const Entry& entry) {
-    std::ifstream file (entry.path, std::ios::binary);
+    auto loaded = WallpaperEngine::Data::Utils::tryReadText (entry.path);
 
-    if (!file) {
+    if (!loaded) {
 	return std::nullopt;
     }
 
-    std::string data ((std::istreambuf_iterator<char> (file)), std::istreambuf_iterator<char> ());
+    std::string data = std::move (*loaded);
     uint64_t check;
 
     if (data.size () < sizeof (MAGIC) + 8 || memcmp (data.data (), MAGIC, sizeof (MAGIC)) != 0) {
@@ -136,10 +123,18 @@ std::optional<std::string> ShaderCache::read (const Entry& entry) {
 	return std::nullopt;
     }
 
+    // the age is what prune () sorts by: a touch per hour keeps the order without a metadata write per hit
     std::error_code error;
-    std::filesystem::last_write_time (entry.path, std::filesystem::file_time_type::clock::now (), error);
+    const auto now = std::filesystem::file_time_type::clock::now ();
+    const auto written = std::filesystem::last_write_time (entry.path, error);
 
-    return data.substr (sizeof (MAGIC) + 8);
+    if (!error && now - written > std::chrono::hours (1)) {
+	std::filesystem::last_write_time (entry.path, now, error);
+    }
+
+    data.erase (0, sizeof (MAGIC) + 8);
+
+    return data;
 }
 
 void ShaderCache::write (const Entry& entry, const std::string& payload) {
@@ -150,32 +145,14 @@ void ShaderCache::write (const Entry& entry, const std::string& payload) {
 	return;
     }
 
-    const auto temporary = entry.path.string () + "." + std::to_string (getpid ()) + ".tmp";
+    const std::string_view magic (MAGIC, sizeof (MAGIC));
+    const std::string_view check (reinterpret_cast<const char*> (&entry.check), 8);
 
-    {
-	std::ofstream file (temporary, std::ios::binary | std::ios::trunc);
-
-	if (!file) {
-	    return;
-	}
-
-	file.write (MAGIC, sizeof (MAGIC));
-	file.write (reinterpret_cast<const char*> (&entry.check), 8);
-	file.write (payload.data (), static_cast<std::streamsize> (payload.size ()));
-
-	if (!file) {
-	    file.close ();
-	    std::filesystem::remove (temporary, error);
-	    return;
-	}
-    }
-
-    std::filesystem::rename (temporary, entry.path, error);
-
-    if (error) {
-	std::filesystem::remove (temporary, error);
+    if (!WallpaperEngine::Data::Utils::writeFileAtomic (entry.path, { magic, check, payload })) {
 	return;
     }
+
+    Debugging::LockGuard lock (this->m_mutex);
 
     this->m_bytesWritten += payload.size ();
 
@@ -231,7 +208,6 @@ void ShaderCache::prune () {
 }
 
 std::optional<GLSLContext::Sources> ShaderCache::loadTranslation (const std::string& key) {
-    Debugging::LockGuard lock (this->m_mutex);
     const auto entry = this->entry ("translations", key);
 
     if (!entry.has_value ()) {
@@ -256,7 +232,6 @@ std::optional<GLSLContext::Sources> ShaderCache::loadTranslation (const std::str
 }
 
 void ShaderCache::storeTranslation (const std::string& key, const GLSLContext::Sources& sources) {
-    Debugging::LockGuard lock (this->m_mutex);
     const auto entry = this->entry ("translations", key);
 
     if (!entry.has_value ()) {
@@ -273,7 +248,6 @@ void ShaderCache::storeTranslation (const std::string& key, const GLSLContext::S
 }
 
 std::optional<std::string> ShaderCache::loadText (const std::string& kind, const std::string& key) {
-    Debugging::LockGuard lock (this->m_mutex);
     const auto entry = this->entry (kind, key);
 
     if (!entry.has_value ()) {
@@ -284,12 +258,17 @@ std::optional<std::string> ShaderCache::loadText (const std::string& kind, const
 }
 
 void ShaderCache::storeText (const std::string& kind, const std::string& key, const std::string& text) {
-    Debugging::LockGuard lock (this->m_mutex);
     const auto entry = this->entry (kind, key);
 
     if (entry.has_value ()) {
 	this->write (*entry, text);
     }
+}
+
+std::optional<ShaderCache::Entry> ShaderCache::programEntry (const std::string& key) {
+    Debugging::LockGuard lock (this->m_mutex);
+
+    return this->entry ("programs", this->m_driver + key);
 }
 
 bool ShaderCache::programsSupported () {
@@ -324,8 +303,7 @@ GLuint ShaderCache::loadProgram (const std::string& key) {
 	return 0;
     }
 
-    Debugging::LockGuard lock (this->m_mutex);
-    const auto entry = this->entry ("programs", this->m_driver + key);
+    const auto entry = this->programEntry (key);
 
     if (!entry.has_value ()) {
 	return 0;
@@ -361,8 +339,7 @@ void ShaderCache::storeProgram (const std::string& key, GLuint program) {
 	return;
     }
 
-    Debugging::LockGuard lock (this->m_mutex);
-    const auto entry = this->entry ("programs", this->m_driver + key);
+    const auto entry = this->programEntry (key);
     GLint length = 0;
 
     if (!entry.has_value ()) {

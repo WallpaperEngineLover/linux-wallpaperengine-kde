@@ -53,12 +53,12 @@ for type in "${types[@]}"; do
     fi
     if [ $host = 1 ]; then
         label="clang $type ($(clang++ --version | head -1))"
-        cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE="$type" -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ \
+        cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE="$type" -DLWE_DISABLE_EDITOR=ON -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ \
             > "$dir/configure.log" 2>&1 && cmake --build "$dir" --config "$type" -j "$jobs" > "$dir/build.log" 2>&1
     else
         label="clang $type (Ubuntu 24.04 rootfs, clang 18)"
         BINDS="-b $ROOT:/src -b $dir:/build" "$ROOT/tools/distro_rootfs.sh" run "$CI_ROOTFS" bash -c "
-            cmake -S /src -B /build -DCMAKE_BUILD_TYPE=$type -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ \
+            cmake -S /src -B /build -DCMAKE_BUILD_TYPE=$type -DLWE_DISABLE_EDITOR=ON -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ \
                 > /build/configure.log 2>&1 && cmake --build /build --config $type -j $jobs > /build/build.log 2>&1"
     fi
     if [ $? -eq 0 ]; then

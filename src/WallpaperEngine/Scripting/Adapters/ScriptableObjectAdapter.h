@@ -30,6 +30,10 @@ class CImage;
 class CParticle;
 }
 
+namespace WallpaperEngine::Render::Objects::Effects {
+class CPass;
+}
+
 namespace WallpaperEngine::Scripting {
 class ScriptEngine;
 class ScriptableObject;
@@ -51,8 +55,6 @@ struct VideoTexture {
     std::vector<v8::Global<v8::Function>> endedCallbacks = {};
 };
 
-/** What scripts reach a layer through. Lives as long as the layer, JS objects refer to it by `handle` and find nothing
- * once it is gone */
 struct Layer {
     ScriptableObject* object = nullptr;
     void* handle = nullptr;
@@ -98,6 +100,7 @@ public:
     [[nodiscard]] bool hasEffectHandles (const Data::Model::Object& object) const;
     v8::Local<v8::Value> effect (Data::Model::ImageEffect& effect);
     v8::Local<v8::Value> material (Data::Model::ImageEffect& effect, size_t passIndex);
+    v8::Local<v8::Value> ownMaterial (int objectId, size_t passIndex);
     /** IAnimation of an animated property's timeline, one JS object per timeline (sub_14018DB00 keeps it at +248) */
     v8::Local<v8::Value> animation (int systemId, int clockId);
     // a script object like scenescript64 builds WE's natives: own enumerable data properties with live values,
@@ -110,6 +113,10 @@ public:
     ScriptEngine& getEngine () const { return m_engine; }
 
 private:
+    v8::Local<v8::Value> materialObject (
+	const void* owner, size_t passIndex, const std::function<Render::Objects::Effects::CPass*()>& passOf,
+	const std::function<std::string ()>& groupOf
+    );
     ScriptEngine& m_engine;
 
     std::unordered_map<const ScriptableObject*, std::unique_ptr<Layer>> m_layers;
@@ -117,14 +124,11 @@ private:
     HandleTable<NativeProperty> m_nativeHandles;
     std::unordered_map<int, v8::Global<v8::Object>> m_animations;
     std::unordered_map<const Data::Model::ImageEffect*, v8::Global<v8::Object>> m_effects;
-    std::map<std::pair<const Data::Model::ImageEffect*, size_t>, v8::Global<v8::Object>> m_materials;
+    std::map<std::pair<const void*, size_t>, v8::Global<v8::Object>> m_materials;
     // blending, alphawriting, depthtest, depthwrite, cullmode (material +496..+500)
-    std::map<std::pair<const Data::Model::ImageEffect*, size_t>, std::array<uint8_t, 5>> m_materialStates;
-    // the native objects' members, their accessors point into these
+    std::map<std::pair<const void*, size_t>, std::array<uint8_t, 5>> m_materialStates;
     std::vector<std::unique_ptr<std::vector<NativeProperty>>> m_nativeMembers;
     v8::Global<v8::Private> m_layerKey;
-    // layers and native objects are instances of these, like WE's template objects: their own prototype over
-    // Object.prototype with an anonymous constructor (V8 then names them '[object Object]' in its errors)
     v8::Global<v8::Function> m_layerConstructor;
     v8::Global<v8::Function> m_nativeConstructor;
 };

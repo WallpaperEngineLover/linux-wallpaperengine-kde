@@ -1,18 +1,22 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
 #include <unistd.h>
 
+#include "WallpaperEngine/Application/DayFraction.h"
 #include "WallpaperEngine/Application/PlaylistSchedule.h"
 
 using namespace WallpaperEngine::Application;
 
 TEST_CASE ("Daytime items without an end share the day up to the next one that has one") {
-    // 4 items, the second one ends at noon: the first two split the morning, the others the afternoon
     const auto ends = daytimeEnds ({ 0.0f, 0.5f, 0.0f, 0.0f });
 
     REQUIRE (ends.size () == 4);
@@ -92,7 +96,6 @@ TEST_CASE ("Items past the seventh never come up on a day of week playlist") {
 }
 
 TEST_CASE ("Days of the week count from the first day of the locale") {
-    // tm_wday: 0 Sunday, 1 Monday, 6 Saturday
     CHECK (dayOfWeekPosition (1, 1) == 0.0f);
     CHECK (dayOfWeekPosition (0, 1) == 6.0f);
     CHECK (dayOfWeekPosition (0, 0) == 0.0f);
@@ -122,7 +125,6 @@ TEST_CASE ("A logon playlist shows the next item in every new session and the sa
     CHECK (logonIndex (file, "mine", 3, "boot2:1") == 2);
     CHECK (logonIndex (file, "mine", 3, "boot3:1") == 0);
 
-    // fewer items than before wrap around instead of running off the end
     CHECK (logonIndex (file, "mine", 2, "boot4:1") == 1);
 
     std::filesystem::remove_all (dir);
@@ -172,7 +174,6 @@ TEST_CASE ("The login marker stays for the life of its folder") {
     std::filesystem::remove_all (dir);
     std::filesystem::create_directories (dir);
 
-    // a folder that was cleared by a logout gives the next login another id
     CHECK (loginMarker (dir) != first);
 
     std::filesystem::remove_all (dir);
@@ -238,4 +239,28 @@ TEST_CASE ("A logon playlist ignores state entries of the wrong type") {
     CHECK (logonIndex (file, "list", 3, "a") == 0);
 
     std::filesystem::remove_all (dir);
+}
+
+// live WE (Windows rig, probes/api_cases.py group daytime): Math.round (engine.timeOfDay * 86400) is the seconds of the
+// day, the value is not stepped by the minute
+TEST_CASE ("The day fraction of g_Daytime counts seconds and milliseconds") {
+    std::tm local {};
+    local.tm_year = 126;
+    local.tm_mon = 10;
+    local.tm_mday = 25;
+    local.tm_hour = 6;
+    local.tm_min = 45;
+    local.tm_sec = 30;
+    local.tm_isdst = -1;
+
+    const auto start = std::chrono::system_clock::from_time_t (std::mktime (&local));
+    const double seconds = 6 * 3600 + 45 * 60 + 30;
+
+    CHECK (localDayFraction (start) == Catch::Approx (seconds / 86400.0).margin (1e-7));
+    CHECK (
+	localDayFraction (start + std::chrono::milliseconds (500))
+	== Catch::Approx ((seconds + 0.5) / 86400.0).margin (1e-7)
+    );
+    CHECK (std::lround (localDayFraction (start + std::chrono::seconds (31)) * 86400.0) == 6 * 3600 + 46 * 60 + 1);
+    CHECK (localDayFraction (start) != localDayFraction (start + std::chrono::seconds (20)));
 }

@@ -41,6 +41,9 @@ private:
     bool readHeader ();
     void readColorTable (uint8_t (*palette)[4], int count, int transparent);
     Result loadNext (const uint8_t* twoBack, bool restart);
+    bool prepareCanvas (const uint8_t* twoBack, bool restart, bool& firstFrame);
+    void readExtension ();
+    Result readImage (bool firstFrame);
     bool decodeRaster ();
     void outputCode (uint16_t code);
 

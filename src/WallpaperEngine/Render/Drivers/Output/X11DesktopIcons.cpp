@@ -1,4 +1,5 @@
 #include "X11DesktopIcons.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Logging/Log.h"
 
 #include <algorithm>
@@ -149,7 +150,7 @@ pid_t restoreOwner (const std::string& path) {
     std::ifstream file (path);
     std::string first;
 
-    if (!std::getline (file, first) || first.rfind ("# ", 0) != 0) {
+    if (!std::getline (file, first) || !first.starts_with ("# ")) {
 	return 0;
     }
 
@@ -279,7 +280,7 @@ protected:
 	for (const auto& property : lines (listing)) {
 	    const auto workspace = property.find ("/workspace");
 
-	    if (property.rfind ("/backdrop/screen", 0) != 0 || workspace == std::string::npos) {
+	    if (!property.starts_with ("/backdrop/screen") || workspace == std::string::npos) {
 		continue;
 	    }
 
@@ -509,7 +510,7 @@ bool classContains (Display* display, Window window, const char* needle) {
 	XFree (hint.res_name);
     }
 
-    std::transform (text.begin (), text.end (), text.begin (), [] (unsigned char c) { return std::tolower (c); });
+    text = WallpaperEngine::Data::Utils::lowerCase (std::move (text));
     return text.find (needle) != std::string::npos;
 }
 }

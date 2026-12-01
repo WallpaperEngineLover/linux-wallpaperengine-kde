@@ -2,6 +2,7 @@
 #include "CEF/BrowserApp.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Desktop/SessionBus.h"
+#include "WallpaperEngine/FileSystem/SelfPath.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/WebBrowser/CEF/SubprocessApp.h"
 #include "WallpaperEngine/WebBrowser/IPC/WebHostSharedMemory.h"
@@ -58,19 +59,14 @@ static std::string generate_uuid_v4 () {
 namespace {
 // empty when missing, Chromium then re-execs this binary (main() hands it to runSubprocess)
 std::filesystem::path subprocessHelper () {
-    constexpr std::string_view deletedSuffix = " (deleted)";
     std::error_code error;
-    std::string self = std::filesystem::read_symlink ("/proc/self/exe", error).string ();
+    const auto self = WallpaperEngine::FileSystem::selfExecutable (error);
 
     if (error) {
 	return {};
     }
 
-    if (self.ends_with (deletedSuffix)) {
-	self.resize (self.size () - deletedSuffix.size ());
-    }
-
-    auto helper = std::filesystem::path (self).parent_path () / "linux-wallpaperengine-web-helper";
+    auto helper = self.parent_path () / "linux-wallpaperengine-web-helper";
 
     if (access (helper.c_str (), X_OK) != 0) {
 	return {};
@@ -117,7 +113,7 @@ bool userNamespacesWork () {
 // Chromium aborts without a user namespace or a setuid root chrome-sandbox next to libcef
 bool chromiumSandboxUsable () {
     std::error_code error;
-    const auto self = std::filesystem::read_symlink ("/proc/self/exe", error);
+    const auto self = WallpaperEngine::FileSystem::selfExecutable (error);
     struct stat sandbox {};
 
     if (!error && stat ((self.parent_path () / "chrome-sandbox").c_str (), &sandbox) == 0 && sandbox.st_uid == 0

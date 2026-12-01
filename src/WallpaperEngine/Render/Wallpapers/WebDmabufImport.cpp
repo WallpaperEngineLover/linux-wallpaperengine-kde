@@ -1,4 +1,6 @@
 #include "WebDmabufImport.h"
+#include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/Helpers/EglExtensions.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -7,35 +9,17 @@
 #include <sys/stat.h>
 
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/WebBrowser/IPC/DmabufImageAttributes.h"
 
 using namespace WallpaperEngine::Render::Wallpapers;
+using WallpaperEngine::Render::hasExtension;
+using WallpaperEngine::Render::hasGlExtension;
+using WallpaperEngine::Render::ImageTargetTexture;
 using WallpaperEngine::WebBrowser::IPC::DmabufFrame;
 
 namespace {
-using ImageTargetTexture = void (*) (GLenum target, void* image);
-
-constexpr uint64_t DRM_FORMAT_MOD_INVALID = 0x00ffffffffffffffull;
 // the browser cycles through a handful of buffers, and every imported one pins a frame of GPU memory
 constexpr size_t MAX_ENTRIES = 6;
-
-bool hasExtension (const char* list, std::string_view name) {
-    if (list == nullptr) {
-	return false;
-    }
-
-    const std::string_view all (list);
-
-    for (size_t at = all.find (name); at != std::string_view::npos; at = all.find (name, at + 1)) {
-	const bool startsWord = at == 0 || all[at - 1] == ' ';
-	const bool endsWord = at + name.size () == all.size () || all[at + name.size ()] == ' ';
-
-	if (startsWord && endsWord) {
-	    return true;
-	}
-    }
-
-    return false;
-}
 
 struct Functions {
     PFNEGLCREATEIMAGEKHRPROC createImage = nullptr;
@@ -66,14 +50,7 @@ const Functions& functions () {
 	    = reinterpret_cast<ImageTargetTexture> (eglGetProcAddress ("glEGLImageTargetTexture2DOES"));
 	result.modifiers = hasExtension (eglExtensions, "EGL_EXT_image_dma_buf_import_modifiers");
 
-	bool glImport = false;
-	GLint extensionCount = 0;
-	glGetIntegerv (GL_NUM_EXTENSIONS, &extensionCount);
-
-	for (GLint i = 0; i < extensionCount && !glImport; i++) {
-	    const auto* name = reinterpret_cast<const char*> (glGetStringi (GL_EXTENSIONS, static_cast<GLuint> (i)));
-	    glImport = name != nullptr && std::string_view (name) == "GL_OES_EGL_image";
-	}
+	const bool glImport = hasGlExtension ("GL_OES_EGL_image");
 
 	if (result.createImage == nullptr || result.destroyImage == nullptr || result.targetTexture == nullptr
 	    || !glImport) {
@@ -142,9 +119,14 @@ WebDmabufImport::WebDmabufImport () : m_display (eglGetCurrentDisplay ()) {
 }
 
 WebDmabufImport::~WebDmabufImport () {
+    const auto& loaded = functions ();
+
     for (auto& entry : this->m_entries) {
 	glDeleteTextures (1, &entry->texture);
-	functions ().destroyImage (this->m_display, entry->image);
+
+	if (loaded.destroyImage != nullptr) {
+	    loaded.destroyImage (this->m_display, entry->image);
+	}
     }
 
     glDeleteFramebuffers (1, &this->m_readFramebuffer);
@@ -180,7 +162,7 @@ bool WebDmabufImport::framebufferHasContent (const GLuint framebuffer, const uin
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBindFramebuffer (GL_READ_FRAMEBUFFER, framebuffer);
     glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_gridFramebuffer);
-    glBlitFramebuffer (
+    WallpaperEngine::Render::DrawStats::blit (
 	0, 0, static_cast<GLint> (width), static_cast<GLint> (height), 0, 0, columns, rows, GL_COLOR_BUFFER_BIT,
 	GL_NEAREST
     );
@@ -213,7 +195,6 @@ WebDmabufImport::Entry* WebDmabufImport::find (const DmabufFrame& frame) {
 	if (entry.device == info.st_dev && entry.inode == info.st_ino && entry.width == frame.width
 	    && entry.height == frame.height && entry.fourcc == frame.fourcc && entry.modifier == frame.modifier
 	    && entry.stride == frame.stride[0] && entry.offset == frame.offset[0]) {
-	    // most recently used first
 	    this->m_entries.splice (this->m_entries.begin (), this->m_entries, it);
 	    return this->m_entries.front ().get ();
 	}
@@ -230,40 +211,9 @@ WebDmabufImport::Entry* WebDmabufImport::import (const DmabufFrame& frame) {
 	return nullptr;
     }
 
-    constexpr EGLint planeAttributes[4][5] = {
-	{ EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
-	  EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT },
-	{ EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT,
-	  EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT },
-	{ EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT,
-	  EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT },
-	{ EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT,
-	  EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT },
-    };
+    EGLint attributes[WallpaperEngine::WebBrowser::IPC::DMABUF_ATTRIBUTE_COUNT];
 
-    EGLint attributes[7 + 4 * 10 + 1];
-    int count = 0;
-    const auto add = [&] (EGLint name, EGLint value) {
-	attributes[count++] = name;
-	attributes[count++] = value;
-    };
-
-    add (EGL_WIDTH, static_cast<EGLint> (frame.width));
-    add (EGL_HEIGHT, static_cast<EGLint> (frame.height));
-    add (EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint> (frame.fourcc));
-
-    for (int i = 0; i < frame.planeCount; i++) {
-	add (planeAttributes[i][0], frame.fd[i]);
-	add (planeAttributes[i][1], static_cast<EGLint> (frame.offset[i]));
-	add (planeAttributes[i][2], static_cast<EGLint> (frame.stride[i]));
-
-	if (loaded.modifiers && frame.modifier != DRM_FORMAT_MOD_INVALID) {
-	    add (planeAttributes[i][3], static_cast<EGLint> (frame.modifier & 0xffffffffu));
-	    add (planeAttributes[i][4], static_cast<EGLint> (frame.modifier >> 32));
-	}
-    }
-
-    attributes[count] = EGL_NONE;
+    WallpaperEngine::WebBrowser::IPC::dmabufImageAttributes (frame, loaded.modifiers, attributes);
 
     const EGLImageKHR image
 	= loaded.createImage (this->m_display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes);
@@ -329,7 +279,6 @@ WebDmabufImport::Entry* WebDmabufImport::import (const DmabufFrame& frame) {
 	return nullptr;
     }
 
-    this->m_imports++;
     this->m_entries.push_front (std::move (entry));
 
     if (this->m_entries.size () > MAX_ENTRIES) {
@@ -373,7 +322,9 @@ bool WebDmabufImport::copyTo (const DmabufFrame& frame, const GLuint framebuffer
 	const auto width = static_cast<GLint> (frame.width);
 	const auto height = static_cast<GLint> (frame.height);
 
-	glBlitFramebuffer (0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	WallpaperEngine::Render::DrawStats::blit (
+	    0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST
+	);
     }
 
     const bool failed = !complete || glGetError () != GL_NO_ERROR;

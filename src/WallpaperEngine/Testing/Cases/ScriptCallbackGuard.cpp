@@ -1,6 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -21,7 +20,6 @@ void addsOne (const v8::FunctionCallbackInfo<v8::Value>& info) {
     info.GetReturnValue ().Set (info[0]->NumberValue (info.GetIsolate ()->GetCurrentContext ()).FromMaybe (0) + 1);
 }
 
-// a bare isolate whose global holds the callbacks under test
 struct Script : BareIsolate {
     Script () {
 	this->inContext ([] (v8::Local<v8::Context> local) {
@@ -48,10 +46,8 @@ TEST_CASE ("A native script callback that throws becomes a script error") {
 
     CHECK (script.run ("try { standard (); 'returned' } catch (e) { e.message }") == "native failure");
     CHECK (script.run ("try { other (); 'returned' } catch (e) { e.message }") == "unknown error");
-    // an uncaught one is the script's own error, not the end of the process
     CHECK (script.run ("standard ()").starts_with ("throws: Error: native failure"));
 
-    // called from compiled code too, not just the first interpreted calls
     CHECK (
 	script.run (
 	    "let caught = 0; for (let i = 0; i < 20000; i++) { try { standard () } catch (e) { caught++ } } caught"

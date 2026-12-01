@@ -1,5 +1,6 @@
 #include "GLFWOpenGLDriver.h"
 #include "VideoFactories.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Logging/Log.h"
 
@@ -25,13 +26,8 @@ using namespace WallpaperEngine::Render::Drivers;
 static bool isWebProject (const std::filesystem::path& background) {
     std::error_code error;
     const auto file = std::filesystem::is_directory (background, error) ? background / "project.json" : background;
-    std::ifstream stream (file);
-    std::ostringstream text;
-
-    text << stream.rdbuf ();
-
     static const std::regex webType (R"("type"\s*:\s*"web")", std::regex::icase);
-    return std::regex_search (text.str (), webType);
+    return std::regex_search (WallpaperEngine::Data::Utils::readText (file), webType);
 }
 
 // dmabuf web frames are imported through EGL, which a GLX context has no display for: --web-frames dmabuf asks for an

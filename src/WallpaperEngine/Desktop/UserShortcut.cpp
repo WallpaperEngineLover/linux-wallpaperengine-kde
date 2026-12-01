@@ -1,5 +1,6 @@
 #include "UserShortcut.h"
 #include "IconTheme.h"
+#include "WallpaperEngine/Data/Utils/Trim.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -22,15 +23,7 @@
 using namespace WallpaperEngine::Desktop;
 
 namespace {
-std::string trim (const std::string& value) {
-    const auto begin = value.find_first_not_of (" \t\r\n");
-
-    if (begin == std::string::npos) {
-	return "";
-    }
-
-    return value.substr (begin, value.find_last_not_of (" \t\r\n") - begin + 1);
-}
+using WallpaperEngine::Data::Utils::trim;
 
 std::filesystem::path homeDir () {
     const char* home = std::getenv ("HOME");
@@ -356,6 +349,41 @@ std::vector<std::string> terminalPrefix () {
 
     return { "xterm", "-e" };
 }
+
+// what WE's property panel stores (sub_1401708C0): "<type>:<6 character id>:<path>", type file, directory, web or
+// cmd; a file's arguments follow the first '|' of the path, a command's the first space
+std::optional<UserShortcut> parseStoredForm (const std::string& value) {
+    const auto first = value.find (':');
+
+    if (first == std::string::npos || value.find (':', first + 1) != first + 7) {
+	return std::nullopt;
+    }
+
+    const std::string kind = value.substr (0, first);
+    std::string path = value.substr (first + 8);
+    UserShortcut result { .type = UserShortcut::Type::File, .target = "", .arguments = "" };
+
+    if (kind == "directory") {
+	result.type = UserShortcut::Type::Directory;
+    } else if (kind == "web") {
+	result.type = UserShortcut::Type::Web;
+    } else if (kind == "cmd") {
+	result.type = UserShortcut::Type::Command;
+    } else if (kind != "file") {
+	return std::nullopt;
+    }
+
+    if (kind == "file" || kind == "cmd") {
+	if (const auto split = path.find (kind == "cmd" ? ' ' : '|'); split != std::string::npos) {
+	    result.arguments = path.substr (split + 1);
+	    path.resize (split);
+	}
+    }
+
+    result.target = trim (path);
+
+    return result.target.empty () ? std::nullopt : std::optional<UserShortcut> (result);
+}
 }
 
 std::optional<UserShortcut> UserShortcut::parse (const std::string& raw) {
@@ -363,6 +391,10 @@ std::optional<UserShortcut> UserShortcut::parse (const std::string& raw) {
 
     if (value.empty ()) {
 	return std::nullopt;
+    }
+
+    if (auto stored = parseStoredForm (value); stored.has_value ()) {
+	return stored;
     }
 
     if (value.starts_with ('{')) {
@@ -381,9 +413,9 @@ std::optional<UserShortcut> UserShortcut::parse (const std::string& raw) {
 	    result.type = Type::Application;
 	} else if (type == "directory") {
 	    result.type = Type::Directory;
-	} else if (type == "web") {
+	} else if (type == "web" || type == "website") {
 	    result.type = Type::Web;
-	} else if (type == "command") {
+	} else if (type == "command" || type == "cmd") {
 	    result.type = Type::Command;
 	} else if (type != "file") {
 	    return std::nullopt;

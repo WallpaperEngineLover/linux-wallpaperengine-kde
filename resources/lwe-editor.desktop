@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Editor
+GenericName=Wallpaper editor for linux-wallpaperengine
+Comment=Make scene, video and web wallpapers for linux-wallpaperengine
+Exec=lwe-editor
+Icon=linux-wallpaperengine
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=wallpaper;engine;editor;

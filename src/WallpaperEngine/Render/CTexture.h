@@ -29,21 +29,23 @@ public:
     [[nodiscard]] uint32_t getTextureHeight (uint32_t imageIndex) const override;
     [[nodiscard]] uint32_t getRealWidth () const override;
     [[nodiscard]] uint32_t getRealHeight () const override;
+    /** header image size over header texture size, what wallpaper64 puts at a layer quad's far corner
+     *  (sub_1402091E0); a gif or sprite sheet atlas can be much wider than the header's texture size says */
+    [[nodiscard]] glm::vec2 getHeaderUvScale () const;
     [[nodiscard]] TextureFormat getFormat () const override;
     [[nodiscard]] uint32_t getFlags () const override;
     [[nodiscard]] const glm::vec4* getResolution () const override;
     [[nodiscard]] const std::vector<FrameSharedPtr>& getFrames () const override;
     [[nodiscard]] bool isAnimated () const override;
 
-    // video textures start playing (and set up mpv) once the count goes above zero
     void incrementUsageCount () const override;
-    // and stop once it's back at zero
     void decrementUsageCount () const override;
     void update () const override;
     bool isReady () const override;
     [[nodiscard]] GLPlayer* getPlayer () const override { return this->m_player.get (); }
     void label (const std::string& name) const;
     bool repaint (TextureUniquePtr header);
+    [[nodiscard]] uint64_t getContentVersion () const override { return this->m_contentVersion; }
 
     void publishUpload ();
     void acquireUpload ();
@@ -65,6 +67,7 @@ private:
     void uploadImages (const UploadFormat& upload) const;
     void releaseMipmapData ();
 
+    uint64_t m_contentVersion = 0;
     TextureUniquePtr m_header;
     GLuint* m_textureID = nullptr;
     GLsync m_uploadFence = nullptr;

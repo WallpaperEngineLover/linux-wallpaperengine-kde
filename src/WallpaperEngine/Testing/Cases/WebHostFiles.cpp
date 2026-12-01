@@ -58,7 +58,6 @@ TEST_CASE ("Stale web host files are told apart by their locks, not by pids") {
     CHECK_FALSE (std::filesystem::exists ("/dev/shm" + orphan));
     CHECK_FALSE (std::filesystem::exists (dead));
     CHECK (std::filesystem::exists (live));
-    // no lock file yet: the host is still setting it up
     CHECK (std::filesystem::exists (fresh));
 
     closeSharedMemory (memory, held, 16, 16, true);

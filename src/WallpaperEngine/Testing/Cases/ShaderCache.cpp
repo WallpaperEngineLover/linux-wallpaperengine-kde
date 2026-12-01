@@ -14,7 +14,6 @@
 using namespace WallpaperEngine::Render::Shaders;
 
 namespace {
-// set before main, the singleton reads it when the first test (of any file) touches the cache
 const std::optional<std::string> previousCacheHome = [] () -> std::optional<std::string> {
     const char* value = std::getenv ("XDG_CACHE_HOME");
 
@@ -158,7 +157,6 @@ TEST_CASE ("ShaderCache drops the oldest files when the directory outgrows its l
 	SKIP ("the filesystem under the temp dir has no sparse files");
     }
 
-    // the first write of a run prunes, a payload past 1/16 of the limit prunes again
     cache.storeText ("compat", "trigger", "x");
     cache.storeText ("compat", "big", std::string (17 * mib, 'b'));
 

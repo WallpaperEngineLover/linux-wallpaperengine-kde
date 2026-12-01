@@ -130,7 +130,6 @@ if command -v ffmpeg > /dev/null; then
         fi
     done
 
-    # a scene hotswapped in over a video starts the audio capture (the video has none), with the audio on
     echo "path=$SCENE" > "$work/video-to-scene.ctl"
     if LWE_FIXED_TIMESTEP=0.1 LWE_HOTSWAP_AT_FRAME=3 HEADLESS_RENDER_DELAY=40 HEADLESS_RENDER_SIZE=800x450 \
         "$HERE/headless_render.sh" "$BINARY" "$work/video-to-scene.png" --assets-dir "$ASSETS" \

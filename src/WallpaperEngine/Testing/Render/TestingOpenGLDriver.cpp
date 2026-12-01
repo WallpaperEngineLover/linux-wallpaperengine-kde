@@ -28,14 +28,12 @@ TestingOpenGLDriver::TestingOpenGLDriver (ApplicationContext& context, Wallpaper
 
     glfwWindowHint (GLFW_OPENGL_DEBUG_CONTEXT, GL_TRUE);
 
-    // never shown, size doesn't matter
     this->m_window = glfwCreateWindow (640, 480, "linux-wallpaperengine debug window", nullptr, nullptr);
 
     if (this->m_window == nullptr) {
 	sLog.exception ("Cannot create window");
     }
 
-    // glew needs a current context
     glfwMakeContextCurrent (this->m_window);
 
     initializeGlew ();

@@ -12,6 +12,8 @@
 #include "WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h"
 #include "WallpaperEngine/Render/Drivers/GLFWOpenGLDriver.h"
 #include "WallpaperEngine/Render/Drivers/Output/GLFWWindowOutput.h"
+#include "WallpaperEngine/Render/FrameDmabufExporter.h"
+#include "WallpaperEngine/Render/FrameMailbox.h"
 #include "WallpaperEngine/Render/RenderContext.h"
 
 #include "WallpaperEngine/Audio/AudioInput.h"
@@ -30,6 +32,7 @@
 #include <thread>
 
 namespace WallpaperEngine::Application {
+struct HotswapRequest;
 
 using namespace WallpaperEngine::Assets;
 using namespace WallpaperEngine::Data::Model;
@@ -74,8 +77,6 @@ private:
     void loadBackgrounds ();
     [[nodiscard]] ProjectUniquePtr
     loadBackground (const std::string& bg, const WallpaperEngine::Data::JSON::JSON* userPreset = nullptr);
-    /** what a playlist item of screen ("default" for the window modes) saved as its preset, if path is one of its items
-     */
     [[nodiscard]] const WallpaperEngine::Data::JSON::JSON*
     playlistItemPreset (const std::string& screen, const std::filesystem::path& path) const;
     void setupProperties ();
@@ -102,9 +103,25 @@ private:
     void setupOutput ();
     void setupAudio ();
     void ensureAudioCapture (const Project& project);
+    void applyProjectSettings (const Project& project);
     void prepareOutputs ();
     static void setupOpenGLDebugging ();
     void takeScreenshot (const std::filesystem::path& filename) const;
+    bool exportFrameDmabuf () const;
+    [[nodiscard]] bool updatePausedFrame ();
+    [[nodiscard]] bool advanceFrame ();
+    struct FrameClock {
+	float fixedTimestep;
+	float rawDelta;
+    };
+    FrameClock stepClocks ();
+    void waitForSpriteSheets ();
+    void limitFrameRate ();
+    void logFramePace (std::chrono::steady_clock::time_point windowStart);
+    void recordDemoFrame ();
+    [[nodiscard]] bool enterPauseIfNeeded ();
+    void takeScheduledScreenshot ();
+    void writeScreenshotStats (const std::string& target);
 
     struct ActivePlaylist {
 	ApplicationContext::PlaylistDefinition definition;
@@ -124,6 +141,15 @@ private:
     void initializePlaylists ();
     void updatePlaylists ();
     void checkHotswapRequest ();
+    struct OverrideSnapshot;
+    [[nodiscard]] std::optional<std::filesystem::path> hotswapControlFile () const;
+    [[nodiscard]] OverrideSnapshot takeOverrides (const HotswapTarget& target);
+    void restoreOverrides (const OverrideSnapshot& previous);
+    void applyTransitionHotswap (const HotswapRequest& request);
+    void applyPlaybackHotswap (const HotswapRequest& request);
+    void applyLiveHotswapSettings (const HotswapRequest& request, const HotswapTarget& target);
+    bool applySceneHotswapSettings (const HotswapRequest& request, std::vector<std::string>& changedProperties);
+    bool swapBackgrounds (const HotswapRequest& request, const HotswapTarget& target);
     void advancePlaylist (
 	const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
     );
@@ -142,10 +168,12 @@ private:
 	const std::optional<std::string>& threshold
     );
     void applyVolumeHotswap (int volume);
+    std::optional<int> m_mutedVolume;
     void applyFpsHotswap (int fps);
+    void applyWindowSizeHotswap (const std::string& value);
     void applyBatteryFpsHotswap (const std::string& value);
     void applyIdlePauseHotswap (const std::string& value);
-    void applyLockPauseHotswap (const std::string& value);
+    void applyLockPauseHotswap (bool enable);
     void updateSessionMonitor ();
     void updatePowerMonitor ();
     [[nodiscard]] int frameRateLimit () const;
@@ -161,11 +189,10 @@ private:
     void applyOffsetHotswap (const HotswapTarget& target, const std::string& value);
     void applyAlignmentHotswap (const HotswapTarget& target, const std::string& value);
 
-    void applyParallaxHotswap (const std::string& value);
+    void applyParallaxHotswap (bool newState);
 
     void applyCornerColorHotswap (const HotswapTarget& target, const std::string& value);
     void applyImageAdjustmentsHotswap (const HotswapTarget& target, const ImageAdjustments& request);
-    /** Without a target: the window, every screen and every span group. update maps old -> new */
     template <typename T, typename Update>
     void updateScreenSetting (
 	const HotswapTarget& target, std::map<std::string, T>& screens, T& window,
@@ -190,7 +217,6 @@ private:
     void applyAmbientVolumeHotswap (const std::string& value);
 
     void applySoundVolumeHotswap (const std::map<std::string, std::string>& targets);
-    /** false when one of them needs a reload */
     bool applyPropertiesLive (const std::vector<std::string>& names);
 
     void applyAudioPolicy ();
@@ -241,13 +267,17 @@ private:
 	PauseIdle = 4,
 	PauseLocked = 8,
 	PauseDisplayOff = 16,
+	PauseUser = 32,
     };
     uint32_t m_pauseReasons = 0;
+    std::string m_pauseCauseLogged;
     bool m_showFrameWhilePaused = false;
     std::unique_ptr<WallpaperEngine::Desktop::PowerMonitor> m_powerMonitor = nullptr;
     std::unique_ptr<WallpaperEngine::Desktop::SessionMonitor> m_sessionMonitor = nullptr;
     bool m_screenShotTaken = false;
     mutable std::jthread m_screenshotWriter;
+    mutable std::shared_ptr<Render::FrameMailboxWriter> m_frameMailbox;
+    mutable std::unique_ptr<Render::FrameDmabufExporter> m_dmabufExporter;
 
 #if DEMOMODE
     struct {
@@ -259,6 +289,8 @@ private:
     } m_demo;
 #endif
     uint32_t m_nextFrameScreenshot = 0;
+    uint32_t m_screenshotNumber = 0;
+    uint32_t m_statsFrame = 0;
     std::chrono::steady_clock::time_point m_pauseStart {};
     FramePacer m_framePacer;
     std::chrono::steady_clock::time_point m_frameEnd = std::chrono::steady_clock::now ();

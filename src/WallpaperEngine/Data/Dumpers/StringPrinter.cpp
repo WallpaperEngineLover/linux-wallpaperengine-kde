@@ -14,8 +14,12 @@ void StringPrinter::printWallpaper (const Wallpaper& wallpaper) {
     const bool isScene = wallpaper.is<Scene> ();
     const bool isVideo = wallpaper.is<Video> ();
     const bool isWeb = wallpaper.is<Web> ();
+    const bool isStillImage = wallpaper.is<StillImage> ();
 
-    if (isVideo) {
+    if (isStillImage) {
+	this->m_out << "Still image wallpaper: " << wallpaper.as<StillImage> ()->filename;
+	this->lineEnd ();
+    } else if (isVideo) {
 	const auto video = wallpaper.as<Video> ();
 
 	this->m_out << "Video wallpaper: " << video->filename;

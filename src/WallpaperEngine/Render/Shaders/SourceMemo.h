@@ -1,5 +1,6 @@
 #pragma once
 
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
 #include "WallpaperEngine/Debugging/ThreadSafety.h"
 #include <cstdint>
 #include <cstdio>
@@ -12,24 +13,23 @@
 #include <utility>
 
 namespace WallpaperEngine::Render::Shaders {
-/**
- * 128 bit digest of a list of sources, so memos don't keep a copy of what they are keyed by; two unrelated 64 bit
- * hashes and the length make a collision between the sources of one run a non-issue
- */
 inline std::string sourceDigest (const std::initializer_list<std::string_view> parts) {
-    uint64_t fnv = 0xcbf29ce484222325ull;
+    uint64_t fnv = Data::Utils::FNV1A_BASIS;
     uint64_t mix = 0x9e3779b97f4a7c15ull;
     uint64_t length = 0;
 
     for (const auto part : parts) {
+	fnv = Data::Utils::fnv1a (part, fnv);
+
 	for (const char c : part) {
-	    fnv = (fnv ^ static_cast<unsigned char> (c)) * 0x100000001b3ull;
-	    mix = (mix ^ static_cast<unsigned char> (c)) * 0x94d049bb133111ebull;
+	    const auto byte = static_cast<unsigned char> (c);
+
+	    mix = (mix ^ byte) * 0x94d049bb133111ebull;
 	    mix ^= mix >> 29;
 	}
 
 	// part boundaries count: ("ab", "c") is not ("a", "bc")
-	fnv = (fnv ^ 0x1f) * 0x100000001b3ull;
+	fnv = (fnv ^ 0x1f) * Data::Utils::FNV1A_PRIME;
 	mix = (mix ^ 0x1f) * 0x94d049bb133111ebull;
 	length += part.size () + 1;
     }
@@ -42,7 +42,6 @@ inline std::string sourceDigest (const std::initializer_list<std::string_view> p
     return out;
 }
 
-/** Digest keyed memo of strings that is emptied once the values it holds pass a byte budget */
 template <typename Value> class SourceMemo {
 public:
     explicit SourceMemo (const size_t budget) : m_budget (budget) { }

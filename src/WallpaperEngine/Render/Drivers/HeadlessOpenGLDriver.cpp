@@ -1,8 +1,12 @@
 #include "HeadlessOpenGLDriver.h"
 #include "EglSharedContext.h"
+#include "HeadlessCursor.h"
 #include "VideoFactories.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/Drivers/Output/GLFWWindowOutput.h"
+#include <iterator>
+#include <sys/stat.h>
 
 #include <EGL/eglext.h>
 #include <algorithm>
@@ -73,10 +77,14 @@ EGLDisplay openDisplay () {
 }
 
 HeadlessOpenGLDriver::FixedMouse::FixedMouse (const HeadlessOpenGLDriver& driver) : m_driver (driver) {
-    const char* cursor = std::getenv ("LWE_HEADLESS_CURSOR");
+    if (const char* cursor = std::getenv ("LWE_HEADLESS_CURSOR"); cursor != nullptr) {
+	const auto fixed = parseHeadlessCursor (cursor);
 
-    if (cursor != nullptr && std::sscanf (cursor, "%lf,%lf", &m_fraction.x, &m_fraction.y) != 2) {
-	m_fraction = glm::dvec2 (0.5);
+	m_fraction = fixed.has_value () ? glm::dvec2 (fixed->x, fixed->y) : glm::dvec2 (0.5);
+    }
+
+    if (const char* file = std::getenv ("LWE_HEADLESS_CURSOR_FILE"); file != nullptr) {
+	m_file = file;
     }
 
     const char* path = std::getenv ("LWE_HEADLESS_CURSOR_PATH");
@@ -84,19 +92,41 @@ HeadlessOpenGLDriver::FixedMouse::FixedMouse (const HeadlessOpenGLDriver& driver
     std::string text;
 
     while (std::getline (steps, text, ';')) {
-	Step step {};
-	char button = 0;
-	const int fields
-	    = std::sscanf (text.c_str (), "%lf:%lf,%lf,%c", &step.time, &step.fraction.x, &step.fraction.y, &button);
+	char* end = nullptr;
+	const double time = std::strtod (text.c_str (), &end);
 
-	if (fields >= 3) {
-	    step.down = fields == 4 && button == 'd';
-	    m_path.push_back (step);
+	if (end == text.c_str () || *end != ':') {
+	    continue;
+	}
+
+	if (const auto cursor = parseHeadlessCursor (end + 1)) {
+	    m_path.push_back ({ .time = time, .fraction = { cursor->x, cursor->y }, .down = cursor->down });
 	}
     }
 }
 
 void HeadlessOpenGLDriver::FixedMouse::update () {
+    if (!m_file.empty ()) {
+	struct stat info {};
+
+	// the writer renames a new file over the old one, so a changed modification time or inode means new content
+	if (stat (m_file.c_str (), &info) == 0) {
+	    const long long stamp = static_cast<long long> (info.st_mtim.tv_sec) * 1000000000LL + info.st_mtim.tv_nsec
+		+ static_cast<long long> (info.st_ino);
+
+	    if (stamp != m_fileStamp) {
+		m_fileStamp = stamp;
+
+		const std::string text = WallpaperEngine::Data::Utils::readText (m_file);
+
+		if (const auto cursor = parseHeadlessCursor (text)) {
+		    m_fraction = glm::dvec2 (cursor->x, cursor->y);
+		    m_down = cursor->down;
+		}
+	    }
+	}
+    }
+
     const double elapsed
 	= std::chrono::duration<double> (std::chrono::steady_clock::now () - m_driver.m_started).count ();
 
@@ -139,16 +169,22 @@ HeadlessOpenGLDriver::HeadlessOpenGLDriver (ApplicationContext& context, Wallpap
 
     eglBindAPI (EGL_OPENGL_API);
 
-    const EGLint contextAttributes[] = { EGL_CONTEXT_MAJOR_VERSION,
-					 3,
-					 EGL_CONTEXT_MINOR_VERSION,
-					 3,
-					 EGL_CONTEXT_OPENGL_PROFILE_MASK,
-					 EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-					 EGL_CONTEXT_OPENGL_DEBUG,
-					 EGL_TRUE,
-					 EGL_NONE };
+    EGLint contextAttributes[] = { EGL_CONTEXT_MAJOR_VERSION,
+				   3,
+				   EGL_CONTEXT_MINOR_VERSION,
+				   3,
+				   EGL_CONTEXT_OPENGL_PROFILE_MASK,
+				   EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+				   EGL_CONTEXT_OPENGL_DEBUG,
+				   EGL_TRUE,
+				   EGL_NONE };
     this->m_eglContext = eglCreateContext (this->m_display, this->m_config, EGL_NO_CONTEXT, contextAttributes);
+
+    if (this->m_eglContext == EGL_NO_CONTEXT) {
+	// Mesa 23.3 on virgl answers EGL_BAD_ATTRIBUTE for the debug flag alone, the same context without it works
+	contextAttributes[6] = EGL_NONE;
+	this->m_eglContext = eglCreateContext (this->m_display, this->m_config, EGL_NO_CONTEXT, contextAttributes);
+    }
 
     if (this->m_eglContext == EGL_NO_CONTEXT) {
 	sLog.exception ("Cannot create headless OpenGL context: ", eglGetError ());

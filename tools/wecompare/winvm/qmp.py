@@ -68,6 +68,10 @@ def main():
         for k in args:
             q.keys(k)
             time.sleep(0.1)
+    elif op == 'hold':
+        # hold <key combo> <milliseconds>: the key stays down that long (movement keys of the editor's views)
+        q.keys(args[0], hold=int(args[1]))
+        time.sleep(int(args[1]) / 1000.0 + 0.3)
     elif op == 'type':
         for c in ' '.join(args):
             q.keys(qcode(c), hold=30)
@@ -83,6 +87,34 @@ def main():
         for down in (True, False):
             q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': button}}])
             time.sleep(0.08)
+    elif op == 'drag':
+        # drag <x1> <y1> <x2> <y2> [w h]: presses the left button at the first point, moves in steps and releases at the second
+        x1, y1, x2, y2 = (float(a) for a in args[:4])
+        w, h = (float(args[4]), float(args[5])) if len(args) > 5 else (1920.0, 1080.0)
+
+        def place(x, y):
+            q.cmd('input-send-event', events=[
+                {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (w - 1))}},
+                {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (h - 1))}}])
+
+        place(x1, y1)
+        time.sleep(0.3)
+        q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': 'left'}}])
+        time.sleep(0.3)
+
+        for step in range(1, 13):
+            place(x1 + (x2 - x1) * step / 12, y1 + (y2 - y1) * step / 12)
+            time.sleep(0.12)
+
+        time.sleep(0.3)
+        q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': 'left'}}])
+    elif op == 'wheel':
+        # wheel <up|down> [count]: scrolls under the pointer
+        button = 'wheel-up' if args[0] == 'up' else 'wheel-down'
+        for _ in range(int(args[1]) if len(args) > 1 else 1):
+            for down in (True, False):
+                q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': button}}])
+            time.sleep(0.05)
     elif op == 'raw':
         msg = json.loads(args[0])
         print(json.dumps(q.cmd(msg['execute'], **msg.get('arguments', {}))))

@@ -1,5 +1,6 @@
 #include "KWinScript.h"
 #include "SessionBus.h"
+#include "WallpaperEngine/FileSystem/SelfPath.h"
 
 #include "WallpaperEngine/Logging/Log.h"
 
@@ -116,8 +117,8 @@ private:
 
 	// next to the engine like the web helper, the engine itself is far too big for a watcher (112 MB resident)
 	std::error_code error;
-	const auto helper = std::filesystem::read_symlink ("/proc/self/exe", error).parent_path ()
-	    / "linux-wallpaperengine-kwin-janitor";
+	const auto helper
+	    = WallpaperEngine::FileSystem::selfExecutable (error).parent_path () / "linux-wallpaperengine-kwin-janitor";
 
 	if (error || !std::filesystem::exists (helper, error)) {
 	    return;

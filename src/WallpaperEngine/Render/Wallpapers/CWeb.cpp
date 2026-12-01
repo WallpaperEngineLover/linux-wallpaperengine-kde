@@ -5,7 +5,9 @@
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Audio/Drivers/PulseProcessVolume.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/FileSystem/SelfPath.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include "WallpaperEngine/Media/ThumbnailPalette.h"
 #include "WallpaperEngine/Render/RenderContext.h"
@@ -71,15 +73,13 @@ bool frameHasContent (const uint8_t* pixels, uint32_t width, uint32_t height) {
 // after a reinstall /proc/self/exe reads "<path> (deleted)" and CEF aborts resolving its zygote through it; the new
 // binary at the original path is fine
 std::string hostExecutable () {
-    constexpr std::string_view deletedSuffix = " (deleted)";
     std::error_code error;
-    const std::string target = std::filesystem::read_symlink ("/proc/self/exe", error).string ();
+    bool replaced = false;
+    std::string original = WallpaperEngine::FileSystem::selfExecutable (error, &replaced).string ();
 
-    if (error || !target.ends_with (deletedSuffix)) {
+    if (error || !replaced) {
 	return "/proc/self/exe";
     }
-
-    std::string original = target.substr (0, target.size () - deletedSuffix.size ());
 
     if (access (original.c_str (), X_OK) != 0) {
 	sLog.error ("CWeb: engine executable ", original, " was removed, the web host will likely fail to start");
@@ -112,6 +112,7 @@ CWeb::CWeb (
     this->m_height = static_cast<int> (this->m_shmMaxHeight);
     this->m_shm->desiredWidth.store (static_cast<uint32_t> (this->m_width), std::memory_order_relaxed);
     this->m_shm->desiredHeight.store (static_cast<uint32_t> (this->m_height), std::memory_order_relaxed);
+    this->publishFps ();
 
     // pushed from the recorder's capture thread, the host process only ever reads these atomics
     auto* shm = this->m_shm;
@@ -315,6 +316,18 @@ void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
     }
 }
 
+void CWeb::publishFps () {
+    const int limit = this->getContext ().getApp ().getContext ().settings.render.maximumFPS;
+
+    this->m_shm->fps.store (static_cast<uint32_t> (std::max (0, limit)), std::memory_order_relaxed);
+}
+
+void CWeb::setPause (bool newState) {
+    if (this->m_shm != nullptr) {
+	this->m_shm->paused.store (newState, std::memory_order_relaxed);
+    }
+}
+
 void CWeb::setAudioPolicy (bool muted, std::optional<int> ambientVolume) {
     if (this->m_shm == nullptr) {
 	return;
@@ -368,10 +381,11 @@ void CWeb::renderFrame (const glm::ivec4& viewport) {
 	this->setSize (viewport.z, viewport.w);
     }
 
+    this->publishFps ();
     this->updateMouse (this->cursorViewport ());
     this->updateMedia ();
     this->m_streamVolume->update ();
-    glBindFramebuffer (GL_FRAMEBUFFER, this->getWallpaperFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getWallpaperFramebuffer ());
     glViewport (0, 0, this->getWidth (), this->getHeight ());
 
     if (this->m_frameMode == FrameMode::Dmabuf) {

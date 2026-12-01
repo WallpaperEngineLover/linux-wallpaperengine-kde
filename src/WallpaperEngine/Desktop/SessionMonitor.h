@@ -1,8 +1,12 @@
 #pragma once
 
+#include <poll.h>
+
 #include <atomic>
 #include <memory>
 #include <thread>
+
+#include "WallpaperEngine/Desktop/WakeFd.h"
 
 namespace WallpaperEngine::Desktop {
 /**
@@ -27,12 +31,15 @@ public:
 
 private:
     void run ();
-    void wake () const;
+    static void openSources (Sources& sources);
+    bool recheckLockState (Sources& sources);
+    static bool watchBuses (Sources& sources, pollfd (&fds)[4]);
+    static bool displaysOff (Sources& sources, pollfd (&fds)[4]);
 
     std::atomic<bool> m_locked = false;
     std::atomic<bool> m_displayOff = false;
     std::atomic<bool> m_stop = false;
-    int m_wakeFd = -1;
+    WakeFd m_wake;
     std::unique_ptr<Sources> m_sources;
     std::thread m_thread;
 };

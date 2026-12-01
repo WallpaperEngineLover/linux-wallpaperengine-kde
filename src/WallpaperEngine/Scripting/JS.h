@@ -82,7 +82,6 @@ inline v8::Local<v8::Function> function (
 	.ToLocalChecked ();
 }
 
-/** The same callback for every `magic` value, so one switch can serve several methods */
 template <void (*Callback) (const v8::FunctionCallbackInfo<v8::Value>&, int), int Magic>
 void bind (const v8::FunctionCallbackInfo<v8::Value>& info) {
     Callback (info, Magic);
@@ -93,11 +92,21 @@ set (v8::Local<v8::Context> context, v8::Local<v8::Object> object, std::string_v
     object->Set (context, name (v8::Isolate::GetCurrent (), key), value).Check ();
 }
 
-/** A plain data property, no setters or prototype setters run */
 inline void define (
     v8::Local<v8::Context> context, v8::Local<v8::Object> object, std::string_view key, v8::Local<v8::Value> value
 ) {
     object->CreateDataProperty (context, name (v8::Isolate::GetCurrent (), key), value).Check ();
+}
+
+inline void defineConstant (
+    v8::Local<v8::Context> context, v8::Local<v8::Object> object, std::string_view key, v8::Local<v8::Value> value
+) {
+    object
+	->DefineOwnProperty (
+	    context, name (v8::Isolate::GetCurrent (), key), value,
+	    static_cast<v8::PropertyAttribute> (v8::ReadOnly | v8::DontEnum | v8::DontDelete)
+	)
+	.Check ();
 }
 
 inline v8::Local<v8::Value> get (v8::Local<v8::Context> context, v8::Local<v8::Value> object, std::string_view key) {
@@ -147,6 +156,23 @@ inline void throwSyntaxError (v8::Isolate* isolate, std::string_view message) {
 
 inline void throwReferenceError (v8::Isolate* isolate, std::string_view message) {
     isolate->ThrowException (v8::Exception::ReferenceError (string (isolate, message)));
+}
+
+/** While a module's top level code runs: throws "<name> cannot be <verb> from global scope." and returns true */
+bool rejectInModuleBody (const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name, std::string_view verb);
+
+/** Setter of a read only data property (the callback's data is its name): V8's own TypeError of a strict script */
+void throwReadOnly (const v8::FunctionCallbackInfo<v8::Value>& info);
+
+/** A property with a getter and a setter that only throws, WE's read only members of scene objects */
+inline void defineReadOnlyAccessor (
+    v8::Local<v8::Context> context, v8::Local<v8::Object> object, std::string_view key, v8::FunctionCallback getter
+) {
+    auto* isolate = v8::Isolate::GetCurrent ();
+
+    object->SetAccessorProperty (
+	name (isolate, key), function (context, getter), function (context, throwReadOnly, name (isolate, key), 1)
+    );
 }
 
 inline v8::ScriptOrigin origin (v8::Isolate* isolate, std::string_view resource, bool module) {

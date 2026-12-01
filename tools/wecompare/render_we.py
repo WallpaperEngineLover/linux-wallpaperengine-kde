@@ -10,6 +10,7 @@ isn't a flat colour any more (the first rendered frame), then SETTLE seconds, th
 seconds apart (env overrides). -control openWallpaper sent to a running instance doesn't switch wallpapers under
 Wine (it only brings the UI window back), hence one instance per item.
 Audio is pointed at dead sockets, see README.md. Setup of the Wine prefix: README.md.
+WE_EXTRA_ARGS adds command line arguments to WE (`-preset <name>` opens the wallpaper with one of config.json's saved presets).
 WE_PROTON=<name> runs an installed Proton build (wine/proton.sh) with frames in $WE_LIVE_DIR/refs_proton/<name>,
 WE_WINE_DIR/WE_PREFIX another Wine build like the wine/ scripts.
 """
@@ -43,6 +44,10 @@ RETRIES = int(os.environ.get('RETRIES', 3))
 env = {k: v for k, v in os.environ.items() if k not in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DBUS_SESSION_BUS_ADDRESS')}
 env = dict(env, XDG_RUNTIME_DIR=S + '/run', WINEPREFIX=os.environ.get('WE_PREFIX', S + '/wineprefix'), DISPLAY=D, WINEDEBUG='-all', DXVK_LOG_PATH=S,
            PULSE_SERVER=f'unix:{S}/run/no-pulse', PIPEWIRE_REMOTE=f'{S}/run/no-pipewire', ALSA_CONFIG_PATH=S + '/run/asound-null.conf')
+if os.environ.get('WE_PULSE_SERVER'):
+    # a private sink (wine/audio_sink.sh) whose monitor WE captures for the spectrum, never the desktop's server
+    env['PULSE_SERVER'] = os.environ['WE_PULSE_SERVER']
+    env['PULSE_COOKIE'] = os.environ.get('WE_PULSE_COOKIE', '')
 # Debian keeps the 64-bit loader out of PATH, Fedora's wine is the wow64 build
 WINE = '/usr/lib/wine/wine64' if os.path.exists('/usr/lib/wine/wine64') else shutil.which('wine')
 WINESERVER = '/usr/lib/wine/wineserver' if os.path.exists('/usr/lib/wine/wineserver') else shutil.which('wineserver')
@@ -109,7 +114,7 @@ def start_we(first):
     time.sleep(1)
     log = open(S + '/we_run_last.log', 'w')
     we_proc = subprocess.Popen([WINE, 'wallpaper64.exe', '-control', 'openWallpaper', '-file', winpath(first),
-                                '-monitor', '0', '-playInWindow', '-silent'], cwd=S + '/we28', env=env,
+                                '-monitor', '0', '-playInWindow', '-silent'] + os.environ.get('WE_EXTRA_ARGS', '').split(), cwd=S + '/we28', env=env,
                                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
 

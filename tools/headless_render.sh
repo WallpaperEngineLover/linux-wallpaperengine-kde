@@ -54,6 +54,17 @@ if [ ! -f "$SHIM_SO" ] || [ "$SHIM_SRC" -nt "$SHIM_SO" ]; then
     gcc -shared -fPIC -o "$SHIM_SO" "$SHIM_SRC" -ldl
 fi
 
+# LWE_FIXED_CLOCK=<unix seconds> pins the wall clock (text clocks, day/night, Date) for comparisons against a capture
+PRELOAD="$SHIM_SO"
+if [ -n "${LWE_FIXED_CLOCK:-}" ]; then
+    CLOCK_SO="/tmp/lwe_fixed_clock.so"
+    CLOCK_SRC="$SCRIPT_DIR/regression/fixed_clock.c"
+    if [ ! -f "$CLOCK_SO" ] || [ "$CLOCK_SRC" -nt "$CLOCK_SO" ]; then
+        gcc -shared -fPIC -o "$CLOCK_SO" "$CLOCK_SRC" -ldl
+    fi
+    PRELOAD="$SHIM_SO:$CLOCK_SO"
+fi
+
 USE_GPU=
 if [ -z "${HEADLESS_RENDER_SOFTWARE:-}" ]; then
     for node in /dev/dri/renderD*; do
@@ -153,7 +164,7 @@ rm -f "$OUTPUT"
 
 "${SESSION[@]}" \
 LD_LIBRARY_PATH="$BINARY_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-LD_PRELOAD="$SHIM_SO" \
+LD_PRELOAD="$PRELOAD" \
 timeout "${HEADLESS_RENDER_TIMEOUT:-60}" "$BINARY" \
     --window "0x0x${HEADLESS_RENDER_SIZE:-1920x1080}" \
     --screenshot "$OUTPUT" \

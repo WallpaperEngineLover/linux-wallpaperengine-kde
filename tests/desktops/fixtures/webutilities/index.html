@@ -1,0 +1,9 @@
+<!doctype html><html><body style="margin:0;background:#000">
+<script>
+window.addEventListener('load', function () {
+  var u = (typeof wallpaperGetUtilities === 'function') ? wallpaperGetUtilities() : null;
+  var ok = !!u && u.isScreensaver() === false && u.isWallpaper() === true;
+  console.log('UTILITIES ' + (ok ? 'ok' : 'missing'));
+  document.body.style.background = ok ? '#00ff00' : '#ff0000';
+});
+</script></body></html>

@@ -130,7 +130,8 @@ def run_csa(build, out, jobs, full=False):
             command += ['-analyzer-config', 'aggressive-binary-operation-simplification=true']
             for checker in CSA_FULL_CHECKERS:
                 command += ['--enable-checker', checker]
-        shards.append(subprocess.Popen(command))
+        # analyze-build sizes its worker pool by the CPU count and has no jobs option, one worker per shard keeps -j
+        shards.append(subprocess.Popen(command, env={**os.environ, 'PYTHON_CPU_COUNT': '1'}))
     for process in shards:
         process.wait()
     findings = []
@@ -161,7 +162,7 @@ def run_tidy_with(build, folder, jobs, checks):
     shutil.rmtree(folder, ignore_errors=True)
     database, entries = own_database(build, folder)
     log = folder / 'tidy.log'
-    header_filter = f'{ROOT}/src/(WallpaperEngine|Steam)/.*|{ROOT}/src/[^/]*'
+    header_filter = f'{ROOT}/src/(WallpaperEngine|Steam|editor)/.*|{ROOT}/src/[^/]*\\.h'
     with open(log, 'w') as handle:
         subprocess.run(['run-clang-tidy', '-p', str(folder), '-j', str(jobs), '-quiet',
                         f'-extra-arg={CLANG_EXTRA_ARG}', f'-header-filter={header_filter}',

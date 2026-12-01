@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "../../TextureProvider.h"
+#include "EffectBounds.h"
 #include "WallpaperEngine/Data/Model/Material.h"
 #include "WallpaperEngine/Render/CFBO.h"
 #include "WallpaperEngine/Render/FBOProvider.h"
@@ -38,10 +39,8 @@ public:
     );
     ~CPass () override;
 
-    void render ();
+    void render (const std::vector<EffectBounds::Rect>* scissors = nullptr);
     void clearDestination () const;
-    /** Advances video textures this pass pulls in from user/material slots, the image's own texture is updated by the
-     * scene */
     void updatePlaybackTextures () const;
 
     void copyBindings (const CPass& other);
@@ -52,7 +51,6 @@ public:
     void setTexCoord (GLuint texcoord);
     void setPosition (GLuint position);
     void setModelViewProjectionMatrix (const glm::mat4* projection);
-    /** where the pass's geometry ends up on screen, when that isn't its own MVP (effect passes draw into buffers) */
     void setEffectModelViewProjectionMatrix (const glm::mat4* projection);
     void setModelViewProjectionMatrixInverse (const glm::mat4* projection);
     void setModelMatrix (const glm::mat4* model);
@@ -93,8 +91,16 @@ public:
     [[nodiscard]] int getMaterialConstantSize (const std::string& name) const;
     /** rad2deg: scripts use degrees (sub_140154480) */
     [[nodiscard]] bool isMaterialConstantInDegrees (const std::string& name) const;
+    [[nodiscard]] int getInstanceCount () const;
+    [[nodiscard]] int getComboValue (const std::string& name) const;
+    /** genericimage, and genericimage2 without the version combo, keep the material's own g_UserAlpha and g_Brightness
+     * in WE (live probe, tools/wecompare/probes/version_combo.py); with the combo the object's color and alpha arrive
+     * in g_Color4 */
+    [[nodiscard]] static bool
+    imageAlphaIsMaterialConstant (const std::string& shader, const ComboMap& overrideCombos, const ComboMap& combos);
     [[nodiscard]] DynamicValue* getScriptConstant (const std::string& name);
     [[nodiscard]] std::shared_ptr<const CFBO> resolveFBO (const std::string& name) const;
+    [[nodiscard]] bool bindsPrevious (const std::string& name) const;
     void bindMissingTexture (int index);
     void chainTexture (int index, std::shared_ptr<const TextureProvider> texture);
     void bindNamedTexture (int index, const std::string& textureName, bool track);
@@ -105,6 +111,8 @@ public:
     [[nodiscard]] const MaterialPass& getPass () const;
     [[nodiscard]] std::optional<std::reference_wrapper<std::string>> getTarget () const;
     [[nodiscard]] const std::shared_ptr<const CFBO>& getDestination () const { return this->m_drawTo; }
+    [[nodiscard]] const std::shared_ptr<const TextureProvider>& getInput () const { return this->m_input; }
+    [[nodiscard]] const std::vector<EffectBounds::Rect>* effectRegions (glm::ivec2 target);
     [[nodiscard]] Render::Shaders::Shader* getShader () const;
     [[nodiscard]] GLuint getProgramID () const;
     [[nodiscard]] bool hasGeometryStage () const;
@@ -208,6 +216,7 @@ private:
 	bool hasGeometry = false;
 	bool xrayRevealPatched = false;
 	bool released = false;
+	const EffectBounds::Rule* boundsRule = nullptr;
     };
     static std::unordered_map<std::string, std::weak_ptr<CompiledShader>>& sharedShaders ();
     static std::deque<std::shared_ptr<CompiledShader>>& recentShaders ();
@@ -216,9 +225,28 @@ private:
 	bool fresh = false
     );
     void setupShaders ();
+    void bindShaderTextures ();
+    void bindPassTextures ();
+    void bindOverrideTextures ();
+    void chainBoundTextures ();
+    void addTextureResolutionUniforms ();
+    void registerReflectionReceiver ();
+    struct ShaderRequest {
+	std::string name;
+	TextureMap passTextures;
+	TextureMap overrideTextures;
+    };
+    void addSceneCombos ();
+    [[nodiscard]] ShaderRequest makeShaderRequest ();
+    void compileRequest (const ShaderRequest& request, bool fresh = false);
+    [[nodiscard]] bool addLightingCombos ();
+    [[nodiscard]] bool addFogCombos ();
+    void acquireProgram (const std::string& shaderName);
+    void bindTextureUnits () const;
     bool applyFormatCombos (const TextureMap& passTextures, const TextureMap& overrideTextures);
     void refreshRenderableUniforms ();
     void setupShaderVariables ();
+    [[nodiscard]] bool objectAlphaIsMaterialConstant () const;
     [[nodiscard]] GLenum getDeclaredUniformType (const std::string& name) const;
     /** A parameter's declaration from a stage that actually uses it, like WE's reflection check (sub_1400DAB40) */
     [[nodiscard]] ShaderVariable* findActiveParameter (const std::string& name) const;
@@ -243,7 +271,7 @@ private:
     template <typename T> void addUniform (const std::string& name, UniformType type, T* value, int count = 1);
     template <typename T> void addUniform (const std::string& name, UniformType type, T** value);
 
-    void setupRenderFramebuffer () const;
+    void setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* scissors) const;
     void setupRenderTexture ();
     [[nodiscard]] std::shared_ptr<const TextureProvider> resolveTexture0 ();
     [[nodiscard]] TextureAnimationState
@@ -268,7 +296,7 @@ private:
     CRenderable& m_renderable;
     std::shared_ptr<const FBOProvider> m_fboProvider;
     const MaterialPass& m_pass;
-    const TextureMap& m_binds;
+    TextureMap m_binds;
     const ImageEffectPassOverride& m_override;
     std::optional<std::reference_wrapper<std::string>> m_target;
     std::map<int, std::shared_ptr<const CFBO>> m_fbos = {};
@@ -286,7 +314,6 @@ private:
     std::optional<BlendingMode> m_scriptBlending = std::nullopt;
     std::optional<std::pair<DepthtestMode, DepthwriteMode>> m_scriptDepth = std::nullopt;
     std::optional<CullingMode> m_scriptCulling = std::nullopt;
-    // zero-padded constants, a deque so the uniform pointers stay valid
     std::deque<glm::vec4> m_paddedConstants;
     std::map<std::string, ReferenceUniformEntry*> m_referenceUniforms = {};
     BlendingMode m_blendingmode = BlendingMode_Normal;
@@ -294,6 +321,7 @@ private:
     const glm::mat4* m_modelViewProjectionMatrix = nullptr;
     const glm::mat4* m_effectModelViewProjectionOverride = nullptr;
     const glm::mat4* m_effectModelViewProjectionMatrix = nullptr;
+    glm::mat4 m_effectModelViewProjectionDirect3D = glm::mat4 (1.0f);
     const glm::mat4* m_modelViewProjectionMatrixInverse = nullptr;
     const glm::mat4* m_modelMatrix = nullptr;
     const glm::mat4* m_layerModelMatrix = &s_identity;
@@ -318,8 +346,29 @@ private:
 
     void trackPlayback (const std::shared_ptr<const TextureProvider>& texture);
 
+    struct MaskScan {
+	GLuint texture = GL_NONE;
+	uint64_t version = 0;
+	EffectBounds::TileMap tiles;
+    };
+    MaskScan m_maskScan;
+    struct RegionCache {
+	GLuint mask = GL_NONE;
+	uint64_t maskVersion = 0;
+	glm::vec2 maskSize { 0.0f };
+	float reach = 0.0f;
+	glm::ivec2 target { 0 };
+	std::vector<EffectBounds::Rect> rects;
+    };
+    std::optional<RegionCache> m_regionCache;
+
+    [[nodiscard]] const EffectBounds::TileMap* scanMaskTexture (const TextureProvider& mask);
+    [[nodiscard]] const EffectBounds::Rule* regionRule () const;
+    [[nodiscard]] std::shared_ptr<const TextureProvider> regionMask (const EffectBounds::Rule& rule) const;
+
     std::shared_ptr<CompiledShader> m_compiled = nullptr;
     Render::Shaders::Shader* m_shader = nullptr;
+    bool m_objectAlphaIsMaterialConstant = false;
 
     std::shared_ptr<const CFBO> m_drawTo = nullptr;
     std::shared_ptr<const TextureProvider> m_input = nullptr;

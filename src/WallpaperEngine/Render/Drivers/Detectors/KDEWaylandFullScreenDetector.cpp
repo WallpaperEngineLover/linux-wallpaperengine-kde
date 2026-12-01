@@ -270,7 +270,7 @@ void KDEWaylandFullScreenDetector::dispatch () const {
 
 bool KDEWaylandFullScreenDetector::anythingFullscreen () const {
     this->dispatch ();
-    return Desktop::pausesAnyOf (this->m_windows, this->m_driver.drawnOutputs (), this->getApplicationContext ());
+    return this->pausedBy (this->m_windows, this->m_driver.drawnOutputs ());
 }
 
 bool KDEWaylandFullScreenDetector::isInitialized () const { return this->m_script != nullptr; }

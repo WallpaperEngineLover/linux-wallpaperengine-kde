@@ -1,7 +1,7 @@
 # usage: ours_pause.py <scene dir> <out dir>
 # this engine through the same pause (mocked UPower OnBattery with --fps-battery 0 at 6 s, back at 12 s) as we_pause.sh,
 # on :98 (ours_window.sh), frame numbers in <out dir>/frames.txt
-import os, subprocess, sys, time, signal
+import os, subprocess, sys, time
 R = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..'))
 scene = sys.argv[1]; out = sys.argv[2]
 os.makedirs(out, exist_ok=True)

@@ -1,5 +1,6 @@
 #include "ShadowMapping.h"
 #include "WallpaperEngine/Render/DepthRange.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,14 @@ namespace {
 // them with u_Skinning/u_Morphing/u_MorphingNormals (g_Bones for BONECOUNT 128), ALPHATOCOVERAGE discards below 0.5
 const char* kCasterVertex = R"(#version 330
 uniform mat4 u_ModelViewProjection;
+uniform mat4 u_Model;
+uniform mat4 u_ViewProjection;
+uniform bool u_Foliage;
+uniform int u_LeavesUVMode;
+uniform float u_Time;
+uniform vec4 u_FoliageSpeeds;
+uniform vec4 u_FoliageShape;
+uniform vec4 u_FoliageMisc;
 uniform bool u_Skinning;
 uniform bool u_Morphing;
 uniform bool u_MorphingNormals;
@@ -65,6 +74,61 @@ vec3 morphDelta (uint morphMapOffset, vec2 resolutionInv) {
 				 step (1.5, morphMapFlip)), step (0.5, morphMapFlip));
 }
 
+float leavesUVWeight (vec2 uvs, vec2 uvBounds) {
+    if (u_LeavesUVMode == 1) {
+	return clamp ((1.0 - uvs.y - uvBounds.x) * uvBounds.y, 0.0, 1.0);
+    } else if (u_LeavesUVMode == 2) {
+	return clamp ((uvs.y - uvBounds.x) * uvBounds.y, 0.0, 1.0);
+    } else if (u_LeavesUVMode == 3) {
+	return clamp ((uvs.x - uvBounds.x) * uvBounds.y, 0.0, 1.0);
+    } else if (u_LeavesUVMode == 4) {
+	return clamp ((1.0 - uvs.x - uvBounds.x) * uvBounds.y, 0.0, 1.0);
+    }
+    return 1.0;
+}
+
+// assets/shaders/common_foliage.h CalcFoliageAnimation, the sway shadowcasterfoliage4.vert adds to the world position
+vec3 foliageAnimation (vec3 worldPos, vec3 localPos, vec2 uvs) {
+    float speedLeaves = u_FoliageSpeeds.x;
+    float speedBase = u_FoliageSpeeds.y;
+    float strengthLeaves = u_FoliageSpeeds.z;
+    float strengthBase = u_FoliageSpeeds.w;
+    float phase = u_FoliageShape.x;
+    float scale = u_FoliageShape.y;
+    float cutoff = u_FoliageShape.z;
+    float treeHeight = u_FoliageShape.w;
+    float treeRadius = u_FoliageMisc.x;
+    float direction = u_FoliageMisc.y;
+    vec2 uvBounds = u_FoliageMisc.zw;
+    vec3 forward = vec3 (cos (direction), 0.0, sin (direction));
+    vec3 up = vec3 (0.0, 1.0, 0.0);
+
+    vec4 fastSines = sin (phase + speedLeaves * u_Time * vec4 (1.71717171, -1.56161616, -1.9333, 1.041666666)
+			  + worldPos.xzzy * scale * 3.333);
+    vec4 slowSines = sin (phase + speedBase * u_Time * vec4 (0.53333, -0.019841, -0.13888889, 0.0024801587)
+			  + worldPos.xyyx * scale);
+    fastSines = smoothstep (vec4 (cutoff) + fastSines * 0.1, vec4 (1.0 - cutoff) - fastSines.zwyx * 0.1,
+			    fastSines * 0.5 + 0.5) * 2.0 - 1.0;
+    float cutoffBase = cutoff * 0.6666;
+    slowSines = smoothstep (vec4 (cutoffBase) + slowSines * 0.1, vec4 (1.0 - cutoffBase) - slowSines.zwyx * 0.1,
+			    slowSines * 0.5 + 0.5) * 2.0 - 1.0;
+
+    float leafMask = strengthLeaves * smoothstep (-1.2, -0.3, sin (dot (worldPos, forward) + speedBase * u_Time));
+    float leafDistance = dot (localPos.xz, localPos.xz);
+    float baseMask = smoothstep (0.0, treeHeight, localPos.y);
+
+    vec2 blendParamsA = vec2 (treeRadius * treeRadius, treeRadius);
+    vec2 blendParamsB = vec2 (treeRadius, treeRadius * treeRadius);
+    vec2 blendParams = mix (blendParamsA, blendParamsB, step (1.0, treeRadius));
+    leafMask *= mix (smoothstep (blendParams.x, blendParams.y, leafDistance), baseMask, baseMask)
+	* leavesUVWeight (uvs, uvBounds);
+    baseMask *= strengthBase;
+
+    vec4 strengthMask = vec4 (leafMask, leafMask, baseMask, baseMask);
+    return dot (strengthMask, vec4 (fastSines.xy, slowSines.xy)) * forward
+	+ dot (strengthMask, vec4 (fastSines.zw, slowSines.zw)) * up;
+}
+
 void main () {
     vec3 position = a_Position;
 
@@ -80,6 +144,8 @@ void main () {
 	position += morphPos * g_MorphWeights[0];
     }
 
+    vec3 localPosition = position;
+
     if (u_Skinning) {
 	position = (g_Bones[a_BlendIndices.x] * a_BlendWeights.x + g_Bones[a_BlendIndices.y] * a_BlendWeights.y
 		    + g_Bones[a_BlendIndices.z] * a_BlendWeights.z + g_Bones[a_BlendIndices.w] * a_BlendWeights.w)
@@ -87,7 +153,15 @@ void main () {
     }
 
     v_TexCoord = a_TexCoord;
-    gl_Position = u_ModelViewProjection * vec4 (position, 1.0);
+
+    if (u_Foliage) {
+	vec3 worldPosition = (u_Model * vec4 (position, 1.0)).xyz;
+	vec2 leafUVs = u_LeavesUVMode != 0 ? a_TexCoord : vec2 (1.0);
+	worldPosition += foliageAnimation (worldPosition, localPosition, leafUVs);
+	gl_Position = u_ViewProjection * vec4 (worldPosition, 1.0);
+    } else {
+	gl_Position = u_ModelViewProjection * vec4 (position, 1.0);
+    }
 }
 )";
 
@@ -159,19 +233,11 @@ glm::mat4 ShadowMapping::perspective (const float fovRadians, const float aspect
 }
 
 void ShadowMapping::setup () {
-    const GLuint vertex = Helpers::compileLogged (GL_VERTEX_SHADER, kCasterVertex, "Shadow caster shader");
-    const GLuint fragment = Helpers::compileLogged (GL_FRAGMENT_SHADER, kCasterFragment, "Shadow caster shader");
-
-    this->m_program = glCreateProgram ();
-    glAttachShader (this->m_program, vertex);
-    glAttachShader (this->m_program, fragment);
-    glLinkProgram (this->m_program);
-    glDeleteShader (vertex);
-    glDeleteShader (fragment);
+    this->m_program = Helpers::linkLogged (kCasterVertex, kCasterFragment, "Shadow caster shader");
 
     this->m_modelViewProjection = glGetUniformLocation (this->m_program, "u_ModelViewProjection");
     this->m_alphaTest = glGetUniformLocation (this->m_program, "u_AlphaTest");
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
     glUniform1i (glGetUniformLocation (this->m_program, "g_Texture0"), 0);
     glUniform1i (glGetUniformLocation (this->m_program, "g_Texture1"), 1);
 }
@@ -254,7 +320,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
     // no culling (RenderDoc of live WE: NoCull, slope -4, D32)
     GLdouble previousClearDepth = 1.0;
     glGetDoublev (GL_DEPTH_CLEAR_VALUE, &previousClearDepth);
-    glBindFramebuffer (GL_FRAMEBUFFER, atlas->getFramebuffer ());
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, atlas->getFramebuffer ());
     glDepthMask (GL_TRUE);
     glClearDepth (0.0);
     glClear (GL_DEPTH_BUFFER_BIT);
@@ -266,7 +332,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
     glDisable (GL_CULL_FACE);
     glEnable (GL_POLYGON_OFFSET_FILL);
     glPolygonOffset (-4.0f, 0.0f);
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
 
     for (auto& entry : entries) {
 	*entry.transform = glm::vec4 (
@@ -307,7 +373,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
     glDisable (GL_DEPTH_TEST);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBindVertexArray (previousVAO);
-    glBindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
     glViewport (previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 }
 

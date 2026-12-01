@@ -3,12 +3,6 @@
 #include <cstring>
 
 namespace WallpaperEngine::Led::OpenRgb {
-void put32 (std::vector<uint8_t>& out, const uint32_t value) {
-    for (int i = 0; i < 4; i++) {
-	out.push_back (static_cast<uint8_t> (value >> (8 * i)));
-    }
-}
-
 namespace {
     class Reader {
     public:
@@ -140,6 +134,12 @@ std::optional<Device> parseController (const std::span<const uint8_t> payload, c
 	uint32_t matrixBytes = 0;
 
 	if (!in.text (zone.name) || !in.skip (4) || !in.skip (8) || !in.u32 (zone.leds) || !in.u16 (matrixBytes)) {
+	    return std::nullopt;
+	}
+
+	// an update carries its LED count in 16 bits, so a device can't have more; a server saying otherwise would make
+	// the layout allocate gigabytes
+	if (zone.leds > kMaxLeds || device.ledCount + zone.leds > kMaxLeds) {
 	    return std::nullopt;
 	}
 

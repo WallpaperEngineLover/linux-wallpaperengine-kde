@@ -98,7 +98,6 @@ while time.time() - t0 < dur:
         _, c = sched.pop(0); ev.append((t, c))
         procs.append(subprocess.Popen([wine, 'wallpaper64.exe', '-control', c], env=cenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=os.getcwd()))
     p = subprocess.run(['grim', '-t', 'ppm', '-'], env=env, capture_output=True).stdout
-    # header P6\nW H\n255\n
     parts = p.split(b'\n', 3); w, h = map(int, parts[1].split())
     a = np.frombuffer(parts[3], np.uint8).reshape(h, w, 3).mean(2)
     bits = 0

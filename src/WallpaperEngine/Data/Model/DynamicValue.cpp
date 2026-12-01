@@ -223,6 +223,13 @@ void DynamicValue::update (const DynamicValue& other, UpdateSource source) {
 	return;
     }
 
+    // and the other way round: a number only takes a number, a bool property bound to an alpha, a count or a size
+    // leaves the scene's value (3292370168 binds the count of its particles to a false bool and WE draws them)
+    if ((this->m_type == UnderlyingType::Float || this->m_type == UnderlyingType::Int)
+	&& !this->m_condition.has_value () && other.getType () == UnderlyingType::Boolean) {
+	return;
+    }
+
     // a slider bound to a vector property sets every component, but the property stays a vector
     const bool isVector = this->m_type == UnderlyingType::Vec2 || this->m_type == UnderlyingType::Vec3
 	|| this->m_type == UnderlyingType::Vec4;

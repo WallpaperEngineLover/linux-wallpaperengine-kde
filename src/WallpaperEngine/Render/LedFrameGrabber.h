@@ -14,8 +14,6 @@ class LedFrameGrabber {
 public:
     ~LedFrameGrabber ();
 
-    /** Starts the draw and read back of this source; true when the previous one's rgb (rows from the top, the scene's
-     * buffers run top down) landed in out */
     bool grab (GLuint texture, int width, int height, std::vector<uint8_t>& out);
 
 private:

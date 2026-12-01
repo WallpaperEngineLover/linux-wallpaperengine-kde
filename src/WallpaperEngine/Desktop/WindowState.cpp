@@ -42,7 +42,7 @@ std::vector<std::string> WallpaperEngine::Desktop::outputsCoveredBy (
     return covered;
 }
 
-bool WallpaperEngine::Desktop::pausesAnyOf (
+std::vector<const WindowState*> WallpaperEngine::Desktop::pausingWindows (
     const std::vector<WindowState>& windows, const std::vector<std::string>& outputs,
     const Application::ApplicationContext& context
 ) {
@@ -50,7 +50,7 @@ bool WallpaperEngine::Desktop::pausesAnyOf (
     const uint32_t pausing = (settings.pauseOnFullscreen ? WindowState::Maximized | WindowState::Fullscreen : 0)
 	| (settings.pauseOnFocus ? WindowState::Focused : 0);
 
-    return std::ranges::any_of (windows, [&] (const WindowState& window) {
+    const auto pauses = [&] (const WindowState& window) {
 	if ((window.flags & pausing) == 0) {
 	    return false;
 	}
@@ -59,12 +59,53 @@ bool WallpaperEngine::Desktop::pausesAnyOf (
 	    return false;
 	}
 
-	if (std::ranges::any_of (settings.fullscreenPauseIgnoreAppIds, [&window] (const std::string& ignore) {
-		return !ignore.empty () && containsIgnoringCase (window.appId, ignore);
-	    })) {
-	    return false;
+	return !std::ranges::any_of (settings.fullscreenPauseIgnoreAppIds, [&window] (const std::string& ignore) {
+	    return !ignore.empty () && containsIgnoringCase (window.appId, ignore);
+	});
+    };
+
+    std::vector<const WindowState*> result;
+
+    for (const auto& output : outputs) {
+	const auto found = std::ranges::find_if (windows, [&] (const WindowState& window) {
+	    return window.output == output && pauses (window);
+	});
+
+	if (found == windows.end ()) {
+	    return {};
 	}
 
-	return std::ranges::find (outputs, window.output) != outputs.end ();
-    });
+	result.push_back (&*found);
+    }
+
+    return result;
+}
+
+std::string WallpaperEngine::Desktop::describePausingWindow (const WindowState* window) {
+    if (window == nullptr) {
+	return {};
+    }
+
+    std::string text = window->appId.empty () ? "unnamed window" : window->appId;
+    text += " on " + (window->output.empty () ? std::string ("an output") : window->output);
+
+    if (window->flags & WindowState::Fullscreen) {
+	text += ", fullscreen";
+    } else if (window->flags & WindowState::Maximized) {
+	text += ", maximized";
+    } else if (window->flags & WindowState::Focused) {
+	text += ", focused";
+    }
+
+    return text;
+}
+
+std::string WallpaperEngine::Desktop::describePausingWindows (const std::vector<WindowState>& pausing) {
+    std::string text;
+
+    for (const auto& window : pausing) {
+	text += (text.empty () ? "" : "; ") + describePausingWindow (&window);
+    }
+
+    return text;
 }

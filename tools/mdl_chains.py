@@ -8,18 +8,10 @@ Per puppet: MDLS version, bone count, which bone JSON keys are set (and how many
 extra/constraint/chain counts and each chain entry. Entries with flags & 4 are physics (kinematic rope) chains.
 """
 import struct, sys, glob, json, collections
+import unpack_pkg
 
 def pkg_entries(pkg):
-    with open(pkg, 'rb') as f:
-        n = struct.unpack('<I', f.read(4))[0]; f.read(n)
-        c = struct.unpack('<I', f.read(4))[0]; ents = []
-        for _ in range(c):
-            n = struct.unpack('<I', f.read(4))[0]; name = f.read(n).decode('utf-8', 'replace')
-            o, l = struct.unpack('<II', f.read(8)); ents.append((name, o, l))
-        base = f.tell()
-        for name, o, l in ents:
-            if name.endswith('.mdl'):
-                f.seek(base + o); yield name, f.read(l)
+    return unpack_pkg.entries(pkg, ('.mdl',))
 
 class R:
     def __init__(self, d, o): self.d = d; self.o = o

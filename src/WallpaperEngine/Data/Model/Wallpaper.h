@@ -30,6 +30,14 @@ public:
     ~Video () override = default;
 };
 
+/** A project whose main file is a picture (sub_14011E520 type 5: .png .bmp .jpeg .jpg .jfif) */
+class StillImage final : public Wallpaper {
+public:
+    explicit StillImage (WallpaperData data) noexcept : Wallpaper (std::move (data)) { }
+
+    ~StillImage () override = default;
+};
+
 class Web final : public Wallpaper {
 public:
     explicit Web (WallpaperData data) noexcept : Wallpaper (std::move (data)) { }
@@ -139,6 +147,9 @@ struct SceneData {
     } camera;
     /** 3D scenes: particles, text, lights and blended images draw after the rest, back to front */
     UserSettingUniquePtr transparentSorting;
+    /** objects draw by their "sortorder" instead of scene.json order, only without transparentSorting (sub_14018AAC0:
+     * flags & 0x3000 == 0x2000) */
+    UserSettingUniquePtr customSortOrder;
     bool spriteSheetRefreshSync;
     /** Puppet rope gravity and wind (2.8.42 scene +996..+1024, flag 0x10000 of +224) */
     struct {

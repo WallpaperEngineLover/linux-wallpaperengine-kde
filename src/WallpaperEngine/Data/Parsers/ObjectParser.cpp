@@ -9,6 +9,7 @@
 #include "TextureParser.h"
 #include "WallpaperEngine/Data/Builders/ColorBuilder.h"
 #include "WallpaperEngine/Data/Builders/UserSettingBuilder.h"
+#include "WallpaperEngine/Data/Model/Alignment.h"
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Logging/Log.h"
@@ -16,6 +17,7 @@
 
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
+#include <map>
 #include <sstream>
 
 using namespace WallpaperEngine::Data::Parsers;
@@ -43,6 +45,39 @@ std::string stringField (const JSON& it, const char* key, std::string fallback) 
 	return valueIt->get<std::string> ();
     }
     return fallback;
+}
+
+template <typename Visit> void forEachElement (const JSON& json, const char* key, Visit&& visit) {
+    const auto found = json.find (key);
+
+    if (found == json.end () || !found->is_array ()) {
+	return;
+    }
+
+    for (const auto& element : *found) {
+	visit (element);
+    }
+}
+
+template <typename Number> Number numberField (const JSON& json, const char* key, Number fallback) {
+    const auto found = json.find (key);
+
+    return found != json.end () && found->is_number () ? found->get<Number> () : fallback;
+}
+
+ParticleRenderer defaultParticleRenderer () {
+    return ParticleRenderer {
+	.name = "sprite",
+	.length = 0.05f,
+	.maxLength = 10.0f,
+	.minLength = 0.0f,
+	.subdivision = 1.0f,
+	.segments = 4.0f,
+	.uvScale = 1.0f,
+	.uvScrolling = false,
+	.fadeAlpha = false,
+	.fadeSize = false,
+    };
 }
 
 glm::vec3 vec3Field (const JSON& it, const char* fieldName, const glm::vec3& defaultValue) {
@@ -220,11 +255,6 @@ std::vector<glm::vec3> parseColorList (const JSON& it) {
     return colors;
 }
 
-float numberOr (const JSON& it, const char* key, float fallback) {
-    const auto value = it.find (key);
-    return value != it.end () && value->is_number () ? value->get<float> () : fallback;
-}
-
 std::string stringOr (const JSON& it, const char* key, const char* fallback) {
     const auto value = it.find (key);
     return value != it.end () && value->is_string () ? value->get<std::string> () : fallback;
@@ -252,7 +282,8 @@ std::pair<glm::vec3, bool> deriveColorReference (const JSON& particle) {
 	    } else if (name == "hsvcolorrandom") {
 		const auto middle = [&entry] (const char* low, float lowDefault, const char* high, float highDefault) {
 		    return std::clamp (
-			(numberOr (entry, high, highDefault) + numberOr (entry, low, lowDefault)) * 0.5f, 0.0f, 1.0f
+			(numberField (entry, high, highDefault) + numberField (entry, low, lowDefault)) * 0.5f, 0.0f,
+			1.0f
 		    );
 		};
 		reference = WallpaperEngine::Maths::hsvToRgb (
@@ -313,73 +344,91 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project) {
     return object;
 }
 
+namespace {
+// anything but a JSON false leaves the object in the planar reflection (sub_14018FF60)
+bool isReflected (const JSON& it) {
+    const auto reflectedIt = it.find ("reflected");
+
+    return reflectedIt == it.end () || !reflectedIt->is_boolean () || reflectedIt->get<bool> ();
+}
+
+}
+
+// some particle objects have numeric 'name' fields, so handle type mismatches gracefully
+ObjectData ObjectParser::makeBaseData (const JSON& it, const Project& project, int id, std::string name) {
+    return ObjectData {
+	.id = id,
+	.name = std::move (name),
+	.dependencies = parseDependencies (it),
+	.componentDependencies = parseComponentDependencies (it),
+	.parent = it.optional<int> ("parent"),
+	.attachment = it.optional<std::string> ("attachment"),
+	.sortOrder = it.optional<int> ("sortorder"),
+	.sortOrderValue = it.user ("sortorder", project.properties, 0),
+	.origin = it.user ("origin", project.properties, glm::vec3 (0.0f)),
+	.groupScale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
+	.groupAngles = it.user ("angles", project.properties, glm::vec3 (0.0f)),
+	.groupVisible = it.user ("visible", project.properties, true),
+	.groupParallaxDepth = it.user ("parallaxDepth", project.properties, glm::vec2 (1.0f)),
+	.solid = it.user ("solid", project.properties, true),
+	.disablePropagation = it.user ("disablepropagation", project.properties, false),
+	.perspective = it.user ("perspective", project.properties, false),
+	.reflected = isReflected (it),
+    };
+}
+
+ObjectData ObjectParser::readBaseData (const JSON& it, const Project& project) {
+    try {
+	return makeBaseData (
+	    it, project, it.require<int> ("id", "Object must have an id"),
+	    it.require<std::string> ("name", "Object must have a name")
+	);
+    } catch (const std::exception& e) {
+	sLog.error ("Error parsing object base data: ", e.what ());
+    }
+
+    const auto idIt = it.find ("id");
+    const auto nameIt = it.find ("name");
+    const int id = (idIt != it.end () && idIt->is_number ()) ? idIt->get<int> () : -1;
+    std::string name = "unknown";
+
+    if (nameIt != it.end ()) {
+	if (nameIt->is_string ()) {
+	    name = nameIt->get<std::string> ();
+	} else if (nameIt->is_number ()) {
+	    name = std::to_string (nameIt->get<int> ());
+	}
+    }
+
+    return makeBaseData (it, project, id, std::move (name));
+}
+
+namespace {
+bool hasParticleSystem (const JSON& it) {
+    const auto particleIt = it.find ("particle");
+
+    return particleIt != it.end ()
+	&& (particleIt->is_object ()
+	    || (particleIt->is_string () && !particleIt->get<std::string> ().empty ()
+		&& particleIt->get<std::string> () != "None"));
+}
+}
+
 ObjectUniquePtr ObjectParser::parseObject (const JSON& it, const Project& project) {
     const auto imageIt = it.find ("image");
     const auto soundIt = it.find ("sound");
-    const auto particleIt = it.find ("particle");
     const auto textIt = it.find ("text");
     const auto lightIt = it.find ("light");
     const auto modelIt = it.find ("model");
     const auto shapeIt = it.find ("shape");
     const auto cameraIt = it.find ("camera");
-    const bool hasParticle = particleIt != it.end ()
-	&& (particleIt->is_object ()
-	    || (particleIt->is_string () && !particleIt->get<std::string> ().empty ()
-		&& particleIt->get<std::string> () != "None"));
-    // anything but a JSON false leaves the object in the planar reflection (sub_14018FF60)
-    const auto reflectedIt = it.find ("reflected");
-    const bool reflected = reflectedIt == it.end () || !reflectedIt->is_boolean () || reflectedIt->get<bool> ();
-
-    // some particle objects have numeric 'name' fields, so handle type mismatches gracefully
-    auto makeBaseData = [&] (int id, std::string name) {
-	return ObjectData {
-	    .id = id,
-	    .name = std::move (name),
-	    .dependencies = parseDependencies (it),
-	    .componentDependencies = parseComponentDependencies (it),
-	    .parent = it.optional<int> ("parent"),
-	    .attachment = it.optional<std::string> ("attachment"),
-	    .sortOrder = it.optional<int> ("sortorder"),
-	    .sortOrderValue = it.user ("sortorder", project.properties, 0),
-	    .origin = it.user ("origin", project.properties, glm::vec3 (0.0f)),
-	    .groupScale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
-	    .groupAngles = it.user ("angles", project.properties, glm::vec3 (0.0f)),
-	    .groupVisible = it.user ("visible", project.properties, true),
-	    .groupParallaxDepth = it.user ("parallaxDepth", project.properties, glm::vec2 (1.0f)),
-	    .solid = it.user ("solid", project.properties, true),
-	    .disablePropagation = it.user ("disablepropagation", project.properties, false),
-	    .perspective = it.user ("perspective", project.properties, false),
-	    .reflected = reflected,
-	};
-    };
-
-    ObjectData basedata;
-    try {
-	basedata = makeBaseData (
-	    it.require<int> ("id", "Object must have an id"),
-	    it.require<std::string> ("name", "Object must have a name")
-	);
-    } catch (const std::exception& e) {
-	sLog.error ("Error parsing object base data: ", e.what ());
-	const auto idIt = it.find ("id");
-	const auto nameIt = it.find ("name");
-	int id = (idIt != it.end () && idIt->is_number ()) ? idIt->get<int> () : -1;
-	std::string name = "unknown";
-	if (nameIt != it.end ()) {
-	    if (nameIt->is_string ()) {
-		name = nameIt->get<std::string> ();
-	    } else if (nameIt->is_number ()) {
-		name = std::to_string (nameIt->get<int> ());
-	    }
-	}
-	basedata = makeBaseData (id, std::move (name));
-    }
+    ObjectData basedata = readBaseData (it, project);
 
     if (imageIt != it.end () && imageIt->is_string ()) {
 	return parseImage (it, project, std::move (basedata), *imageIt);
     } else if (soundIt != it.end () && !soundIt->is_null ()) {
 	return parseSound (it, project, std::move (basedata));
-    } else if (hasParticle) {
+    } else if (hasParticleSystem (it)) {
 	return parseParticle (it, project, std::move (basedata));
     } else if (textIt != it.end () && !textIt->is_null ()) {
 	return parseText (it, project, std::move (basedata));
@@ -409,6 +458,109 @@ ObjectUniquePtr ObjectParser::parseObject (const JSON& it, const Project& projec
 }
 
 namespace {
+std::optional<CameraTimeline> cameraTimelineHeader (const JSON& entry, const JSON& options) {
+    const auto length = options.find ("length");
+    const auto fps = options.find ("fps");
+
+    if (length == options.end () || fps == options.end () || !length->is_number () || !fps->is_number ()
+	|| fps->get<float> () <= 0.0f || length->get<int> () <= 0) {
+	return std::nullopt;
+    }
+
+    CameraTimeline timeline;
+    timeline.fps = fps->get<float> ();
+    timeline.length = static_cast<float> (length->get<int> ());
+
+    if (const auto name = entry.find ("name"); name != entry.end () && name->is_string ()) {
+	timeline.name = name->get<std::string> ();
+    }
+
+    if (const auto visible = entry.find ("visible"); visible != entry.end () && visible->is_boolean ()) {
+	timeline.visible = visible->get<bool> ();
+    }
+
+    timeline.mode = PropertyAnimation::Mode::Loop;
+
+    if (const auto mode = options.find ("mode"); mode != options.end () && mode->is_string ()) {
+	const auto name = mode->get<std::string> ();
+
+	if (name == "mirror") {
+	    timeline.mode = PropertyAnimation::Mode::Mirror;
+	} else if (name == "single") {
+	    timeline.mode = PropertyAnimation::Mode::Single;
+	}
+    }
+
+    if (const auto paused = options.find ("startpaused"); paused != options.end () && paused->is_boolean ()) {
+	timeline.startPaused = paused->get<bool> ();
+    }
+
+    return timeline;
+}
+
+std::vector<AnimationKeyframe> cameraCurve (const JSON& curve, const bool wrapLoop, const int frames) {
+    auto keys = DynamicValueParser::parseKeyframes (curve);
+
+    if (wrapLoop) {
+	DynamicValueParser::closeLoop (keys, frames);
+    }
+
+    return keys;
+}
+
+void readCameraTrack (
+    const JSON& entry, const char* key, const bool wrapLoop, const int frames,
+    std::array<std::vector<AnimationKeyframe>, 3>& track
+) {
+    const auto it = entry.find (key);
+
+    if (it == entry.end () || !it->is_object ()) {
+	return;
+    }
+
+    for (int component = 0; component < 3; component++) {
+	if (const auto curve = it->find ("c" + std::to_string (component)); curve != it->end ()) {
+	    track[component] = cameraCurve (*curve, wrapLoop, frames);
+	}
+    }
+}
+
+std::optional<CameraTimeline> parseCameraTimeline (const JSON& entry) {
+    if (!entry.is_object ()) {
+	return std::nullopt;
+    }
+
+    const auto options = entry.find ("options");
+
+    if (options == entry.end () || !options->is_object ()) {
+	return std::nullopt;
+    }
+
+    auto timeline = cameraTimelineHeader (entry, *options);
+
+    if (!timeline) {
+	return std::nullopt;
+    }
+
+    const auto wrap = options->find ("wraploop");
+    const bool wrapLoop = wrap != options->end () && wrap->is_boolean () && wrap->get<bool> ();
+    const int frames = static_cast<int> (timeline->length);
+
+    readCameraTrack (entry, "center", wrapLoop, frames, timeline->center);
+    readCameraTrack (entry, "eye", wrapLoop, frames, timeline->eye);
+    readCameraTrack (entry, "up", wrapLoop, frames, timeline->up);
+
+    if (const auto zoom = entry.find ("zoom"); zoom != entry.end ()) {
+	timeline->zoom = cameraCurve (*zoom, wrapLoop, frames);
+    }
+
+    if (const auto fov = entry.find ("fov"); fov != entry.end ()) {
+	timeline->fov = cameraCurve (*fov, wrapLoop, frames);
+    }
+
+    return timeline;
+}
+
 // the "path" file of a camera object (sub_1401F2030): entries without options or with an invalid length/fps are
 // dropped, tracks use the property animation keyframe format
 std::vector<CameraTimeline> parseCameraTimelines (const std::string& filename, const Project& project) {
@@ -429,83 +581,9 @@ std::vector<CameraTimeline> parseCameraTimelines (const std::string& filename, c
     }
 
     for (const auto& entry : *list) {
-	if (!entry.is_object ()) {
-	    continue;
+	if (auto timeline = parseCameraTimeline (entry)) {
+	    timelines.push_back (std::move (*timeline));
 	}
-
-	const auto options = entry.find ("options");
-
-	if (options == entry.end () || !options->is_object ()) {
-	    continue;
-	}
-
-	const auto length = options->find ("length");
-	const auto fps = options->find ("fps");
-
-	if (length == options->end () || fps == options->end () || !length->is_number () || !fps->is_number ()
-	    || fps->get<float> () <= 0.0f || length->get<int> () <= 0) {
-	    continue;
-	}
-
-	CameraTimeline timeline;
-	timeline.fps = fps->get<float> ();
-	timeline.length = static_cast<float> (length->get<int> ());
-
-	if (const auto name = entry.find ("name"); name != entry.end () && name->is_string ()) {
-	    timeline.name = name->get<std::string> ();
-	}
-	if (const auto visible = entry.find ("visible"); visible != entry.end () && visible->is_boolean ()) {
-	    timeline.visible = visible->get<bool> ();
-	}
-	if (const auto mode = options->find ("mode"); mode != options->end () && mode->is_string ()) {
-	    const auto name = mode->get<std::string> ();
-	    timeline.mode = name == "mirror" ? PropertyAnimation::Mode::Mirror
-		: name == "single"           ? PropertyAnimation::Mode::Single
-					     : PropertyAnimation::Mode::Loop;
-	} else {
-	    timeline.mode = PropertyAnimation::Mode::Loop;
-	}
-	if (const auto paused = options->find ("startpaused"); paused != options->end () && paused->is_boolean ()) {
-	    timeline.startPaused = paused->get<bool> ();
-	}
-
-	const auto wrap = options->find ("wraploop");
-	const bool wrapLoop = wrap != options->end () && wrap->is_boolean () && wrap->get<bool> ();
-	const int frames = static_cast<int> (timeline.length);
-
-	const auto readCurve = [&] (const JSON& curve, std::vector<AnimationKeyframe>& keys) {
-	    keys = DynamicValueParser::parseKeyframes (curve);
-
-	    if (wrapLoop) {
-		DynamicValueParser::closeLoop (keys, frames);
-	    }
-	};
-	const auto readTrack = [&] (const char* key, std::array<std::vector<AnimationKeyframe>, 3>& track) {
-	    const auto it = entry.find (key);
-
-	    if (it == entry.end () || !it->is_object ()) {
-		return;
-	    }
-
-	    for (int component = 0; component < 3; component++) {
-		if (const auto curve = it->find ("c" + std::to_string (component)); curve != it->end ()) {
-		    readCurve (*curve, track[component]);
-		}
-	    }
-	};
-
-	readTrack ("center", timeline.center);
-	readTrack ("eye", timeline.eye);
-	readTrack ("up", timeline.up);
-
-	if (const auto zoom = entry.find ("zoom"); zoom != entry.end ()) {
-	    readCurve (*zoom, timeline.zoom);
-	}
-	if (const auto fov = entry.find ("fov"); fov != entry.end ()) {
-	    readCurve (*fov, timeline.fov);
-	}
-
-	timelines.push_back (std::move (timeline));
     }
 
     return timelines;
@@ -697,22 +775,10 @@ SoundPlaybackMode ObjectParser::parsePlaybackMode (const std::string& mode) {
     return PlaybackMode_Loop;
 }
 
+// the image's alignment setter (sub_140212530) looks the whole string up in a table of nine names and takes the first
+// entry, center, when nothing matches, so "top left" or "Center" are center
 uint32_t ObjectParser::parseAlignment (const std::string& alignment) {
-    uint32_t result = ImageAlignment_Center;
-
-    if (alignment.find ("top") != std::string::npos) {
-	result |= ImageAlignment_Top;
-    } else if (alignment.find ("bottom") != std::string::npos) {
-	result |= ImageAlignment_Bottom;
-    }
-
-    if (alignment.find ("left") != std::string::npos) {
-	result |= ImageAlignment_Left;
-    } else if (alignment.find ("right") != std::string::npos) {
-	result |= ImageAlignment_Right;
-    }
-
-    return result;
+    return alignmentFlags (alignment).value_or (ImageAlignment_Center);
 }
 
 TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, ObjectData base) {
@@ -720,9 +786,10 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
     const auto& properties = project.properties;
 
     // WE's text property is a string whatever it holds, "2027" must not turn into a number (3577513994's year
-    // and day texts, which scripts then set to numbers)
+    // and day texts, which scripts then set to numbers) and "01 02 03" not into a vector (3145527226's calendar grid,
+    // which drew nothing)
     auto text = it.user ("text", project.properties);
-    if (text->value->getType () == DynamicValue::Float || text->value->getType () == DynamicValue::Int) {
+    if (text->value->getType () != DynamicValue::String) {
 	auto raw = it.optional ("text");
 	if (raw.has_value () && raw->is_object ()) {
 	    const auto inner = raw->find ("value");
@@ -761,20 +828,20 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
 	    .limitUseEllipsis = it.user ("limituseellipsis", properties, false),
 	    .blockAlign = it.user ("blockalign", properties, false),
 	    .opaqueBackground = it.user ("opaquebackground", properties, false),
-	    .backgroundColor = it.color ("backgroundcolor", properties, Builders::ColorBuilder::Black),
+	    .backgroundColor = it.color ("backgroundcolor", properties, glm::vec3 (0.0f)),
 	    .backgroundBrightness = it.user ("backgroundbrightness", properties, 1.0f),
 	    .brightness = it.user ("brightness", properties, 1.0f),
 	    .msdf = it.user ("msdf", properties, false),
 	    .outline = it.user ("outline", properties, false),
 	    .outlineThickness = it.user ("outlinethickness", properties, 4.0f),
-	    .outlineColor = it.color ("outlinecolor", properties, Builders::ColorBuilder::Black),
+	    .outlineColor = it.color ("outlinecolor", properties, glm::vec3 (0.0f)),
 	    .blur = it.user ("blur", properties, false),
 	    .blurSize = it.user ("blursize", properties, 6.0f),
 	    .dropShadow = it.user ("dropshadow", properties, false),
 	    .dropShadowSize = it.user ("dropshadowsize", properties, 6.0f),
 	    .dropShadowOpacity = it.user ("dropshadowopacity", properties, 1.0f),
 	    .dropShadowOffset = it.user ("dropshadowoffset", properties, glm::vec2 (4.0f)),
-	    .dropShadowColor = it.color ("dropshadowcolor", properties, Builders::ColorBuilder::Black),
+	    .dropShadowColor = it.color ("dropshadowcolor", properties, glm::vec3 (0.0f)),
 	    .depthTest = it.user ("depthtest", properties, std::string ("enabled")),
 	    .copyBackground = it.user ("copybackground", properties, true),
 	    .renderable = parseRenderable (it, project),
@@ -817,7 +884,10 @@ ObjectParser::parseImage (const JSON& it, const Project& project, ObjectData bas
 
     const auto instance = it.optional ("instance");
 
-    if (instance.has_value () && instance->is_object () && !result->model->material->passes.empty ()) {
+    // WE applies an object's `instance` only to a model that says "instanced": true (live WE,
+    // probes/user_texture_cover.py)
+    if (instance.has_value () && instance->is_object () && result->model->instanced
+	&& !result->model->material->passes.empty ()) {
 	auto& firstPass = **result->model->material->passes.begin ();
 	const auto instanceTextures = instance->optional ("textures");
 
@@ -987,36 +1057,123 @@ ImageAnimationLayerUniquePtr ObjectParser::parseAnimationLayer (const JSON& it, 
     });
 }
 
+namespace {
+// a particle object without a definition still exists, it draws nothing
+ParticleUniquePtr emptyParticle (const JSON& it, const Project& project, ObjectData base) {
+    const auto& properties = project.properties;
+
+    sLog.error ("Particle object must have a particle definition");
+    return std::make_unique<Particle> (
+	std::move (base),
+	ParticleData {
+	    .scale = it.user ("scale", properties, glm::vec3 (1.0f)),
+	    .angles = it.user ("angles", properties, glm::vec3 (0.0f)),
+	    .visible = it.user ("visible", properties, true),
+	    .parallaxDepth = it.user ("parallaxDepth", properties, glm::vec2 (1.0f)),
+	    .particleFile = "",
+	    .animationMode = "sequence",
+	    .sequenceMultiplier = 1.0f,
+	    .maxCount = 100,
+	    .startTime = 0.0f,
+	    .flags = 0,
+	    .material = nullptr,
+	    .emitters = {},
+	    .initializers = {},
+	    .operators = {},
+	    .renderers = {},
+	    .controlPoints = {},
+	    .children = {},
+	    .instanceOverride = defaultInstanceOverride (),
+	}
+    );
+}
+
+JSON loadParticleJson (const Project& project, const JSON& definition, const std::string& particleFile) {
+    JSON particleJson = JSON::object ();
+    if (!particleFile.empty ()) {
+	try {
+	    particleJson
+		= WallpaperEngine::Data::JSON::JSON::parseAsset (project.assetLocator->readString (particleFile));
+	} catch (std::runtime_error& e) {
+	    sLog.error ("Cannot load particle file: ", particleFile, " - ", e.what ());
+	}
+    } else if (definition.is_object ()) {
+	particleJson = definition;
+    }
+
+    return particleJson;
+}
+
+uint8_t remapOutputControlPointsOf (const JSON& particleJson) {
+    const auto initializersIt = particleJson.find ("initializer");
+    const auto operatorsIt = particleJson.find ("operator");
+
+    // wallpaper64.exe sub_1401C5490: control points a remap component outputs to are left to it
+    uint8_t remapOutputControlPoints = 0;
+    for (const auto* list : { &initializersIt, &operatorsIt }) {
+	if (*list == particleJson.end () || !(*list)->is_array ()) {
+	    continue;
+	}
+	for (const auto& component : **list) {
+	    const auto nameIt = component.find ("name");
+	    const auto outputIt = component.find ("output");
+	    if (nameIt == component.end () || !nameIt->is_string () || outputIt == component.end ()
+		|| !outputIt->is_string () || outputIt->get<std::string> () != "controlpoint") {
+		continue;
+	    }
+	    const std::string name = nameIt->get<std::string> ();
+	    if (name != "remapvalue" && name != "remapinitialvalue") {
+		continue;
+	    }
+	    const auto cpIt = component.find ("outputcontrolpoint0");
+	    const int64_t cp = cpIt != component.end () && cpIt->is_number () ? cpIt->get<int64_t> () : 0;
+	    // clamped as unsigned, so negative indices end up on the last slot too
+	    remapOutputControlPoints |= static_cast<uint8_t> (1u << (cp < 0 || cp > 7 ? 7 : cp));
+	}
+    }
+
+    return remapOutputControlPoints;
+}
+
+ModelUniquePtr loadParticleMaterial (const Project& project, const JSON& particleJson) {
+    // particles reference material definitions directly, not model files, so wrap it in a model structure
+    ModelUniquePtr material = nullptr;
+    const auto materialIt = particleJson.find ("material");
+    if (materialIt != particleJson.end () && materialIt->is_string ()) {
+	try {
+	    std::string materialPath = materialIt->get<std::string> ();
+
+	    auto mat = MaterialParser::load (project, materialPath);
+
+	    material = std::make_unique<ModelStruct> (ModelStruct {
+		.filename = materialPath,
+		.material = std::move (mat),
+		.solidlayer = false,
+		.fullscreen = false,
+		.passthrough = false,
+		.autosize = false,
+		.projectlayer = false,
+		.nopadding = false,
+		.width = std::nullopt,
+		.height = std::nullopt,
+		.puppet = std::nullopt,
+	    });
+	} catch (std::runtime_error& e) {
+	    sLog.error ("Cannot load particle material: ", materialIt->get<std::string> (), " - ", e.what ());
+	}
+    }
+
+    return material;
+}
+}
+
 ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& project, ObjectData base, int depth) {
     try {
 	const auto& properties = project.properties;
 	const auto particleIt = it.find ("particle");
 
 	if (particleIt == it.end ()) {
-	    sLog.error ("Particle object must have a particle definition");
-	    return std::make_unique<Particle> (
-		std::move (base),
-		ParticleData {
-		    .scale = it.user ("scale", properties, glm::vec3 (1.0f)),
-		    .angles = it.user ("angles", properties, glm::vec3 (0.0f)),
-		    .visible = it.user ("visible", properties, true),
-		    .parallaxDepth = it.user ("parallaxDepth", properties, glm::vec2 (1.0f)),
-		    .particleFile = "",
-		    .animationMode = "sequence",
-		    .sequenceMultiplier = 1.0f,
-		    .maxCount = 100,
-		    .startTime = 0.0f,
-		    .flags = 0,
-		    .material = nullptr,
-		    .emitters = {},
-		    .initializers = {},
-		    .operators = {},
-		    .renderers = {},
-		    .controlPoints = {},
-		    .children = {},
-		    .instanceOverride = defaultInstanceOverride (),
-		}
-	    );
+	    return emptyParticle (it, project, std::move (base));
 	}
 
 	std::string particleFile;
@@ -1024,109 +1181,43 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
 	    particleFile = particleIt->get<std::string> ();
 	}
 
-	JSON particleJson = JSON::object ();
-	if (!particleFile.empty ()) {
-	    try {
-		particleJson
-		    = WallpaperEngine::Data::JSON::JSON::parseAsset (project.assetLocator->readString (particleFile));
-	    } catch (std::runtime_error& e) {
-		sLog.error ("Cannot load particle file: ", particleFile, " - ", e.what ());
-	    }
-	} else if (particleIt->is_object ()) {
-	    particleJson = *particleIt;
-	}
+	JSON particleJson = loadParticleJson (project, *particleIt, particleFile);
 
-	// field is named "emitter" not "emitters"
+	// the fields are named "emitter", "initializer", "operator", "renderer" and "controlpoint", not plural
 	std::vector<ParticleEmitter> emitters;
-	const auto emittersIt = particleJson.find ("emitter");
-	if (emittersIt != particleJson.end () && emittersIt->is_array ()) {
-	    for (const auto& emitter : *emittersIt) {
-		emitters.push_back (parseParticleEmitter (emitter));
-	    }
-	}
+	forEachElement (particleJson, "emitter", [&] (const JSON& emitter) {
+	    emitters.push_back (parseParticleEmitter (emitter));
+	});
 
-	// field is named "initializer" not "initializers"
 	std::vector<ParticleInitializerUniquePtr> initializers;
-	const auto initializersIt = particleJson.find ("initializer");
-	if (initializersIt != particleJson.end () && initializersIt->is_array ()) {
-	    for (const auto& initializer : *initializersIt) {
-		auto init = parseParticleInitializer (initializer, project.properties);
-		if (init) {
-		    initializers.push_back (std::move (init));
-		}
+	forEachElement (particleJson, "initializer", [&] (const JSON& initializer) {
+	    if (auto init = parseParticleInitializer (initializer, project.properties)) {
+		initializers.push_back (std::move (init));
 	    }
-	}
+	});
 
-	// field is named "operator" not "operators"
 	std::vector<ParticleOperatorUniquePtr> operators;
-	const auto operatorsIt = particleJson.find ("operator");
-	if (operatorsIt != particleJson.end () && operatorsIt->is_array ()) {
-	    for (const auto& op : *operatorsIt) {
-		auto oper = parseParticleOperator (op, project.properties);
-		if (oper) {
-		    operators.push_back (std::move (oper));
-		}
+	forEachElement (particleJson, "operator", [&] (const JSON& op) {
+	    if (auto oper = parseParticleOperator (op, project.properties)) {
+		operators.push_back (std::move (oper));
 	    }
-	}
+	});
 
-	// wallpaper64.exe sub_1401C5490: control points a remap component outputs to are left to it
-	uint8_t remapOutputControlPoints = 0;
-	for (const auto* list : { &initializersIt, &operatorsIt }) {
-	    if (*list == particleJson.end () || !(*list)->is_array ()) {
-		continue;
-	    }
-	    for (const auto& component : **list) {
-		const auto nameIt = component.find ("name");
-		const auto outputIt = component.find ("output");
-		if (nameIt == component.end () || !nameIt->is_string () || outputIt == component.end ()
-		    || !outputIt->is_string () || outputIt->get<std::string> () != "controlpoint") {
-		    continue;
-		}
-		const std::string name = nameIt->get<std::string> ();
-		if (name != "remapvalue" && name != "remapinitialvalue") {
-		    continue;
-		}
-		const auto cpIt = component.find ("outputcontrolpoint0");
-		const int64_t cp = cpIt != component.end () && cpIt->is_number () ? cpIt->get<int64_t> () : 0;
-		// clamped as unsigned, so negative indices end up on the last slot too
-		remapOutputControlPoints |= static_cast<uint8_t> (1u << (cp < 0 || cp > 7 ? 7 : cp));
-	    }
-	}
+	const uint8_t remapOutputControlPoints = remapOutputControlPointsOf (particleJson);
 
-	// field is named "renderer" not "renderers"
 	std::vector<ParticleRenderer> renderers;
-	const auto renderersIt = particleJson.find ("renderer");
-	if (renderersIt != particleJson.end () && renderersIt->is_array ()) {
-	    for (const auto& renderer : *renderersIt) {
-		renderers.push_back (parseParticleRenderer (renderer));
-	    }
-	}
+	forEachElement (particleJson, "renderer", [&] (const JSON& renderer) {
+	    renderers.push_back (parseParticleRenderer (renderer));
+	});
 
 	if (renderers.empty ()) {
-	    renderers.push_back (
-		ParticleRenderer {
-		    .name = "sprite",
-		    .length = 0.05f,
-		    .maxLength = 10.0f,
-		    .minLength = 0.0f,
-		    .subdivision = 1.0f,
-		    .segments = 4.0f,
-		    .uvScale = 1.0f,
-		    .uvScrolling = false,
-		    .fadeAlpha = false,
-		    .fadeSize = false,
-		}
-	    );
+	    renderers.push_back (defaultParticleRenderer ());
 	}
 
-	// field is named "controlpoint" not "controlpoints"
 	std::vector<ParticleControlPoint> controlPoints;
-	const auto controlPointsIt = particleJson.find ("controlpoint");
-	if (controlPointsIt != particleJson.end () && controlPointsIt->is_array ()) {
-	    for (const auto& cp : *controlPointsIt) {
-		controlPoints.push_back (parseParticleControlPoint (cp));
-	    }
-	}
+	forEachElement (particleJson, "controlpoint", [&] (const JSON& cp) {
+	    controlPoints.push_back (parseParticleControlPoint (cp));
+	});
 
 	// real WE stops creating child systems 10 levels down, which also ends a file listing itself as a child
 	constexpr int maxChildDepth = 10;
@@ -1145,64 +1236,16 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
 	}
 
 	// particles reference material definitions directly, not model files, so wrap it in a model structure
-	ModelUniquePtr material = nullptr;
-	const auto materialIt = particleJson.find ("material");
-	if (materialIt != particleJson.end () && materialIt->is_string ()) {
-	    try {
-		std::string materialPath = materialIt->get<std::string> ();
+	ModelUniquePtr material = loadParticleMaterial (project, particleJson);
 
-		auto mat = MaterialParser::load (project, materialPath);
-
-		material = std::make_unique<ModelStruct> (ModelStruct {
-		    .filename = materialPath,
-		    .material = std::move (mat),
-		    .solidlayer = false,
-		    .fullscreen = false,
-		    .passthrough = false,
-		    .autosize = false,
-		    .projectlayer = false,
-		    .nopadding = false,
-		    .width = std::nullopt,
-		    .height = std::nullopt,
-		    .puppet = std::nullopt,
-		});
-	    } catch (std::runtime_error& e) {
-		sLog.error ("Cannot load particle material: ", materialIt->get<std::string> (), " - ", e.what ());
-	    }
-	}
-
-	std::string animationMode = "sequence";
-	const auto animModeIt = particleJson.find ("animationmode");
-	if (animModeIt != particleJson.end () && animModeIt->is_string ()) {
-	    animationMode = animModeIt->get<std::string> ();
-	}
-
-	float sequenceMultiplier = 1.0f;
-	uint32_t maxCount = 100;
-	float startTime = 0.0f;
-	uint32_t flags = 0;
-
-	const auto seqMultIt = particleJson.find ("sequencemultiplier");
-	if (seqMultIt != particleJson.end () && seqMultIt->is_number ()) {
-	    sequenceMultiplier = seqMultIt->get<float> ();
-	}
-
-	const auto maxCountIt = particleJson.find ("maxcount");
-	if (maxCountIt != particleJson.end () && maxCountIt->is_number ()) {
-	    maxCount = maxCountIt->get<uint32_t> ();
-	}
-
-	const auto startTimeIt = particleJson.find ("starttime");
-	if (startTimeIt != particleJson.end () && startTimeIt->is_number ()) {
-	    startTime = startTimeIt->get<float> ();
-	}
+	const std::string animationMode = stringField (particleJson, "animationmode", "sequence");
+	const float sequenceMultiplier = numberField (particleJson, "sequencemultiplier", 1.0f);
+	const uint32_t maxCount = numberField (particleJson, "maxcount", uint32_t { 100 });
+	const float startTime = numberField (particleJson, "starttime", 0.0f);
 
 	const auto [colorReference, hasColor] = deriveColorReference (particleJson);
 
-	const auto flagsIt = particleJson.find ("flags");
-	if (flagsIt != particleJson.end () && flagsIt->is_number ()) {
-	    flags = flagsIt->get<uint32_t> ();
-	}
+	const uint32_t flags = numberField (particleJson, "flags", uint32_t { 0 });
 
 	return std::make_unique<Particle> (
 	    std::move (base),
@@ -1304,150 +1347,213 @@ ParticleEmitter ObjectParser::parseParticleEmitter (const JSON& it) {
 }
 
 ParticleInitializerUniquePtr ObjectParser::parseParticleInitializer (const JSON& it, const Properties& properties) {
-    auto name = it.optional<std::string> ("name", "");
+    using Factory = ParticleInitializerUniquePtr (*) (const JSON&, const Properties&);
 
-    if (name == "colorrandom") {
-	// read as plain numbers, CParticle divides them by 255 like sub_1401C5490 does ("1 1 1" is nearly black)
-	return std::make_unique<ColorRandomInitializer> (
-	    it.user ("min", properties, glm::vec3 (0.0f)), it.user ("max", properties, glm::vec3 (255.0f)),
-	    it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "sizerandom") {
-	return std::make_unique<SizeRandomInitializer> (
-	    it.user ("min", properties, 0.0f), it.user ("max", properties, 20.0f),
-	    it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "alpharandom") {
-	return std::make_unique<AlphaRandomInitializer> (
-	    it.user ("min", properties, 0.05f), it.user ("max", properties, 1.0f)
-	);
-    } else if (name == "lifetimerandom") {
-	return std::make_unique<LifetimeRandomInitializer> (
-	    it.user ("min", properties, 0.0f), it.user ("max", properties, 1.0f), it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "velocityrandom") {
-	// defaults (sub_1401BAC50) differ between 2D and 3D scenes, CParticle picks them
-	return std::make_unique<VelocityRandomInitializer> (
-	    userIfSet (it, "min", properties), userIfSet (it, "max", properties), it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "rotationrandom") {
-	return std::make_unique<RotationRandomInitializer> (
-	    rotationBound (it, "min", properties, glm::vec3 (0.0f)),
-	    rotationBound (it, "max", properties, glm::vec3 (0.0f, 0.0f, glm::two_pi<float> ())),
-	    it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "angularvelocityrandom") {
-	return std::make_unique<AngularVelocityRandomInitializer> (
-	    it.user ("min", properties, glm::vec3 (0.0f, 0.0f, -5.0f)),
-	    it.user ("max", properties, glm::vec3 (0.0f, 0.0f, 5.0f)), it.user ("exponent", properties, 1.0f)
-	);
-    } else if (name == "turbulentvelocityrandom") {
-	return std::make_unique<TurbulentVelocityRandomInitializer> (
-	    it.user ("speedmin", properties, 100.0f), it.user ("speedmax", properties, 250.0f),
-	    it.user ("scale", properties, 1.0f), it.user ("offset", properties, 0.0f),
-	    it.user ("forward", properties, glm::vec3 (0.0f, 1.0f, 0.0f)), it.user ("timescale", properties, 1.0f),
-	    it.user ("phasemin", properties, 0.0f), it.user ("phasemax", properties, 0.1f),
-	    it.user ("right", properties, glm::vec3 (0.0f, 0.0f, 1.0f)), it.user ("audioprocessingmode", properties, 0),
-	    it.user ("audioprocessingbounds", properties, glm::vec2 (0.8f, 1.0f)),
-	    it.user ("audioprocessingexponent", properties, 2.0f),
-	    it.user ("audioprocessingfrequencystart", properties, 0),
-	    it.user ("audioprocessingfrequencyend", properties, 1)
-	);
-    } else if (name == "inheritinitialvaluefromevent") {
-	return std::make_unique<InheritInitialValueFromEventInitializer> (
-	    parseParticleEventInput (it, ParticleEventInput::SetColor)
-	);
-    } else if (name == "inheritcontrolpointvelocity") {
-	return std::make_unique<InheritControlPointVelocityInitializer> (
-	    it.optional ("controlpoint", 0), it.user ("min", properties, 0.1f), it.user ("max", properties, 0.2f)
-	);
-    } else if (name == "mapsequencearoundcontrolpoint") {
-	// sub_1401C5490 with the defaults of sub_1401BBC90. "flags" is never read for this one
-	const auto vector = [&it] (const std::string& key, glm::vec3 fallback) {
-	    const auto value = it.optional (key);
-	    return value.has_value () && value->is_string () ? parseFloats (value->get<std::string> ()) : fallback;
-	};
-	const glm::vec3 bounds = vector ("bounds", glm::vec3 (0.0f, 1.0f, 0.0f));
-	return std::make_unique<MapSequenceAroundControlPointInitializer> (
-	    it.optional ("count", 32.0f), glm::vec2 (bounds),
-	    it.optional<std::string> ("limitbehavior", "repeat") == "mirror", controlPointIndex (it, "controlpoint", 0),
-	    vector ("speedmin", glm::vec3 (0.0f)), vector ("speedmax", glm::vec3 (0.0f)),
-	    vector ("axis", glm::vec3 (0.0f, 0.0f, 1.0f))
-	);
-    } else if (name == "hsvcolorrandom") {
-	// defaults from wallpaper64.exe sub_1401BA3E0
-	return std::make_unique<HsvColorRandomInitializer> (
-	    it.user ("huemin", properties, 0.0f), it.user ("huemax", properties, 1.0f),
-	    std::max (0, it.optional ("huesteps", 6)), it.user ("saturationmin", properties, 0.5f),
-	    it.user ("saturationmax", properties, 1.0f), it.user ("valuemin", properties, 0.5f),
-	    it.user ("valuemax", properties, 1.0f)
-	);
-    } else if (name == "colorlist") {
-	return std::make_unique<ColorListInitializer> (
-	    parseColorList (it), it.user ("huenoise", properties, 0.0f), it.user ("saturationnoise", properties, 0.0f),
-	    it.user ("valuenoise", properties, 0.0f)
-	);
-    } else if (name == "positionoffsetrandom") {
-	// octaves clamped to 1..8 like sub_1401C5490
-	const int octaves = it.optional ("octaves", 6);
-	return std::make_unique<PositionOffsetRandomInitializer> (
-	    userIfSet (it, "directions", properties), it.user ("sign", properties, glm::vec3 (0.0f)),
-	    userIfSet (it, "scale", properties), userIfSet (it, "distance", properties),
-	    it.user ("timescale", properties, 1.0f), octaves >= 8 ? 8 : (octaves == 0 ? 1 : octaves)
-	);
-    } else if (name == "mapsequencebetweencontrolpoints") {
-	glm::vec2 bounds (0.0f, 1.0f);
-	const auto boundsIt = it.optional ("bounds");
-	if (boundsIt.has_value () && boundsIt->is_string ()) {
-	    const glm::vec3 parsed = parseRemapRange (it, "bounds", 0.0f);
-	    bounds = glm::vec2 (parsed.x, parsed.y);
-	}
-	return std::make_unique<MapSequenceBetweenControlPointsInitializer> (
-	    it.optional ("count", 32.0f), bounds, it.optional<std::string> ("limitbehavior", "repeat") == "mirror",
-	    controlPointIndex (it, "controlpointstart", 0), controlPointIndex (it, "controlpointend", 1),
-	    it.optional ("flags", 0u), it.user ("arcamount", properties, 0.3f),
-	    it.user ("arcdirection", properties, glm::vec3 (0.0f, 1.0f, 0.0f)),
-	    it.user ("sizereductionamount", properties, 0.9f)
-	);
-    } else if (name == "remapinitialvalue") {
-	return std::make_unique<RemapInitialValueInitializer> (parseRemap (it, "maxlifetime"));
-    }
+    static const std::map<std::string, Factory, std::less<>> factories = {
+	{ "colorrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // read as plain numbers, CParticle divides them by 255 like sub_1401C5490 does ("1 1 1" is nearly black)
+	      return std::make_unique<ColorRandomInitializer> (
+		  it.user ("min", properties, glm::vec3 (0.0f)), it.user ("max", properties, glm::vec3 (255.0f)),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "sizerandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // min and max default to 5 and 50 in 2D scenes, 0.001 and 1 in 3D ones (sub_1401B9E70), CParticle picks
+	      return std::make_unique<SizeRandomInitializer> (
+		  userIfSet (it, "min", properties), userIfSet (it, "max", properties),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "alpharandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<AlphaRandomInitializer> (
+		  it.user ("min", properties, 0.05f), it.user ("max", properties, 1.0f),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "lifetimerandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<LifetimeRandomInitializer> (
+		  it.user ("min", properties, 0.0f), it.user ("max", properties, 1.0f),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "velocityrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // defaults (sub_1401BAC50) differ between 2D and 3D scenes, CParticle picks them
+	      return std::make_unique<VelocityRandomInitializer> (
+		  userIfSet (it, "min", properties), userIfSet (it, "max", properties),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "rotationrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<RotationRandomInitializer> (
+		  rotationBound (it, "min", properties, glm::vec3 (0.0f)),
+		  rotationBound (it, "max", properties, glm::vec3 (0.0f, 0.0f, glm::two_pi<float> ())),
+		  it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "angularvelocityrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<AngularVelocityRandomInitializer> (
+		  it.user ("min", properties, glm::vec3 (0.0f, 0.0f, -5.0f)),
+		  it.user ("max", properties, glm::vec3 (0.0f, 0.0f, 5.0f)), it.user ("exponent", properties, 1.0f)
+	      );
+	  } },
+	{ "turbulentvelocityrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // speedmin and speedmax default to 100 and 250 in 2D scenes, 0.5 and 1 in 3D ones (sub_1401BB030),
+	      // CParticle picks
+	      return std::make_unique<TurbulentVelocityRandomInitializer> (
+		  userIfSet (it, "speedmin", properties), userIfSet (it, "speedmax", properties),
+		  it.user ("scale", properties, 1.0f), it.user ("offset", properties, 0.0f),
+		  it.user ("forward", properties, glm::vec3 (0.0f, 1.0f, 0.0f)),
+		  it.user ("timescale", properties, 1.0f), it.user ("phasemin", properties, 0.0f),
+		  it.user ("phasemax", properties, 0.1f), it.user ("right", properties, glm::vec3 (0.0f, 0.0f, 1.0f)),
+		  it.user ("audioprocessingmode", properties, 0),
+		  it.user ("audioprocessingbounds", properties, glm::vec2 (0.8f, 1.0f)),
+		  it.user ("audioprocessingexponent", properties, 2.0f),
+		  it.user ("audioprocessingfrequencystart", properties, 0),
+		  it.user ("audioprocessingfrequencyend", properties, 1)
+	      );
+	  } },
+	{ "inheritinitialvaluefromevent",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<InheritInitialValueFromEventInitializer> (
+		  parseParticleEventInput (it, ParticleEventInput::SetColor)
+	      );
+	  } },
+	{ "inheritcontrolpointvelocity",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<InheritControlPointVelocityInitializer> (
+		  it.optional ("controlpoint", 0), it.user ("min", properties, 0.1f), it.user ("max", properties, 0.2f)
+	      );
+	  } },
+	{ "mapsequencearoundcontrolpoint",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // sub_1401C5490 with the defaults of sub_1401BBC90. "flags" is never read for this one
+	      const auto vector = [&it] (const std::string& key, glm::vec3 fallback) {
+		  const auto value = it.optional (key);
+		  return value.has_value () && value->is_string () ? parseFloats (value->get<std::string> ())
+								   : fallback;
+	      };
+	      const glm::vec3 bounds = vector ("bounds", glm::vec3 (0.0f, 1.0f, 0.0f));
+	      return std::make_unique<MapSequenceAroundControlPointInitializer> (
+		  it.optional ("count", 32.0f), glm::vec2 (bounds),
+		  it.optional<std::string> ("limitbehavior", "repeat") == "mirror",
+		  controlPointIndex (it, "controlpoint", 0), vector ("speedmin", glm::vec3 (0.0f)),
+		  vector ("speedmax", glm::vec3 (0.0f)), vector ("axis", glm::vec3 (0.0f, 0.0f, 1.0f))
+	      );
+	  } },
+	{ "hsvcolorrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // defaults from wallpaper64.exe sub_1401BA3E0
+	      return std::make_unique<HsvColorRandomInitializer> (
+		  it.user ("huemin", properties, 0.0f), it.user ("huemax", properties, 1.0f),
+		  std::max (0, it.optional ("huesteps", 6)), it.user ("saturationmin", properties, 0.5f),
+		  it.user ("saturationmax", properties, 1.0f), it.user ("valuemin", properties, 0.5f),
+		  it.user ("valuemax", properties, 1.0f)
+	      );
+	  } },
+	{ "colorlist",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<ColorListInitializer> (
+		  parseColorList (it), it.user ("huenoise", properties, 0.0f),
+		  it.user ("saturationnoise", properties, 0.0f), it.user ("valuenoise", properties, 0.0f)
+	      );
+	  } },
+	{ "positionoffsetrandom",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      // octaves clamped to 1..8 like sub_1401C5490
+	      const int octaves = it.optional ("octaves", 6);
+	      return std::make_unique<PositionOffsetRandomInitializer> (
+		  userIfSet (it, "directions", properties), it.user ("sign", properties, glm::vec3 (0.0f)),
+		  userIfSet (it, "scale", properties), userIfSet (it, "distance", properties),
+		  it.user ("timescale", properties, 1.0f), octaves >= 8 ? 8 : (octaves == 0 ? 1 : octaves)
+	      );
+	  } },
+	{ "mapsequencebetweencontrolpoints",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      glm::vec2 bounds (0.0f, 1.0f);
+	      const auto boundsIt = it.optional ("bounds");
+	      if (boundsIt.has_value () && boundsIt->is_string ()) {
+		  const glm::vec3 parsed = parseRemapRange (it, "bounds", 0.0f);
+		  bounds = glm::vec2 (parsed.x, parsed.y);
+	      }
+	      return std::make_unique<MapSequenceBetweenControlPointsInitializer> (
+		  it.optional ("count", 32.0f), bounds,
+		  it.optional<std::string> ("limitbehavior", "repeat") == "mirror",
+		  controlPointIndex (it, "controlpointstart", 0), controlPointIndex (it, "controlpointend", 1),
+		  it.optional ("flags", 0u), it.user ("arcamount", properties, 0.3f),
+		  it.user ("arcdirection", properties, glm::vec3 (0.0f, 1.0f, 0.0f)),
+		  it.user ("sizereductionamount", properties, 0.9f)
+	      );
+	  } },
+	{ "remapinitialvalue",
+	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
+	      return std::make_unique<RemapInitialValueInitializer> (parseRemap (it, "maxlifetime"));
+	  } },
+    };
 
-    return nullptr;
+    const auto found = factories.find (it.optional<std::string> ("name", ""));
+
+    return found != factories.end () ? found->second (it, properties) : nullptr;
 }
 
 ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, const Properties& properties) {
-    auto name = it.optional<std::string> ("name", "");
+    using Factory = ParticleOperatorUniquePtr (*) (const std::string&, const JSON&, const Properties&);
 
-    if (name == "movement") {
+    static const Factory make_movement
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<MovementOperator> (
 	    it.user ("drag", properties, 0.0f), it.user ("gravity", properties, glm::vec3 (0.0f)),
 	    it.optional ("flags", 0u)
 	);
-    } else if (name == "angularmovement") {
+    };
+
+    static const Factory make_angularmovement
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<AngularMovementOperator> (
 	    it.user ("drag", properties, 0.0f), it.user ("force", properties, glm::vec3 (0.0f))
 	);
-    } else if (name == "alphafade") {
+    };
+
+    static const Factory make_alphafade
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<AlphaFadeOperator> (
 	    it.user ("fadeintime", properties, 0.5f), it.user ("fadeouttime", properties, 0.5f)
 	);
-    } else if (name == "sizechange") {
+    };
+
+    static const Factory make_sizechange
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<SizeChangeOperator> (
 	    it.user ("starttime", properties, 0.0f), it.user ("endtime", properties, 1.0f),
 	    it.user ("startvalue", properties, 1.0f), it.user ("endvalue", properties, 0.0f)
 	);
-    } else if (name == "alphachange") {
+    };
+
+    static const Factory make_alphachange
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<AlphaChangeOperator> (
 	    it.user ("starttime", properties, 0.0f), it.user ("endtime", properties, 1.0f),
 	    it.user ("startvalue", properties, 1.0f), it.user ("endvalue", properties, 0.0f)
 	);
-    } else if (name == "colorchange") {
+    };
+
+    static const Factory make_colorchange
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<ColorChangeOperator> (
 	    it.user ("starttime", properties, 0.0f), it.user ("endtime", properties, 1.0f),
 	    it.user ("startvalue", properties, glm::vec3 (1.0f)), it.user ("endvalue", properties, glm::vec3 (1.0f))
 	);
-    } else if (name == "turbulence") {
+    };
+
+    static const Factory make_turbulence
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BEB80, the 2D/3D ones are picked by CParticle
 	return std::make_unique<TurbulenceOperator> (
 	    userIfSet (it, "scale", properties), userIfSet (it, "speedmin", properties),
@@ -1459,7 +1565,10 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("audioprocessingfrequencystart", properties, 0),
 	    it.user ("audioprocessingfrequencyend", properties, 1)
 	);
-    } else if (name == "vortex" || name == "vortex_v2") {
+    };
+
+    static const Factory make_vortex
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BEF00 (vortex) and sub_1401BF2D0 (vortex_v2)
 	return std::make_unique<VortexOperator> (
 	    name == "vortex_v2", controlPointIndex (it, "controlpoint", 0), it.optional ("flags", 0),
@@ -1475,7 +1584,10 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("audioprocessingfrequencystart", properties, 0),
 	    it.user ("audioprocessingfrequencyend", properties, 1), parseBlendWindow (it)
 	);
-    } else if (name == "inheritvaluefromevent") {
+    };
+
+    static const Factory make_inheritvaluefromevent
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<InheritValueFromEventOperator> (
 	    parseParticleEventInput (it, ParticleEventInput::SetColorOpacity),
 	    glm::vec4 (
@@ -1483,13 +1595,19 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 		it.optional ("blendoutstart", 1.0f), it.optional ("blendoutend", 1.0f)
 	    )
 	);
-    } else if (name == "controlpointattract") {
+    };
+
+    static const Factory make_controlpointattract
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BDEE0. Its "offset" is loaded but never read by the operator
 	return std::make_unique<ControlPointAttractOperator> (
 	    controlPointIndex (it, "controlpoint", 0), it.optional ("flags", 2), userIfSet (it, "scale", properties),
 	    userIfSet (it, "threshold", properties), userIfSet (it, "deletethreshold", properties)
 	);
-    } else if (name == "oscillatealpha") {
+    };
+
+    static const Factory make_oscillatealpha
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BD910
 	return std::make_unique<OscillateAlphaOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 10.0f),
@@ -1497,7 +1615,10 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("phasemin", properties, 0.0f), it.user ("phasemax", properties, glm::two_pi<float> ()),
 	    parseBlendWindow (it)
 	);
-    } else if (name == "oscillatesize") {
+    };
+
+    static const Factory make_oscillatesize
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BDBF0
 	return std::make_unique<OscillateSizeOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 10.0f),
@@ -1505,7 +1626,10 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("phasemin", properties, 0.0f), it.user ("phasemax", properties, glm::two_pi<float> ()),
 	    parseBlendWindow (it)
 	);
-    } else if (name == "oscillateposition") {
+    };
+
+    static const Factory make_oscillateposition
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from sub_1401BD5D0
 	return std::make_unique<OscillatePositionOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 5.0f),
@@ -1513,9 +1637,15 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("phasemin", properties, 0.0f), it.user ("phasemax", properties, glm::two_pi<float> ()),
 	    it.user ("mask", properties, glm::vec3 (1.0f, 1.0f, 0.0f)), parseBlendWindow (it)
 	);
-    } else if (name == "capvelocity") {
+    };
+
+    static const Factory make_capvelocity
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<CapVelocityOperator> (userIfSet (it, "maxspeed", properties), parseBlendWindow (it));
-    } else if (name == "boids") {
+    };
+
+    static const Factory make_boids
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from wallpaper64.exe sub_1401BF700
 	return std::make_unique<BoidsOperator> (
 	    userIfSet (it, "separationthreshold", properties), userIfSet (it, "neighborthreshold", properties),
@@ -1523,42 +1653,50 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("alignmentfactor", properties, 1.0f), it.user ("cohesionfactor", properties, 2.0f),
 	    it.optional ("flags", 1u)
 	);
-    } else if (name == "remapvalue") {
+    };
+
+    static const Factory make_remapvalue
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<RemapValueOperator> (parseRemap (it, "lifetimefraction"), parseBlendWindow (it));
-    } else if (name == "maintaindistancetocontrolpoint") {
+    };
+
+    static const Factory make_maintaindistancetocontrolpoint
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<MaintainDistanceToControlPointOperator> (
 	    controlPointIndex (it, "controlpoint", 0), userIfSet (it, "distance", properties),
 	    it.user ("variablestrength", properties, 0.0f), parseBlendWindow (it)
 	);
-    } else if (name == "maintaindistancebetweencontrolpoints") {
+    };
+
+    static const Factory make_maintaindistancebetweencontrolpoints
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<MaintainDistanceBetweenControlPointsOperator> (
 	    controlPointIndex (it, "controlpointstart", 0), controlPointIndex (it, "controlpointend", 1),
 	    parseBlendWindow (it)
 	);
-    } else if (name == "reducemovementnearcontrolpoint") {
+    };
+
+    static const Factory make_reducemovementnearcontrolpoint
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	// defaults from wallpaper64.exe sub_1401BE810
 	return std::make_unique<ReduceMovementNearControlPointOperator> (
 	    controlPointIndex (it, "controlpoint", 0), userIfSet (it, "distanceinner", properties),
 	    userIfSet (it, "distanceouter", properties), it.user ("reductioninner", properties, 100.0f),
 	    it.user ("reductionouter", properties, 0.0f), parseBlendWindow (it)
 	);
-    } else if (
-	name == "collisionplane" || name == "collisionsphere" || name == "collisionbox" || name == "collisionbounds"
-	|| name == "collisionquad" || name == "collisionmodel"
-    ) {
+    };
+
+    static const Factory make_collisionplane
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	static constexpr const char* behaviors[] = { "bounce", "slide", "stop", "delete" };
-	ParticleCollisionShape shape = ParticleCollisionShape::Plane;
-	if (name == "collisionsphere") {
-	    shape = ParticleCollisionShape::Sphere;
-	} else if (name == "collisionbox") {
-	    shape = ParticleCollisionShape::Box;
-	} else if (name == "collisionbounds") {
-	    shape = ParticleCollisionShape::Bounds;
-	} else if (name == "collisionquad") {
-	    shape = ParticleCollisionShape::Quad;
-	} else if (name == "collisionmodel") {
-	    shape = ParticleCollisionShape::Model;
-	}
+	static const std::map<std::string, ParticleCollisionShape, std::less<>> shapes = {
+	    { "collisionsphere", ParticleCollisionShape::Sphere }, { "collisionbox", ParticleCollisionShape::Box },
+	    { "collisionbounds", ParticleCollisionShape::Bounds }, { "collisionquad", ParticleCollisionShape::Quad },
+	    { "collisionmodel", ParticleCollisionShape::Model },
+	};
+	const auto knownShape = shapes.find (name);
+	const ParticleCollisionShape shape
+	    = knownShape != shapes.end () ? knownShape->second : ParticleCollisionShape::Plane;
 
 	// sub_1401C03F0: anything but slide, stop or delete bounces
 	ParticleCollisionBehavior behavior = ParticleCollisionBehavior::Bounce;
@@ -1577,9 +1715,41 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    userIfSet (it, "radius", properties), it.user ("forward", properties, glm::vec3 (0.0f, 0.0f, 1.0f)),
 	    userIfSet (it, "size", properties)
 	);
-    }
+    };
 
-    return nullptr;
+    static const std::map<std::string, Factory> table = {
+	{ "movement", make_movement },
+	{ "angularmovement", make_angularmovement },
+	{ "alphafade", make_alphafade },
+	{ "sizechange", make_sizechange },
+	{ "alphachange", make_alphachange },
+	{ "colorchange", make_colorchange },
+	{ "turbulence", make_turbulence },
+	{ "vortex", make_vortex },
+	{ "vortex_v2", make_vortex },
+	{ "inheritvaluefromevent", make_inheritvaluefromevent },
+	{ "controlpointattract", make_controlpointattract },
+	{ "oscillatealpha", make_oscillatealpha },
+	{ "oscillatesize", make_oscillatesize },
+	{ "oscillateposition", make_oscillateposition },
+	{ "capvelocity", make_capvelocity },
+	{ "boids", make_boids },
+	{ "remapvalue", make_remapvalue },
+	{ "maintaindistancetocontrolpoint", make_maintaindistancetocontrolpoint },
+	{ "maintaindistancebetweencontrolpoints", make_maintaindistancebetweencontrolpoints },
+	{ "reducemovementnearcontrolpoint", make_reducemovementnearcontrolpoint },
+	{ "collisionplane", make_collisionplane },
+	{ "collisionsphere", make_collisionplane },
+	{ "collisionbox", make_collisionplane },
+	{ "collisionbounds", make_collisionplane },
+	{ "collisionquad", make_collisionplane },
+	{ "collisionmodel", make_collisionplane },
+    };
+
+    const auto name = it.optional<std::string> ("name", "");
+    const auto factory = table.find (name);
+
+    return factory != table.end () ? factory->second (name, it, properties) : nullptr;
 }
 
 ParticleRenderer ObjectParser::parseParticleRenderer (const JSON& it) {

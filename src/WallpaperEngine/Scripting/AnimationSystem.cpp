@@ -413,7 +413,6 @@ AnimationClock* AnimationSystem::findByName (const std::string& name, const std:
     }
 
     for (const auto& entry : m_entries) {
-	// an object's own properties and its effects' constants ("obj<id>/fx...")
 	if (objectGroup.has_value () && entry.group != *objectGroup && !entry.group.starts_with (*objectGroup + "/")) {
 	    continue;
 	}
@@ -460,7 +459,6 @@ void AnimationSystem::link () {
 	}
     }
 
-    // follows parent links to the property that owns the playback state
     const auto resolveRoot = [this] (const Entry& entry) {
 	DynamicValue* current = entry.value;
 

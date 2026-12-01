@@ -126,7 +126,6 @@ struct Mipmap {
 };
 
 struct TextureCondition {
-    /** Only the first condition that holds within a group counts */
     uint32_t group = 0;
     uint32_t key = 0;
     /** Bit 0 blends the patch by its alpha, bit 1 replaces the whole mipmap with the patch's raw data */
@@ -162,6 +161,8 @@ struct Texture {
     FIF freeImageFormat = FIF_UNKNOWN;
     bool isVideoMp4 = false;
     bool isAnimatedGif = false;
+    /** The largest mip of every image was left out when the file was read (render scale 2, sub_14015C8D0) */
+    bool topMipSkipped = false;
     uint32_t imageCount = 0;
     std::vector<TextureCondition> conditions {};
     std::map<uint32_t, MipmapList> images {};

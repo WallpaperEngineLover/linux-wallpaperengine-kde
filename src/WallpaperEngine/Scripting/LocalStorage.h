@@ -35,9 +35,6 @@ public:
 	void flush ();
 
 	[[nodiscard]] const std::string& getName () const { return this->m_name; }
-	[[nodiscard]] const std::vector<std::pair<std::string, std::string>>& getEntries () const {
-	    return this->m_entries;
-	}
 
     private:
 	std::vector<std::pair<std::string, std::string>>::iterator find (const std::string& key);
@@ -49,7 +46,6 @@ public:
     };
 
     static std::shared_ptr<Store> open (const std::string& name);
-    /** For exit paths that may not destroy the scenes */
     static void flushAll ();
 
     static std::string sha1Hex (std::string_view data);

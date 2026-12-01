@@ -13,7 +13,6 @@ using namespace WallpaperEngine::Scripting;
 using WallpaperEngine::Testing::BareIsolate;
 
 namespace {
-// localStorage on a bare isolate with a chosen scene file and screen
 struct Script : BareIsolate {
     explicit Script (const std::string& scene, const std::string& screen = "Monitor0") {
 	this->inContext ([&] (v8::Local<v8::Context> local) {
@@ -31,7 +30,6 @@ struct Script : BareIsolate {
 
     ~Script () { storage.reset (); }
 
-    /** JSON, or "throws: <message>" */
     std::string run (const std::string& source) {
 	return BareIsolate::run (source, [this] (v8::Local<v8::Context> local, v8::Local<v8::Value> result) {
 	    if (result->IsUndefined ()) {
@@ -84,7 +82,6 @@ TEST_CASE ("Script localStorage keeps the screen and global stores apart") {
 
     CHECK (script.run ("localStorage.get('k')") == "\"screen\"");
     CHECK (script.run ("localStorage.get('k', 'screen')") == "\"screen\"");
-    // any capitalisation of "global" counts, anything else is the screen store
     CHECK (script.run ("localStorage.get('k', 'GLOBAL')") == "\"global\"");
     CHECK (script.run ("localStorage.get('k', localStorage.LOCATION_GLOBAL)") == "\"global\"");
     CHECK (script.run ("localStorage.get('k', 1)") == "\"screen\"");
@@ -95,7 +92,6 @@ TEST_CASE ("Script localStorage keeps the screen and global stores apart") {
 
 TEST_CASE ("Script localStorage has one store in a window") {
     useTemporaryDirectory ("window");
-    // a window has no screen, both stores are the scene file's
     Script script ("/scenes/window/scene.pkg", "");
 
     script.run ("localStorage.set('k', 1, 'global')");
@@ -121,7 +117,6 @@ TEST_CASE ("Script localStorage follows WE's argument rules") {
     CHECK (script.run ("localStorage.set(5, 1)") == "throws: SyntaxError: LocalStorageSet key not a string.");
     CHECK (script.run ("localStorage.get()") == "throws: SyntaxError: LocalStorageSet key not a string.");
 
-    // 100000 byte limit
     CHECK (script.run ("localStorage.set('big', 'x'.repeat (99000))") == "undefined");
     CHECK (
 	script.run ("localStorage.set('more', 'x'.repeat (2000))")

@@ -16,7 +16,7 @@ struct ThumbnailPalette {
     glm::vec3 highContrast = { 1.0f, 1.0f, 1.0f };
 };
 
-ThumbnailPalette computeThumbnailPalette (const uint8_t* rgba, size_t width, size_t height);
+ThumbnailPalette computeThumbnailPalette (const uint8_t* rgba, size_t width, size_t height, size_t workers = 0);
 
 ThumbnailPalette loadThumbnailPalette (const std::string& path);
 }

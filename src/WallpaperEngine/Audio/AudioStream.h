@@ -88,7 +88,6 @@ public:
 
 private:
     void loadCustomContent (const char* filename = nullptr);
-    // appends what swr_convert produced to m_source, its return value
     int convertInto (int capacity, const uint8_t** input, int inputSamples);
     bool convertFrame ();
     void flushConverter ();
@@ -124,6 +123,8 @@ private:
     AVPacket* m_decodePacket = nullptr;
     AVFrame* m_decodeFrame = nullptr;
     bool m_loopDrain = false;
+    int64_t m_passFrames = -1;
+    int64_t m_passRemaining = -1;
 
     struct PacketQueue {
 #if FF_API_FIFO_OLD_API

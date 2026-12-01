@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 
@@ -191,26 +192,32 @@ void KDECursorInput::startReload () {
     const std::string source = cursorScriptSource (serviceName.c_str (), kObjectPath, kMethodName);
 
     // KWin may be busy closing the game's window, the render thread must not wait for its answers
-    this->m_reload = std::async (std::launch::async, [pluginName, source] {
-	std::unique_ptr<ScriptHandle> handle;
+    try {
+	this->m_reload = std::async (std::launch::async, [pluginName, source] {
+	    std::unique_ptr<ScriptHandle> handle;
 
-	WallpaperEngine::Logging::guardThread ("KWin script reload", [&] {
-	    auto made = std::make_unique<ScriptHandle> ();
-	    made->bus = WallpaperEngine::Desktop::privateBus (DBUS_BUS_SESSION);
+	    WallpaperEngine::Logging::guardThread ("KWin script reload", [&] {
+		auto made = std::make_unique<ScriptHandle> ();
+		made->bus = WallpaperEngine::Desktop::privateBus (DBUS_BUS_SESSION);
 
-	    if (made->bus != nullptr) {
-		made->script = std::make_unique<WallpaperEngine::Desktop::KWinScript> (made->bus, pluginName, source);
+		if (made->bus != nullptr) {
+		    made->script
+			= std::make_unique<WallpaperEngine::Desktop::KWinScript> (made->bus, pluginName, source);
 
-		if (!made->script->isLoaded ()) {
-		    made->script.reset ();
+		    if (!made->script->isLoaded ()) {
+			made->script.reset ();
+		    }
 		}
-	    }
 
-	    handle = std::move (made);
+		handle = std::move (made);
+	    });
+
+	    return handle;
 	});
-
-	return handle;
-    });
+    } catch (const std::system_error& e) {
+	sLog.error ("KWin cursor script: cannot start the reload thread (", e.what (), ")");
+	this->m_nextReload = std::chrono::steady_clock::now () + RELOAD_RETRY;
+    }
 }
 
 void KDECursorInput::pollReload () {
@@ -222,7 +229,11 @@ void KDECursorInput::pollReload () {
 
     if (m_suspended || m_script != nullptr) {
 	if (handle != nullptr) {
-	    std::thread ([discarded = std::move (handle)] () mutable { discarded.reset (); }).detach ();
+	    try {
+		std::thread ([discarded = std::move (handle)] () mutable { discarded.reset (); }).detach ();
+	    } catch (const std::system_error&) {
+		// the lambda took the handle with it, its destructor already ran here
+	    }
 	}
 
 	return;
@@ -295,13 +306,17 @@ std::optional<glm::dvec2> KDECursorInput::position () {
 	    }
 	} else if (std::chrono::steady_clock::now () >= m_nextReconnect) {
 	    // a broker that is slow to answer must not hold the frame loop
-	    m_reconnect = std::async (std::launch::async, [] {
-		DBusConnection* connection = nullptr;
+	    try {
+		m_reconnect = std::async (std::launch::async, [] {
+		    DBusConnection* connection = nullptr;
 
-		WallpaperEngine::Logging::guardThread ("KDE cursor reconnect", [&] { connection = connectBus (); });
+		    WallpaperEngine::Logging::guardThread ("KDE cursor reconnect", [&] { connection = connectBus (); });
 
-		return connection;
-	    });
+		    return connection;
+		});
+	    } catch (const std::system_error&) {
+		m_nextReconnect = std::chrono::steady_clock::now () + RELOAD_RETRY;
+	    }
 	}
     }
 

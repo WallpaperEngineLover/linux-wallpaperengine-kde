@@ -2,10 +2,12 @@
 
 #include "PuppetBoneJson.h"
 #include "WallpaperEngine/Data/JSON.h"
+#include "WallpaperEngine/Maths.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <glm/gtc/constants.hpp>
 
 using JSON = WallpaperEngine::Data::JSON::JSON;
 
@@ -14,10 +16,10 @@ using JSON = WallpaperEngine::Data::JSON::JSON;
 
 namespace WallpaperEngine::Render::Objects {
 namespace {
-    constexpr float kDegToRad = 0.017453292f;
-    constexpr float kRadToDeg = 57.29578f;
-    constexpr float kPi = 3.1415927f;
-    constexpr float kTwoPi = 6.2831855f;
+    constexpr float kDegToRad = Maths::DEG_TO_RAD;
+    constexpr float kRadToDeg = Maths::RAD_TO_DEG;
+    constexpr float kPi = glm::pi<float> ();
+    constexpr float kTwoPi = glm::two_pi<float> ();
 
     struct Rows {
 	glm::vec3 r[3];
@@ -251,47 +253,11 @@ PuppetBonePhysics PuppetBonePhysics::parse (const std::string& text) {
     return result;
 }
 
-glm::mat4 stepPuppetBonePhysics (
-    const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, const glm::mat4& world,
-    const glm::mat4& previousWorld, float dt, float objectScale
-) {
-    const uint32_t flags = physics.flags;
-    const Rows current { { glm::vec3 (world[0]), glm::vec3 (world[1]), glm::vec3 (world[2]) } };
-    const Rows previous { { glm::vec3 (previousWorld[0]), glm::vec3 (previousWorld[1]),
-			    glm::vec3 (previousWorld[2]) } };
-    const glm::vec3 currentOrigin (world[3]);
-    const glm::vec3 previousOrigin (previousWorld[3]);
-
-    // v * inverse, from world space into this bone's space
-    const glm::mat3 inverse = glm::inverse (glm::mat3 (world));
-    const auto toBone = [&inverse] (const glm::vec3& v) { return inverse * v; };
-
-    // where the target point was last frame, seen from the bone as it is now
-    const glm::vec3 previousTarget = toBone (mulRow (physics.target, previous) + previousOrigin - currentOrigin);
-    const glm::vec3 previousDirection = glm::normalize (previousTarget);
-    glm::vec3 localOffset = toBone (state.offset);
-
-    const glm::vec3 rotatedTarget = mulRow (physics.target, eulerRows (state.angles));
-    glm::vec3 predicted = rotatedTarget + localOffset;
-
-    if (flags & PuppetBonePhysics::Gravity) {
-	const glm::vec3 gravity = toBone (physics.gravityDirection) * (physics.mass * objectScale);
-	const glm::vec3 direction = glm::normalize (rotatedTarget);
-	predicted -= gravity - glm::dot (direction, gravity) * direction;
-
-	if (flags & PuppetBonePhysics::Translation) {
-	    state.velocity += physics.gravityDirection * (physics.mass * dt * 1000.0f);
-	}
-    }
-
-    const float distance = std::min (glm::length (predicted - previousTarget), dt * 900.0f);
-    const Quat arc = rotationArc (glm::normalize (predicted), previousDirection);
-
-    // rigid "re" bones (0x140201a24): no stiffness, no angle wrapping, axis locks after the angle limits
-    const bool rigid = flags & PuppetBonePhysics::SimulateRigid;
-
-    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
-	&& (flags & PuppetBonePhysics::Rotation)) {
+namespace {
+    void stepRotation (
+	const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, uint32_t flags, bool rigid, const Quat& arc,
+	float distance, float dt
+    ) {
 	Quat& velocity = state.angularVelocity;
 
 	velocity = multiply (
@@ -356,8 +322,13 @@ glm::mat4 stepPuppetBonePhysics (
 	velocity = slerp (velocity, kIdentity, std::min (dt * physics.rotationFriction, 1.0f));
     }
 
-    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
-	&& (flags & PuppetBonePhysics::Translation)) {
+    glm::vec3 stepTranslation (
+	const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, uint32_t flags, bool rigid,
+	const Rows& current, const glm::vec3& currentOrigin, const glm::vec3& previousOrigin, float dt,
+	float objectScale, const glm::mat3& inverse
+    ) {
+	const auto toBone = [&inverse] (const glm::vec3& v) { return inverse * v; };
+
 	const glm::vec3 pulled
 	    = state.offset - (state.offset + currentOrigin - previousOrigin) * physics.translationInertia;
 	glm::vec3 velocity = rigid ? state.velocity : state.velocity - (dt * physics.translationStiffness) * pulled;
@@ -379,10 +350,59 @@ glm::mat4 stepPuppetBonePhysics (
 
 	state.offset = offset;
 	state.velocity = velocity;
-	localOffset = toBone (offset);
+	return toBone (offset);
+    }
+}
+
+glm::mat4 stepPuppetBonePhysics (
+    const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, const glm::mat4& world,
+    const glm::mat4& previousWorld, float dt, float objectScale
+) {
+    const uint32_t flags = physics.flags;
+    const Rows current { { glm::vec3 (world[0]), glm::vec3 (world[1]), glm::vec3 (world[2]) } };
+    const Rows previous { { glm::vec3 (previousWorld[0]), glm::vec3 (previousWorld[1]),
+			    glm::vec3 (previousWorld[2]) } };
+    const glm::vec3 currentOrigin (world[3]);
+    const glm::vec3 previousOrigin (previousWorld[3]);
+
+    const glm::mat3 inverse = glm::inverse (glm::mat3 (world));
+    const auto toBone = [&inverse] (const glm::vec3& v) { return inverse * v; };
+
+    const glm::vec3 previousTarget = toBone (mulRow (physics.target, previous) + previousOrigin - currentOrigin);
+    const glm::vec3 previousDirection = glm::normalize (previousTarget);
+    glm::vec3 localOffset = toBone (state.offset);
+
+    const glm::vec3 rotatedTarget = mulRow (physics.target, eulerRows (state.angles));
+    glm::vec3 predicted = rotatedTarget + localOffset;
+
+    if (flags & PuppetBonePhysics::Gravity) {
+	const glm::vec3 gravity = toBone (physics.gravityDirection) * (physics.mass * objectScale);
+	const glm::vec3 direction = glm::normalize (rotatedTarget);
+	predicted -= gravity - glm::dot (direction, gravity) * direction;
+
+	if (flags & PuppetBonePhysics::Translation) {
+	    state.velocity += physics.gravityDirection * (physics.mass * dt * 1000.0f);
+	}
     }
 
-    // rows of the Euler rotation plus the offset, glm columns hold WE's rows
+    const float distance = std::min (glm::length (predicted - previousTarget), dt * 900.0f);
+    const Quat arc = rotationArc (glm::normalize (predicted), previousDirection);
+
+    // rigid "re" bones (0x140201a24): no stiffness, no angle wrapping, axis locks after the angle limits
+    const bool rigid = flags & PuppetBonePhysics::SimulateRigid;
+
+    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
+	&& (flags & PuppetBonePhysics::Rotation)) {
+	stepRotation (physics, state, flags, rigid, arc, distance, dt);
+    }
+
+    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
+	&& (flags & PuppetBonePhysics::Translation)) {
+	localOffset = stepTranslation (
+	    physics, state, flags, rigid, current, currentOrigin, previousOrigin, dt, objectScale, inverse
+	);
+    }
+
     const Rows rotation = eulerRows (state.angles);
 
     return {

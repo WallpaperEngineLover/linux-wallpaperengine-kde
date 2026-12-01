@@ -1,3 +1,4 @@
+#include "WallpaperEngine/Render/DrawStats.h"
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -12,12 +13,14 @@
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Render/Wallpapers/CSplat.h"
+#include "WallpaperEngine/Render/Wallpapers/CStillImage.h"
 #include "WallpaperEngine/Render/Wallpapers/CVideo.h"
 #include "WallpaperEngine/Render/Wallpapers/CWeb.h"
 
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
 #include "WallpaperEngine/Data/Utils/FloatCompare.h"
+#include "WallpaperEngine/Led/LedHub.h"
 
 using namespace WallpaperEngine::Render;
 using WallpaperEngine::Data::Utils::BinaryReader;
@@ -111,7 +114,7 @@ void CWallpaper::prepareBackBuffer (const glm::ivec2& size, const GLenum format)
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindFramebuffer (GL_FRAMEBUFFER, back.framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, back.framebuffer);
     glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, back.texture, 0);
 #if !NDEBUG
     glObjectLabel (GL_TEXTURE, back.texture, -1, "back buffer");
@@ -159,180 +162,168 @@ void CWallpaper::renderImageAdjustments (const glm::ivec2& size, const GLenum fo
     this->prepareBackBuffer (size, format);
 
     if (this->m_presentBackBuffer) {
-	glBindFramebuffer (GL_READ_FRAMEBUFFER, this->m_backBuffer.framebuffer);
-	glBindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
-	glBlitFramebuffer (0, 0, size.x, size.y, 0, 0, size.x, size.y, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, this->m_backBuffer.framebuffer);
+	DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
+	DrawStats::blit (0, 0, size.x, size.y, 0, 0, size.x, size.y, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
 
     material.draw (this->m_backBuffer.framebuffer, this->m_backBuffer.size);
     this->m_presentBackBuffer = true;
 }
 
-void CWallpaper::setupShaders () {
-    const GLuint vertexShaderID = glCreateShader (GL_VERTEX_SHADER);
+namespace {
+constexpr const char* OUTPUT_VERTEX_SOURCE = "#version 330\n"
+					     "precision highp float;\n"
+					     "in vec3 a_Position;\n"
+					     "in vec2 a_TexCoord;\n"
+					     "out vec2 v_TexCoord;\n"
+					     "void main () {\n"
+					     "gl_Position = vec4 (a_Position, 1.0);\n"
+					     "v_TexCoord = a_TexCoord;\n"
+					     "}";
 
-    const char* sourcePointer = "#version 330\n"
-				"precision highp float;\n"
-				"in vec3 a_Position;\n"
-				"in vec2 a_TexCoord;\n"
-				"out vec2 v_TexCoord;\n"
-				"void main () {\n"
-				"gl_Position = vec4 (a_Position, 1.0);\n"
-				"v_TexCoord = a_TexCoord;\n"
-				"}";
+constexpr const char* OUTPUT_FRAGMENT_SOURCE
+    = "#version 330\n"
+      "precision highp float;\n"
+      "uniform sampler2D g_Texture0;\n"
+      "uniform sampler3D g_Texture1;\n"
+      "uniform vec4 g_Params;\n"
+      "uniform float g_LutParams;\n"
+      "uniform bool u_ColorEnabled;\n"
+      "uniform bool u_LutEnabled;\n"
+      "uniform bool u_InputLinear;\n"
+      "uniform bool u_InputScRGB;\n"
+      "uniform bool u_OutputPQ;\n"
+      "uniform int u_Supersample;\n"
+      "in vec2 v_TexCoord;\n"
+      "out vec4 out_FragColor;\n"
+      // BT.2408 reference white, what the PQ image description of HDR surfaces anchors SDR content to
+      "const float referenceWhite = 203.0;\n"
+      "const mat3 bt709to2020 = mat3 (0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
+      "const mat3 bt2020to709 = mat3 (1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, "
+      "1.1187);\n"
+      "vec3 srgbToLinear (vec3 c) {\n"
+      "return mix (c / 12.92, pow ((c + 0.055) / 1.055, vec3 (2.4)), step (0.04045, c));\n"
+      "}\n"
+      "vec3 linearToSrgb (vec3 c) {\n"
+      "return mix (c * 12.92, 1.055 * pow (c, vec3 (1.0 / 2.4)) - 0.055, step (0.0031308, c));\n"
+      "}\n"
+      // mpv decodes SDR video with BT.1886, a pure 2.4 power, going back the same way keeps SDR videos
+      // exactly as they look without --hdr
+      "vec3 videoToLinear (vec3 c) { return pow (c, vec3 (2.4)); }\n"
+      "vec3 linearToVideo (vec3 c) { return pow (c, vec3 (1.0 / 2.4)); }\n"
+      "vec3 pqEncode (vec3 nits) {\n"
+      "vec3 y = pow (clamp (nits / 10000.0, 0.0, 1.0), vec3 (0.1593017578125));\n"
+      "return pow ((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3 (78.84375));\n"
+      "}\n"
+      "vec3 softClip (vec3 x) {\n"
+      "return mix (x, 0.8 + 0.2 * (1.0 - exp (-(x - 0.8) / 0.2)), step (0.8, x));\n"
+      "}\n"
+      "vec3 hsv2rgb (vec3 c) {\n"
+      "vec4 K = vec4 (1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);\n"
+      "vec3 p = abs (fract (c.xxx + K.xyz) * 6.0 - K.www);\n"
+      "return c.z * mix (K.xxx, clamp (p - K.xxx, 0.0, 1.0), c.y);\n"
+      "}\n"
+      "vec3 rgb2hsv (vec3 RGB) {\n"
+      "vec4 P = (RGB.g < RGB.b) ? vec4 (RGB.bg, -1.0, 2.0 / 3.0) : vec4 (RGB.gb, 0.0, -1.0 / 3.0);\n"
+      "vec4 Q = (RGB.r < P.x) ? vec4 (P.xyw, RGB.r) : vec4 (RGB.r, P.yzx);\n"
+      "float C = Q.x - min (Q.w, Q.y);\n"
+      "float H = abs ((Q.w - Q.y) / (6.0 * C + 1e-10) + Q.z);\n"
+      "return vec3 (H, C / (Q.x + 1e-10), Q.x);\n"
+      "}\n"
+      "void main () {\n"
+      "vec4 albedo = vec4 (0.0);\n"
+      "if (u_Supersample > 1) {\n"
+      "vec2 stepX = dFdx (v_TexCoord);\n"
+      "vec2 stepY = dFdy (v_TexCoord);\n"
+      "for (int y = 0; y < u_Supersample; y++) {\n"
+      "for (int x = 0; x < u_Supersample; x++) {\n"
+      "vec2 offset = (vec2 (x, y) + 0.5) / float (u_Supersample) - 0.5;\n"
+      "albedo += texture (g_Texture0, v_TexCoord + offset.x * stepX + offset.y * stepY);\n"
+      "}\n"
+      "}\n"
+      "albedo /= float (u_Supersample * u_Supersample);\n"
+      "} else {\n"
+      "albedo = texture (g_Texture0, v_TexCoord);\n"
+      "}\n"
+      "if (u_InputScRGB) {\n"
+      "albedo.rgb = u_OutputPQ ? bt709to2020 * albedo.rgb : linearToSrgb (clamp (albedo.rgb, 0.0, 1.0));\n"
+      "}\n"
+      "bool filtered = u_ColorEnabled || u_LutEnabled;\n"
+      "vec3 overbright = vec3 (0.0);\n"
+      // the filters work on SDR-encoded values like in Wallpaper Engine, what's past reference white is kept aside
+      "if (u_InputLinear && filtered) {\n"
+      "vec3 light = max (bt2020to709 * albedo.rgb, 0.0);\n"
+      "overbright = max (light - 1.0, 0.0);\n"
+      "albedo.rgb = linearToVideo (min (light, 1.0));\n"
+      "}\n"
+      "if (u_ColorEnabled) {\n"
+      "albedo.rgb = mix (vec3 (0.5), albedo.rgb, g_Params.y);\n"
+      "vec3 hsv = rgb2hsv (albedo.rgb);\n"
+      "hsv.z *= g_Params.x;\n"
+      "hsv.y *= g_Params.z;\n"
+      "hsv.x += g_Params.w;\n"
+      "albedo.rgb = hsv2rgb (hsv);\n"
+      "}\n"
+      "if (u_LutEnabled) {\n"
+      "albedo.rgb = mix (albedo.rgb, texture (g_Texture1, albedo.rgb).rgb, g_LutParams);\n"
+      "}\n"
+      "if (u_InputLinear || u_OutputPQ) {\n"
+      "vec3 encoded = clamp (albedo.rgb, 0.0, 1.0);\n"
+      "vec3 linear2020 = !u_InputLinear ? bt709to2020 * srgbToLinear (encoded)\n"
+      "    : filtered ? bt709to2020 * (videoToLinear (encoded) + overbright) : albedo.rgb;\n"
+      "albedo.rgb = u_OutputPQ ? pqEncode (max (linear2020, 0.0) * referenceWhite)\n"
+      "    : linearToVideo (min (softClip (max (bt2020to709 * linear2020, 0.0)), 1.0));\n"
+      "}\n"
+      "out_FragColor = albedo;\n"
+      "}";
 
-    glShaderSource (vertexShaderID, 1, &sourcePointer, nullptr);
-    glCompileShader (vertexShaderID);
-
-    GLint result = GL_FALSE;
+// an info log, even of a successful build, ends in an exception like it always did here
+void throwOnLog (const GLuint object, const bool program) {
     int infoLogLength = 0;
 
-    glGetShaderiv (vertexShaderID, GL_COMPILE_STATUS, &result);
-    glGetShaderiv (vertexShaderID, GL_INFO_LOG_LENGTH, &infoLogLength);
+    if (program) {
+	glGetProgramiv (object, GL_INFO_LOG_LENGTH, &infoLogLength);
+    } else {
+	glGetShaderiv (object, GL_INFO_LOG_LENGTH, &infoLogLength);
+    }
 
     if (infoLogLength > 0) {
 	const auto logBuffer = new char[infoLogLength + 1];
 	memset (logBuffer, 0, infoLogLength + 1);
-	glGetShaderInfoLog (vertexShaderID, infoLogLength, nullptr, logBuffer);
+
+	if (program) {
+	    glGetProgramInfoLog (object, infoLogLength, nullptr, logBuffer);
+	} else {
+	    glGetShaderInfoLog (object, infoLogLength, nullptr, logBuffer);
+	}
+
 	const std::string message = logBuffer;
 	delete[] logBuffer;
 	sLog.exception (message);
     }
+}
 
-    const GLuint fragmentShaderID = glCreateShader (GL_FRAGMENT_SHADER);
+GLuint compileOutputShader (const GLenum type, const char* source) {
+    const GLuint shaderID = glCreateShader (type);
 
-    sourcePointer
-	= "#version 330\n"
-	  "precision highp float;\n"
-	  "uniform sampler2D g_Texture0;\n"
-	  "uniform sampler3D g_Texture1;\n"
-	  "uniform vec4 g_Params;\n"
-	  "uniform float g_LutParams;\n"
-	  "uniform bool u_ColorEnabled;\n"
-	  "uniform bool u_LutEnabled;\n"
-	  "uniform bool u_InputLinear;\n"
-	  "uniform bool u_InputScRGB;\n"
-	  "uniform bool u_OutputPQ;\n"
-	  "uniform int u_Supersample;\n"
-	  "in vec2 v_TexCoord;\n"
-	  "out vec4 out_FragColor;\n"
-	  // BT.2408 reference white, what the PQ image description of HDR surfaces anchors SDR content to
-	  "const float referenceWhite = 203.0;\n"
-	  "const mat3 bt709to2020 = mat3 (0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
-	  "const mat3 bt2020to709 = mat3 (1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, "
-	  "1.1187);\n"
-	  "vec3 srgbToLinear (vec3 c) {\n"
-	  "return mix (c / 12.92, pow ((c + 0.055) / 1.055, vec3 (2.4)), step (0.04045, c));\n"
-	  "}\n"
-	  "vec3 linearToSrgb (vec3 c) {\n"
-	  "return mix (c * 12.92, 1.055 * pow (c, vec3 (1.0 / 2.4)) - 0.055, step (0.0031308, c));\n"
-	  "}\n"
-	  // mpv decodes SDR video with BT.1886, a pure 2.4 power, going back the same way keeps SDR videos
-	  // exactly as they look without --hdr
-	  "vec3 videoToLinear (vec3 c) { return pow (c, vec3 (2.4)); }\n"
-	  "vec3 linearToVideo (vec3 c) { return pow (c, vec3 (1.0 / 2.4)); }\n"
-	  "vec3 pqEncode (vec3 nits) {\n"
-	  "vec3 y = pow (clamp (nits / 10000.0, 0.0, 1.0), vec3 (0.1593017578125));\n"
-	  "return pow ((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3 (78.84375));\n"
-	  "}\n"
-	  "vec3 softClip (vec3 x) {\n"
-	  "return mix (x, 0.8 + 0.2 * (1.0 - exp (-(x - 0.8) / 0.2)), step (0.8, x));\n"
-	  "}\n"
-	  "vec3 hsv2rgb (vec3 c) {\n"
-	  "vec4 K = vec4 (1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);\n"
-	  "vec3 p = abs (fract (c.xxx + K.xyz) * 6.0 - K.www);\n"
-	  "return c.z * mix (K.xxx, clamp (p - K.xxx, 0.0, 1.0), c.y);\n"
-	  "}\n"
-	  "vec3 rgb2hsv (vec3 RGB) {\n"
-	  "vec4 P = (RGB.g < RGB.b) ? vec4 (RGB.bg, -1.0, 2.0 / 3.0) : vec4 (RGB.gb, 0.0, -1.0 / 3.0);\n"
-	  "vec4 Q = (RGB.r < P.x) ? vec4 (P.xyw, RGB.r) : vec4 (RGB.r, P.yzx);\n"
-	  "float C = Q.x - min (Q.w, Q.y);\n"
-	  "float H = abs ((Q.w - Q.y) / (6.0 * C + 1e-10) + Q.z);\n"
-	  "return vec3 (H, C / (Q.x + 1e-10), Q.x);\n"
-	  "}\n"
-	  "void main () {\n"
-	  "vec4 albedo = vec4 (0.0);\n"
-	  "if (u_Supersample > 1) {\n"
-	  "vec2 stepX = dFdx (v_TexCoord);\n"
-	  "vec2 stepY = dFdy (v_TexCoord);\n"
-	  "for (int y = 0; y < u_Supersample; y++) {\n"
-	  "for (int x = 0; x < u_Supersample; x++) {\n"
-	  "vec2 offset = (vec2 (x, y) + 0.5) / float (u_Supersample) - 0.5;\n"
-	  "albedo += texture (g_Texture0, v_TexCoord + offset.x * stepX + offset.y * stepY);\n"
-	  "}\n"
-	  "}\n"
-	  "albedo /= float (u_Supersample * u_Supersample);\n"
-	  "} else {\n"
-	  "albedo = texture (g_Texture0, v_TexCoord);\n"
-	  "}\n"
-	  "if (u_InputScRGB) {\n"
-	  "albedo.rgb = u_OutputPQ ? bt709to2020 * albedo.rgb : linearToSrgb (clamp (albedo.rgb, 0.0, 1.0));\n"
-	  "}\n"
-	  "bool filtered = u_ColorEnabled || u_LutEnabled;\n"
-	  "vec3 overbright = vec3 (0.0);\n"
-	  // the filters work on SDR-encoded values like in Wallpaper Engine, what's past reference white is kept aside
-	  "if (u_InputLinear && filtered) {\n"
-	  "vec3 light = max (bt2020to709 * albedo.rgb, 0.0);\n"
-	  "overbright = max (light - 1.0, 0.0);\n"
-	  "albedo.rgb = linearToVideo (min (light, 1.0));\n"
-	  "}\n"
-	  "if (u_ColorEnabled) {\n"
-	  "albedo.rgb = mix (vec3 (0.5), albedo.rgb, g_Params.y);\n"
-	  "vec3 hsv = rgb2hsv (albedo.rgb);\n"
-	  "hsv.z *= g_Params.x;\n"
-	  "hsv.y *= g_Params.z;\n"
-	  "hsv.x += g_Params.w;\n"
-	  "albedo.rgb = hsv2rgb (hsv);\n"
-	  "}\n"
-	  "if (u_LutEnabled) {\n"
-	  "albedo.rgb = mix (albedo.rgb, texture (g_Texture1, albedo.rgb).rgb, g_LutParams);\n"
-	  "}\n"
-	  "if (u_InputLinear || u_OutputPQ) {\n"
-	  "vec3 encoded = clamp (albedo.rgb, 0.0, 1.0);\n"
-	  "vec3 linear2020 = !u_InputLinear ? bt709to2020 * srgbToLinear (encoded)\n"
-	  "    : filtered ? bt709to2020 * (videoToLinear (encoded) + overbright) : albedo.rgb;\n"
-	  "albedo.rgb = u_OutputPQ ? pqEncode (max (linear2020, 0.0) * referenceWhite)\n"
-	  "    : linearToVideo (min (softClip (max (bt2020to709 * linear2020, 0.0)), 1.0));\n"
-	  "}\n"
-	  "out_FragColor = albedo;\n"
-	  "}";
+    glShaderSource (shaderID, 1, &source, nullptr);
+    glCompileShader (shaderID);
+    throwOnLog (shaderID, false);
 
-    glShaderSource (fragmentShaderID, 1, &sourcePointer, nullptr);
-    glCompileShader (fragmentShaderID);
+    return shaderID;
+}
+}
 
-    result = GL_FALSE;
-    infoLogLength = 0;
-
-    glGetShaderiv (fragmentShaderID, GL_COMPILE_STATUS, &result);
-    glGetShaderiv (fragmentShaderID, GL_INFO_LOG_LENGTH, &infoLogLength);
-
-    if (infoLogLength > 0) {
-	const auto logBuffer = new char[infoLogLength + 1];
-	memset (logBuffer, 0, infoLogLength + 1);
-	glGetShaderInfoLog (fragmentShaderID, infoLogLength, nullptr, logBuffer);
-	const std::string message = logBuffer;
-	delete[] logBuffer;
-	sLog.exception (message);
-    }
+void CWallpaper::setupShaders () {
+    const GLuint vertexShaderID = compileOutputShader (GL_VERTEX_SHADER, OUTPUT_VERTEX_SOURCE);
+    const GLuint fragmentShaderID = compileOutputShader (GL_FRAGMENT_SHADER, OUTPUT_FRAGMENT_SOURCE);
 
     this->m_shader = glCreateProgram ();
     glAttachShader (this->m_shader, vertexShaderID);
     glAttachShader (this->m_shader, fragmentShaderID);
     glLinkProgram (this->m_shader);
-    result = GL_FALSE;
-    infoLogLength = 0;
-
-    glGetProgramiv (this->m_shader, GL_LINK_STATUS, &result);
-    glGetProgramiv (this->m_shader, GL_INFO_LOG_LENGTH, &infoLogLength);
-
-    if (infoLogLength > 0) {
-	const auto logBuffer = new char[infoLogLength + 1];
-	memset (logBuffer, 0, infoLogLength + 1);
-	glGetProgramInfoLog (this->m_shader, infoLogLength, nullptr, logBuffer);
-	const std::string message = logBuffer;
-	delete[] logBuffer;
-	sLog.exception (message);
-    }
+    throwOnLog (this->m_shader, true);
 
     glDetachShader (this->m_shader, vertexShaderID);
     glDetachShader (this->m_shader, fragmentShaderID);
@@ -358,8 +349,17 @@ void CWallpaper::setDestinationFramebuffer (GLuint framebuffer) { this->m_destFr
 
 void CWallpaper::setSpanInfo (const SpanInfo& spanInfo) { this->m_spanInfo = spanInfo; }
 
-const CWallpaper::SpanInfo* CWallpaper::getSpanInfo () const {
-    return this->m_spanInfo.has_value () ? &this->m_spanInfo.value () : nullptr;
+const std::vector<std::string>& CWallpaper::getSpanScreens () const {
+    static const std::vector<std::string> none;
+
+    return this->m_spanInfo.has_value () ? this->m_spanInfo->screens : none;
+}
+
+bool CWallpaper::acceptsLedFeed (const bool kindEnabled) const {
+    return Led::acceptsFeed (
+	this, kindEnabled, this->getContext ().getApp ().getContext ().settings.leds.sourceMonitor,
+	this->getStorageScreen (), this->getSpanScreens ()
+    );
 }
 
 void CWallpaper::updateUVs (const glm::ivec4& viewport, const bool vflip) {
@@ -631,7 +631,7 @@ void CWallpaper::present (const glm::ivec4& viewport, const glm::ivec2& globalPo
 
     glViewport (viewport.x, viewport.y, viewport.z, viewport.w);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_destFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_destFramebuffer);
 
     glBindVertexArray (this->m_vaoBuffer);
 
@@ -704,7 +704,7 @@ void CWallpaper::drawOutputQuad (const int supersample) {
     glDisable (GL_BLEND);
     glDisable (GL_DEPTH_TEST);
     glDisable (GL_CULL_FACE);
-    glUseProgram (this->m_shader);
+    DrawStats::useProgram (this->m_shader);
     glActiveTexture (GL_TEXTURE0);
     glBindTexture (GL_TEXTURE_2D, this->getWallpaperTexture ());
     glUniform1i (this->g_Texture0, 0);
@@ -746,7 +746,7 @@ void CWallpaper::drawOutputQuad (const int supersample) {
 	glActiveTexture (GL_TEXTURE0);
     }
 
-    glDrawArrays (GL_TRIANGLES, 0, 6);
+    DrawStats::arrays (GL_TRIANGLES, 0, 6);
     glBindSampler (0, GL_NONE);
 }
 
@@ -848,7 +848,7 @@ GLuint CWallpaper::renderAdjustedFramebuffer () {
     this->m_outputHDR = false;
 
     glViewport (0, 0, static_cast<GLsizei> (width), static_cast<GLsizei> (height));
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_destFramebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_destFramebuffer);
     glBindVertexArray (this->m_vaoBuffer);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texCoordBuffer);
     glBufferSubData (GL_ARRAY_BUFFER, 0, sizeof (texCoords), texCoords);
@@ -957,6 +957,12 @@ std::unique_ptr<CWallpaper> CWallpaper::fromWallpaper (
 
     if (wallpaper.is<Video> ()) {
 	return std::make_unique<WallpaperEngine::Render::Wallpapers::CVideo> (
+	    wallpaper, context, audioContext, scalingMode, clampMode
+	);
+    }
+
+    if (wallpaper.is<StillImage> ()) {
+	return std::make_unique<WallpaperEngine::Render::Wallpapers::CStillImage> (
 	    wallpaper, context, audioContext, scalingMode, clampMode
 	);
     }

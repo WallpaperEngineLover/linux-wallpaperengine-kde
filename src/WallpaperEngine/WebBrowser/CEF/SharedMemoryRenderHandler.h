@@ -7,8 +7,6 @@
 #include <atomic>
 
 namespace WallpaperEngine::WebBrowser::CEF {
-// web host only: CEF's offscreen pixels go straight into shared memory; GetViewRect reports the size the main process
-// asked for, runWebHost() calls WasResized()
 class SharedMemoryRenderHandler : public CefRenderHandler {
 public:
     // a socket (>= 0) is the dmabuf mode: the browser then hands over GPU buffers instead of pixels
@@ -38,7 +36,6 @@ public:
 private:
     WallpaperEngine::WebBrowser::IPC::WebHostSharedMemory* m_shm;
     int m_dmabufSocket;
-    // slot currently owned by this side, painted into and then swapped with the shared one
     uint32_t m_backSlot = 0;
     std::atomic<uint32_t> m_viewWidth = 0;
     std::atomic<uint32_t> m_viewHeight = 0;

@@ -20,7 +20,6 @@ fgh_start() {
         python3 "$HERE/fake_github.py" "$work/certs" "$@" --port "$fgh_port" > "$work/fake.log" 2>&1 &
         fake=$!
         sleep 3
-        # a request from the guest to the host's 443 has to show up in our own log
         sshv "python3 -c \"import ssl, urllib.request as u; u.urlopen('https://10.0.2.2/repos/x/y/releases/latest', context=ssl._create_unverified_context(), timeout=8)\"" >/dev/null 2>&1
         if kill -0 $fake 2>/dev/null && grep -q GET "$work/fake.log"; then
             echo "     fake api.github.com on host port $fgh_port (redirected in the guest)"
@@ -34,5 +33,6 @@ fgh_start() {
     fgh_port=443
     python3 "$HERE/fake_github.py" "$work/certs" "$@" --port 443 > "$work/fake.log" 2>&1 &
     fake=$!
+    for _ in $(seq 30); do [ -s "$work/certs/ca.pem" ] && grep -q serving "$work/fake.log" 2>/dev/null && break; sleep 0.5; done
     echo "     fake api.github.com on host port 443 (host wide lock)"
 }

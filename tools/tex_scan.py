@@ -14,6 +14,8 @@ import struct
 import sys
 from collections import defaultdict
 
+import unpack_pkg
+
 DEFAULT_DIRS = [
     '/workspace/SteamLibrary/steamapps/workshop/content/431960',
     '/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets',
@@ -116,26 +118,12 @@ counts = defaultdict(int)
 
 
 def scan_pkg(path, found, item):
-    with open(path, 'rb') as f:
-        data = f.read()
-    n, pos = u32(data, 0)
-    header = data[4:4 + n].decode('latin-1', 'replace')
-    if not header.startswith('PKGV'):
+    try:
+        for name, data in unpack_pkg.entries(path, ('.tex',)):
+            if name.lower().endswith('.tex'):
+                scan_tex(data, found, item)
+    except ValueError:
         return
-    pos = 4 + n
-    count, pos = u32(data, pos)
-    entries = []
-    for _ in range(count):
-        n, pos = u32(data, pos)
-        name = data[pos:pos + n].decode('utf-8', 'replace')
-        pos += n
-        offset, pos = u32(data, pos)
-        length, pos = u32(data, pos)
-        entries.append((name, offset, length))
-    base = pos
-    for name, offset, length in entries:
-        if name.lower().endswith('.tex'):
-            scan_tex(data[base + offset:base + offset + length], found, item)
 
 
 def main():

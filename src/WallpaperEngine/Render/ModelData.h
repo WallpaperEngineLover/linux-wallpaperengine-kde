@@ -20,7 +20,6 @@ constexpr uint32_t FORMAT_TANGENT_SIGNED = 0x4;
 constexpr uint32_t FORMAT_UV = 0x8;
 constexpr uint32_t FORMAT_COLOR = 0x8000;
 
-/** The error codes of the engine calls, scenescript64 turns them into these SyntaxError messages */
 enum class Error : int {
     None = 0,
     InvalidMaterial = 1,
@@ -53,7 +52,6 @@ struct ShapeConfig {
     std::string material;
     bool vertexDynamic = false;
     bool indexDynamic = false;
-    /** the shape itself was null (replaceData deletes it) */
     bool deleteShape = false;
 
     [[nodiscard]] bool hasIndices () const { return this->hasIndices32 || this->hasIndices16; }
@@ -86,7 +84,6 @@ struct Mesh {
     uint32_t indexCount = 0;
     std::vector<char> vertices;
     std::vector<char> indices;
-    /** bumped whenever applyData writes into the buffers */
     uint64_t revision = 0;
 };
 

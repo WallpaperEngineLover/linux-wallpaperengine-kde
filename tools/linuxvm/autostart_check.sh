@@ -30,7 +30,6 @@ sleep 20
 up=0
 logged_in=0
 for _ in $(seq 90); do
-    # a greeter without autologin (COSMIC): type the password once the VM answers
     if [ -n "$LOGIN_PASSWORD" ] && [ $logged_in = 0 ] && sshv 'true' 2>/dev/null; then
         sleep 25; "$HERE/linuxvm.sh" type "$vm" "$LOGIN_PASSWORD"; "$HERE/linuxvm.sh" keys "$vm" ret; logged_in=1
     fi

@@ -8,13 +8,12 @@
 #include <EGL/egl.h>
 #include <GL/glew.h>
 #include <chrono>
+#include <string>
 #include <vector>
 
 namespace WallpaperEngine::Render::Drivers {
 using namespace WallpaperEngine::Application;
 
-// offscreen EGL pbuffer on a GPU render node for XDG_SESSION_TYPE=headless with --window (screenshots, regression runs;
-// Xvfb is software only) LWE_HEADLESS_DEVICE=/dev/dri/renderDN picks the GPU, else EGL's first
 class HeadlessOpenGLDriver final : public VideoDriver {
 public:
     explicit HeadlessOpenGLDriver (ApplicationContext& context, WallpaperApplication& app);
@@ -40,7 +39,9 @@ private:
 
 	void update () override;
 	// output center, or LWE_HEADLESS_CURSOR=x,y as fractions. LWE_HEADLESS_CURSOR_PATH="seconds:x,y[,d];..." moves
-	// it over time, d holds the left button
+	// it over time, d holds the left button. LWE_HEADLESS_CURSOR_FILE names a file with "x,y[,d]"
+	// (HeadlessCursor.h) that is read again whenever it changes, for a program that follows a pointer of its own
+	// (the wallpaper editor's preview)
 	[[nodiscard]] glm::dvec2 position () const override { return glm::dvec2 (m_driver.m_size) * m_fraction; }
 	[[nodiscard]] Input::MouseClickStatus leftClick () const override {
 	    return m_down ? Input::Clicked : Input::Released;
@@ -58,6 +59,8 @@ private:
 	glm::dvec2 m_fraction = glm::dvec2 (0.5);
 	bool m_down = false;
 	std::vector<Step> m_path;
+	std::string m_file;
+	long long m_fileStamp = 0;
     };
 
     void createSurface ();

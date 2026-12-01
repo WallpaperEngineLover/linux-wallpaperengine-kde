@@ -8,6 +8,7 @@
 #include <exception>
 #include <mutex>
 #include <ranges>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -112,15 +113,67 @@ void CTexture::releaseMipmapData () {
     }
 }
 
+namespace {
+struct Decoded {
+    const Mipmap* mipmap = nullptr;
+    stbi_uc* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+};
+
+// the mipmaps that still need decoding, spread over the cores; the first failure goes back to the caller
+template <typename Decode> void decodeInParallel (std::vector<Decoded>& decoded, const Decode& decode) {
+    std::atomic<size_t> next = 0;
+    std::exception_ptr failure;
+    std::mutex failureMutex;
+    // an exception leaving a thread's function ends the process, the first one goes back to the caller instead
+    const auto worker = [&decoded, &next, &decode, &failure, &failureMutex] () {
+	try {
+	    for (size_t i = next++; i < decoded.size (); i = next++) {
+		decode (decoded[i]);
+	    }
+	} catch (...) {
+	    const std::scoped_lock lock (failureMutex);
+
+	    if (!failure) {
+		failure = std::current_exception ();
+	    }
+
+	    next = decoded.size ();
+	}
+    };
+    const size_t threadCount = std::min<size_t> (decoded.size (), std::max (1u, std::thread::hardware_concurrency ()));
+    std::vector<std::thread> threads;
+
+    try {
+	for (size_t i = 1; i < threadCount; i++) {
+	    threads.emplace_back (worker);
+	}
+    } catch (const std::system_error&) {
+	// no more threads: the ones running and this one take what is left (a joinable thread destroyed by the
+	// unwinding would end the process)
+    }
+
+    worker ();
+
+    for (auto& thread : threads) {
+	thread.join ();
+    }
+
+    if (failure) {
+	for (const auto& job : decoded) {
+	    if (job.pixels != nullptr) {
+		stbi_image_free (job.pixels);
+	    }
+	}
+
+	std::rethrow_exception (failure);
+    }
+}
+}
+
 void CTexture::uploadImages (const UploadFormat& upload) const {
     LWE_ZONE ("texture upload");
-    struct Decoded {
-	const Mipmap* mipmap = nullptr;
-	stbi_uc* pixels = nullptr;
-	int width = 0;
-	int height = 0;
-    };
-
     std::vector<Decoded> decoded;
 
     if (this->m_header->freeImageFormat != FIF_UNKNOWN) {
@@ -154,48 +207,7 @@ void CTexture::uploadImages (const UploadFormat& upload) const {
 	if (decoded.size () == 1) {
 	    decode (decoded.front ());
 	} else if (decoded.size () > 1) {
-	    std::atomic<size_t> next = 0;
-	    std::exception_ptr failure;
-	    std::mutex failureMutex;
-	    // an exception leaving a thread's function ends the process, the first one goes back to the caller instead
-	    const auto worker = [&decoded, &next, &decode, &failure, &failureMutex] () {
-		try {
-		    for (size_t i = next++; i < decoded.size (); i = next++) {
-			decode (decoded[i]);
-		    }
-		} catch (...) {
-		    const std::scoped_lock lock (failureMutex);
-
-		    if (!failure) {
-			failure = std::current_exception ();
-		    }
-
-		    next = decoded.size ();
-		}
-	    };
-	    const size_t threadCount
-		= std::min<size_t> (decoded.size (), std::max (1u, std::thread::hardware_concurrency ()));
-	    std::vector<std::thread> threads;
-
-	    for (size_t i = 1; i < threadCount; i++) {
-		threads.emplace_back (worker);
-	    }
-
-	    worker ();
-
-	    for (auto& thread : threads) {
-		thread.join ();
-	    }
-
-	    if (failure) {
-		for (const auto& job : decoded) {
-		    if (job.pixels != nullptr) {
-			stbi_image_free (job.pixels);
-		    }
-		}
-
-		std::rethrow_exception (failure);
-	    }
+	    decodeInParallel (decoded, decode);
 	}
     }
 
@@ -298,6 +310,7 @@ bool CTexture::repaint (TextureUniquePtr header) {
     this->m_header = std::move (header);
     this->uploadImages (this->uploadFormat ());
     this->releaseMipmapData ();
+    this->m_contentVersion++;
     return true;
 }
 
@@ -454,6 +467,17 @@ uint32_t CTexture::getRealWidth () const {
 
 uint32_t CTexture::getRealHeight () const {
     return this->isAnimated () ? this->getHeader ().gifHeight : this->getHeader ().height;
+}
+
+glm::vec2 CTexture::getHeaderUvScale () const {
+    const auto& header = this->getHeader ();
+
+    if (header.textureWidth == 0 || header.textureHeight == 0) {
+	return { 1.0f, 1.0f };
+    }
+
+    return { static_cast<float> (header.width) / static_cast<float> (header.textureWidth),
+	     static_cast<float> (header.height) / static_cast<float> (header.textureHeight) };
 }
 
 TextureFormat CTexture::getFormat () const { return this->getHeader ().format; }

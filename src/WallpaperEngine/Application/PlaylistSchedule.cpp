@@ -9,9 +9,11 @@
 #include <fstream>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <random>
 #include <sstream>
 
+#include "WallpaperEngine/FileSystem/ScopedFileLock.h"
 #include "WallpaperEngine/FileSystem/StateDirectory.h"
 #include "WallpaperEngine/Logging/Log.h"
 
@@ -167,18 +169,10 @@ std::size_t logonIndex (
     // two engines starting together must not both read the old index and overwrite each other's playlist
     auto lockPath = stateFile;
     lockPath += ".lock";
-    struct Lock {
-	int fd;
+    std::optional<WallpaperEngine::FileSystem::ScopedFileLock> lock;
 
-	~Lock () {
-	    if (fd >= 0) {
-		close (fd);
-	    }
-	}
-    } lock { commit ? open (lockPath.c_str (), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1 };
-
-    if (lock.fd >= 0) {
-	flock (lock.fd, LOCK_EX);
+    if (commit) {
+	lock.emplace (lockPath, false);
     }
 
     nlohmann::json state = nlohmann::json::object ();
@@ -358,6 +352,13 @@ std::string loginMarker (const std::filesystem::path& dir) {
     return read ();
 }
 
+static std::filesystem::path runtimeDirectory () {
+    const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
+
+    return runtime != nullptr && runtime[0] == '/' ? std::filesystem::path (runtime)
+						   : std::filesystem::path ("/run/user/" + std::to_string (getuid ()));
+}
+
 std::string currentSessionToken () {
     std::string token;
     std::ifstream boot ("/proc/sys/kernel/random/boot_id");
@@ -367,12 +368,7 @@ std::string currentSessionToken () {
     // inside a Flatpak /run/user/<uid> sits on the sandbox's own tmpfs, a new mount for every run, but the app's folder
     // in it is the host's and lives until the last logout
     if (const char* appId = std::getenv ("FLATPAK_ID"); appId != nullptr && access ("/.flatpak-info", F_OK) == 0) {
-	const char* shared = std::getenv ("XDG_RUNTIME_DIR");
-	const std::filesystem::path appDir
-	    = std::filesystem::path (
-		  shared != nullptr && shared[0] == '/' ? shared : "/run/user/" + std::to_string (getuid ())
-	      )
-	    / "app" / appId;
+	const std::filesystem::path appDir = runtimeDirectory () / "app" / appId;
 	std::error_code error;
 
 	if (std::filesystem::is_directory (appDir, error)) {
@@ -385,9 +381,7 @@ std::string currentSessionToken () {
     // the runtime dir is a tmpfs of its own from the first login of a user to the last logout, whatever started the
     // engine, unlike XDG_SESSION_ID which a terminal has and an autostart entry or a user service often lacks. Its
     // inode is always 1, the mount is what tells two logins apart (unique ids are never reused while the system runs)
-    const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
-    const std::string runtimeDir
-	= runtime != nullptr && runtime[0] == '/' ? std::string (runtime) : "/run/user/" + std::to_string (getuid ());
+    const std::string runtimeDir = runtimeDirectory ().string ();
 
     // glibc 2.35's struct statx has no stx_mnt_id: the kernel's layout has the mask first and the id at 0x90
     alignas (8) unsigned char info[256] = {};

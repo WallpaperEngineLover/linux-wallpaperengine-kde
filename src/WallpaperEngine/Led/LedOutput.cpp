@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 
 #include <cerrno>
 #include <netdb.h>
@@ -213,23 +214,15 @@ void LedOutput::run () {
     }
 }
 
-bool LedOutput::connectAndServe (const Options& options) {
-    Socket socket;
+namespace {
+    std::optional<uint32_t> negotiateProtocol (Socket& socket, OpenRgb::Header& header, std::vector<uint8_t>& payload) {
+	uint32_t protocol = 0;
 
-    if (!socket.open (options.host, options.port)) {
-	return false;
-    }
-
-    std::vector<uint8_t> payload;
-    OpenRgb::Header header;
-    uint32_t protocol = 0;
-
-    {
 	std::vector<uint8_t> ask;
 	OpenRgb::put32 (ask, OpenRgb::kProtocolVersion);
 
 	if (!socket.writeAll (OpenRgb::makePacket (0, OpenRgb::RequestProtocolVersion, ask))) {
-	    return false;
+	    return std::nullopt;
 	}
 
 	if (socket.readPacket (header, payload, 1500) && header.id == OpenRgb::RequestProtocolVersion
@@ -238,34 +231,14 @@ bool LedOutput::connectAndServe (const Options& options) {
 		= payload[0] | (payload[1] << 8) | (payload[2] << 16) | (static_cast<uint32_t> (payload[3]) << 24);
 	    protocol = std::min (server, OpenRgb::kProtocolVersion);
 	}
+
+	return protocol;
     }
 
-    if (protocol < OpenRgb::kProtocolVersion) {
-	if (!this->m_protocolReported) {
-	    sLog.error (
-		"LED output: the OpenRGB server speaks protocol ", protocol, ", needs ", OpenRgb::kProtocolVersion,
-		" (OpenRGB 0.9 or newer)"
-	    );
-	    this->m_protocolReported = true;
-	}
-
-	return true;
-    }
-
-    this->m_protocolReported = false;
-
-    const std::string name = "linux-wallpaperengine";
-
-    if (!socket.writeAll (
-	    OpenRgb::makePacket (
-		0, OpenRgb::SetClientName, { reinterpret_cast<const uint8_t*> (name.c_str ()), name.size () + 1 }
-	    )
-	)) {
-	return false;
-    }
-
-    std::vector<Target> targets;
-    const auto listDevices = [&] () -> bool {
+    bool listDevices (
+	Socket& socket, OpenRgb::Header& header, std::vector<uint8_t>& payload, std::vector<Target>& targets,
+	std::atomic<size_t>& deviceCount
+    ) {
 	targets.clear ();
 
 	if (!socket.writeAll (OpenRgb::makePacket (0, OpenRgb::RequestControllerCount))) {
@@ -313,8 +286,55 @@ bool LedOutput::connectAndServe (const Options& options) {
 	    targets.push_back ({ .device = *device, .layout = layoutDevice (*device) });
 	}
 
-	this->m_devices.store (targets.size ());
+	deviceCount.store (targets.size ());
 	return true;
+    }
+}
+
+bool LedOutput::connectAndServe (const Options& options) {
+    Socket socket;
+
+    if (!socket.open (options.host, options.port)) {
+	return false;
+    }
+
+    std::vector<uint8_t> payload;
+    OpenRgb::Header header;
+    const auto negotiated = negotiateProtocol (socket, header, payload);
+
+    if (!negotiated.has_value ()) {
+	return false;
+    }
+
+    const uint32_t protocol = *negotiated;
+
+    if (protocol < OpenRgb::kProtocolVersion) {
+	if (!this->m_protocolReported) {
+	    sLog.error (
+		"LED output: the OpenRGB server speaks protocol ", protocol, ", needs ", OpenRgb::kProtocolVersion,
+		" (OpenRGB 0.9 or newer)"
+	    );
+	    this->m_protocolReported = true;
+	}
+
+	return true;
+    }
+
+    this->m_protocolReported = false;
+
+    const std::string name = "linux-wallpaperengine";
+
+    if (!socket.writeAll (
+	    OpenRgb::makePacket (
+		0, OpenRgb::SetClientName, { reinterpret_cast<const uint8_t*> (name.c_str ()), name.size () + 1 }
+	    )
+	)) {
+	return false;
+    }
+
+    std::vector<Target> targets;
+    const auto listDevices = [&] () -> bool {
+	return ::WallpaperEngine::Led::listDevices (socket, header, payload, targets, this->m_devices);
     };
 
     if (!listDevices ()) {

@@ -5,6 +5,7 @@
 #include <iterator>
 #include <unistd.h>
 
+#include "TestSupport.h"
 #include "WallpaperEngine/Scripting/LocalStorage.h"
 
 using WallpaperEngine::Scripting::LocalStorage;
@@ -18,16 +19,12 @@ std::filesystem::path storageDir (const std::string& name) {
     return dir;
 }
 
-std::string readBytes (const std::filesystem::path& file) {
-    std::ifstream in (file, std::ios::binary);
-    return { std::istreambuf_iterator<char> (in), std::istreambuf_iterator<char> () };
-}
+using WallpaperEngine::Testing::readFile;
 }
 
 TEST_CASE ("localStorage keys are lower case sha1 hex") {
     CHECK (LocalStorage::sha1Hex ("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
     CHECK (LocalStorage::sha1Hex ("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
-    // 56 bytes, the padding spills into a second block
     CHECK (
 	LocalStorage::sha1Hex ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
 	== "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
@@ -44,7 +41,7 @@ TEST_CASE ("localStorage files use WE's LSBK0001 layout") {
 	REQUIRE (store.set (key, "LSKV0001{\"x\":1}"));
     }
 
-    const std::string bytes = readBytes (dir / "layout.bin");
+    const std::string bytes = readFile (dir / "layout.bin");
     REQUIRE (bytes.size () == 8 + 4 + 40 + 4 + 15);
     CHECK (bytes.substr (0, 8) == "LSBK0001");
     CHECK (bytes.substr (8, 4) == std::string ("\x01\0\0\0", 4));
@@ -62,7 +59,6 @@ TEST_CASE ("localStorage stores hold at most 100000 bytes") {
 
     CHECK (store.set ("a", std::string (60000, 'x')));
     CHECK_FALSE (store.set ("b", std::string (50000, 'x')));
-    // replacing a key doesn't count its old value
     CHECK (store.set ("a", std::string (100000, 'x')));
     CHECK_FALSE (store.set ("a", std::string (100001, 'x')));
     CHECK (store.get ("a")->size () == 100000);
@@ -87,7 +83,6 @@ TEST_CASE ("localStorage flushes merge what other engines wrote") {
     REQUIRE (entries.size () == 1);
     CHECK (entries[0].first == "two");
 
-    // nothing changed, nothing written
     std::filesystem::remove (dir / "shared.bin");
     first.flush ();
     CHECK_FALSE (std::filesystem::exists (dir / "shared.bin"));

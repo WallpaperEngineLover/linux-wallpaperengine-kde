@@ -80,8 +80,6 @@ TEST_CASE ("Text layout follows wallpaper64.exe's line rules") {
 
 	REQUIRE (justified.valid);
 	CHECK (justified.lines == wrapped.lines);
-	// wrapped lines span exactly maxwidth from their own left edge, the unwrapped last line may reach a pixel
-	// further
 	CHECK (width (justified) >= 300.0f);
 	CHECK (width (justified) <= 302.0f);
     }
@@ -116,7 +114,6 @@ TEST_CASE ("Text layout follows wallpaper64.exe's line rules") {
 	CHECK (layout.getAtlasChannels () == 4);
 	CHECK (msdf.quads[0].rect.x < plain.quads[0].rect.x);
 	CHECK (msdf.quads[0].rect.w > plain.quads[0].rect.w);
-	// the box is the glyph's, the range outside it doesn't count
 	CHECK_THAT (msdf.maxX, Catch::Matchers::WithinULP (plain.maxX, 0));
     }
 }

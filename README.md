@@ -73,7 +73,7 @@ KDE Plasma and Wayland:
 Control:
 
 - Multi-monitor handling: per-screen backgrounds (`--screen-root`), one wallpaper spanning several monitors (`--screen-span`), several wallpapers side by side on one monitor (`--screen-slot`), per-screen scaling/zoom/alignment/corner color, and Workshop playlists (`--playlist`).
-- Animated transitions when the wallpaper changes (playlist or hotswap): fade, slide, wipe or zoom, `--transition` and `--transition-duration`.
+- Animated transitions when the wallpaper changes (playlist or hotswap): fade, slide, wipe or zoom, plus Wallpaper Engine's own 27 (mosaic, burnt paper, bricks, glass shatter, bullets, ice, boilover...), `--transition` and `--transition-duration`. A playlist's own `transition` setting is honoured.
 - Live hotswap of the running wallpaper and its settings via `SIGUSR1`, separately per engine with `--control-file`, no process restart.
 - A global playback speed multiplier (`--speed`), separate from the FPS cap; battery and idle pause (`--fps-battery`, `--idle-pause`).
 - Video wallpapers can loop just part of the video (`--video-start`/`--video-end`), or several parts one after the other (`--video-segments "2:00-3:00,4:00-5:00"`).
@@ -104,31 +104,31 @@ Control:
 Its `libnode-dev` (Node.js 12) is too old for the scripting and its FFmpeg 4.4 too old for the audio code, use the portable build (see Installing) or 24.04.
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv1 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv1 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev qt6-base-dev libqt6opengl6-dev
 ```
 
 ### Ubuntu 24.04
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev libnode-dev
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev libnode-dev qt6-base-dev libqt6opengl6-dev
 ```
 
 ### Fedora 44
 ```bash
-sudo dnf install gcc g++ cmake pkg-config libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel mesa-libGL-devel mesa-libEGL-devel glew-devel freeglut-devel SDL2-devel lz4-devel ffmpeg-free-devel libXxf86vm-devel glm-devel glfw-devel mpv-devel pulseaudio-libs-devel fftw-devel freetype-devel harfbuzz-devel gmp-devel dbus-devel wayland-devel wayland-protocols-devel nodejs24-devel
+sudo dnf install gcc g++ cmake pkg-config libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel mesa-libGL-devel mesa-libEGL-devel glew-devel freeglut-devel SDL2-devel lz4-devel ffmpeg-free-devel libXxf86vm-devel glm-devel glfw-devel mpv-devel pulseaudio-libs-devel fftw-devel freetype-devel harfbuzz-devel gmp-devel dbus-devel wayland-devel wayland-protocols-devel nodejs24-devel qt6-qtbase-devel
 ```
 If you already have Node.js 22, use `nodejs22-devel` instead, Fedora's nodejs -devel packages can't be installed side by side. `ffmpeg` and `ffmpeg-free` conflict, with RPM Fusion's full ffmpeg install its `ffmpeg-devel` instead.
 
 ### Arch Linux
 ```bash
-sudo pacman -S --needed git base-devel cmake pkg-config glew freeglut sdl2 lz4 ffmpeg glm glfw mpv libpulse fftw freetype2 harfbuzz dbus libxrandr libxinerama libxcomposite libxdamage libxcursor libxi libxxf86vm wayland wayland-protocols mesa gmp nss at-spi2-core libcups libxcomposite libxdamage libxkbcommon pango cairo alsa-lib libdrm libxshmfence
+sudo pacman -S --needed git base-devel cmake pkg-config glew freeglut sdl2 lz4 ffmpeg glm glfw mpv libpulse fftw freetype2 harfbuzz dbus libxrandr libxinerama libxcomposite libxdamage libxcursor libxi libxxf86vm wayland wayland-protocols mesa gmp nss at-spi2-core libcups libxcomposite libxdamage libxkbcommon pango cairo alsa-lib libdrm libxshmfence qt6-base
 ```
 The second half of that list is what the bundled CEF links against, a desktop install usually has it already. Arch's `nodejs` package has the headers but no `libnode`, the AUR's `libnode` package (a Node.js built with `--shared`) provides it, e.g. `paru -S libnode`.
 
 ### ALT Linux
 ```bash
 sudo epm update
-sudo epm install gcc-c++ make cmake libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel libGL-devel libGLEW-devel freeglut-devel libSDL2-devel liblz4-devel libavcodec-devel libavformat-devel libavutil-devel libswscale-devel libXxf86vm-devel libglm-devel libglfw3-devel libmpv-devel mpv libpulseaudio-devel libpulseaudio libfftw3-devel libpng-devel libffi-devel libswresample-devel libgmpxx-devel libfreetype-devel libharfbuzz-devel libdbus-devel
+sudo epm install gcc-c++ make cmake libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel libGL-devel libGLEW-devel freeglut-devel libSDL2-devel liblz4-devel libavcodec-devel libavformat-devel libavutil-devel libswscale-devel libXxf86vm-devel libglm-devel libglfw3-devel libmpv-devel mpv libpulseaudio-devel libpulseaudio libfftw3-devel libpng-devel libffi-devel libswresample-devel libgmpxx-devel libfreetype-devel libharfbuzz-devel libdbus-devel qt6-base-devel
 ```
 
 ## Installing
@@ -206,6 +206,8 @@ make
 
 The binary and support files end up in `build/output`.
 
+The Qt 6 wallpaper editor (`lwe-editor`) is built too and needs the Qt 6 Widgets and OpenGLWidgets development files (in the package lists below). `-DLWE_DISABLE_EDITOR=ON` leaves it out, then Qt isn't needed.
+
 The KDE Plasma integration (plasma-shell desktop surfaces, cursor tracking through KWin, fullscreen detection) is built in by default and only kicks in inside a Plasma session, other desktops use the generic Wayland/X11 paths. It needs the D-Bus development files. To build without it:
 
 ```bash
@@ -242,6 +244,28 @@ linux-wallpaperengine --assets-dir /path/to/assets
 Some wallpapers show emoji in their text layers and expect Windows' emoji font, Segoe UI Emoji (`seguiemj.ttf`). It is not part of this repo (it is Microsoft's font), but installing it makes those wallpapers look exactly like on Windows: copy `C:\Windows\Fonts\seguiemj.ttf` from a Windows install to `~/.local/share/fonts/` and run `fc-cache -f`. Without it the emoji come from the Twemoji font in Wallpaper Engine's assets. Wallpapers using `systemfont_*` text likewise look closest with the Windows fonts they name (Arial, Segoe UI, ...) or their metric-compatible clones installed.
 
 Fonts for wallpapers can also be put in `~/.local/share/linux-wallpaperengine/fonts/` (`LWE_FONT_DIR` changes the folder): the text renderer sees them next to the system's fonts without installing them anywhere else, so a Segoe UI, Arial or Segoe UI Emoji file there is used for the wallpapers that ask for it. `linux-wallpaperengine --list-fonts <wallpaper>` lists what a wallpaper's texts need that this system lacks (a Windows font replaced by another one, emoji without Segoe UI Emoji), the engine also says so in its log when a text loads, and we_manager shows the same warning with an "Add font" button.
+
+#### Recommended fonts to install from Windows
+
+Wallpapers that name a Windows font (`systemfont_*` texts) look closest to Wallpaper Engine with the real files. These are the ones the engine knows (`systemfont_arial`, `_calibri`, `_cambria`, `_comicsans`, `_consolas`, `_segoe`, `_verdana`) plus the two Segoe symbol fonts, all from `C:\Windows\Fonts`:
+
+| Family | Files | Why |
+|---|---|---|
+| Consolas | `consola.ttf`, `consolab.ttf`, `consolai.ttf`, `consolaz.ttf` | the most used one next to Arial (63 of the installed wallpapers' texts); the usual replacement (DejaVu Sans Mono) is 13 percent wider |
+| Calibri | `calibri.ttf`, `calibrib.ttf`, `calibrii.ttf`, `calibriz.ttf`, `calibril.ttf`, `calibrili.ttf` | the replacement (Carlito) is often not installed, the fallback is about 17 percent wider |
+| Segoe UI | `segoeui.ttf`, `segoeuib.ttf`, `segoeuii.ttf`, `segoeuiz.ttf`, `segoeuil.ttf`, `segoeuisl.ttf` | the interface font of Windows, no metric clone exists |
+| Segoe UI Emoji and Symbol | `seguiemj.ttf`, `seguisym.ttf` | emoji and symbols in texts, see above |
+| Cambria | `cambria.ttc`, `cambriab.ttf`, `cambriai.ttf`, `cambriaz.ttf` | the clone (Caladea) is rarely installed |
+| Comic Sans MS | `comic.ttf`, `comicbd.ttf`, `comici.ttf`, `comicz.ttf` | the fallback measured 24 percent narrower |
+| Arial and Verdana | `arial*.ttf`, `verdana*.ttf` | optional: Liberation Sans and DejaVu Sans are within 0.5 percent of their widths |
+
+Copy the files into `~/.local/share/linux-wallpaperengine/fonts/` (or use the "Add font" button of we_manager); nothing has to be installed system wide. The widths above were measured against Wallpaper Engine on Windows with one text per family.
+
+The fonts are Microsoft's and are not part of this repo. The legal ways to get them are a Windows installation you are licensed to use, or a Windows you set up only to copy the files from:
+- run Windows in a container with [dockur/windows](https://github.com/dockur/windows) (it downloads Windows from Microsoft and installs it unattended; copy the files out of `C:\Windows\Fonts` through its shared folder or the web viewer), or
+- install Microsoft's evaluation (trial) version of Windows 11 Enterprise or LTSC from the Evaluation Center in a virtual machine (KVM/QEMU, VirtualBox, GNOME Boxes) for its free trial period, and copy the files from `C:\Windows\Fonts` while it runs.
+
+Keep the files for your own machine: do not commit or redistribute them.
 
 ## Usage
 
@@ -284,8 +308,10 @@ The background can be a Steam Workshop ID (`1845706469`) or a path to a backgrou
 | `--brightness`, `--contrast`, `--saturation`, `--hue <0-100>` | Wallpaper Engine's color options, 50 leaves the image unchanged |
 | `--color-options on/off` | Turn the color options (also ones a preset carries) on or off |
 | `--flip on/off` | Mirror the wallpaper horizontally |
-| `--transition <kind>` | Animation when another wallpaper takes over (playlist, hotswap): `none` (default), `fade`, `slide-left`, `slide-right`, `wipe-left`, `wipe-right` or `zoom`. Control file: `transition=` |
+| `--transition <kind>` | Animation when another wallpaper takes over (playlist, hotswap): `none` (default), `fade`, `slide-left`, `slide-right`, `wipe-left`, `wipe-right`, `zoom`, or one of Wallpaper Engine's 27: `we-<name>` or `we-<id>` (`we-mosaic`, `we-burnt-paper`, `we-bricks`, `we-glass-shatter`... see `--help`), or `we-random` for one of them per switch. Control file: `transition=` |
 | `--transition-duration <ms>` | Length of the transition, 100 to 5000, default 600. Control file: `transition-duration=` |
+| control file `mute=on\|off\|toggle`, `unmute=1` | WE's `-control mute` and `unmute`: hold the output at volume 0 and give the volume back (a `volume=` sent meanwhile is what comes back) |
+| control file `pause=on\|off\|toggle`, `play=1`, `next=1` (`next=0`/`off`/`false` do nothing) | WE's `-control pause`, `play` and `nextWallpaper`: pause the wallpaper until told otherwise (a hotswap is still taken), resume, and advance every running playlist now |
 | `--hdr` | Wayland only: HDR (PQ, BT.2020) output to monitors running in HDR mode, HDR videos in HDR |
 | `--layer <layer>` | Wayland only: `wlr-layer-shell` layer (`background`, `bottom`, `top`, `overlay`). Default `bottom`, on KDE `background` can end up under plasmashell's desktop window |
 | `--speed <factor>` | Global playback speed multiplier |
@@ -294,12 +320,16 @@ The background can be a Steam Workshop ID (`1845706469`) or a path to a backgrou
 | `--frame-limiter <budget\|fixed>` | how the FPS limit paces frames: `budget` (default, like Wallpaper Engine) shares a one second budget between the frames of that second, `fixed` sleeps the same time after every frame. Only matters for things that count whole frames, like rope trails |
 | `--video-start <time>`, `--video-end <time>` | Video wallpapers only: loop just this part of the video, in seconds, `m:ss` or `h:mm:ss` (either one alone leaves that side at the video's start/end) |
 | `--video-segments <start-end,...>` | Video wallpapers only: play these parts one after the other and skip everything between them, e.g. `"2:00-3:00,4:00-5:00"`; an empty side is the video's start/end (`"4:00-"`) |
+| control file `window-size=WIDTHxHEIGHT` | Resizes the window of `--window` mode live (the headless preview of the editor): the output, the scene's buffers and the picture follow, nothing restarts |
 | `--control-file <path>` | File the `SIGUSR1` hotswap request is read from, one per engine when several run. Default `$XDG_RUNTIME_DIR/lwe-control`, `/tmp/lwe-control-<uid>` without it |
 | `--post-processing <mode>` | `disabled` (no bloom), `enabled` (default), `ultra` (HDR rendering and HDR bloom for scenes with bloom + hdr) or `displayhdr` (highlights up to the HDR output's peak, with `--hdr`) |
+| `--resolution <full\|half\|quarter>` | Wallpaper Engine's resolution setting: scenes render their layers' buffers at half the width and height when it applies (quarter always; half only for a fixed size scene more than 3.9 times the output's area, or a 3D scene on an output under 1,969,920 pixels), effects get softer and cheaper. `full` is the default |
+| `--reflections <on\|off>` | Wallpaper Engine's reflection setting (default on): off stops refreshing the blurred copy of the scene that lit materials reflect, so those reflections stay black and the per frame copy and mip chain are saved |
 | `--shadows <quality>`, `--volumetrics <quality>` | `disabled`, `low`, `medium` (default), `high`, `ultra` |
 | `--msaa <none/x2/x4/x8>` | Wallpaper Engine's anti-aliasing, only for scenes with 3D models like in Wallpaper Engine |
 | `--ssaa <none/x2/x3/x4>` | Supersampling: render the scene that many times larger per axis and average it down |
 | `--expand-canvas` | Show image layers that reach past the camera in full instead of cropped |
+| `--effect-bounds` | Draw the effect passes of a layer only where their opacity mask is not empty: the same picture for a fraction of the GPU time on big layers with small masks (shake, waterwaves, foliage sway, shimmer, periodic waterwaves, iris movement) |
 | `--disable-animations` | Freeze scripts, particles, effects and puppets at their current frame |
 | `--allow-parallax-overflow` | Let parallax move images past their own edges |
 | `--assets-dir <path>` | Custom assets path |
@@ -338,6 +368,8 @@ The background can be a Steam Workshop ID (`1845706469`) or a path to a backgrou
 | `--list-audio-objects` | List objects whose script reacts to music |
 | `--leds`, `--leds-server <host[:port]>` | Send the scene's colors to the RGB devices of an OpenRGB server (start it with `openrgb --server`, default `127.0.0.1:6742`). Layers with `ledsource` are used (the first one in the scene), else the whole scene |
 | `--leds-brightness <percent>`, `--leds-no-boost`, `--leds-reduce-fps` | Brightness factor, leave the colors as they are instead of raising each led's strongest channel to full (WE's "Boost LED colors"), update 15 times a second instead of 30 |
+| `--leds-no-scene`, `--leds-no-video` | Scene or video wallpapers do not feed the devices (WE's LED options "scene" and "video", both on by default) |
+| `--leds-monitor <output>` | The output whose wallpaper feeds the devices (WE's "source monitor"); `auto` (default) takes the first wallpaper that renders |
 | `--dump-structure`, `--render-debug <mode>` | Debugging output, see `--help` |
 | `--no-shader-cache` | Translate and link every shader from scratch instead of using `~/.cache/linux-wallpaperengine/shaders` |
 

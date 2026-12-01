@@ -38,7 +38,6 @@ else
     exit 0
 fi
 
-# what we_manager's Steam Deck preset launches with
 args="--fps 30 --no-audio-processing --volumetrics low --shadows low --fps-battery 15 --idle-pause 5"
 (setsid nohup "$ENGINE" --assets-dir "$LWE_DIR/assets" --screen-root "$SCREEN" $args "$WP" > "$OUT/engine.log" 2>&1 < /dev/null &)
 

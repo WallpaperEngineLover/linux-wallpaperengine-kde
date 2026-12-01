@@ -1,5 +1,7 @@
 #include "JS.h"
 
+#include "ScriptEngine.h"
+
 #include "WallpaperEngine/Logging/Log.h"
 
 #include <libplatform/libplatform.h>
@@ -42,7 +44,6 @@ namespace {
 
     constexpr auto guards = makeGuards (std::make_index_sequence<GuardSlots> ());
 
-    // node's lookup: NODE_ICU_DATA, then the build's default directory if installed
     std::string icuDataDirectory () {
 	if (const char* env = std::getenv ("NODE_ICU_DATA"); env != nullptr) {
 	    return env;
@@ -172,5 +173,26 @@ v8::FunctionCallback guard (v8::FunctionCallback callback) {
     guardedCallbacks[used] = callback;
 
     return guards[used++];
+}
+
+bool rejectInModuleBody (
+    const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name, std::string_view verb
+) {
+    if (!ScriptEngine::from (info.GetIsolate ()).isEvaluatingModuleBody ()) {
+	return false;
+    }
+
+    throwSyntaxError (
+	info.GetIsolate (), std::string (name) + " cannot be " + std::string (verb) + " from global scope."
+    );
+    return true;
+}
+
+void throwReadOnly (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    throwTypeError (
+	info.GetIsolate (),
+	"Cannot assign to read only property '" + toString (info.GetIsolate (), info.Data ())
+	    + "' of object '#<Object>'"
+    );
 }
 }

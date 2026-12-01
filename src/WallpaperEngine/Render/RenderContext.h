@@ -1,8 +1,11 @@
 #pragma once
 
+#include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
+#include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <vector>
 
 #include "TextureCache.h"
@@ -39,13 +42,10 @@ namespace Render {
 	RenderContext (Drivers::VideoDriver& driver, WallpaperApplication& app, Media::MediaSource& mediaSource);
 
 	void render (Drivers::Output::OutputViewport* viewport);
-	/** holdPrevious keeps the old wallpaper's last frame on screen until the new one has content, animate then
-	 *  plays the configured transition from that frame to the new wallpaper */
 	void setWallpaper (
 	    const std::string& display, std::shared_ptr<CWallpaper> wallpaper, bool holdPrevious = false,
 	    bool animate = false
 	);
-	/** the held frame of display fades to the new wallpaper with this transition instead of the configured one */
 	void overrideTransition (const std::string& display, const std::string& transition, int milliseconds);
 	void setPause (bool newState) const;
 	void pruneTextures () const;
@@ -61,6 +61,8 @@ namespace Render {
 	[[nodiscard]] const Drivers::Output::Output& getOutput () const;
 	[[nodiscard]] std::shared_ptr<const TextureProvider>
 	resolveTexture (const std::string& name, const Data::Model::Project& project) const;
+	/** The project's scene renders at half or quarter resolution: its textures load one level smaller (scale 2) */
+	void setTextureReduction (const Data::Model::Project& project, int scale) const;
 	[[nodiscard]] std::string iconTextureName (const std::filesystem::path& icon) const;
 	[[nodiscard]] std::shared_ptr<const TextureProvider>
 	findLoadedTexture (const std::string& name, const Data::Model::Project& project) const;
@@ -91,7 +93,6 @@ namespace Render {
 	    GLuint texture = GL_NONE;
 	    glm::ivec4 viewport {};
 	    bool animate = false;
-	    /** empty for the configured transition */
 	    std::string transition = {};
 	    int transitionMs = 0;
 	    /** g_RealTime of the first frame the new wallpaper had content, negative before that */
@@ -100,6 +101,53 @@ namespace Render {
 	static bool allocateHeldFrame (HeldFrame& held);
 	void drawTransition (const HeldFrame& held, const glm::ivec4& rect, float progress);
 	bool ensureTransitionProgram ();
+
+	struct WeTransitionState {
+	    int effect = 0;
+	    float hash = 0.0f;
+	    float hash2 = 0.0f;
+	    bool mipmapped = false;
+	    bool sampled = false;
+	    GLuint mesh = GL_NONE;
+	    GLsizei meshVertices = 0;
+	    GLuint shardColor = GL_NONE;
+	    GLuint shardDepth = GL_NONE;
+	    glm::ivec2 shardSize {};
+	    GLuint vao = GL_NONE;
+	    GLuint framebuffer = GL_NONE;
+	    bool framebufferAttached = false;
+	};
+	bool drawWeTransition (
+	    const std::string& display, const HeldFrame& held, const glm::ivec4& rect, float progress, int effect
+	);
+	void releaseWeTransition (const std::string& display);
+	WeTransitionState& weTransitionState (const std::string& display, int effect, float aspect);
+	void prepareOldFrame (const HeldFrame& held, int effect, WeTransitionState& transition) const;
+	void bindWeDestination (const glm::ivec4& rect);
+	static bool prepareShardTarget (WeTransitionState& transition, const glm::ivec4& rect);
+	struct WeProgram;
+	void drawWeGeometry (
+	    const WeProgram& program, WeTransitionState& transition, int effect, float progress, float aspect,
+	    const glm::ivec4& rect
+	);
+	bool compositeShards (const WeTransitionState& transition, const glm::ivec4& rect);
+	struct WeProgram {
+	    GLuint id = GL_NONE;
+	    GLint old = -1;
+	    GLint noise = -1;
+	    GLint clouds = -1;
+	    GLint progress = -1;
+	    GLint hash = -1;
+	    GLint hash2 = -1;
+	    GLint random = -1;
+	    GLint aspectRatio = -1;
+	    GLint width = -1;
+	    GLint height = -1;
+	    GLint viewProjection = -1;
+	};
+	const WeProgram& ensureWeProgram (int effect);
+	bool ensureWeTextures ();
+	int weRand ();
 
 	Drivers::VideoDriver& m_driver;
 	std::map<std::string, std::shared_ptr<CWallpaper>> m_wallpapers = {};
@@ -110,6 +158,15 @@ namespace Render {
 	std::map<std::string, glm::ivec4> m_slotRects = {};
 	GLuint m_transitionProgram = GL_NONE;
 	bool m_transitionProgramFailed = false;
+	std::map<std::string, WeTransitionState> m_weTransitions = {};
+	std::map<int, WeProgram> m_wePrograms = {};
+	GLuint m_weCompositeProgram = GL_NONE;
+	GLint m_weCompositeShards = -1;
+	GLint m_weCompositeOffset = -1;
+	GLuint m_weNoise = GL_NONE;
+	GLuint m_weClouds = GL_NONE;
+	bool m_weTexturesTried = false;
+	std::mt19937 m_weRandom { std::random_device {}() };
     };
 }
 }

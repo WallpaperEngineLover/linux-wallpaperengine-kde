@@ -226,6 +226,8 @@ std::vector<EffectPassUniquePtr> EffectParser::parseEffectPasses (const JSON& it
 		    ? MaterialParser::load (project, material->is_string () ? material->get<std::string> () : "")
 		    : std::optional<MaterialUniquePtr> {},
 		.binds = binds.has_value () ? parseBinds (binds.value ()) : std::map<int, std::string> {},
+		.bindConditions
+		= binds.has_value () ? parseBindConditions (binds.value ()) : std::map<int, EffectConditions> {},
 		.command = command.has_value () ? (command.value () == "copy" ? Command_Copy : Command_Swap)
 						: std::optional<PassCommandType> {},
 		.source = command.has_value ()
@@ -254,6 +256,25 @@ std::map<int, std::string> EffectParser::parseBinds (const JSON& it) {
 	    cur.require ("index", "Texture binds must have an index"),
 	    cur.require ("name", "Texture bind must name the FBO that should be used")
 	);
+    }
+
+    return result;
+}
+
+std::map<int, EffectConditions> EffectParser::parseBindConditions (const JSON& it) {
+    std::map<int, EffectConditions> result = {};
+
+    if (!it.is_array ()) {
+	return result;
+    }
+
+    for (const auto& cur : it) {
+	const auto conditions = cur.find ("conditions");
+	const auto index = cur.find ("index");
+
+	if (conditions != cur.end () && index != cur.end () && index->is_number_integer ()) {
+	    result.emplace (index->get<int> (), parseConditions (*conditions));
+	}
     }
 
     return result;

@@ -13,6 +13,7 @@
 #include "PuppetRig.h"
 #include "WallpaperEngine/Scripting/ScriptableObject.h"
 
+#include <array>
 #include <chrono>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
@@ -32,7 +33,6 @@ class CPass;
 }
 
 namespace WallpaperEngine::Render::Objects {
-/** File offsets of the first flag 2 mesh */
 struct PuppetBlendMesh {
     std::string material;
     uint32_t rows = 0;
@@ -42,6 +42,13 @@ struct PuppetBlendMesh {
     size_t indices = 0;
     uint32_t indexBytes = 0;
 };
+
+struct DynamicBuffer {
+    GLuint id = GL_NONE;
+    GLsizeiptr capacity = 0;
+};
+
+struct PuppetMeshFile;
 
 /** Morph texture of the first mesh (sub_1401FBAE0) */
 struct PuppetMorphTargets {
@@ -80,6 +87,14 @@ public:
     /** hitBox: puppet bone box under the cursor (sub_1401FD690) */
     [[nodiscard]] std::optional<std::string> cursorHitBox (const glm::vec2& ndc) const;
     void renderPassthroughChildren (const std::shared_ptr<const CFBO>& buffer);
+    /**
+     * --effect-bounds: draws an effect pass only over the part of the layer buffer its mask can change. The pass
+     * reads one buffer of the ping-pong pair and writes the other; both hold the same picture first (`buffersEqual`,
+     * one full copy when they don't yet), the pass draws its region into the written one, and the region is copied
+     * back, so the pair holds the new picture and nothing outside the region was touched. False when the pass has
+     * to be drawn the usual way.
+     */
+    bool renderBounded (Effects::CPass* pass, bool buffersEqual);
     /** sub_1401EA500: only layers with renderable flag 0x10 get a named _a buffer, the rest and every _b are pooled */
     [[nodiscard]] bool usesPooledBuffer () const;
     /** renderable +800 (sub_1401E7170): 1 per visible effect (0 for shapes) plus its compose passes */
@@ -87,6 +102,7 @@ public:
     /** sub_1401EA500's buffer name for index, empty when WE has no such buffer */
     [[nodiscard]] std::string layerBufferName (int index) const;
     [[nodiscard]] const Image& getImage () const;
+    [[nodiscard]] Effects::CPass* getOwnMaterialPass (size_t index) const;
     [[nodiscard]] glm::vec2 getSize () const;
     /** Another object samples this layer's composite FBO, so its passes run even while it's hidden */
     void markAsDependency ();
@@ -154,7 +170,6 @@ public:
 	float time = 0.0f;
     };
 
-    /** Made on first use, only for an animated texture (texture flag 4), null otherwise */
     [[nodiscard]] TextureAnimation* getTextureAnimation ();
     [[nodiscard]] std::pair<int, float> sharedTextureFrame () const;
     [[nodiscard]] int getTextureFrameCount () const;
@@ -168,6 +183,8 @@ protected:
     void rebuildActivePasses ();
     /** Fullscreen layers over the scene buffer keep their buffers at the output's size */
     [[nodiscard]] bool followsOutputSize () const;
+    /** general.resolution: the size of the layer's buffers when the scene halves them (sub_1402091E0) */
+    [[nodiscard]] glm::vec2 reducedBufferSize (glm::vec2 size) const;
     void addEffectPasses (const ImageEffect& effect);
     [[nodiscard]] bool effectVisibilityChanged () const;
 
@@ -185,13 +202,27 @@ private:
 
 private:
     bool loadPuppetMesh (const glm::vec2& size);
+    void uploadPuppetScaledTexCoords (const std::vector<GLfloat>& texcoords);
+    void readPuppetPartRanges (const std::vector<char>& data, const PuppetMeshFile& mesh);
+    void readPuppetClippingMasks (const std::vector<char>& data, const PuppetMeshFile& mesh);
+    void loadPuppetSkeleton (const std::vector<char>& data, const PuppetMeshFile& mesh, const std::string& name);
     void updatePuppetPositionBuffer (const glm::vec2& size);
-    [[nodiscard]] glm::mat4 puppetObjectWorld () const;
     void updatePuppetSkinning ();
     [[nodiscard]] ComboMap puppetVertexAlphaCombos () const;
     void updatePuppetVertexAlpha (const std::vector<float>& morphAlpha);
     void setupPuppetGeometryCallback (Effects::CPass* pass) const;
     [[nodiscard]] bool litDrawsDirect () const;
+    void scanImageDependencies ();
+    void addBasePasses ();
+    void addEffectPassList (
+	const std::vector<int>& skipEffects, std::vector<const DynamicValue*>& passVisibility,
+	std::vector<bool>& passFromEffect
+    );
+    void addCompositeTintPass (const std::vector<int>& skipEffects);
+    void addCompositePass (bool baseOnly);
+    void addLitPuppetMeshPass (bool lit);
+    void choosePuppetMeshPass (size_t passCountBeforeTrailingPasses);
+    void detectMorphShader ();
     void setupDirectLitPass ();
     void setupPuppetPrelight ();
     void uploadPuppetPrelightBuffers ();
@@ -201,22 +232,28 @@ private:
     /** The mesh pass's draw split up like WE's command list (sub_140208670) */
     void renderPuppetClipped (Effects::CPass* meshPass);
     /** sub_14020D6A0: one record's mask into _rt_FullAlphaMask, or multiplied into it through the intermediate */
-    void renderPuppetClipMask (const Effects::CPass& meshPass, int record, int draw, bool clear, bool intermediate);
+    void renderPuppetClipMask (const Effects::CPass& meshPass, int record, int draw, bool intermediate);
     void selectPuppetDraw (int draw);
     void loadPuppetBlendMesh (const std::vector<char>& data);
     /** sub_140209540 albedo buffer */
     void setupPuppetBlendMap (bool offscreen);
+    void setBlendMapMatrices (Effects::CPass* pass, const glm::mat4* projection);
+    void createBlendMapCopyPass (
+	const std::shared_ptr<FBOProvider>& fboProvider, const std::shared_ptr<const TextureProvider>& texture
+    );
+    void createBlendMapPass (
+	const std::shared_ptr<FBOProvider>& fboProvider, const std::shared_ptr<const TextureProvider>& texture
+    );
     [[nodiscard]] bool hasLitMaterial () const;
     void updateGeometryBuffers ();
     [[nodiscard]] glm::vec2 resolveGeometrySize () const;
     void fillMissingSize (glm::vec2& size) const;
     [[nodiscard]] glm::vec2 textureUvScale () const;
     [[nodiscard]] static glm::vec2 uvScaleOf (const TextureProvider& texture);
-    /** uv corners (u0, v0, u1, v1) of the user image a solid layer shows, cropped to cover the layer; none when it
-     * shows no (usable) image */
-    [[nodiscard]] std::optional<glm::vec4> userTextureRect (const glm::vec2& layer) const;
-    /** the user image a solid layer shows, null when it shows none; points into the property */
+    [[nodiscard]] bool materialUsesSpriteSheet () const;
+    [[nodiscard]] std::optional<glm::vec4> userTextureRect (const glm::vec2& bufferSize) const;
     [[nodiscard]] const std::string* userTextureValue () const;
+    [[nodiscard]] glm::vec2 displaySizeFor (const glm::vec2& size) const;
     void updateScenePosition (const glm::vec2& size);
     void uploadGeometryBuffers (const glm::vec2& size);
     void uploadShapePointMesh (const glm::vec2& size);
@@ -236,6 +273,7 @@ private:
     GLuint m_texcoordFinal = GL_NONE;
     GLuint m_puppetSpacePosition = GL_NONE;
     GLuint m_puppetTexCoord = GL_NONE;
+    GLuint m_puppetTexCoordScaled = GL_NONE;
     GLuint m_puppetIndices = GL_NONE;
     GLsizei m_puppetIndexCount = 0;
     bool m_hasPuppetMesh = false;
@@ -244,11 +282,9 @@ private:
     GLuint m_puppetDrawBuffer = GL_NONE;
     GLsizei m_puppetDrawOffset = 0;
     GLsizei m_puppetDrawCount = 0;
-    /** the mesh pass draws again into what it already drew this frame */
     bool m_puppetDrawKeep = false;
     std::optional<PuppetClipping> m_puppetClipping = std::nullopt;
     GLuint m_puppetClipIndices = GL_NONE;
-    /** mesh flag 8: the part ranges, the order the animated draw order put them in and the file's indices */
     std::vector<PuppetClipping::Part> m_puppetParts = {};
     std::vector<uint32_t> m_puppetPartOrder = {};
     std::vector<uint16_t> m_puppetMeshIndices = {};
@@ -261,7 +297,6 @@ private:
     glm::vec4 m_puppetClipClearColor { 0.0f };
     glm::mat4 m_puppetClipIdentity { 1.0f };
     float m_puppetClipComposeAlpha = 1.0f;
-    /** mesh flag 2 blend map */
     struct {
 	GLuint vertices = GL_NONE;
 	GLuint indices = GL_NONE;
@@ -312,12 +347,16 @@ private:
     bool m_puppetMorphShader = false;
     std::vector<std::optional<uint32_t>> m_puppetMorphIndices = {};
     bool m_puppetVertexAlpha = false;
-    GLuint m_puppetVertexAlphaWeights = GL_NONE;
+    DynamicBuffer m_puppetVertexAlphaWeights = {};
     std::vector<GLfloat> m_puppetVertexAlphaData = {};
+    bool m_puppetFrame = false;
+    DynamicBuffer m_puppetFrameNormal = {};
+    DynamicBuffer m_puppetFrameTangent = {};
+    std::vector<GLfloat> m_puppetFrameNormals = {};
+    std::vector<GLfloat> m_puppetFrameTangents = {};
 
     glm::mat4 m_modelViewProjectionScreen = {};
     glm::mat4 m_modelViewProjectionPass = {};
-    /** effect passes: their buffer's geometry mapped to where the layer is on screen */
     glm::mat4 m_effectModelViewProjectionCopy { 1.0f };
     /** WE's object world matrix (y up, scene pixels), shaders read g_LayerModelMatrix for the layer's scale */
     glm::mat4 m_layerModelMatrix { 1.0f };
@@ -339,7 +378,6 @@ private:
     std::shared_ptr<const CFBO> m_subFBO = nullptr;
     std::shared_ptr<const CFBO> m_namedMainFBO = nullptr;
     std::shared_ptr<const CFBO> m_namedSubFBO = nullptr;
-    /** pooled buffers of the same name are shared between layers */
     struct LayerBufferConfig {
 	glm::vec2 size {};
 	TextureFormat format = TextureFormat_ARGB8888;
@@ -356,6 +394,18 @@ private:
     mutable float m_alphaCache = 1.0f;
 
     std::vector<Effects::CPass*> m_passes = {};
+    struct EffectSwap {
+	std::shared_ptr<const FBOProvider> provider;
+	std::string first;
+	std::string second;
+	// the effect's visible value while it can change, the effect's records only run while it is on (sub_1401E8AA0)
+	const DynamicValue* visible = nullptr;
+	// the two buffers as `find` gave them when FBOProvider::generation () was `found`
+	std::shared_ptr<CFBO> firstFbo;
+	std::shared_ptr<CFBO> secondFbo;
+	uint64_t found = ~uint64_t (0);
+    };
+    std::vector<EffectSwap> m_effectSwaps = {};
     std::vector<Effects::CPass*> m_allPasses = {};
     struct PassState {
 	const DynamicValue* visible;
@@ -373,13 +423,33 @@ private:
     [[nodiscard]] SetupInputs currentSetupInputs () const;
     void releasePasses ();
     SetupInputs m_setupInputs = {};
+    void registerLayerProperties (const Image& image);
+    [[nodiscard]] bool loadLayerTexture (glm::vec2& size);
+    [[nodiscard]] glm::vec2 settleLayerSize (glm::vec2 size, bool placeholderTexture);
+    void createLayerBuffers (const glm::vec2& bufferSize);
+    struct QuadGeometry {
+	std::array<GLfloat, 18> sceneSpacePosition;
+	std::array<GLfloat, 12> texcoordCopy;
+	std::array<GLfloat, 18> copySpacePosition;
+	glm::vec4 cover;
+    };
+    [[nodiscard]] QuadGeometry quadGeometry (const glm::vec2& size);
+    void uploadQuadBuffers (const glm::vec2& size);
+    void setupLayerMatrices (const glm::vec2& size);
+    void dropChildrenOnlyComposite ();
+    void dropHiddenSourceComposite ();
+    void moveBlendToLastPass ();
+    void configurePassthroughComposite ();
+    [[nodiscard]] bool isHiddenFromRender (const std::optional<bool>& visibility) const;
+    [[nodiscard]] bool refreshPasses ();
+    void drawPasses (bool effectBounds);
+    void runEffectSwaps ();
     std::vector<bool> m_activePassMask = {};
     bool m_hasActiveEffectPass = false;
     bool m_passesDrawToScreen = false;
     std::vector<MaterialPassUniquePtr> m_virtualPassess = {};
 
     glm::vec4 m_pos = {};
-    /** The quad's size before the layer's scale, what m_pos spans */
     glm::vec2 m_displaySize = {};
     std::optional<TextureAnimation> m_textureAnimation = std::nullopt;
     float m_textureAnimationClock = -1.0f;
@@ -390,7 +460,6 @@ private:
     glm::mat4 m_lightingViewProjection { 1.0f };
     glm::vec2 m_size = {};
 
-    // last m_pos/size uploaded to the GL geometry buffers; NaN forces the first upload
     glm::vec4 m_lastUploadedPos = glm::vec4 (std::numeric_limits<float>::quiet_NaN ());
     glm::vec2 m_lastUploadedGeometrySize = glm::vec2 (std::numeric_limits<float>::quiet_NaN ());
     std::optional<glm::vec4> m_lastUploadedCover;
@@ -424,6 +493,7 @@ private:
 	MaterialUniquePtr clippingCompose;
 	std::vector<ImageEffectPassOverrideUniquePtr> clippingOverrides = {};
 	ImageEffectPassOverrideUniquePtr puppetVertexAlpha;
+	ImageEffectPassOverrideUniquePtr puppetFrame;
 	ImageEffectPassOverrideUniquePtr puppetPrelight;
 	ImageEffectPassOverrideUniquePtr directLit;
 	MaterialUniquePtr blendMap;

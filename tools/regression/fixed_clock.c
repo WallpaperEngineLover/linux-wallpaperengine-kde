@@ -3,6 +3,8 @@
 // the day/night uniform, text clocks and script Date objects (V8's Math.random seed is pinned by the engine
 // itself, --random-seed under LWE_FIXED_TIMESTEP).
 // Monotonic clocks are left alone so frame pacing and timeouts keep working.
+// With LWE_CLOCK_RUNNING set the clock starts at LWE_FIXED_CLOCK and then advances in real time (monotonic), for
+// comparisons against a capture of a scene whose scripts time themselves with Date.now().
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -20,37 +22,76 @@ static time_t fixed_seconds (void) {
     return value;
 }
 
-time_t time (time_t* out) {
-    const time_t now = fixed_seconds ();
+static int (*real_clock_gettime) (clockid_t, struct timespec*) = NULL;
 
-    if (out != NULL) {
-	*out = now;
+static void now (struct timespec* ts) {
+    static struct timespec start;
+    static int started = 0;
+    static int running = -1;
+
+    if (real_clock_gettime == NULL) {
+	real_clock_gettime = (int (*) (clockid_t, struct timespec*)) dlsym (RTLD_NEXT, "clock_gettime");
     }
 
-    return now;
+    if (running == -1) {
+	running = getenv ("LWE_CLOCK_RUNNING") != NULL;
+    }
+
+    ts->tv_sec = fixed_seconds ();
+    ts->tv_nsec = 0;
+
+    if (!running) {
+	return;
+    }
+
+    struct timespec mono;
+    real_clock_gettime (CLOCK_MONOTONIC, &mono);
+
+    if (!started) {
+	start = mono;
+	started = 1;
+    }
+
+    ts->tv_sec += mono.tv_sec - start.tv_sec;
+    ts->tv_nsec = mono.tv_nsec - start.tv_nsec;
+
+    if (ts->tv_nsec < 0) {
+	ts->tv_sec -= 1;
+	ts->tv_nsec += 1000000000;
+    }
+}
+
+time_t time (time_t* out) {
+    struct timespec ts;
+    now (&ts);
+
+    if (out != NULL) {
+	*out = ts.tv_sec;
+    }
+
+    return ts.tv_sec;
 }
 
 int gettimeofday (struct timeval* tv, void* tz) {
     if (tv != NULL) {
-	tv->tv_sec = fixed_seconds ();
-	tv->tv_usec = 0;
+	struct timespec ts;
+	now (&ts);
+	tv->tv_sec = ts.tv_sec;
+	tv->tv_usec = ts.tv_nsec / 1000;
     }
 
     return 0;
 }
 
 int clock_gettime (clockid_t clock, struct timespec* ts) {
-    static int (*real) (clockid_t, struct timespec*) = NULL;
-
     if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE) {
-	ts->tv_sec = fixed_seconds ();
-	ts->tv_nsec = 0;
+	now (ts);
 	return 0;
     }
 
-    if (real == NULL) {
-	real = (int (*) (clockid_t, struct timespec*)) dlsym (RTLD_NEXT, "clock_gettime");
+    if (real_clock_gettime == NULL) {
+	real_clock_gettime = (int (*) (clockid_t, struct timespec*)) dlsym (RTLD_NEXT, "clock_gettime");
     }
 
-    return real (clock, ts);
+    return real_clock_gettime (clock, ts);
 }

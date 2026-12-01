@@ -6,7 +6,6 @@
 using WallpaperEngine::Audio::Drivers::Recorders::PlaybackRecorder;
 
 namespace {
-// what a capturing recorder does once it has a new spectrum
 class PushingRecorder : public PlaybackRecorder {
 public:
     void push (const float* bands) { this->notifySpectrumListeners (bands); }

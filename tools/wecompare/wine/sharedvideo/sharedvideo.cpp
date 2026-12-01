@@ -95,7 +95,6 @@ static void describe (const char* who, const std::vector<uint8_t>& px)
             (double) sum / px.size (), decodeFrame (px));
 }
 
-// reads the shared texture on the render device the way WE's texture bind does (key 0 in, key 0 out)
 static std::vector<uint8_t> readOnRender (ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* tex,
                                           IDXGIKeyedMutex* mutex)
 {
@@ -107,8 +106,6 @@ static std::vector<uint8_t> readOnRender (ID3D11Device* dev, ID3D11DeviceContext
     return px;
 }
 
-// the render device sampling the shared texture in a draw, the way WE's material passes see it: SRV made once up front,
-// AcquireSync(0), draw into a render target, ReleaseSync(0), then the render target is read back
 struct Sampler {
     ID3D11Device* dev;
     ID3D11DeviceContext* ctx;

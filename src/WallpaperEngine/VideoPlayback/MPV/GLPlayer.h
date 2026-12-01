@@ -5,6 +5,7 @@
 #include "WallpaperEngine/VideoPlayback/VideoSegment.h"
 
 #include <GL/glew.h>
+#include <chrono>
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <optional>
@@ -30,7 +31,6 @@ public:
     void incrementUsageCount ();
     void decrementUsageCount ();
 
-    void setUntimed ();
     /** For videos that are only ever a texture. Must be called before playback starts */
     void disableAudio ();
     /**
@@ -38,12 +38,10 @@ public:
      * tone mapping, so HDR videos keep their highlights for an HDR output. Must be called before playback starts
      */
     void setLinearOutput ();
-    void clearUntimed ();
     void setMuted ();
     void clearMuted ();
     void setVolume (double volume);
     void setSpeed (double speed);
-    [[nodiscard]] double getSpeed () const { return this->m_speed; }
     void setPaused ();
     void clearPaused ();
     void setLoop (bool loop);
@@ -81,9 +79,7 @@ public:
 private:
     void prepareGL ();
     void adoptFramebuffer (GLuint fbo);
-    // reallocates the bound output texture at the current size
     void allocateOutputTexture () const;
-    /** to transparent black, the texture must be one we own */
     void clearTexture () const;
     /** mpv keeps seeking back to an A past the end, so those parts are dropped once the length is known */
     bool dropSegmentsPastEnd () const;
@@ -93,8 +89,12 @@ private:
     /** seeks to this scene frame's video time and waits for mpv's frame, the flags mpv_render_context_update gave
      * meanwhile */
     uint64_t stepToFrame () const;
-    /** handles what mpv has queued, waiting up to timeout seconds for the first event; true when a seek finished */
+    bool frameWanted (uint64_t updateFlags) const;
+    void drawQueuedFrames (mpv_render_param* params) const;
     bool pumpEvents (double timeout) const;
+    void onPropertyChange (const mpv_event& event) const;
+    void onTimePosition (const mpv_event_property& property) const;
+    void onFileLoaded () const;
     void applyPause () const;
     void play ();
     void setSource (MemoryStreamProtocolUniquePtr source);
@@ -113,7 +113,6 @@ protected:
     double m_volume = 0.0f;
     double m_speed = 1.0;
     bool m_muted = false;
-    bool m_untimed = false;
     bool m_paused = false;
     mutable bool m_enginePaused = false;
     mutable uint64_t m_lastUsedFrame = 0;
@@ -124,7 +123,6 @@ protected:
     bool m_audio = true;
     bool m_linearOutput = false;
     bool m_renderOnlyNew = false;
-    // a texture we own only needs redrawing when mpv has a new frame, or after its size changed
     mutable bool m_needsRedraw = true;
     mutable bool m_fileLoaded = false;
     /** mpv drew a decoded frame since init, before that its redraws are an empty black picture */
@@ -132,17 +130,16 @@ protected:
     mutable bool m_ended = false;
     mutable std::optional<double> m_pendingSeek;
     mutable VideoSegments m_segments;
-    /** positions reported until it lands are stale */
     mutable bool m_skipping = false;
     uint64_t m_stepOrigin = 0;
     mutable double m_steppedTo = -1.0;
     mutable int m_stepCount = 0;
     mutable double m_frameDuration = 0.0;
+    mutable std::chrono::steady_clock::time_point m_lastSharedFrame {};
     std::optional<std::filesystem::path> m_file;
     std::optional<MemoryStreamProtocolUniquePtr> m_stream;
     uint32_t m_usageCount = 0;
 
-    // playing instance per path, so a mirrored video starts near the same spot
     static std::unordered_map<std::filesystem::path, GLPlayer*> s_activePlayers;
     static std::unordered_set<GLPlayer*> s_players;
     static uint64_t s_frame;

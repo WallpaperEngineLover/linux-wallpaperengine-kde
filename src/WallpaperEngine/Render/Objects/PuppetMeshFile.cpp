@@ -22,7 +22,6 @@ constexpr size_t MAX_HEADER_SCAN = 64 * 1024;
 constexpr size_t MAX_LAYOUT_CANDIDATES = 64;
 constexpr size_t MAX_LAYOUT_WORK = 16 * 1024 * 1024;
 
-// offsets that could be an MDLV mesh header, stride resolved later
 std::vector<PuppetMeshBlock> findPuppetMeshBlockCandidates (
     const BinaryReader& reader, size_t markerSize, size_t mdlsOffset, size_t meshHeaderSize
 ) {
@@ -57,7 +56,6 @@ std::vector<PuppetMeshBlock> findPuppetMeshBlockCandidates (
     return candidates;
 }
 
-// UVs are always the last 8 bytes of a vertex
 struct PuppetMeshData {
     std::vector<GLfloat> positions;
     std::vector<GLfloat> texcoords;
@@ -158,7 +156,6 @@ std::optional<PuppetBlendData> readPuppetBlendData (
     return data;
 }
 
-// lower is better, a wrong stride gives huge inconsistent triangles; nullopt when degenerate
 std::optional<double> scorePuppetMeshCoherence (const PuppetMeshData& data) {
     if (data.indices.size () < 3) {
 	return std::nullopt;
@@ -323,6 +320,61 @@ std::optional<PuppetVertexLayout> readPuppetVertexLayout (const std::vector<char
 }
 }
 
+namespace {
+void readMdlvRecordHeader (PuppetFileReader& reader, MdlvMeshRecord& record, int version) {
+    record.flags = reader.next<uint32_t> ();
+
+    if (record.flags & 2) {
+	(void)reader.next<uint32_t> ();
+    }
+
+    if (version >= 17) {
+	glm::vec3 min;
+	glm::vec3 max;
+
+	for (int axis = 0; axis < 3; axis++) {
+	    min[axis] = reader.next<float> ();
+	}
+
+	for (int axis = 0; axis < 3; axis++) {
+	    max[axis] = reader.next<float> ();
+	}
+
+	record.bounds = { min, max };
+    }
+
+    if (version >= 15) {
+	record.format = reader.next<uint32_t> ();
+    }
+}
+
+// v21+: flag + u32 + blob, flag + blob (per bone index ranges); v23+: records (u64, string, u32, two u32 lists)
+void skipMdlvRecordTail (PuppetFileReader& reader, int version, size_t dataSize) {
+    if (version >= 21) {
+	if (reader.next<uint8_t> () != 0) {
+	    (void)reader.next<uint32_t> ();
+	    (void)reader.blob ();
+	}
+
+	if (reader.next<uint8_t> () != 0) {
+	    (void)reader.blob ();
+	}
+    }
+
+    if (version >= 23) {
+	const auto records = reader.next<uint32_t> ();
+
+	for (uint32_t index = 0; index < records && reader.offset () < dataSize; index++) {
+	    reader.skip (sizeof (uint64_t));
+	    reader.string ();
+	    (void)reader.next<uint32_t> ();
+	    reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
+	    reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
+	}
+    }
+}
+}
+
 MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<char>& data) {
     PuppetFileReader reader (data, 0);
     const std::string tag = reader.text ();
@@ -347,58 +399,13 @@ MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<c
 	}
 
 	if (result.version >= 4) {
-	    record.flags = reader.next<uint32_t> ();
-
-	    if (record.flags & 2) {
-		(void)reader.next<uint32_t> ();
-	    }
-
-	    if (result.version >= 17) {
-		glm::vec3 min;
-		glm::vec3 max;
-
-		for (int axis = 0; axis < 3; axis++) {
-		    min[axis] = reader.next<float> ();
-		}
-
-		for (int axis = 0; axis < 3; axis++) {
-		    max[axis] = reader.next<float> ();
-		}
-
-		record.bounds = { min, max };
-	    }
-
-	    if (result.version >= 15) {
-		record.format = reader.next<uint32_t> ();
-	    }
+	    readMdlvRecordHeader (reader, record, result.version);
 	}
 
 	record.vertices = reader.blob ();
 	record.indices = reader.blob ();
 
-	// v21+: flag + u32 + blob, flag + blob (per bone index ranges); v23+: records (u64, string, u32, two u32 lists)
-	if (result.version >= 21) {
-	    if (reader.next<uint8_t> () != 0) {
-		(void)reader.next<uint32_t> ();
-		(void)reader.blob ();
-	    }
-
-	    if (reader.next<uint8_t> () != 0) {
-		(void)reader.blob ();
-	    }
-	}
-
-	if (result.version >= 23) {
-	    const auto records = reader.next<uint32_t> ();
-
-	    for (uint32_t index = 0; index < records && reader.offset () < data.size (); index++) {
-		reader.skip (sizeof (uint64_t));
-		reader.string ();
-		(void)reader.next<uint32_t> ();
-		reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
-		reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ());
-	    }
-	}
+	skipMdlvRecordTail (reader, result.version, data.size ());
 
 	result.meshes.push_back (std::move (record));
     }

@@ -40,7 +40,6 @@ public:
     [[nodiscard]] bool isPlaying () const { return m_playing; }
     [[nodiscard]] float getRate () const { return m_rate; }
 
-    /** where a timeline is, for the one that takes over from it */
     struct State {
 	float frame;
 	float rate;
@@ -98,13 +97,7 @@ public:
 
     // group scopes the parent/children links (one object's transform, or one effect pass's constants)
     void add (const std::string& group, const std::string& key, DynamicValue& value);
-    /** Forgets one value everywhere: its entry, group slot, binding and, when it owns one, its timeline. The values
-     * that were bound to that timeline are linked again, each on a timeline of its own that continues from where the
-     * old one was, unless a value registered before the next link takes the removed root's place: they join its
-     * timeline, which starts at the beginning */
     void remove (const DynamicValue& value);
-    /** Forgets everything registered for one object (its properties, effect constants and animation layers) with the
-     * timelines that were built from it, for an object whose values are about to be freed */
     void removeObject (int objectId);
     void tick (float deltaSeconds);
     std::vector<PendingEvent> takeEvents ();

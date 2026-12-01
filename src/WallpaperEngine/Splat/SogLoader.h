@@ -12,11 +12,8 @@ struct DecodedImage {
     std::vector<uint8_t> rgba;
 };
 
-// WebP to tightly packed RGBA8 through the FFmpeg we already link, no libwebp
 DecodedImage decodeWebP (const std::string& bytes);
 
-// a decoded PlayCanvas SOG splat cloud: three RGBA32F textures, one texel per splat in the source images' order;
-// positions in the photo's camera frame (x right, y down, z forward)
 struct SplatCloud {
     uint32_t count = 0;
     uint32_t textureWidth = 0;
@@ -24,9 +21,7 @@ struct SplatCloud {
 
     // xyz = center, w = the splat's RGBA8 color (r in the low byte) stored as a raw uint32 bit pattern
     std::vector<float> centerAndColor;
-    // xyzw = unit rotation quaternion
     std::vector<float> rotation;
-    // xyz = linear (already exponentiated) per-axis scale, w unused
     std::vector<float> scale;
 };
 

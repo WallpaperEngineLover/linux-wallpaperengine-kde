@@ -17,15 +17,15 @@ using namespace WallpaperEngine::Data::Model;
 
 class TextureParser {
 public:
-    static TextureUniquePtr parse (const BinaryReader& file);
-    static MipmapSharedPtr parseMipmap (const BinaryReader& file, const Texture& header);
-    static FrameSharedPtr parseFrame (const BinaryReader& file);
-    static FrameSharedPtr parseFrameV1 (const BinaryReader& file);
+    static TextureUniquePtr parse (const BinaryReader& file, bool skipTopMip = false);
     static TextureMap parseTextureMap (const JSON& it);
 
 private:
+    static MipmapSharedPtr parseMipmap (const BinaryReader& file, const Texture& header, bool skip = false);
+    static FrameSharedPtr parseFrame (const BinaryReader& file);
+    static FrameSharedPtr parseFrameV1 (const BinaryReader& file);
     static void parseTextureHeader (Texture& header, const BinaryReader& file, uint32_t version);
-    static void parseContainer (Texture& header, const BinaryReader& file, uint32_t version);
+    static void parseContainer (Texture& header, const BinaryReader& file, uint32_t version, bool skipTopMip);
     static void parseAnimations (Texture& header, const BinaryReader& file, uint32_t version);
     static void parseMipmapPatches (Mipmap& mipmap, const BinaryReader& file);
     static TextureFormat parseTextureFormat (uint32_t value);

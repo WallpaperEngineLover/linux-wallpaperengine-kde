@@ -12,6 +12,7 @@
 #include <thread>
 #include <unistd.h>
 
+#include "TestSupport.h"
 #include "WallpaperEngine/Desktop/UserShortcut.h"
 
 using WallpaperEngine::Desktop::UserShortcut;
@@ -49,22 +50,12 @@ void script (const std::filesystem::path& path, const std::string& body) {
     chmod (path.c_str (), 0755);
 }
 
-std::string slurp (const std::filesystem::path& file) {
-    std::ifstream stream (file);
-    std::stringstream content;
-
-    content << stream.rdbuf ();
-    return content.str ();
-}
+using WallpaperEngine::Testing::readFile;
 
 bool waitForFile (const std::filesystem::path& file) {
-    for (int i = 0; i < 100; i++) {
-	if (std::filesystem::exists (file)) {
-	    return true;
-	}
-	std::this_thread::sleep_for (std::chrono::milliseconds (20));
-    }
-    return false;
+    return WallpaperEngine::Testing::waitUntil (
+	[&file] { return std::filesystem::exists (file); }, std::chrono::seconds (2)
+    );
 }
 }
 
@@ -79,10 +70,40 @@ TEST_CASE ("User shortcuts parse the real engine's JSON") {
     CHECK (command->type == UserShortcut::Type::Command);
     CHECK (command->arguments == "hi");
 
+    CHECK (UserShortcut::parse (R"({"commandtype":"website","file":"example.org"})")->type == UserShortcut::Type::Web);
+    CHECK (UserShortcut::parse (R"({"commandtype":"cmd","file":"echo"})")->type == UserShortcut::Type::Command);
+
     CHECK_FALSE (UserShortcut::parse (R"({"isbound":false,"commandtype":"web","file":"https://example.org"})"));
     CHECK_FALSE (UserShortcut::parse (R"({"commandtype":"unknown","file":"x"})"));
     CHECK_FALSE (UserShortcut::parse (""));
     CHECK_FALSE (UserShortcut::parse ("{not json"));
+}
+
+TEST_CASE ("User shortcuts parse the string WE's property panel stores") {
+    const auto web = UserShortcut::parse ("web:a1b2c3:https://example.org/a:b");
+    REQUIRE (web.has_value ());
+    CHECK (web->type == UserShortcut::Type::Web);
+    CHECK (web->target == "https://example.org/a:b");
+
+    const auto file = UserShortcut::parse ("file:a1b2c3:/usr/bin/true|--flag value");
+    REQUIRE (file.has_value ());
+    CHECK (file->type == UserShortcut::Type::File);
+    CHECK (file->target == "/usr/bin/true");
+    CHECK (file->arguments == "--flag value");
+
+    const auto command = UserShortcut::parse ("cmd:a1b2c3:echo hello world");
+    REQUIRE (command.has_value ());
+    CHECK (command->type == UserShortcut::Type::Command);
+    CHECK (command->target == "echo");
+    CHECK (command->arguments == "hello world");
+
+    CHECK (UserShortcut::parse ("directory:a1b2c3:/tmp")->type == UserShortcut::Type::Directory);
+    CHECK (UserShortcut::parse ("directory:a1b2c3:/tmp|x")->target == "/tmp|x");
+
+    CHECK (UserShortcut::parse ("web:a1b2c:https://example.org")->target == "web:a1b2c:https://example.org");
+    CHECK (UserShortcut::parse ("web:a1b2c3d:https://example.org")->target == "web:a1b2c3d:https://example.org");
+    CHECK (UserShortcut::parse ("exe:a1b2c3:/usr/bin/true")->target == "exe:a1b2c3:/usr/bin/true");
+    CHECK (UserShortcut::parse ("file:a1b2c3:")->target == "file:a1b2c3:");
 }
 
 TEST_CASE ("Plain shortcut values pick their type") {
@@ -164,7 +185,7 @@ TEST_CASE ("The Exec line's field codes are filled in and the working folder is 
     std::this_thread::sleep_for (std::chrono::milliseconds (100));
 
     CHECK (
-	slurp (dir / "args")
+	readFile (dir / "args")
 	== "--icon\nmyicon\nFull App\n" + (dir / "full.desktop").string () + "\n100%\ntwo words\nsay \"hi\"\n"
 	    + (dir / "work").string () + "\n"
     );
@@ -188,7 +209,7 @@ TEST_CASE ("A desktop entry that wants a terminal runs through the terminal prog
     CHECK (shortcut->launch ());
     REQUIRE (waitForFile (dir / "terminal-args"));
     std::this_thread::sleep_for (std::chrono::milliseconds (100));
-    CHECK (slurp (dir / "terminal-args") == "-e\nhtop\n--tree\n");
+    CHECK (readFile (dir / "terminal-args") == "-e\nhtop\n--tree\n");
 
     std::filesystem::remove_all (dir);
 }
@@ -237,11 +258,11 @@ TEST_CASE ("Web addresses, folders and documents are handed to xdg-open") {
     CHECK (UserShortcut::parse ((dir / "notes.txt").string ())->launch ());
     CHECK (UserShortcut::parse ("www.example.org")->type == UserShortcut::Type::Web);
 
-    for (int i = 0; i < 100 && std::ranges::count (slurp (dir / "opened"), '\n') < 4; i++) {
+    for (int i = 0; i < 100 && std::ranges::count (readFile (dir / "opened"), '\n') < 4; i++) {
 	std::this_thread::sleep_for (std::chrono::milliseconds (20));
     }
 
-    const auto opened = slurp (dir / "opened");
+    const auto opened = readFile (dir / "opened");
 
     CHECK (opened.find ("https://example.org/a\n") != std::string::npos);
     CHECK (opened.find ("https://example.org\n") != std::string::npos);
@@ -269,7 +290,7 @@ TEST_CASE ("An executable file is run with its arguments from its own folder") {
     CHECK (shortcut->launch ());
     REQUIRE (waitForFile (dir / "tool-out"));
     std::this_thread::sleep_for (std::chrono::milliseconds (100));
-    CHECK (slurp (dir / "tool-out") == "one\ntwo words\n" + dir.string () + "\n");
+    CHECK (readFile (dir / "tool-out") == "one\ntwo words\n" + dir.string () + "\n");
 
     CHECK (UserShortcut::parse (R"({"commandtype":"command","file":"true"})")->launch ());
 

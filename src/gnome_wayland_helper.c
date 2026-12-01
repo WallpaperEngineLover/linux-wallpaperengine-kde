@@ -14,7 +14,6 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* what libwayland's wl_display_connect does: an absolute WAYLAND_DISPLAY, else one in XDG_RUNTIME_DIR */
 static int connect_display (void) {
     const char* display = getenv ("WAYLAND_DISPLAY");
     const char* runtime = getenv ("XDG_RUNTIME_DIR");
@@ -109,7 +108,6 @@ int main (int argc, char** argv) {
 
     close (passed);
 
-    // EOF = engine gone
     for (;;) {
 	const ssize_t got = read (engine, &byte, 1);
 

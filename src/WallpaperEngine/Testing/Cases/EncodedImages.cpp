@@ -117,7 +117,6 @@ constexpr Pixel GREEN = { 0, 255, 0, 255 };
 constexpr Pixel BLUE = { 0, 0, 255, 255 };
 constexpr Pixel CLEAR = { 0, 0, 0, 0 };
 
-// opens the animation and advances it by each of the steps, every one has to bring a new frame
 auto playedGif (const auto& bytes, const std::initializer_list<float> steps) {
     auto gif = GifAnimation::open (bytes.data (), bytes.size ());
 
@@ -148,12 +147,10 @@ TEST_CASE ("GIF frames follow their own delays and start over after the trailer"
     CHECK (gif->height () == 1);
     CHECK (pixelAt (*gif, 1, 0) == RED);
 
-    // 100ms on the first frame
     CHECK_FALSE (gif->advance (0.06f));
     REQUIRE (gif->advance (0.05f));
     CHECK (pixelAt (*gif, 0, 0) == GREEN);
 
-    // the 10ms overshoot carries over
     CHECK_FALSE (gif->advance (0.18f));
     REQUIRE (gif->advance (0.02f));
     CHECK (pixelAt (*gif, 0, 0) == BLUE);
@@ -223,7 +220,6 @@ TEST_CASE ("GIF disposal 3 restores the last frame that was kept") {
 }
 
 TEST_CASE ("Interlaced GIF rows land in pass order") {
-    // passes write rows 0, 4, then 2, 6, then 1, 3, 5, 7
     const auto bytes
 	= GifWriter (1, 8, PALETTE, 0).control (1, 10).image (0, 0, 1, 8, { 1, 1, 2, 2, 3, 3, 3, 3 }, true).finish ();
     auto gif = GifAnimation::open (bytes.data (), bytes.size ());
@@ -250,7 +246,6 @@ TEST_CASE ("Broken GIFs fail without decoding or allocating the claimed canvas")
 	CHECK_FALSE (gif->advance (0.0f));
     }
 
-    // a frame reaching past the logical screen
     const auto outside = GifWriter (2, 2, PALETTE, 0).control (1, 10).image (1, 1, 2, 2, { 1, 1, 1, 1 }).finish ();
     auto gif = GifAnimation::open (outside.data (), outside.size ());
 
@@ -269,7 +264,6 @@ constexpr int BLOCK = 16;
 const std::array<std::array<uint8_t, 3>, 6> BLOCK_COLORS
     = { { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 255 }, { 0, 0, 0 }, { 255, 255, 0 } } };
 
-// 3x2 solid blocks, row by row
 std::string blockJpeg () {
     std::vector<uint8_t> rgb (3 * BLOCK * 2 * BLOCK * 3);
 
@@ -327,7 +321,6 @@ TEST_CASE ("JPEGs come out in their EXIF orientation and size probing agrees") {
     const auto jpeg = blockJpeg ();
     REQUIRE (jpeg.size () > 100);
 
-    // source block per position, row by row over the oriented image
     const std::array<std::array<int, 6>, 8> expected { {
 	{ { 0, 1, 2, 3, 4, 5 } },
 	{ { 2, 1, 0, 5, 4, 3 } },
@@ -381,7 +374,6 @@ TEST_CASE ("Broken or missing EXIF data leaves the image as it is") {
     const auto jpeg = blockJpeg ();
 
     std::string badTiff = withOrientation (jpeg, 6, false);
-    // neither II nor MM
     badTiff[2 + 4 + 6] = 'X';
 
     std::string badValue = withOrientation (jpeg, 9, false);

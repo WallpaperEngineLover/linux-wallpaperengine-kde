@@ -1,5 +1,6 @@
 """wlroots compositors: the foreign toplevel detector pauses only the outputs a window is on."""
 import time
+from pathlib import Path
 
 import pytest
 
@@ -87,3 +88,34 @@ def test_fullscreen_follows_its_window(desktop_factory, engine, tmp_path):
         assert second == [not was for was in first], f"the pause did not move with the window: {first} -> {second}"
     finally:
         _stop(probe, processes)
+
+
+def test_one_engine_on_two_outputs_pauses_when_both_are_covered(desktop_factory, engine, tmp_path):
+    sway = desktop_factory("sway-dual")
+    outputs = sway.output_names()
+    log = tmp_path / "engine.log"
+    process = sway.client([engine["binary"], "--assets-dir", engine["assets"], "--screen-root", outputs[0], "--screen-root",
+                           outputs[1], "--silent", "--fps", "30", engine["wallpaper"]], log=log, env={"LWE_FRAME_STATS": "1"})
+    probes = []
+    try:
+        time.sleep(8)
+        assert _renders(log), "the engine does not render"
+        sway.run(["swaymsg", "focus output " + outputs[0]], sway.extra)
+        probes.append(_window(sway, "fullscreen"))
+        time.sleep(4)
+        assert _renders(log), "a fullscreen window on one of two drawn outputs paused the whole engine"
+        sway.run(["swaymsg", "focus output " + outputs[1]], sway.extra)
+        probes.append(_window(sway, "fullscreen"))
+        time.sleep(4)
+        assert not _renders(log), "the engine kept rendering with both outputs covered"
+        assert "Paused by window:" in Path(log).read_text(errors="replace")
+        # the probe is one GTK process with a window per launch: close the window of the second output through sway
+        sway.run(["swaymsg", "focus output " + outputs[1]], sway.extra)
+        sway.run(["swaymsg", "kill"], sway.extra)
+        time.sleep(4)
+        assert _renders(log), "rendering did not resume when one output was free again"
+    finally:
+        for probe in probes:
+            terminate([probe.pid])
+        process.terminate()
+        process.wait(10)

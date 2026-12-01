@@ -3,16 +3,19 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <unistd.h>
 
 #include "WallpaperEngine/Assets/AssetLocator.h"
 #include "WallpaperEngine/Data/JSON.h"
 #include "WallpaperEngine/Data/Model/Effect.h"
+#include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
 #include "WallpaperEngine/Data/Parsers/EffectParser.h"
+#include "WallpaperEngine/Data/Parsers/ObjectParser.h"
 #include "WallpaperEngine/Data/Parsers/ProjectParser.h"
 #include "WallpaperEngine/FileSystem/Container.h"
 
@@ -38,7 +41,7 @@ struct ProjectDir {
 	std::ofstream (root / name) << text;
     }
 
-    Data::Model::ProjectUniquePtr load (const std::string& projectJson) const {
+    [[nodiscard]] Data::Model::ProjectUniquePtr load (const std::string& projectJson) const {
 	auto container = std::make_unique<FileSystem::Container> ();
 	container->mount (root, "/");
 
@@ -88,6 +91,74 @@ TEST_CASE ("An empty orthographic scene loads with its general settings") {
     CHECK (project->type == Data::Model::Project::Type_Scene);
     CHECK (project->sceneVersion == 2);
     REQUIRE (project->wallpaper != nullptr);
+}
+
+// sub_140186C90 starts the scene flags at 38 (bloom 2, camerafade 4, clearenabled 0x20) and only the keys a scene has
+// change them; live WE on the Windows VM blooms a scene that has no "bloom" key
+TEST_CASE ("A scene without bloom or camerafade keys has both on") {
+    ProjectDir dir;
+    const auto sceneWith = [&] (const std::string& general) {
+	dir.write (
+	    "scene.json",
+	    R"({
+	    "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0", "paths": [] },
+	    "general": { "orthogonalprojection": { "width": 1920, "height": 1080 })"
+		+ general + R"( },
+	    "objects": [],
+	    "version": 2
+	})"
+	);
+
+	return dir.load (R"({ "title": "scene", "file": "scene.json" })");
+    };
+
+    const auto plain = sceneWith ("");
+    const auto* plainScene = plain->wallpaper->as<Data::Model::Scene> ();
+    REQUIRE (plainScene != nullptr);
+    CHECK (plainScene->camera.bloom.enabled->value->getBool ());
+    CHECK (plainScene->camera.fade->value->getBool ());
+
+    const auto off = sceneWith (R"(, "bloom": false, "camerafade": false)");
+    const auto* offScene = off->wallpaper->as<Data::Model::Scene> ();
+    REQUIRE (offScene != nullptr);
+    CHECK_FALSE (offScene->camera.bloom.enabled->value->getBool ());
+    CHECK_FALSE (offScene->camera.fade->value->getBool ());
+}
+
+TEST_CASE ("The scene's sort flags default off and read customsortorder and transparentsorting") {
+    ProjectDir dir;
+    const auto sceneWith = [&] (const std::string& general) {
+	dir.write (
+	    "scene.json",
+	    R"({
+	    "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0", "paths": [] },
+	    "general": { "orthogonalprojection": { "width": 1920, "height": 1080 })"
+		+ general + R"( },
+	    "objects": [],
+	    "version": 2
+	})"
+	);
+
+	return dir.load (R"({ "title": "scene", "file": "scene.json" })");
+    };
+
+    const auto plain = sceneWith ("");
+    const auto* plainScene = plain->wallpaper->as<Data::Model::Scene> ();
+    REQUIRE (plainScene != nullptr);
+    CHECK_FALSE (plainScene->customSortOrder->value->getBool ());
+    CHECK_FALSE (plainScene->transparentSorting->value->getBool ());
+
+    const auto custom = sceneWith (R"(, "customsortorder": true)");
+    const auto* customScene = custom->wallpaper->as<Data::Model::Scene> ();
+    REQUIRE (customScene != nullptr);
+    CHECK (customScene->customSortOrder->value->getBool ());
+    CHECK_FALSE (customScene->transparentSorting->value->getBool ());
+
+    const auto both = sceneWith (R"(, "customsortorder": true, "transparentsorting": true)");
+    const auto* bothScene = both->wallpaper->as<Data::Model::Scene> ();
+    REQUIRE (bothScene != nullptr);
+    CHECK (bothScene->customSortOrder->value->getBool ());
+    CHECK (bothScene->transparentSorting->value->getBool ());
 }
 
 TEST_CASE ("Perspective scenes and a negative canvas") {
@@ -267,6 +338,36 @@ TEST_CASE ("Objects of every kind parse and keep their ids") {
     CHECK (sceneOf (project).objects.size () >= 9);
 }
 
+TEST_CASE ("A text object keeps its text as a string whatever it looks like") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([
+	{ "id": 1, "name": "grid", "text": "01 02 03\n04 05 06", "font": "fonts/x.ttf", "size": "100 50" },
+	{ "id": 2, "name": "year", "text": "2027", "font": "fonts/x.ttf", "size": "100 50" },
+	{ "id": 3, "name": "pair", "text": "1.5 2.5", "font": "fonts/x.ttf", "size": "100 50" },
+	{ "id": 4, "name": "word", "text": "hello", "font": "fonts/x.ttf", "size": "100 50" }
+    ])");
+
+    REQUIRE (project != nullptr);
+
+    const std::map<std::string, std::string> wanted
+	= { { "grid", "01 02 03\n04 05 06" }, { "year", "2027" }, { "pair", "1.5 2.5" }, { "word", "hello" } };
+    size_t found = 0;
+
+    for (const auto& object : sceneOf (project).objects) {
+	const auto* text = dynamic_cast<const Data::Model::Text*> (object.get ());
+
+	if (text == nullptr || !wanted.contains (object->name)) {
+	    continue;
+	}
+
+	CHECK (text->text->value->getType () == Data::Model::DynamicValue::String);
+	CHECK (text->text->value->getString () == wanted.at (object->name));
+	found++;
+    }
+
+    CHECK (found == 4);
+}
+
 TEST_CASE ("Effect files parse their buffers, functions, conditions and commands") {
     ProjectDir dir;
     dir.write ("materials/fx.json", R"({ "passes": [ { "shader": "flat" } ] })");
@@ -348,6 +449,51 @@ TEST_CASE ("Effect conditions compare a combo with a number") {
     combos["E"] = 3;
     CHECK_FALSE (conditions.holds (combos));
     CHECK (effect->passes[1]->conditions.tests.empty ());
+}
+
+TEST_CASE ("The alpha initializer reads an exponent like wallpaper64's case 6") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([{
+	"id": 1, "name": "p", "origin": "0 0 0",
+	"particle": { "maxcount": 5, "emitter": [ { "name": "boxrandom", "rate": 1 } ],
+	    "initializer": [ { "name": "alpharandom", "min": 0, "max": 1 },
+			     { "name": "alpharandom", "min": 0, "max": 1, "exponent": 3 } ] } }])");
+
+    REQUIRE (project != nullptr);
+    REQUIRE (sceneOf (project).objects.size () == 1);
+
+    const auto* particle = sceneOf (project).objects[0]->as<Data::Model::Particle> ();
+    REQUIRE (particle != nullptr);
+    REQUIRE (particle->initializers.size () == 2);
+
+    const auto* plain = particle->initializers[0]->as<Data::Model::AlphaRandomInitializer> ();
+    const auto* shaped = particle->initializers[1]->as<Data::Model::AlphaRandomInitializer> ();
+    REQUIRE (plain != nullptr);
+    REQUIRE (shaped != nullptr);
+    CHECK (plain->exponent->value->getFloat () == 1.0f);
+    CHECK (shaped->exponent->value->getFloat () == 3.0f);
+}
+
+TEST_CASE ("A bind with conditions of its own stays out of the pass when they fail") {
+    ProjectDir dir;
+    dir.write ("materials/fx.json", R"({ "passes": [ { "shader": "flat" } ] })");
+    const auto project = loadObjects (dir, "[]");
+
+    dir.write ("effects/b.json", R"({ "passes": [
+	{ "material": "materials/fx.json", "bind": [ { "index": 0, "name": "_rt_dye" }, { "index": 1, "name": "previous" },
+	    { "index": 2, "name": "_rt_normal", "conditions": [ { "LIGHTING": 1 } ] } ] } ] })");
+    const auto effect = Data::Parsers::EffectParser::load (*project, "effects/b.json");
+    const auto& pass = *effect->passes[0];
+
+    REQUIRE (pass.binds.size () == 3);
+    REQUIRE (pass.bindConditions.size () == 1);
+
+    Data::Model::ComboMap combos;
+    CHECK (pass.activeBinds (combos).size () == 2);
+    CHECK_FALSE (pass.activeBinds (combos).contains (2));
+
+    combos["LIGHTING"] = 1;
+    CHECK (pass.activeBinds (combos).size () == 3);
 }
 
 TEST_CASE ("Passthrough layers nested deeper than three lose their parent, cycles and forward parents load") {
@@ -449,4 +595,102 @@ TEST_CASE ("Every property type of a project describes itself") {
 	CHECK_FALSE (property->dump ().empty ());
 	CHECK_NOTHROW (static_cast<void> (property->toString ()));
     }
+}
+
+TEST_CASE ("The instance override values a script can bind to carry the names the particle registers") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([{
+	"id": 1, "name": "particles", "origin": "0 0 0",
+	"particle": { "maxcount": 10, "emitter": [ { "name": "boxrandom", "rate": 1 } ] },
+	"instanceoverride": { "size": 2, "rate": 3, "controlpoint2": "4 5 6", "controlpointangle5": "0 0 1" }
+    }])");
+
+    REQUIRE (project != nullptr);
+    REQUIRE (sceneOf (project).objects.size () == 1);
+
+    const auto* particle = sceneOf (project).objects.front ()->as<Data::Model::Particle> ();
+    const auto properties = Data::Model::instanceOverrideProperties (particle->instanceOverride);
+
+    const auto find = [&properties] (const std::string& name) -> Data::Model::DynamicValue* {
+	for (const auto& [propertyName, value] : properties) {
+	    if (propertyName == name) {
+		return value;
+	    }
+	}
+
+	return nullptr;
+    };
+
+    SECTION ("the keys every particle has are always there, with the file's value or the default") {
+	for (const auto* key : { "alpha", "size", "lifetime", "rate", "speed", "count", "brightness", "colorn" }) {
+	    CHECK (find (std::string ("instanceoverride.") + key) != nullptr);
+	}
+
+	REQUIRE (find ("instanceoverride.size") != nullptr);
+	CHECK (find ("instanceoverride.size")->getFloat () == 2.0f);
+	CHECK (find ("instanceoverride.rate")->getFloat () == 3.0f);
+	CHECK (find ("instanceoverride.alpha")->getFloat () == 1.0f);
+    }
+
+    SECTION ("a control point slot is only there when the file gave it") {
+	CHECK (find ("instanceoverride.controlpoint2") != nullptr);
+	CHECK (find ("instanceoverride.controlpointangle5") != nullptr);
+	CHECK (find ("instanceoverride.controlpoint0") == nullptr);
+	CHECK (find ("instanceoverride.controlpoint5") == nullptr);
+	CHECK (find ("instanceoverride.controlpointangle2") == nullptr);
+	CHECK (properties.size () == 10);
+    }
+
+    SECTION ("each name belongs to its own value") {
+	CHECK (find ("instanceoverride.size") != find ("instanceoverride.rate"));
+	CHECK (find ("instanceoverride.controlpoint2")->getVec3 () == glm::vec3 (4.0f, 5.0f, 6.0f));
+    }
+}
+
+TEST_CASE ("An object's instance only reaches a model that is instanced") {
+    ProjectDir dir;
+    dir.write ("materials/box.json", R"({ "passes": [ { "shader": "flat", "textures": [ "util/white" ] } ] })");
+    dir.write ("models/plain.json", R"({ "material": "materials/box.json", "autosize": false })");
+    dir.write (
+	"models/instanced.json", R"({ "instanced": true, "material": "materials/box.json", "autosize": false })"
+    );
+
+    const auto project = loadObjects (dir, R"([
+	{ "id": 1, "name": "plain", "image": "models/plain.json", "size": "100 100",
+	  "instance": { "id": 5, "textures": [ "other" ], "usertextures": [ "tex" ] } },
+	{ "id": 2, "name": "instanced", "image": "models/instanced.json", "size": "100 100",
+	  "instance": { "id": 6, "textures": [ "other" ], "usertextures": [ "tex" ] } }
+    ])");
+
+    REQUIRE (project != nullptr);
+    REQUIRE (sceneOf (project).objects.size () == 2);
+
+    const auto firstPass = [&] (size_t index) -> const Data::Model::MaterialPass& {
+	const auto* image = sceneOf (project).objects[index]->as<Data::Model::Image> ();
+
+	return *image->model->material->passes.front ();
+    };
+
+    CHECK (firstPass (0).usertextures.empty ());
+    CHECK (firstPass (0).textures.at (0) == "util/white");
+    CHECK (firstPass (1).usertextures.size () == 1);
+    CHECK (firstPass (1).textures.at (0) == "other");
+}
+
+TEST_CASE ("An image's alignment is matched as a whole name and falls back to center", "[scene]") {
+    using WallpaperEngine::Data::Parsers::ObjectParser;
+    using namespace WallpaperEngine::Data::Model;
+
+    CHECK (ObjectParser::parseAlignment ("center") == ImageAlignment_Center);
+    CHECK (ObjectParser::parseAlignment ("top") == ImageAlignment_Top);
+    CHECK (ObjectParser::parseAlignment ("bottomleft") == (ImageAlignment_Bottom | ImageAlignment_Left));
+    CHECK (ObjectParser::parseAlignment ("topright") == (ImageAlignment_Top | ImageAlignment_Right));
+    CHECK (ObjectParser::parseAlignment ("topleft") == (ImageAlignment_Top | ImageAlignment_Left));
+    CHECK (ObjectParser::parseAlignment ("bottomright") == (ImageAlignment_Bottom | ImageAlignment_Right));
+    CHECK (ObjectParser::parseAlignment ("bottom") == ImageAlignment_Bottom);
+    CHECK (ObjectParser::parseAlignment ("left") == ImageAlignment_Left);
+    CHECK (ObjectParser::parseAlignment ("right") == ImageAlignment_Right);
+    CHECK (ObjectParser::parseAlignment ("top left") == ImageAlignment_Center);
+    CHECK (ObjectParser::parseAlignment ("Left") == ImageAlignment_Center);
+    CHECK (ObjectParser::parseAlignment ("") == ImageAlignment_Center);
 }

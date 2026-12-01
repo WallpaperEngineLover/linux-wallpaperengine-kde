@@ -11,7 +11,7 @@ license=('GPL-3.0-only')
 # what the portable build leaves to the system (lib/SYSTEM_LIBS), everything else is bundled, V8 included
 depends=('glibc' 'gcc-libs' 'zlib' 'dbus' 'systemd-libs' 'libglvnd' 'mesa' 'libdrm' 'libva' 'vulkan-icd-loader'
     'wayland' 'libx11' 'libxcb' 'libxext' 'libxrender' 'libxfixes' 'libxrandr' 'libxi' 'libxcursor' 'libxinerama'
-    'libxdamage' 'libxcomposite' 'libxxf86vm' 'libxkbcommon' 'libxshmfence' 'alsa-lib' 'libpipewire' 'nss' 'nspr'
+    'libxdamage' 'libxcomposite' 'libxxf86vm' 'libxkbcommon' 'libxkbcommon-x11' 'libxshmfence' 'alsa-lib' 'libpipewire' 'nss' 'nspr'
     'libcups' 'at-spi2-core' 'pango' 'cairo' 'gdk-pixbuf2' 'glib2')
 provides=('linux-wallpaperengine')
 conflicts=('linux-wallpaperengine' 'linux-wallpaperengine-git' 'linux-wallpaperengine-kde-git')
@@ -27,6 +27,8 @@ package() {
 
     install -d "$pkgdir/usr/bin"
     ln -s "/opt/$_pkgname/linux-wallpaperengine" "$pkgdir/usr/bin/linux-wallpaperengine"
+    # the portable tarball carries the editor with its own Qt 6
+    ln -s "/opt/$_pkgname/lwe-editor" "$pkgdir/usr/bin/lwe-editor"
     install -d "$pkgdir/usr/share"
     cp -a "$pkgdir/opt/$_pkgname/share/icons" "$pkgdir/opt/$_pkgname/share/applications" "$pkgdir/usr/share/"
 }

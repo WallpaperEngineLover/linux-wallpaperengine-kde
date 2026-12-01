@@ -207,7 +207,6 @@ SOUNDS = r"""
 let frame = 0;
 const names = ['snd', 'snd2', 'snd3'];
 const t = (f) => { try { return f(); } catch (e) { return undefined; } };
-// a sound that is not created yet only has the playback calls
 export function init() {
   for (const n of names) {
     const l = t(() => thisScene.getLayer(n));
@@ -226,7 +225,6 @@ export function update(value) {
     if (frame === 12) { t(() => l.stop()); t(() => l.isPlaying()); }
     if (frame === 15) { t(() => l.play()); t(() => l.volume = 0.2); t(() => l.volume = 0); t(() => l.volume = 1); }
     if (frame === 21 && n === 'snd2') {
-      // a destroyed layer stays reachable by name until the frame ends, as a handle with the playback calls only
       t(() => thisScene.destroyLayer(l));
       const gone = t(() => thisScene.getLayer(n));
       if (gone) { t(() => gone.isPlaying()); t(() => gone.play()); t(() => gone.pause()); t(() => gone.stop()); t(() => gone.play()); }

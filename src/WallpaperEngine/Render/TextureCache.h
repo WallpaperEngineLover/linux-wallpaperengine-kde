@@ -50,14 +50,14 @@ public:
 
     void prune ();
 
+    void setReduction (const Data::Model::Project& project, int scale);
+
     void repaintConditionalTextures ();
 
     void beginPrefetch (
 	const Data::Model::Project& project,
 	std::function<void (const std::function<bool (std::vector<std::string>)>& found)> names
     );
-    /** Runs a task on the prefetch workers, behind what is queued. endPrefetch drops the ones not started yet and
-     * waits for the ones running. The task must not touch the scene being built */
     void queueBackgroundTask (std::function<void ()> task);
     void endPrefetch ();
 
@@ -76,6 +76,7 @@ private:
 	std::atomic<size_t> reserved = 0;
 	std::atomic<bool> claimed = false;
 	uint64_t generation = 0;
+	bool skipTopMip = false;
 
 	void release () { *this->budget -= this->reserved.exchange (0); }
 	~Prefetched () { this->release (); }
@@ -94,6 +95,7 @@ private:
 	const std::function<void (const std::function<bool (std::vector<std::string>)>& found)>& names,
 	uint64_t generation
     );
+    bool skipsTopMip (const Data::Model::Project& project);
     PrefetchResult takePrefetched (const Data::Model::Project& project, const std::string& filename);
 
     struct ConditionalTexture {
@@ -138,6 +140,7 @@ private:
     std::deque<PrefetchTask> m_prefetchQueue LWE_GUARDED_BY (m_prefetchMutex) = {};
     std::deque<PrefetchTask> m_prefetchJobs LWE_GUARDED_BY (m_prefetchMutex) = {};
     uint64_t m_prefetchGeneration LWE_GUARDED_BY (m_prefetchMutex) = 0;
+    std::map<const Data::Model::Project*, int> m_reduction LWE_GUARDED_BY (m_prefetchMutex) = {};
     unsigned int m_prefetchTracked LWE_GUARDED_BY (m_prefetchMutex) = 0;
     bool m_prefetchScanning LWE_GUARDED_BY (m_prefetchMutex) = false;
     std::condition_variable_any m_prefetchScanned = {};

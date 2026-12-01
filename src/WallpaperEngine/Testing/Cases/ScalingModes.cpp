@@ -31,7 +31,6 @@ TEST_CASE ("parseScalingMode maps CLI/hotswap names to their enum value") {
 TEST_CASE ("Center scaling crops a wallpaper bigger than the viewport") {
     WallpaperState state (WallpaperState::TextureUVsScaling::CenterUVs, 0);
 
-    // 1000x1000 wallpaper on a 500x500 viewport: should show the centered 500x500 slice
     state.updateState ({ 0, 0, 500, 500 }, false, 1000, 1000);
 
     checkUVs (state, 0.25f, 0.75f, 0.75f, 0.25f);
@@ -40,8 +39,6 @@ TEST_CASE ("Center scaling crops a wallpaper bigger than the viewport") {
 TEST_CASE ("Center scaling letterboxes a wallpaper smaller than the viewport") {
     WallpaperState state (WallpaperState::TextureUVsScaling::CenterUVs, 0);
 
-    // 500x500 wallpaper on a 1000x1000 viewport: UVs overflow past [0,1] so border clamping
-    // can paint the letterbox/pillarbox around the centered, unscaled image
     state.updateState ({ 0, 0, 1000, 1000 }, false, 500, 500);
 
     checkUVs (state, -0.5f, 1.5f, 1.5f, -0.5f);
@@ -128,7 +125,6 @@ TEST_CASE ("Offset slides a cropped window toward one edge without changing its 
     WallpaperState state (WallpaperState::TextureUVsScaling::CenterUVs, 0);
     state.setOffset (1.0f, 0.0f);
 
-    // offsetX=1 should push the centered crop window fully to the right edge, Y untouched
     state.updateState ({ 0, 0, 500, 500 }, false, 1000, 1000);
 
     checkUVs (state, 0.5f, 1.0f, 0.75f, 0.25f);
@@ -166,7 +162,6 @@ TEST_CASE ("Alignment position 0 puts a fit wallpaper at the top") {
 
     const auto [ustart, uend, vstart, vend] = state.getTextureUVs ();
 
-    // the canvas is laid out y down: the bar below the scene sits past its v start
     CHECK (ustart == Catch::Approx (0.0f));
     CHECK (uend == Catch::Approx (1.0f));
     CHECK (vstart == Catch::Approx (2.0f));
@@ -185,18 +180,15 @@ TEST_CASE ("Center alignment x/y 0 shows the top left corner") {
 TEST_CASE ("Free alignment zooms by (2 - zoom)^4 around the aligned point") {
     WallpaperState state (WallpaperState::TextureUVsScaling::FreeUVs, 0);
 
-    // zoom 1 is the native size, like center
     state.updateState ({ 0, 0, 500, 500 }, false, 1000, 1000);
     CHECK (state.getTextureUVs ().ustart == Catch::Approx (0.25f));
     CHECK (state.getTextureUVs ().uend == Catch::Approx (0.75f));
 
-    // zoom 0 shows 16 times the output's size
     state.setAlignment ({ .zoom = 0.0f });
     state.updateState ({ 0, 0, 500, 500 }, false, 1000, 1000);
     CHECK (state.getTextureUVs ().ustart == Catch::Approx (-3.5f));
     CHECK (state.getTextureUVs ().uend == Catch::Approx (4.5f));
 
-    // zoom 2 is clamped to 1% of it
     state.setAlignment ({ .zoom = 2.0f });
     state.updateState ({ 0, 0, 500, 500 }, false, 1000, 1000);
     CHECK (state.getTextureUVs ().ustart == Catch::Approx (0.4975f));

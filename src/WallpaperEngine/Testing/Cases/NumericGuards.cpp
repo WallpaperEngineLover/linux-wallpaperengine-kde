@@ -60,7 +60,6 @@ TEST_CASE ("A scene is orthographic only with a usable projection, like in WE") 
     CHECK (sized->as<Data::Model::Scene> ()->camera.projection.height == 1080);
     CHECK_FALSE (sized->as<Data::Model::Scene> ()->camera.projection.isPerspective);
 
-    // sized from its content: no numbers needed
     const auto automatic = sceneWith (R"({ "auto": true })");
     CHECK (automatic->as<Data::Model::Scene> ()->camera.projection.isAuto);
     CHECK_FALSE (automatic->as<Data::Model::Scene> ()->camera.projection.isPerspective);

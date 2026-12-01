@@ -15,7 +15,7 @@ if [ ! -e "$dir/cef" ] && [ -d "$ROOT/build/cef" ]; then
     cp -al "$ROOT/build/cef" "$dir/cef" 2>/dev/null || cp -a "$ROOT/build/cef" "$dir/cef"
 fi
 
-cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=1 -DLWE_LTO=ON -DLWE_LINK_TRIM=ON \
+cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DLWE_DISABLE_EDITOR=ON -DBUILD_TESTING=1 -DLWE_LTO=ON -DLWE_LINK_TRIM=ON \
     > "$dir/configure.log" 2>&1 \
     && nice cmake --build "$dir" -j "$jobs" --target linux-wallpaperengine linux-wallpaperengine-web-helper tests \
     > "$dir/build.log" 2>&1 \

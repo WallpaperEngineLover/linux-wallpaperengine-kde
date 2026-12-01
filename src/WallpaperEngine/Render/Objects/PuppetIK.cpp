@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <glm/gtc/constants.hpp>
 
 #include "WallpaperEngine/Data/Utils/FloatCompare.h"
 #include <glm/gtc/type_ptr.hpp>
@@ -29,7 +30,6 @@ namespace {
 	return row * inverse;
     }
 
-    // shortest arc, w x y z
     glm::vec4 arc (const glm::vec3& from, const glm::vec3& to) {
 	const float cosine = glm::dot (from, to);
 
@@ -51,7 +51,6 @@ namespace {
 	};
     }
 
-    // rows of Q * bind
     void rotateRows (glm::mat4& out, const glm::vec4& q, const glm::mat4& bind) {
 	const glm::mat3 rows = puppetQuatRows (q);
 
@@ -140,7 +139,6 @@ namespace {
 	    }
 	}
     }
-    // WE's row major helpers
     struct Euler {
 	float a, b, c;
     };
@@ -205,8 +203,8 @@ namespace {
 }
 
 glm::mat4 blendPuppetTransform (const glm::mat4& from, const glm::mat4& to, float weight) {
-    constexpr float twoPi = 6.2831855f;
-    constexpr float pi = 3.1415927f;
+    constexpr auto twoPi = glm::two_pi<float> ();
+    constexpr auto pi = glm::pi<float> ();
     Euler e = eulerOf (from);
     Euler t = eulerOf (to);
 
@@ -273,7 +271,6 @@ void applyPuppetChainConstraints (
 		continue;
 	    }
 
-	    // once per entry ending at the extra's bone
 	    const glm::vec3 axis = glm::vec3 (target[0]) * (1.0f / rowLength (target[0]));
 	    const glm::vec3 origin = position (target);
 
@@ -288,7 +285,6 @@ void applyPuppetChainConstraints (
 		    const float along = (offset.y * axis.y + offset.x * axis.x) + offset.z * axis.z;
 
 		    if (rule.flags & 0x10000) {
-			// "chainalignaxis"
 			const glm::vec3 fromRoot = origin - position (model[entry.bones[0]]);
 			const float reach
 			    = std::sqrt ((fromRoot.x * fromRoot.x + fromRoot.y * fromRoot.y) + fromRoot.z * fromRoot.z);
@@ -331,7 +327,6 @@ void applyPuppetChainConstraints (
 			    );
 			}
 		    } else {
-			// "axis"
 			const glm::vec3 across = offset - axis * along;
 			const glm::vec3 direction = across
 			    * (1.0f / std::sqrt ((across.x * across.x + across.y * across.y) + across.z * across.z));
@@ -469,7 +464,6 @@ void stepPuppetRopeChain (
 		const glm::vec3 back = joint.previous - current;
 		glm::vec3 next = (current + current) - joint.previous;
 
-		// "tf" damping
 		if (dt2 > 0.00000011920929f && end.friction > 0.0099999998f
 		    && (back.x * back.x + back.y * back.y) + back.z * back.z > 0.000099999997f) {
 		    next += back * dt2 * (1.0f / dt2) * end.friction;
@@ -553,38 +547,110 @@ PuppetBoneIK PuppetBoneIK::parse (const std::string& text) {
     return result;
 }
 
-void solvePuppetIKChain (
-    const PuppetIKRig& rig, const PuppetIKChain& chain, const std::vector<int>& parents,
-    const std::vector<PuppetBoneIK>& ik, std::vector<glm::mat4>& model, const std::vector<glm::mat4>& extras,
-    const std::vector<glm::mat4>& bindModel, const glm::mat4& world, std::vector<PuppetRopeJoint>& joints
-) {
-    const auto valid = [&model, &joints] (int bone) {
-	return bone >= 0 && static_cast<size_t> (bone) < model.size () && static_cast<size_t> (bone) < joints.size ();
-    };
+namespace {
+    struct ChainSolver {
+	const PuppetIKRig& rig;
+	const PuppetIKChain& chain;
+	const std::vector<int>& parents;
+	const std::vector<PuppetBoneIK>& ik;
+	std::vector<glm::mat4>& model;
+	const std::vector<glm::mat4>& extras;
+	const std::vector<glm::mat4>& bindModel;
+	const glm::mat4& world;
+	std::vector<PuppetRopeJoint>& joints;
+	glm::mat4 inverse;
 
-    const auto extraOf = [&extras] (const std::unordered_map<uint32_t, uint32_t>& map, uint32_t bone) {
-	const auto it = map.find (bone);
-	return it != map.end () && it->second < extras.size () ? &extras[it->second] : nullptr;
-    };
+	[[nodiscard]] bool valid (int bone) const {
+	    return bone >= 0 && static_cast<size_t> (bone) < model.size ()
+		&& static_cast<size_t> (bone) < joints.size ();
+	}
 
-    for (const auto& link : chain.links) {
-	for (const auto& entry : link.entries) {
-	    if (!valid (static_cast<int> (link.bone)) || !valid (static_cast<int> (entry.endBone))
-		|| std::ranges::any_of (entry.bones, [&valid] (int bone) { return !valid (bone); })) {
-		return;
+	[[nodiscard]] const glm::mat4*
+	extraOf (const std::unordered_map<uint32_t, uint32_t>& map, uint32_t bone) const {
+	    const auto it = map.find (bone);
+	    return it != map.end () && it->second < extras.size () ? &extras[it->second] : nullptr;
+	}
+
+	[[nodiscard]] bool chainIsValid () const {
+	    for (const auto& link : chain.links) {
+		for (const auto& entry : link.entries) {
+		    if (!valid (static_cast<int> (link.bone)) || !valid (static_cast<int> (entry.endBone))
+			|| std::ranges::any_of (entry.bones, [this] (int bone) { return !valid (bone); })) {
+			return false;
+		    }
+		}
 	    }
+
+	    return valid (static_cast<int> (chain.root));
+	}
+
+	void forwardPass ();
+	void bendEntry (const PuppetIKEntry& entry, const glm::vec3& direction, const glm::vec3& pole);
+	void stretchEntry (const PuppetIKEntry& entry, const glm::vec3& direction);
+	void alignAxes ();
+	void alignEntry (const PuppetIKEntry& entry, const glm::mat4& target, const glm::vec3& axis);
+	bool backwardPass (const glm::vec3& root);
+	void rotateJoints ();
+	void rotateEnd (const PuppetIKEntry& entry);
+	void averageArcs (const PuppetIKLink& link);
+    };
+
+    void ChainSolver::bendEntry (const PuppetIKEntry& entry, const glm::vec3& direction, const glm::vec3& pole) {
+	const int last = static_cast<int> (entry.bones.size ()) - 1;
+	const float poleSquared = glm::dot (pole, pole);
+	const glm::vec3 normal (
+	    direction.y * pole.z - direction.z * pole.y, direction.z * pole.x - direction.x * pole.z,
+	    direction.x * pole.y - direction.y * pole.x
+	);
+	const float normalLength = std::sqrt (glm::dot (normal, normal));
+	float walked = 0.0f;
+
+	for (int i = last; i > 0; i--) {
+	    const int bone = entry.bones[i];
+	    const int joint = entry.bones[i - 1];
+	    const glm::vec3 base = position (model[bone]);
+	    glm::vec3 toJoint = position (model[joint]) - base;
+
+	    if (i > 1 && static_cast<size_t> (joint) < ik.size () && (ik[joint].flags & PuppetBoneIK::Constrained)
+		&& valid (parents[joint])) {
+		const float squared = (toJoint.x * toJoint.x + toJoint.y * toJoint.y) + toJoint.z * toJoint.z;
+		glm::vec3 forward = -(toJoint * (1.0f / std::sqrt (squared)));
+		limitPuppetJointDirection (
+		    ik[joint], position (model[joint]), position (model[parents[joint]]), forward
+		);
+		toJoint = -forward;
+	    }
+
+	    if (i == last || entry.length * 0.5f > walked + length (rig, bone)) {
+		if (poleSquared > 0.0099999998f) {
+		    const glm::vec3 axis = normal * (1.0f / normalLength);
+		    toJoint -= glm::dot (toJoint, axis) * axis;
+		}
+
+		const float side = glm::dot (toJoint, pole);
+
+		if (side < 0.0f) {
+		    toJoint -= (pole + pole) * side;
+		}
+	    }
+
+	    const float jointLength = std::sqrt (glm::dot (toJoint, toJoint));
+	    setPosition (model[joint], toJoint * (1.0f / jointLength) * length (rig, bone) + base);
+	    walked += length (rig, bone);
 	}
     }
 
-    if (!valid (static_cast<int> (chain.root))) {
-	return;
+    // the target is out of reach: a straight line from it
+    void ChainSolver::stretchEntry (const PuppetIKEntry& entry, const glm::vec3& direction) {
+	const int last = static_cast<int> (entry.bones.size ()) - 1;
+
+	for (int i = last; i > 0; i--) {
+	    const int bone = entry.bones[i];
+	    setPosition (model[entry.bones[i - 1]], position (model[bone]) - length (rig, bone) * direction);
+	}
     }
 
-    const glm::vec3 root = position (model[chain.root]);
-    const glm::mat4 inverse = glm::inverse (world);
-
-    for (int iteration = 0; iteration < 10; iteration++) {
-	// forward pass
+    void ChainSolver::forwardPass () {
 	for (const auto& link : std::views::reverse (chain.links)) {
 	    glm::vec3 sum (0.0f);
 	    float count = 0.0f;
@@ -615,60 +681,11 @@ void solvePuppetIKChain (
 		}
 
 		setPosition (model[entry->endBone], target);
-		const int last = static_cast<int> (entry->bones.size ()) - 1;
 
 		if (distance < entry->length || (entry->flags & 2)) {
-		    // bend in the plane of the target and the pole
-		    const float poleSquared = glm::dot (pole, pole);
-		    const glm::vec3 normal (
-			direction.y * pole.z - direction.z * pole.y, direction.z * pole.x - direction.x * pole.z,
-			direction.x * pole.y - direction.y * pole.x
-		    );
-		    const float normalLength = std::sqrt (glm::dot (normal, normal));
-		    float walked = 0.0f;
-
-		    for (int i = last; i > 0; i--) {
-			const int bone = entry->bones[i];
-			const int joint = entry->bones[i - 1];
-			const glm::vec3 base = position (model[bone]);
-			glm::vec3 toJoint = position (model[joint]) - base;
-
-			if (i > 1 && static_cast<size_t> (joint) < ik.size ()
-			    && (ik[joint].flags & PuppetBoneIK::Constrained) && valid (parents[joint])) {
-			    const float squared
-				= (toJoint.x * toJoint.x + toJoint.y * toJoint.y) + toJoint.z * toJoint.z;
-			    glm::vec3 forward = -(toJoint * (1.0f / std::sqrt (squared)));
-			    limitPuppetJointDirection (
-				ik[joint], position (model[joint]), position (model[parents[joint]]), forward
-			    );
-			    toJoint = -forward;
-			}
-
-			if (i == last || entry->length * 0.5f > walked + length (rig, bone)) {
-			    if (poleSquared > 0.0099999998f) {
-				const glm::vec3 axis = normal * (1.0f / normalLength);
-				toJoint -= glm::dot (toJoint, axis) * axis;
-			    }
-
-			    const float side = glm::dot (toJoint, pole);
-
-			    if (side < 0.0f) {
-				toJoint -= (pole + pole) * side;
-			    }
-			}
-
-			const float jointLength = std::sqrt (glm::dot (toJoint, toJoint));
-			setPosition (model[joint], toJoint * (1.0f / jointLength) * length (rig, bone) + base);
-			walked += length (rig, bone);
-		    }
+		    this->bendEntry (*entry, direction, pole);
 		} else {
-		    // out of reach
-		    for (int i = last; i > 0; i--) {
-			const int bone = entry->bones[i];
-			setPosition (
-			    model[entry->bones[i - 1]], position (model[bone]) - length (rig, bone) * direction
-			);
-		    }
+		    this->stretchEntry (*entry, direction);
 		}
 
 		count += 1.0f;
@@ -679,82 +696,83 @@ void solvePuppetIKChain (
 		setPosition (model[link.bone], sum / count);
 	    }
 	}
+    }
 
-	// first pass: "chainalignaxis" mirrors joints on the wrong side of the axis plane, 32 steps max
-	if (iteration == 0) {
-	    for (const uint32_t extra : chain.extras) {
-		if (extra >= rig.extraRules.size () || extra >= rig.extraBones.size ()) {
+    // "chainalignaxis" mirrors joints on the wrong side of the axis plane, 32 steps max
+    void ChainSolver::alignEntry (const PuppetIKEntry& entry, const glm::mat4& target, const glm::vec3& axis) {
+	const int n = static_cast<int> (entry.bones.size ());
+	const glm::vec3 fromRoot = position (target) - position (model[entry.bones[0]]);
+	const float full = std::sqrt ((fromRoot.x * fromRoot.x + fromRoot.y * fromRoot.y) + fromRoot.z * fromRoot.z);
+	float distance = full;
+
+	for (int k = 1, budget = 32; budget > 0; budget--) {
+	    distance -= length (rig, entry.bones[k]);
+
+	    if (distance < 0.0f) {
+		break;
+	    }
+
+	    const glm::vec3 previous = position (model[entry.bones[k - 1]]);
+	    const glm::vec3 span = position (model[entry.bones[k + 1]]) - previous;
+	    const glm::vec3 side (
+		axis.z * span.y - axis.y * span.z, axis.x * span.z - axis.z * span.x, axis.y * span.x - axis.x * span.y
+	    );
+	    const glm::vec3 normal (
+		side.y * span.z - side.z * span.y, side.z * span.x - side.x * span.z, side.x * span.y - side.y * span.x
+	    );
+	    const float squared = normal.z * normal.z + (normal.x * normal.x + normal.y * normal.y);
+
+	    if (squared >= 0.0099999998f) {
+		const glm::vec3 unit = normal * (1.0f / std::sqrt (squared));
+		const glm::vec3 point = position (model[entry.bones[k]]);
+		const glm::vec3 offset = point - previous;
+		const float depth = (unit.x * offset.x + unit.y * offset.y) + offset.z * unit.z;
+
+		if (depth > 0.00000011920929f) {
+		    setPosition (model[entry.bones[k]], point - (unit * depth + unit * depth));
+		    distance = full;
+		    k = 1;
+		}
+	    }
+
+	    if (k++ + 2 >= n) {
+		break;
+	    }
+	}
+    }
+
+    void ChainSolver::alignAxes () {
+	for (const uint32_t extra : chain.extras) {
+	    if (extra >= rig.extraRules.size () || extra >= rig.extraBones.size ()) {
+		continue;
+	    }
+
+	    for (const auto& rule : rig.extraRules[extra]) {
+		if ((rule.flags & 0x10000) == 0 || !valid (static_cast<int> (rule.target))) {
 		    continue;
 		}
 
-		for (const auto& rule : rig.extraRules[extra]) {
-		    if ((rule.flags & 0x10000) == 0 || !valid (static_cast<int> (rule.target))) {
-			continue;
-		    }
+		const glm::mat4& target = model[rule.target];
+		const float invLength = 1.0f
+		    / std::sqrt ((target[0].w * target[0].w + target[0].z * target[0].z)
+				 + (target[0].y * target[0].y + target[0].x * target[0].x));
+		const glm::vec3 axis = glm::vec3 (target[0]) * invLength;
 
-		    const glm::mat4& target = model[rule.target];
-		    const float invLength = 1.0f
-			/ std::sqrt ((target[0].w * target[0].w + target[0].z * target[0].z)
-				     + (target[0].y * target[0].y + target[0].x * target[0].x));
-		    const glm::vec3 axis = glm::vec3 (target[0]) * invLength;
-
-		    for (const auto& link : chain.links) {
-			for (const auto& entry : link.entries) {
-			    const int n = static_cast<int> (entry.bones.size ());
-
-			    if (entry.endBone != rig.extraBones[extra] || n <= 2) {
-				continue;
-			    }
-
-			    const glm::vec3 fromRoot = position (target) - position (model[entry.bones[0]]);
-			    const float full = std::sqrt (
-				(fromRoot.x * fromRoot.x + fromRoot.y * fromRoot.y) + fromRoot.z * fromRoot.z
-			    );
-			    float distance = full;
-
-			    for (int k = 1, budget = 32; budget > 0; budget--) {
-				distance -= length (rig, entry.bones[k]);
-
-				if (distance < 0.0f) {
-				    break;
-				}
-
-				const glm::vec3 previous = position (model[entry.bones[k - 1]]);
-				const glm::vec3 span = position (model[entry.bones[k + 1]]) - previous;
-				const glm::vec3 side (
-				    axis.z * span.y - axis.y * span.z, axis.x * span.z - axis.z * span.x,
-				    axis.y * span.x - axis.x * span.y
-				);
-				const glm::vec3 normal (
-				    side.y * span.z - side.z * span.y, side.z * span.x - side.x * span.z,
-				    side.x * span.y - side.y * span.x
-				);
-				const float squared = normal.z * normal.z + (normal.x * normal.x + normal.y * normal.y);
-
-				if (squared >= 0.0099999998f) {
-				    const glm::vec3 unit = normal * (1.0f / std::sqrt (squared));
-				    const glm::vec3 point = position (model[entry.bones[k]]);
-				    const glm::vec3 offset = point - previous;
-				    const float depth = (unit.x * offset.x + unit.y * offset.y) + offset.z * unit.z;
-
-				    if (depth > 0.00000011920929f) {
-					setPosition (model[entry.bones[k]], point - (unit * depth + unit * depth));
-					distance = full;
-					k = 1;
-				    }
-				}
-
-				if (k++ + 2 >= n) {
-				    break;
-				}
-			    }
+		for (const auto& link : chain.links) {
+		    for (const auto& entry : link.entries) {
+			if (entry.endBone != rig.extraBones[extra] || entry.bones.size () <= 2) {
+			    continue;
 			}
+
+			this->alignEntry (entry, target, axis);
 		    }
 		}
 	    }
 	}
+    }
 
-	// backward pass, done within sqrt (0.1)
+    // backward pass, done within sqrt (0.1): true when every entry with a target got there
+    bool ChainSolver::backwardPass (const glm::vec3& root) {
 	bool reached = true;
 
 	for (const auto& link : chain.links) {
@@ -794,85 +812,58 @@ void solvePuppetIKChain (
 	    }
 	}
 
-	if (reached) {
-	    break;
-	}
+	return reached;
     }
 
-    // rotate joints from bind pose onto the solved directions
-    for (const auto& link : chain.links) {
-	const bool shared = link.entries.size () != 1;
+    void ChainSolver::rotateEnd (const PuppetIKEntry& entry) {
+	const uint32_t end = entry.endBone;
+	const uint32_t endFlags = end < ik.size () ? ik[end].flags : 0;
 
-	for (const auto& entry : link.entries) {
-	    for (size_t i = shared ? 1 : 0; i + 1 < entry.bones.size (); i++) {
-		const int bone = entry.bones[i];
-		const int child = entry.bones[i + 1];
-		const glm::vec3* rest = childDirection (rig, bone, child);
-
-		if (rest == nullptr) {
-		    continue;
-		}
-
-		const glm::vec3 toChild = position (model[child]) - position (model[bone]);
-		const glm::vec3 direction = toChild * (1.0f / std::sqrt (glm::dot (toChild, toChild)));
-		rotateRows (model[bone], arc (*rest, direction), bindModel[bone]);
+	if (endFlags & PuppetBoneIK::FollowParent) {
+	    if (entry.bones.size () > 2) {
+		const glm::mat4& before = model[entry.bones[entry.bones.size () - 2]];
+		model[end][0] = before[0];
+		model[end][1] = before[1];
+		model[end][2] = before[2];
 	    }
 
-	    if ((entry.flags & 1) == 0) {
-		continue;
-	    }
-
-	    const uint32_t end = entry.endBone;
-	    const uint32_t endFlags = end < ik.size () ? ik[end].flags : 0;
-
-	    if (endFlags & PuppetBoneIK::FollowParent) {
-		if (entry.bones.size () > 2) {
-		    const glm::mat4& before = model[entry.bones[entry.bones.size () - 2]];
-		    model[end][0] = before[0];
-		    model[end][1] = before[1];
-		    model[end][2] = before[2];
-		}
-		continue;
-	    }
-
-	    const glm::mat4* target = extraOf (rig.targets, end);
-
-	    if (target == nullptr) {
-		continue;
-	    }
-
-	    glm::mat4 rows (1.0f);
-	    rows[0] = fastNormalize ((*target)[0]);
-	    rows[1] = fastNormalize ((*target)[1]);
-	    rows[2] = fastNormalize ((*target)[2]);
-
-	    // "ikr": turn short ends towards the target
-	    if (endFlags & PuppetBoneIK::RotateToTarget) {
-		const glm::vec3 miss = position (*target) - position (model[end]);
-		const float squared = glm::dot (miss, miss);
-
-		if (squared > 1.0f) {
-		    const float distance = std::sqrt (squared);
-		    const float t = std::min ((distance - 1.0f) / ik[end].rotateDistance, 1.0f);
-		    const glm::vec4 towards = puppetRotationArc (glm::vec3 (1.0f, 0.0f, 0.0f), miss / distance);
-		    const glm::mat3 turned = puppetQuatRows (puppetSlerp (quatFromRows (rows), towards, t));
-
-		    rows[0] = glm::vec4 (turned[0], 0.0f);
-		    rows[1] = glm::vec4 (turned[1], 0.0f);
-		    rows[2] = glm::vec4 (turned[2], 0.0f);
-		}
-	    }
-
-	    model[end][0] = rows[0];
-	    model[end][1] = rows[1];
-	    model[end][2] = rows[2];
+	    return;
 	}
 
-	// average the arcs of several entries
-	if (!shared || link.entries.empty ()) {
-	    continue;
+	const glm::mat4* target = extraOf (rig.targets, end);
+
+	if (target == nullptr) {
+	    return;
 	}
 
+	glm::mat4 rows (1.0f);
+	rows[0] = fastNormalize ((*target)[0]);
+	rows[1] = fastNormalize ((*target)[1]);
+	rows[2] = fastNormalize ((*target)[2]);
+
+	// "ikr": turn short ends towards the target
+	if (endFlags & PuppetBoneIK::RotateToTarget) {
+	    const glm::vec3 miss = position (*target) - position (model[end]);
+	    const float squared = glm::dot (miss, miss);
+
+	    if (squared > 1.0f) {
+		const float distance = std::sqrt (squared);
+		const float t = std::min ((distance - 1.0f) / ik[end].rotateDistance, 1.0f);
+		const glm::vec4 towards = puppetRotationArc (glm::vec3 (1.0f, 0.0f, 0.0f), miss / distance);
+		const glm::mat3 turned = puppetQuatRows (puppetSlerp (quatFromRows (rows), towards, t));
+
+		rows[0] = glm::vec4 (turned[0], 0.0f);
+		rows[1] = glm::vec4 (turned[1], 0.0f);
+		rows[2] = glm::vec4 (turned[2], 0.0f);
+	    }
+	}
+
+	model[end][0] = rows[0];
+	model[end][1] = rows[1];
+	model[end][2] = rows[2];
+    }
+
+    void ChainSolver::averageArcs (const PuppetIKLink& link) {
 	glm::vec4 average (1.0f, 0.0f, 0.0f, 0.0f);
 	const float weight = 1.0f / static_cast<float> (link.entries.size ());
 
@@ -894,5 +885,67 @@ void solvePuppetIKChain (
 
 	rotateRows (model[link.bone], average, bindModel[link.bone]);
     }
+
+    void ChainSolver::rotateJoints () {
+	for (const auto& link : chain.links) {
+	    const bool shared = link.entries.size () != 1;
+
+	    for (const auto& entry : link.entries) {
+		for (size_t i = shared ? 1 : 0; i + 1 < entry.bones.size (); i++) {
+		    const int bone = entry.bones[i];
+		    const int child = entry.bones[i + 1];
+		    const glm::vec3* rest = childDirection (rig, bone, child);
+
+		    if (rest == nullptr) {
+			continue;
+		    }
+
+		    const glm::vec3 toChild = position (model[child]) - position (model[bone]);
+		    const glm::vec3 direction = toChild * (1.0f / std::sqrt (glm::dot (toChild, toChild)));
+		    rotateRows (model[bone], arc (*rest, direction), bindModel[bone]);
+		}
+
+		if ((entry.flags & 1) == 0) {
+		    continue;
+		}
+
+		this->rotateEnd (entry);
+	    }
+
+	    if (!shared || link.entries.empty ()) {
+		continue;
+	    }
+
+	    this->averageArcs (link);
+	}
+    }
+}
+
+void solvePuppetIKChain (
+    const PuppetIKRig& rig, const PuppetIKChain& chain, const std::vector<int>& parents,
+    const std::vector<PuppetBoneIK>& ik, std::vector<glm::mat4>& model, const std::vector<glm::mat4>& extras,
+    const std::vector<glm::mat4>& bindModel, const glm::mat4& world, std::vector<PuppetRopeJoint>& joints
+) {
+    ChainSolver solver { rig, chain, parents, ik, model, extras, bindModel, world, joints, glm::inverse (world) };
+
+    if (!solver.chainIsValid ()) {
+	return;
+    }
+
+    const glm::vec3 root = position (model[chain.root]);
+
+    for (int iteration = 0; iteration < 10; iteration++) {
+	solver.forwardPass ();
+
+	if (iteration == 0) {
+	    solver.alignAxes ();
+	}
+
+	if (solver.backwardPass (root)) {
+	    break;
+	}
+    }
+
+    solver.rotateJoints ();
 }
 }

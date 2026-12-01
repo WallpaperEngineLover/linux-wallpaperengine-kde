@@ -1,4 +1,5 @@
 #include "LedFrameGrabber.h"
+#include "WallpaperEngine/Render/DrawStats.h"
 
 #include <cstring>
 
@@ -71,9 +72,9 @@ void main () {
 	    };
 
 	    glBindBuffer (GL_PIXEL_PACK_BUFFER, packBuffer);
-	    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, drawFramebuffer);
-	    glBindFramebuffer (GL_READ_FRAMEBUFFER, readFramebuffer);
-	    glUseProgram (program);
+	    DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, drawFramebuffer);
+	    DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, readFramebuffer);
+	    DrawStats::useProgram (program);
 	    glBindVertexArray (vao);
 	    glActiveTexture (GL_TEXTURE0);
 	    glBindTexture (GL_TEXTURE_2D, texture);
@@ -107,16 +108,8 @@ LedFrameGrabber::~LedFrameGrabber () {
 void LedFrameGrabber::create () {
     this->m_created = true;
 
-    const GLuint vertex = Helpers::compileLogged (GL_VERTEX_SHADER, kVertex, "LED frame shader");
-    const GLuint fragment = Helpers::compileLogged (GL_FRAGMENT_SHADER, kFragment, "LED frame shader");
-
-    this->m_program = glCreateProgram ();
-    glAttachShader (this->m_program, vertex);
-    glAttachShader (this->m_program, fragment);
-    glLinkProgram (this->m_program);
-    glDeleteShader (vertex);
-    glDeleteShader (fragment);
-    glUseProgram (this->m_program);
+    this->m_program = Helpers::linkLogged (kVertex, kFragment, "LED frame shader");
+    DrawStats::useProgram (this->m_program);
     glUniform1i (glGetUniformLocation (this->m_program, "g_Texture0"), 0);
     this->m_texelLocation = glGetUniformLocation (this->m_program, "u_Texel");
 
@@ -129,7 +122,7 @@ void LedFrameGrabber::create () {
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
     glGenFramebuffers (1, &this->m_framebuffer);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
     glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, this->m_target, 0);
 
     glGenSamplers (1, &this->m_sampler);
@@ -166,15 +159,15 @@ bool LedFrameGrabber::grab (const GLuint texture, const int width, const int hei
     glDisable (GL_FRAMEBUFFER_SRGB);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
     glViewport (0, 0, Led::kFrameWidth, Led::kFrameHeight);
-    glUseProgram (this->m_program);
+    DrawStats::useProgram (this->m_program);
     glUniform2f (this->m_texelLocation, 1.0f / static_cast<float> (width), 1.0f / static_cast<float> (height));
     glActiveTexture (GL_TEXTURE0);
     glBindTexture (GL_TEXTURE_2D, texture);
     glBindSampler (0, this->m_sampler);
     glBindVertexArray (this->m_vao);
-    glDrawArrays (GL_TRIANGLES, 0, 3);
+    DrawStats::arrays (GL_TRIANGLES, 0, 3);
 
     const int current = this->m_slot;
     const int previous = 1 - current;

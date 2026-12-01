@@ -15,7 +15,5 @@ bool GnomeFullScreenDetector::anythingFullscreen () const {
 	return false;
     }
 
-    return Desktop::pausesAnyOf (
-	gnomeShell->windows (), this->m_driver.drawnOutputs (), this->getApplicationContext ()
-    );
+    return this->pausedBy (gnomeShell->windows (), this->m_driver.drawnOutputs ());
 }

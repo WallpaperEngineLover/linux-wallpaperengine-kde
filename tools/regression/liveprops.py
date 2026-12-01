@@ -239,7 +239,6 @@ def main ():
 
         return result
 
-    # the default first, the other jobs compare against it
     with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
         list (pool.map (base, sorted ({case[0] for case in todo})))
 

@@ -31,7 +31,6 @@ namespace WallpaperEngine::Application {
 /** the first day of the week of the current locale, 0 is Sunday (WE asks Windows' LOCALE_IFIRSTDAYOFWEEK) */
 [[nodiscard]] int localeFirstWeekday ();
 
-/** item to show for the local clock now, the playlist's mode is "daytime" or "dayofweek" */
 [[nodiscard]] std::size_t scheduledIndexNow (const std::vector<float>& ends, bool dayOfWeek);
 
 /**
@@ -45,7 +44,6 @@ namespace WallpaperEngine::Application {
     bool commit = true
 );
 
-/** id of the mount holding dir from /proc/self/mountinfo, empty when it cannot be told */
 [[nodiscard]] std::string runtimeMountId (const std::string& dir);
 
 /**

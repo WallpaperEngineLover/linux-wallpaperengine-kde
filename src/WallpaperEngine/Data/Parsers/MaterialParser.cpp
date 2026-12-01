@@ -26,6 +26,13 @@ MaterialUniquePtr MaterialParser::load (const Project& project, const std::strin
     return parse (materialJson, filename, project);
 }
 
+MaterialUniquePtr MaterialParser::loadPassthrough (const Project& project) {
+    return load (
+	project,
+	project.sceneVersion >= 3 ? "materials/util/effectpassthrough_4.json" : "materials/util/effectpassthrough.json"
+    );
+}
+
 std::vector<std::string> MaterialParser::textureNames (const Project& project, const std::string& filename) {
     std::vector<std::string> names;
 
@@ -82,6 +89,41 @@ std::optional<std::string> modeName (const JSON& pass, const char* key) {
 }
 }
 
+namespace {
+// sub_140154480: every member of "usershadervalues" is { user property : constant name } and turns that constant of
+// "constantshadervalues" into { "user": property, "value": the constant it had (its own "value" when it is an object)
+// }, so the constant follows the property (904493969's dome: { "schemecolor": "tint" })
+JSON withUserShaderValues (const JSON& pass, const std::optional<JSON>& constants) {
+    JSON result = constants.has_value () ? *constants : JSON ();
+    const auto bound = pass.find ("usershadervalues");
+
+    if (bound == pass.end () || !bound->is_object ()) {
+	return result;
+    }
+
+    if (!result.is_object ()) {
+	result = JSON::object ();
+    }
+
+    for (const auto& entry : bound->items ()) {
+	if (!entry.value ().is_string ()) {
+	    continue;
+	}
+
+	const auto name = entry.value ().get<std::string> ();
+	JSON current = result.contains (name) ? result[name] : JSON ();
+
+	if (current.is_object () && current.contains ("value")) {
+	    current = JSON (current["value"]);
+	}
+
+	result[name] = JSON { { "user", entry.key () }, { "value", std::move (current) } };
+    }
+
+    return result;
+}
+}
+
 MaterialPassUniquePtr MaterialParser::parsePass (const JSON& it, const Project& project) {
     const auto textures = it.optional ("textures");
     const auto usertextures = it.optional ("usertextures");
@@ -102,7 +144,7 @@ MaterialPassUniquePtr MaterialParser::parsePass (const JSON& it, const Project& 
 	.textures = textures.has_value () ? TextureParser::parseTextureMap (*textures) : TextureMap {},
 	.usertextures = usertextures.has_value () ? TextureParser::parseTextureMap (*usertextures) : TextureMap {},
 	.combos = combos.has_value () ? parseCombos (*combos) : ComboMap {},
-	.constants = constants.has_value () ? ShaderConstantParser::parse (*constants, project) : ShaderConstantMap {},
+	.constants = ShaderConstantParser::parse (withUserShaderValues (it, constants), project),
 	.alphawriting = it.optional ("alphawriting", std::string ("default")),
     });
 }

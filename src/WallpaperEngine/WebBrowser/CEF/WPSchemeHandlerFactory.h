@@ -1,15 +1,17 @@
 #pragma once
 
+#include "WebCompat.h"
 #include "include/cef_scheme.h"
+#include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace WallpaperEngine::Application {
 class WallpaperApplication;
 }
 
 namespace WallpaperEngine::WebBrowser::CEF {
-// every web wallpaper under one scheme, resolved by host (workshop id) per request; CEF only takes custom scheme names
-// at CefInitialize, so a per-id scheme couldn't cover a hotswapped wallpaper
 class WPSchemeHandlerFactory : public CefSchemeHandlerFactory {
 public:
     explicit WPSchemeHandlerFactory (const WallpaperEngine::Application::WallpaperApplication& application);
@@ -21,6 +23,7 @@ public:
 
 private:
     const WallpaperEngine::Application::WallpaperApplication& m_application;
+    std::map<std::string, std::shared_ptr<const std::vector<CompatAction>>> m_compat;
 
     IMPLEMENT_REFCOUNTING (WPSchemeHandlerFactory);
     WPSchemeHandlerFactory (const WPSchemeHandlerFactory&) = delete;

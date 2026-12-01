@@ -1,4 +1,6 @@
 #include "BrowserClient.h"
+#include "WebCompat.h"
+#include "include/cef_task.h"
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
@@ -117,12 +119,39 @@ bool BrowserClient::OnConsoleMessage (
     return false;
 }
 
+namespace {
+// the 5 s countdown of WE's frame loop (sub_14001F810), as a task
+class RetryLoad : public CefTask {
+public:
+    RetryLoad (CefRefPtr<CefBrowser> browser, std::string url) :
+	m_browser (std::move (browser)), m_url (std::move (url)) { }
+
+    void Execute () override {
+	if (m_browser != nullptr && m_browser->GetMainFrame () != nullptr) {
+	    m_browser->GetMainFrame ()->LoadURL (m_url);
+	}
+    }
+
+private:
+    CefRefPtr<CefBrowser> m_browser;
+    std::string m_url;
+
+    IMPLEMENT_REFCOUNTING (RetryLoad);
+};
+}
+
 void BrowserClient::OnLoadError (
     CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, ErrorCode errorCode, const CefString& errorText,
     const CefString& failedUrl
 ) {
     std::cout << "[web load error] " << failedUrl.ToString () << ": " << errorText.ToString () << " (" << errorCode
 	      << ")" << std::endl;
+
+    if (frame->IsMain () && !this->m_closed && shouldRetryLoad (errorCode, this->m_pageUrl, failedUrl.ToString ())) {
+	std::cout << "[web load error] trying " << this->m_pageUrl << " again in " << PageLoadRetrySeconds << " s"
+		  << std::endl;
+	CefPostDelayedTask (TID_UI, new RetryLoad (browser, this->m_pageUrl), PageLoadRetrySeconds * 1000);
+    }
 }
 
 void BrowserClient::OnLoadEnd (CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int httpStatusCode) {
@@ -146,5 +175,5 @@ void BrowserClient::OnLoadEnd (CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame
 	+ props.dump () + "); }";
 
     frame->ExecuteJavaScript (script, frame->GetURL (), 0);
-    this->m_loaded = true;
+    this->m_loadCount++;
 }

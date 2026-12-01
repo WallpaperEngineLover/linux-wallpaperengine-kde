@@ -10,6 +10,7 @@
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
 #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
 #include "WallpaperEngine/Data/Parsers/ProjectParser.h"
+#include "WallpaperEngine/Data/Parsers/PropertyParser.h"
 #include "WallpaperEngine/FileSystem/Container.h"
 
 using namespace WallpaperEngine;
@@ -31,7 +32,6 @@ Data::Model::MaterialPassUniquePtr passWith (const std::string& members) {
 
 // sub_1401587D0 and siblings (the property tables behind blending, alphawriting, depthtest, depthwrite and cullmode)
 TEST_CASE ("A render state that is there but not usable takes the first entry of WE's table") {
-    // missing: the material keeps its own default, later code tells it apart
     const auto missing = passWith ("");
 
     CHECK (missing->cullmode == CullingMode::CullingMode_Unknown);
@@ -43,7 +43,6 @@ TEST_CASE ("A render state that is there but not usable takes the first entry of
 	const auto pass
 	    = passWith (R"(, "cullmode": )" + value + R"(, "depthtest": )" + value + R"(, "depthwrite": )" + value);
 
-	// cullmode {normal, nocull}, depthtest and depthwrite {disabled, enabled}
 	CHECK (pass->cullmode == CullingMode::CullingMode_Normal);
 	CHECK (pass->depthtest == DepthtestMode::DepthtestMode_Disabled);
 	CHECK (pass->depthwrite == DepthwriteMode::DepthwriteMode_Disabled);
@@ -95,15 +94,24 @@ TEST_CASE ("The project type comes from the main file like in WE") {
     CHECK (ProjectParser::typeOfFile ("scene.pkg") == Project::Type_Scene);
     CHECK (ProjectParser::typeOfFile ("anim.GIF") == Project::Type_Scene);
     CHECK (ProjectParser::typeOfFile ("index.html") == Project::Type_Web);
+    CHECK (ProjectParser::typeOfFile ("https://example.org/clip.mp4") == Project::Type_Web);
+    CHECK (ProjectParser::typeOfFile ("http://example.org") == Project::Type_Web);
+    CHECK (ProjectParser::typeOfFile ("www.example.org") == Project::Type_Web);
+    CHECK_FALSE (ProjectParser::typeOfFile ("edge://settings").has_value ());
 
     for (const std::string video : { "a.mp4", "a.wmv", "a.avi", "a.m4v", "a.mov", "a.webm", "a.mkv", "A.MP4" }) {
 	INFO (video);
 	CHECK (ProjectParser::typeOfFile (video) == Project::Type_Video);
     }
 
-    // WE has rules for .exe (application) and the image formats too, this engine has no such project type
+    for (const std::string picture : { "a.png", "a.bmp", "a.jpeg", "a.jpg", "a.jfif", "A.JPG" }) {
+	INFO (picture);
+	CHECK (ProjectParser::typeOfFile (picture) == Project::Type_StillImage);
+    }
+
+    // WE has a rule for .exe (application) too, this engine has no such project type
     CHECK_FALSE (ProjectParser::typeOfFile ("app.exe").has_value ());
-    CHECK_FALSE (ProjectParser::typeOfFile ("picture.png").has_value ());
+    CHECK_FALSE (ProjectParser::typeOfFile ("picture.tga").has_value ());
     CHECK_FALSE (ProjectParser::typeOfFile ("noextension").has_value ());
 }
 
@@ -123,19 +131,63 @@ Project::Type typeOf (const std::string& projectJson) {
 TEST_CASE ("A project loads whatever its type key says when the file tells the type") {
     CHECK (typeOf (R"({ "type": "scene", "file": "scene.json" })") == Project::Type_Scene);
     CHECK (typeOf (R"({ "type": "Scene", "file": "scene.json" })") == Project::Type_Scene);
-    // no type, a number, null, an object, a type the file contradicts: the file decides
     CHECK (typeOf (R"({ "file": "scene.json" })") == Project::Type_Scene);
     CHECK (typeOf (R"({ "type": 7, "file": "scene.json" })") == Project::Type_Scene);
     CHECK (typeOf (R"({ "type": null, "file": "scene.json" })") == Project::Type_Scene);
     CHECK (typeOf (R"({ "type": {}, "file": "scene.json" })") == Project::Type_Scene);
     CHECK (typeOf (R"({ "type": "video", "file": "scene.json" })") == Project::Type_Scene);
 
-    // a file without a rule still needs the declared type
     CHECK_THROWS (typeOf (R"({ "file": "scene.dat" })"));
     CHECK_THROWS (typeOf (R"({ "type": 7, "file": "scene.dat" })"));
     CHECK_THROWS (typeOf (R"({ "type": "application", "file": "scene.dat" })"));
 
-    // the main file has to be text
     CHECK_THROWS (typeOf (R"({ "type": "scene", "file": 7 })"));
     CHECK_THROWS (typeOf (R"({ "type": "scene" })"));
+}
+
+TEST_CASE ("A project whose main file is a picture is a still image wallpaper") {
+    for (const std::string file : { "a.png", "a.bmp", "a.jpg", "a.jpeg", "a.jfif" }) {
+	INFO (file);
+	CHECK (typeOf (R"({ "file": ")" + file + R"(" })") == Project::Type_StillImage);
+	CHECK (typeOf (R"({ "type": "image", "file": ")" + file + R"(" })") == Project::Type_StillImage);
+	CHECK (typeOf (R"({ "type": "scene", "file": ")" + file + R"(" })") == Project::Type_StillImage);
+    }
+
+    CHECK (typeOf (R"({ "type": "image", "file": "scene.dat" })") == Project::Type_StillImage);
+}
+
+// sub_140154480: "usershadervalues" { property : constant } makes the constant follow the property
+TEST_CASE ("usershadervalues bind a pass constant to a user property") {
+    Project project {};
+    project.properties.emplace (
+	"schemecolor",
+	Data::Parsers::PropertyParser::parse (
+	    JSON { { "type", "color" }, { "text", "Background color" }, { "value", "0.5 0.7 0.8" } }, "schemecolor"
+	)
+    );
+
+    const auto bound = MaterialParser::parsePass (
+	JSON::parse (R"({ "shader": "dome", "usershadervalues": { "schemecolor": "tint" } })"), project
+    );
+
+    REQUIRE (bound->constants.contains ("tint"));
+    CHECK (bound->constants.at ("tint")->property != nullptr);
+
+    const auto withDefault = MaterialParser::parsePass (
+	JSON::parse (
+	    R"({ "shader": "dome", "constantshadervalues": { "tint": { "value": "1 0 0" }, "other": 2 }, "usershadervalues": { "schemecolor": "tint", "missing": 7 } })"
+	),
+	project
+    );
+
+    REQUIRE (withDefault->constants.contains ("tint"));
+    CHECK (withDefault->constants.at ("tint")->property != nullptr);
+    CHECK (withDefault->constants.contains ("other"));
+    CHECK (!withDefault->constants.contains ("7"));
+
+    const auto unbound = MaterialParser::parsePass (
+	JSON::parse (R"({ "shader": "dome", "usershadervalues": { "nothing": "tint" } })"), project
+    );
+
+    CHECK (!unbound->constants.contains ("tint"));
 }

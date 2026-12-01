@@ -51,7 +51,6 @@ public:
     /** Cursor hit test (sub_140185520): the line through the cursor against the model's bounds in model space, a box
      *  from 0 to the bounds' extent (WE doesn't offset it by the minimum). ndc is in the scene buffer's clip space */
     [[nodiscard]] bool hitTest (const glm::vec2& ndc) const;
-    /** A cursor event's localPosition: where the line enters that box, relative to the box's center, zero on a miss */
     [[nodiscard]] glm::vec3 cursorLocalPosition (const glm::vec2& ndc) const;
     /** hitBox: first bone box the cursor line enters (sub_140223810), local becomes the entry point in its space */
     [[nodiscard]] std::optional<std::string> cursorHitBox (const glm::vec2& ndc, glm::vec3& local) const;
@@ -65,8 +64,6 @@ public:
     class Part;
     struct MdlMesh;
 
-    /** What setup reads from a model file before it needs the skeleton, so a worker thread can do it ahead of time
-     * (CScene::storeParsedModel). Reads nothing but data */
     [[nodiscard]] static std::shared_ptr<ParsedModel> parseModel (const std::vector<char>& data);
 
 private:

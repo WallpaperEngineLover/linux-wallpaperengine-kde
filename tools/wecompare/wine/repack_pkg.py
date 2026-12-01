@@ -1,4 +1,4 @@
-import struct,sys,json
+import struct,sys
 # repack.py in.pkg out.pkg name=replacementfile ...
 src,dst=sys.argv[1],sys.argv[2]
 repl=dict(a.split('=',1) for a in sys.argv[3:])

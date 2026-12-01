@@ -31,7 +31,6 @@ public:
     const std::string& vertex ();
     const std::string& fragment ();
     const std::string& geometry ();
-    /** Once the sources are translated and linked, only the parsed parameters and textures are still read */
     void releaseSources ();
     [[nodiscard]] const ShaderUnit& getVertex () const;
     [[nodiscard]] const ShaderUnit& getFragment () const;
@@ -39,10 +38,14 @@ public:
     [[nodiscard]] ParameterSearchResult findParameter (const std::string& name) const;
 
 private:
+    const std::string& withVertexLengths (ShaderUnit& unit, bool& sized);
+
     ShaderUnit m_vertex;
     ShaderUnit m_fragment;
     /** GS_ENABLED shaders with a .geom, like WE's particle shaders (its renderer always sets that define) */
     std::unique_ptr<ShaderUnit> m_geometry;
+    bool m_fragmentSized = false;
+    bool m_geometrySized = false;
     std::string m_file;
     const ComboMap& m_combos;
     const TextureMap m_passTextures;

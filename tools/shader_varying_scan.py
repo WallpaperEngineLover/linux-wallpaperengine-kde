@@ -11,8 +11,9 @@ import collections
 import glob
 import os
 import re
-import struct
 import sys
+
+import unpack_pkg
 
 ASSETS = sys.argv[1] if len(sys.argv) > 1 else '/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets'
 WORKSHOP = sys.argv[2] if len(sys.argv) > 2 else '/workspace/SteamLibrary/steamapps/workshop/content/431960'
@@ -20,17 +21,9 @@ DECLARATION = re.compile(r'\bvarying\s+(\w+)\s+(\w+)\s*;')
 
 
 def pkg_shaders(path):
-    with open(path, 'rb') as f:
-        f.read(struct.unpack('<I', f.read(4))[0])
-        entries = []
-        for _ in range(struct.unpack('<I', f.read(4))[0]):
-            name = f.read(struct.unpack('<I', f.read(4))[0]).decode('utf-8', errors='replace')
-            entries.append((name, *struct.unpack('<II', f.read(8))))
-        base = f.tell()
-        for name, offset, length in entries:
-            if name.startswith('shaders/') and name.endswith(('.vert', '.frag')):
-                f.seek(base + offset)
-                yield name[len('shaders/'):], f.read(length).decode('utf-8', errors='replace')
+    for name, data in unpack_pkg.entries(path, ('.vert', '.frag')):
+        if name.startswith('shaders/'):
+            yield name[len('shaders/'):], data.decode('utf-8', errors='replace')
 
 
 def main():

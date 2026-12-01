@@ -32,13 +32,7 @@ WaylandMouseInput::WaylandMouseInput (const WallpaperEngine::Render::Drivers::Wa
     this->m_lastHyprlandLookup = std::chrono::steady_clock::now ();
 }
 
-std::string WaylandMouseInput::findHyprlandSocket () {
-    const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
-    return WallpaperEngine::Desktop::findHyprlandSocket (
-	runtime != nullptr ? runtime : "", std::getenv ("HYPRLAND_INSTANCE_SIGNATURE"), std::getenv ("WAYLAND_DISPLAY"),
-	std::getenv ("XDG_CURRENT_DESKTOP")
-    );
-}
+std::string WaylandMouseInput::findHyprlandSocket () { return WallpaperEngine::Desktop::findHyprlandSocket (); }
 
 void WaylandMouseInput::pollForwardedInput () {
     const auto now = std::chrono::steady_clock::now ();

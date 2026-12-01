@@ -161,15 +161,29 @@ public:
 	    return UserSettingBuilder::fromValue<T> (defaultValue);
 	}
 
+	// a vec2 descriptor filled by a JSON number takes it in both components (sub_1401A3FC0 in wallpaper64.exe), and
+	// stays a vec2 for scripts
+	if constexpr (std::is_same_v<T, glm::vec2>) {
+	    const auto type = result->value->getType ();
+
+	    if (result->property == nullptr && (type == DynamicValue::Float || type == DynamicValue::Int)
+		&& !result->value->getScriptSource ().has_value () && result->value->getAnimation () == nullptr) {
+		return UserSettingBuilder::fromValue<glm::vec2> (glm::vec2 (result->value->getFloat ()));
+	    }
+	}
+
 	return result;
     }
     [[nodiscard]] UserSettingUniquePtr color (const std::string& key, const Properties& properties) const;
+    /** the default is what the original keeps when the key is absent; a Color stays one (four components), a vec3
+     * stays three (live WE: text background, outline and drop shadow colors read back as Vec3) */
+    template <typename T>
     [[nodiscard]] UserSettingUniquePtr
-    color (const std::string& key, const Properties& properties, Color defaultValue) const {
-	const auto value = this->optional (key);
+    color (const std::string& key, const Properties& properties, T defaultValue) const {
+	static_assert (std::is_same_v<T, Color> || std::is_same_v<T, glm::vec3>);
 
-	if (!value.has_value ()) {
-	    return UserSettingBuilder::fromValue<Color> (defaultValue);
+	if (!this->optional (key).has_value ()) {
+	    return UserSettingBuilder::fromValue<T> (defaultValue);
 	}
 
 	// second lookup, but the actual UserSettingParser call lives outside this header to avoid an include loop

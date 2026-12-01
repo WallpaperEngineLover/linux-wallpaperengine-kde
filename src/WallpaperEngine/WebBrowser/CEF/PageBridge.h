@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -15,8 +16,6 @@
 namespace WallpaperEngine::WebBrowser::CEF {
 class BrowserClient;
 
-// web host side: feeds the page the spectrum, media state and directory contents from shared memory; the page side is
-// SubprocessApp's script
 class PageBridge {
 public:
     PageBridge (
@@ -32,6 +31,8 @@ private:
     void forwardAudio (const CefRefPtr<CefFrame>& frame);
     void forwardMedia (const CefRefPtr<CefFrame>& frame);
     void forwardProperties (const CefRefPtr<CefFrame>& frame);
+    void forwardPause (const CefRefPtr<CefFrame>& frame);
+    void forwardGeneral (const CefRefPtr<CefFrame>& frame);
     void scanDirectories (const CefRefPtr<CefFrame>& frame);
 
     CefRefPtr<CefBrowser> m_browser;
@@ -40,10 +41,13 @@ private:
     const BrowserClient& m_client;
 
     bool m_started = false;
+    uint32_t m_seenLoads = 0;
     std::chrono::steady_clock::time_point m_nextAudio;
     uint32_t m_lastMediaSeq = 0;
     uint32_t m_lastPropertiesSeq = 0;
     uint32_t m_lastCoverVersion = 0;
+    bool m_lastPaused = false;
+    std::optional<uint32_t> m_lastFps;
     std::chrono::steady_clock::time_point m_lastDirectoryScan;
     std::map<std::string, FileTimes> m_directories;
     std::set<std::string> m_reportedMissing;

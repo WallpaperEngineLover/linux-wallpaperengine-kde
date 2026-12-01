@@ -20,7 +20,6 @@ TEST_CASE ("A thread that throws ends alone instead of the process") {
 
     CHECK (ran);
 
-    // not a std::exception either
     std::thread odd ([] { guardThread ("Test thread", [] { throw 42; }); });
     odd.join ();
 }

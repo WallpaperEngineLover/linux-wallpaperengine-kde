@@ -21,7 +21,6 @@ public:
 	glm::mat4 viewProjection[6] = {};
 	bool point = false;
 	int size = 0;
-	/** Where the tile ends up in the atlas, (x, y, size, size) / atlas size, what the lit materials read */
 	glm::vec4* transform = nullptr;
 	int x = 0;
 	int y = 0;
@@ -41,7 +40,6 @@ private:
     void setup ();
     /** The row packing of sub_140190C80, returns the space the tiles take */
     static glm::ivec2 pack (std::vector<Entry>& entries);
-    /** viewProjection in GL clip space, direct3D the same one as WE has it (for its culling) */
     void drawCasters (const glm::mat4& viewProjection, const glm::mat4& direct3D) const;
 
     Wallpapers::CScene& m_scene;

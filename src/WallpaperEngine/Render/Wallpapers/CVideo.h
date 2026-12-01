@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WallpaperEngine/Audio/AudioStream.h"
+#include "WallpaperEngine/Led/VideoFeed.h"
 #include "WallpaperEngine/Render/CWallpaper.h"
 #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
 
@@ -66,8 +67,10 @@ private:
     void applyPause ();
     void reconcileSharers ();
     void copyFromSource ();
+    void feedLeds ();
 
     GLPlayerUniquePtr m_player;
+    Led::VideoFeed m_ledFeed;
     std::filesystem::path m_path;
     CVideo* m_source = nullptr;
     std::vector<CVideo*> m_sharers;
@@ -79,9 +82,7 @@ private:
 
     bool m_hdr = false;
     bool m_muted = false;
-    /** Forced mute from --audio-screen (this screen isn't the designated audio screen) */
     bool m_forceMuted = false;
-    /** Silenced while the wallpaper that replaces it loads */
     bool m_hushed = false;
 };
 }

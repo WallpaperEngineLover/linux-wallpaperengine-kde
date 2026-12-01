@@ -1,8 +1,10 @@
 #include "SogLoader.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <stdexcept>
 
@@ -41,14 +43,15 @@ namespace {
 	return codebook;
     }
 
-    DecodedImage readImage (const FileReader& readFile, const nlohmann::json& section, size_t fileIndex) {
+    // the file's bytes, read here and now: the reader is the wallpaper's package and is not made for several threads
+    std::string readImageFile (const FileReader& readFile, const nlohmann::json& section, size_t fileIndex) {
 	const auto& files = section.at ("files");
 
 	if (!files.is_array () || files.size () <= fileIndex) {
 	    throw std::runtime_error ("SOG meta lists too few files for a section");
 	}
 
-	return decodeWebP (readFile (files.at (fileIndex).get<std::string> ()));
+	return readFile (files.at (fileIndex).get<std::string> ());
     }
 
     inline float unpackByte (uint8_t value) { return static_cast<float> (value) / 255.0f; }
@@ -69,9 +72,19 @@ DecodedImage decodeWebP (const std::string& bytes) {
 	throw std::runtime_error ("This FFmpeg build has no WebP decoder");
     }
 
+    // 4096 x 4096 texels, a few million splats; real ones are 1088 x 1088. Every texel costs 48 bytes of cloud arrays
+    constexpr int64_t maxTexels = 16 * 1024 * 1024;
+
     std::unique_ptr<AVCodecContext, CodecContextDeleter> context (avcodec_alloc_context3 (codec));
 
-    if (!context || avcodec_open2 (context.get (), codec, nullptr) < 0) {
+    if (!context) {
+	throw std::runtime_error ("Cannot open the FFmpeg WebP decoder");
+    }
+
+    // the decoder refuses a bigger picture before it allocates the frame (a 16383 x 16383 WebP is small on disk)
+    context->max_pixels = maxTexels;
+
+    if (avcodec_open2 (context.get (), codec, nullptr) < 0) {
 	throw std::runtime_error ("Cannot open the FFmpeg WebP decoder");
     }
 
@@ -90,9 +103,6 @@ DecodedImage decodeWebP (const std::string& bytes) {
 	|| avcodec_receive_frame (context.get (), frame.get ()) < 0) {
 	throw std::runtime_error ("Cannot decode a WebP image");
     }
-
-    // 4096 x 4096 texels, a few million splats; real ones are 1088 x 1088. Every texel costs 48 bytes of cloud arrays
-    constexpr int64_t maxTexels = 16 * 1024 * 1024;
 
     if (frame->width <= 0 || frame->height <= 0 || static_cast<int64_t> (frame->width) * frame->height > maxTexels) {
 	throw std::runtime_error ("A SOG image is bigger than 4096 x 4096");
@@ -140,11 +150,25 @@ SplatCloud loadSog (const std::string& metaText, const FileReader& readFile) {
     const auto scaleCodebook = readCodebook (scalesMeta, "scales");
     const auto colorCodebook = readCodebook (colorMeta, "sh0");
 
-    const DecodedImage meansLow = readImage (readFile, means, 0);
-    const DecodedImage meansHigh = readImage (readFile, means, 1);
-    const DecodedImage quats = readImage (readFile, meta.at ("quats"), 0);
-    const DecodedImage scales = readImage (readFile, scalesMeta, 0);
-    const DecodedImage colors = readImage (readFile, colorMeta, 0);
+    const std::string meansLowFile = readImageFile (readFile, means, 0);
+    const std::string meansHighFile = readImageFile (readFile, means, 1);
+    const std::string quatsFile = readImageFile (readFile, meta.at ("quats"), 0);
+    const std::string scalesFile = readImageFile (readFile, scalesMeta, 0);
+    const std::string colorsFile = readImageFile (readFile, colorMeta, 0);
+
+    const auto decodeLater = [] (const std::string& bytes) {
+	// libstdc++ runs the task on the calling thread at get () when no thread can be started
+	return std::async (std::launch::async | std::launch::deferred, [&bytes] { return decodeWebP (bytes); });
+    };
+    auto meansHighLater = decodeLater (meansHighFile);
+    auto quatsLater = decodeLater (quatsFile);
+    auto scalesLater = decodeLater (scalesFile);
+    auto colorsLater = decodeLater (colorsFile);
+    const DecodedImage meansLow = decodeWebP (meansLowFile);
+    const DecodedImage meansHigh = meansHighLater.get ();
+    const DecodedImage quats = quatsLater.get ();
+    const DecodedImage scales = scalesLater.get ();
+    const DecodedImage colors = colorsLater.get ();
 
     for (const DecodedImage* image : { &meansHigh, &quats, &scales, &colors }) {
 	if (image->width != meansLow.width || image->height != meansLow.height) {
@@ -167,6 +191,12 @@ SplatCloud loadSog (const std::string& metaText, const FileReader& readFile) {
     cloud.scale.assign (texels * 4, 0.0f);
 
     const float normalizer = std::sqrt (2.0f);
+
+    std::array<float, 256> scaleExp {};
+
+    for (size_t k = 0; k < scaleExp.size (); k++) {
+	scaleExp[k] = std::exp (scaleCodebook[k]);
+    }
 
     for (uint32_t i = 0; i < count; i++) {
 	const uint8_t* low = &meansLow.rgba[static_cast<size_t> (i) * 4];
@@ -239,9 +269,9 @@ SplatCloud loadSog (const std::string& metaText, const FileReader& readFile) {
 	rotation[3] = w * inverseLength;
 
 	float* scaleOut = &cloud.scale[static_cast<size_t> (i) * 4];
-	scaleOut[0] = std::exp (scaleCodebook[scale[0]]);
-	scaleOut[1] = std::exp (scaleCodebook[scale[1]]);
-	scaleOut[2] = std::exp (scaleCodebook[scale[2]]);
+	scaleOut[0] = scaleExp[scale[0]];
+	scaleOut[1] = scaleExp[scale[1]];
+	scaleOut[2] = scaleExp[scale[2]];
     }
 
     return cloud;

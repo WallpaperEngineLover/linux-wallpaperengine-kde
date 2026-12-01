@@ -47,7 +47,6 @@ public:
     [[nodiscard]] const glm::vec4& getColor4 () const override;
     [[nodiscard]] const glm::vec3& getCompositeColor () const override;
     [[nodiscard]] const Text& getText () const { return m_text; }
-    [[nodiscard]] const glm::mat4& getCompositeMatrix () const { return m_compositeMatrix; }
     [[nodiscard]] bool hitTest (const glm::vec2& ndc);
     [[nodiscard]] glm::vec2 cursorLocalPosition (const glm::vec2& ndc);
     /** sub_140258900: the layout box, plus padding when buffered, 2 x 2 before layout */
@@ -77,13 +76,21 @@ private:
     [[nodiscard]] PassLayout currentPassLayout () const;
     [[nodiscard]] glm::vec2 currentPadding () const;
     [[nodiscard]] glm::vec2 screenAnchorOffset () const;
-    /** Where the alignment puts the text box relative to the origin, in layout units (y up) */
     [[nodiscard]] glm::vec2 alignmentAnchor () const;
     void updateTransform ();
     void updateBufferMatrix ();
     void relayout (const std::string& text);
     void uploadGeometry ();
     void updateRenderVars ();
+    bool loadFontMaterials ();
+    void buildDirectPasses ();
+    void buildBufferedBase (const glm::vec2& fboSize);
+    void buildEffectPasses (
+	const glm::vec2& fboSize, std::shared_ptr<const TextureProvider>& asInput, Effects::CPass*& lastEffectPass,
+	bool& lastWritesToTarget
+    );
+    void redirectLastEffectPass (Effects::CPass* lastEffectPass);
+    void addCompositePasses (const std::shared_ptr<const TextureProvider>& asInput);
     void buildPasses ();
     void destroyPasses ();
     Effects::CPass* createFontPass (const std::shared_ptr<const CFBO>& destination, const glm::mat4* mvp, bool color);
@@ -130,19 +137,15 @@ private:
 
     std::vector<Effects::CPass*> m_passes = {};
     size_t m_compositePassCount = 0;
-    /** another object lists this text in its dependencies: it renders through its buffer, even while hidden */
     bool m_isDependency = false;
     bool m_msdfAssets = true;
 
-    std::shared_ptr<const CFBO> m_mainFBO = nullptr;
-    std::shared_ptr<const CFBO> m_subFBO = nullptr;
     std::shared_ptr<const CFBO> m_currentMainFBO = nullptr;
     std::shared_ptr<const CFBO> m_currentSubFBO = nullptr;
 
     glm::mat4 m_glyphSceneMatrix = glm::mat4 (1.0f);
     glm::mat4 m_glyphSceneMatrixInverse = glm::mat4 (1.0f);
     glm::mat4 m_glyphBufferMatrix = glm::mat4 (1.0f);
-    glm::mat4 m_glyphBufferMatrixInverse = glm::mat4 (1.0f);
     glm::mat4 m_compositeMatrix = glm::mat4 (1.0f);
     glm::mat4 m_compositeMatrixInverse = glm::mat4 (1.0f);
     glm::mat4 m_modelViewProjectionPass = glm::mat4 (1.0f);

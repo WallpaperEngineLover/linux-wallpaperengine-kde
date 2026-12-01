@@ -1,8 +1,12 @@
 #pragma once
 
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "WallpaperEngine/Assets/AssetLocator.h"
+#include "WebCompat.h"
 
 #include "include/cef_resource_handler.h"
 #include "include/wrapper/cef_helpers.h"
@@ -16,10 +20,9 @@ namespace WallpaperEngine::WebBrowser::CEF {
 using namespace WallpaperEngine::Assets;
 using namespace WallpaperEngine::Data::Model;
 
-// one wallpaper's files under WPENGINE_SCHEME, bound by WPSchemeHandlerFactory::Create
 class WPSchemeHandler : public CefResourceHandler {
 public:
-    explicit WPSchemeHandler (const Project& project);
+    WPSchemeHandler (const Project& project, std::shared_ptr<const std::vector<CompatAction>> compat);
 
     bool Open (CefRefPtr<CefRequest> request, bool& handle_request, CefRefPtr<CefCallback> callback) override;
 
@@ -32,7 +35,10 @@ public:
     Read (void* data_out, int bytes_to_read, int& bytes_read, CefRefPtr<CefResourceReadCallback> callback) override;
 
 private:
+    void applyCompat (const std::string& file);
+
     const Project& m_project;
+    std::shared_ptr<const std::vector<CompatAction>> m_compat;
 
     const AssetLocator& m_assetLoader;
     ReadStreamSharedPtr m_contents = nullptr;
@@ -43,7 +49,6 @@ private:
     bool m_partial = false;
     int64_t m_totalSize = 0;
     int64_t m_rangeStart = 0;
-    // bytes still to deliver, -1 for "until the stream ends"
     int64_t m_remaining = -1;
 
     IMPLEMENT_REFCOUNTING (WPSchemeHandler);

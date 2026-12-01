@@ -9,11 +9,11 @@
 #include <fstream>
 #include <poll.h>
 #include <string>
-#include <sys/eventfd.h>
 #include <unistd.h>
 
 #include "WallpaperEngine/Desktop/DlopenX11.h"
 #include "WallpaperEngine/Desktop/SessionBus.h"
+#include "WallpaperEngine/Desktop/SessionType.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Logging/ThreadGuard.h"
 
@@ -270,14 +270,13 @@ const ext_idle_notification_v1_listener notificationListener = {
 }
 #endif
 
-PowerMonitor::PowerMonitor () : m_wakeFd (eventfd (0, EFD_CLOEXEC | EFD_NONBLOCK)), m_sources (new Sources) {
+PowerMonitor::PowerMonitor () : m_sources (std::make_unique<Sources> ()) {
     // UPower and the compositor are queried on the thread, sysfs answers until then
     this->m_onBattery = sysfsOnBattery ("/sys/class/power_supply").value_or (false);
 
 #ifdef ENABLE_WAYLAND
     // main thread: connectWayland picks the route to the compositor once (Flatpak helper)
-    if (const char* session = std::getenv ("XDG_SESSION_TYPE");
-	session != nullptr && std::string_view (session) == "wayland" && std::getenv ("WAYLAND_DISPLAY") != nullptr) {
+    if (sessionType () == "wayland" && std::getenv ("WAYLAND_DISPLAY") != nullptr) {
 	this->m_sources->display = connectWayland ();
     }
 #endif
@@ -288,37 +287,19 @@ PowerMonitor::PowerMonitor () : m_wakeFd (eventfd (0, EFD_CLOEXEC | EFD_NONBLOCK
 
 PowerMonitor::~PowerMonitor () {
     this->m_stop = true;
-    this->wake ();
+    this->m_wake.wake ();
 
     if (this->m_thread.joinable ()) {
 	this->m_thread.join ();
-    }
-
-    delete this->m_sources;
-
-    if (this->m_wakeFd >= 0) {
-	close (this->m_wakeFd);
     }
 }
 
 void PowerMonitor::setIdleTimeout (int minutes) {
     this->m_idleMinutes = std::max (0, minutes);
-    this->wake ();
+    this->m_wake.wake ();
 }
 
-void PowerMonitor::wake () const {
-    if (this->m_wakeFd >= 0) {
-	const uint64_t one = 1;
-	std::ignore = write (this->m_wakeFd, &one, sizeof (one));
-    }
-}
-
-void PowerMonitor::run () {
-    using Clock = std::chrono::steady_clock;
-
-    auto& sources = *this->m_sources;
-    bool lastBattery = this->m_onBattery;
-
+void PowerMonitor::openSources (Sources& sources) {
     sources.systemBus = privateBus (DBUS_BUS_SYSTEM);
 
     if (const auto onBattery = sources.systemBus != nullptr ? upowerOnBattery (sources.systemBus) : std::nullopt;
@@ -339,6 +320,134 @@ void PowerMonitor::run () {
 	}
     }
 #endif
+}
+
+// UPower when it answers, the battery files of the kernel otherwise
+void PowerMonitor::checkBattery (Sources& sources) {
+    std::optional<bool> onBattery;
+
+    if (sources.upowerWorks && sources.systemBus != nullptr) {
+	onBattery = upowerOnBattery (sources.systemBus);
+    }
+
+    if (!onBattery.has_value ()) {
+	onBattery = sysfsOnBattery ("/sys/class/power_supply");
+    }
+
+    this->m_onBattery = onBattery.value_or (false);
+}
+
+#ifdef ENABLE_WAYLAND
+// the compositor counts the idle time: a notification for the timeout is made again when it changes
+void PowerMonitor::applyIdleTimeout (Sources& sources, int minutes) {
+    if (sources.notification != nullptr) {
+	ext_idle_notification_v1_destroy (sources.notification);
+	sources.notification = nullptr;
+    }
+
+    this->m_idle = false;
+
+    if (minutes > 0) {
+	const uint64_t timeout = static_cast<uint64_t> (minutes) * 60000u;
+
+	sources.notification = ext_idle_notifier_v1_get_idle_notification (
+	    sources.notifier, static_cast<uint32_t> (std::min<uint64_t> (timeout, UINT32_MAX)), sources.seat
+	);
+	ext_idle_notification_v1_add_listener (sources.notification, &notificationListener, &this->m_idle);
+    }
+
+    wl_display_flush (sources.display);
+}
+#endif
+
+// without a compositor that counts the idle time: ask the X server, then Mutter, and shorten the wait to when the
+// idle time could run out
+void PowerMonitor::pollIdleTime (Sources& sources, int minutes, std::chrono::milliseconds& wait) {
+    std::optional<uint64_t> idleMs;
+
+    if (!sources.x11Tried) {
+	sources.x11Tried = true;
+	sources.x11 = std::make_unique<X11Idle> ();
+
+	if (sessionType () != "x11" || !sources.x11->open ()) {
+	    sources.x11.reset ();
+	}
+    }
+
+    if (sources.x11 != nullptr) {
+	idleMs = sources.x11->idleMilliseconds ();
+    }
+
+    if (!idleMs.has_value () && sources.mutterWorks) {
+	if (sources.sessionBus == nullptr) {
+	    sources.sessionBus = privateBus (DBUS_BUS_SESSION);
+	}
+
+	idleMs = sources.sessionBus != nullptr ? mutterIdleMilliseconds (sources.sessionBus) : std::nullopt;
+	sources.mutterWorks = idleMs.has_value ();
+    }
+
+    if (idleMs.has_value ()) {
+	const uint64_t timeout = static_cast<uint64_t> (minutes) * 60000u;
+	this->m_idle = *idleMs >= timeout;
+	const auto untilIdle = std::chrono::milliseconds (*idleMs >= timeout ? 0 : timeout - *idleMs);
+	wait = std::min (wait, this->m_idle ? IDLE_POLL_ACTIVE : std::min (untilIdle, IDLE_POLL_MAX));
+    } else if (!sources.loggedUnavailable) {
+	sources.loggedUnavailable = true;
+	sLog.error ("Power: --idle-pause has no idle source here (ext-idle-notify-v1, X11 screen saver or Mutter)");
+    }
+}
+
+// sleeps until something happens: the wake fd, the Wayland connection or the end of the wait
+void PowerMonitor::waitForEvents (Sources& sources, std::chrono::milliseconds wait) {
+    pollfd fds[2] = {
+	{ .fd = this->m_wake.fd (), .events = POLLIN, .revents = 0 },
+	{ .fd = -1, .events = POLLIN, .revents = 0 },
+    };
+    nfds_t count = 1;
+
+#ifdef ENABLE_WAYLAND
+    if (sources.display != nullptr) {
+	while (wl_display_prepare_read (sources.display) != 0) {
+	    wl_display_dispatch_pending (sources.display);
+	}
+
+	wl_display_flush (sources.display);
+	fds[1].fd = wl_display_get_fd (sources.display);
+	count = 2;
+    }
+#endif
+
+    poll (fds, count, static_cast<int> (std::max<int64_t> (0, wait.count ())));
+
+#ifdef ENABLE_WAYLAND
+    if (sources.display != nullptr) {
+	if (fds[1].revents & POLLIN) {
+	    wl_display_read_events (sources.display);
+	} else {
+	    wl_display_cancel_read (sources.display);
+	}
+
+	if (fds[1].revents & (POLLERR | POLLHUP) || wl_display_dispatch_pending (sources.display) < 0) {
+	    sLog.error ("Power: lost the Wayland connection, idle detection stops");
+	    this->m_idle = false;
+	    sources.disconnectWayland ();
+	}
+    }
+#endif
+
+    if (fds[0].revents & POLLIN) {
+	this->m_wake.drain ();
+    }
+}
+
+void PowerMonitor::run () {
+    using Clock = std::chrono::steady_clock;
+
+    auto& sources = *this->m_sources;
+    bool lastBattery = this->m_onBattery;
+
+    this->openSources (sources);
 
     auto nextBatteryCheck = Clock::now () + BATTERY_INTERVAL;
 #ifdef ENABLE_WAYLAND
@@ -349,17 +458,7 @@ void PowerMonitor::run () {
 	const auto now = Clock::now ();
 
 	if (now >= nextBatteryCheck) {
-	    std::optional<bool> onBattery;
-
-	    if (sources.upowerWorks && sources.systemBus != nullptr) {
-		onBattery = upowerOnBattery (sources.systemBus);
-	    }
-
-	    if (!onBattery.has_value ()) {
-		onBattery = sysfsOnBattery ("/sys/class/power_supply");
-	    }
-
-	    this->m_onBattery = onBattery.value_or (false);
+	    this->checkBattery (sources);
 	    nextBatteryCheck = now + BATTERY_INTERVAL;
 	}
 
@@ -375,65 +474,14 @@ void PowerMonitor::run () {
 	waylandIdle = sources.display != nullptr && sources.seat != nullptr && sources.notifier != nullptr;
 
 	if (waylandIdle && minutes != appliedMinutes) {
-	    if (sources.notification != nullptr) {
-		ext_idle_notification_v1_destroy (sources.notification);
-		sources.notification = nullptr;
-	    }
-
-	    this->m_idle = false;
-
-	    if (minutes > 0) {
-		const uint64_t timeout = static_cast<uint64_t> (minutes) * 60000u;
-
-		sources.notification = ext_idle_notifier_v1_get_idle_notification (
-		    sources.notifier, static_cast<uint32_t> (std::min<uint64_t> (timeout, UINT32_MAX)), sources.seat
-		);
-		ext_idle_notification_v1_add_listener (sources.notification, &notificationListener, &this->m_idle);
-	    }
-
-	    wl_display_flush (sources.display);
+	    this->applyIdleTimeout (sources, minutes);
 	}
 #endif
 
 	auto wait = std::chrono::duration_cast<std::chrono::milliseconds> (nextBatteryCheck - Clock::now ());
 
 	if (!waylandIdle && minutes > 0) {
-	    std::optional<uint64_t> idleMs;
-
-	    if (!sources.x11Tried) {
-		sources.x11Tried = true;
-		sources.x11 = std::make_unique<X11Idle> ();
-
-		if (const char* session = std::getenv ("XDG_SESSION_TYPE");
-		    session == nullptr || std::string_view (session) != "x11" || !sources.x11->open ()) {
-		    sources.x11.reset ();
-		}
-	    }
-
-	    if (sources.x11 != nullptr) {
-		idleMs = sources.x11->idleMilliseconds ();
-	    }
-
-	    if (!idleMs.has_value () && sources.mutterWorks) {
-		if (sources.sessionBus == nullptr) {
-		    sources.sessionBus = privateBus (DBUS_BUS_SESSION);
-		}
-
-		idleMs = sources.sessionBus != nullptr ? mutterIdleMilliseconds (sources.sessionBus) : std::nullopt;
-		sources.mutterWorks = idleMs.has_value ();
-	    }
-
-	    if (idleMs.has_value ()) {
-		const uint64_t timeout = static_cast<uint64_t> (minutes) * 60000u;
-		this->m_idle = *idleMs >= timeout;
-		const auto untilIdle = std::chrono::milliseconds (*idleMs >= timeout ? 0 : timeout - *idleMs);
-		wait = std::min (wait, this->m_idle ? IDLE_POLL_ACTIVE : std::min (untilIdle, IDLE_POLL_MAX));
-	    } else if (!sources.loggedUnavailable) {
-		sources.loggedUnavailable = true;
-		sLog.error (
-		    "Power: --idle-pause has no idle source here (ext-idle-notify-v1, X11 screen saver or Mutter)"
-		);
-	    }
+	    this->pollIdleTime (sources, minutes, wait);
 	} else if (!waylandIdle) {
 	    this->m_idle = false;
 	}
@@ -442,45 +490,6 @@ void PowerMonitor::run () {
 	appliedMinutes = minutes;
 #endif
 
-	pollfd fds[2] = {
-	    { .fd = this->m_wakeFd, .events = POLLIN, .revents = 0 },
-	    { .fd = -1, .events = POLLIN, .revents = 0 },
-	};
-	nfds_t count = 1;
-
-#ifdef ENABLE_WAYLAND
-	if (sources.display != nullptr) {
-	    while (wl_display_prepare_read (sources.display) != 0) {
-		wl_display_dispatch_pending (sources.display);
-	    }
-
-	    wl_display_flush (sources.display);
-	    fds[1].fd = wl_display_get_fd (sources.display);
-	    count = 2;
-	}
-#endif
-
-	poll (fds, count, static_cast<int> (std::max<int64_t> (0, wait.count ())));
-
-#ifdef ENABLE_WAYLAND
-	if (sources.display != nullptr) {
-	    if (fds[1].revents & POLLIN) {
-		wl_display_read_events (sources.display);
-	    } else {
-		wl_display_cancel_read (sources.display);
-	    }
-
-	    if (fds[1].revents & (POLLERR | POLLHUP) || wl_display_dispatch_pending (sources.display) < 0) {
-		sLog.error ("Power: lost the Wayland connection, idle detection stops");
-		this->m_idle = false;
-		sources.disconnectWayland ();
-	    }
-	}
-#endif
-
-	if (fds[0].revents & POLLIN) {
-	    uint64_t value;
-	    std::ignore = read (this->m_wakeFd, &value, sizeof (value));
-	}
+	this->waitForEvents (sources, wait);
     }
 }

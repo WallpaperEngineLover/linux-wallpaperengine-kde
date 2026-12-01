@@ -19,3 +19,45 @@
 //-V:REQUIRE_THROWS_AS:521
 //-V:REQUIRE_THROWS_WITH:521
 //-V:REQUIRE_THROWS_MATCHES:521
+
+// Catch2's CHECK_THROWS / CHECK_NOTHROW call the function for its exception only, V530 asks for a used result there.
+//-V:CHECK_THROWS:530
+//-V:CHECK_THROWS_AS:530
+//-V:CHECK_THROWS_WITH:530
+//-V:CHECK_THROWS_MATCHES:530
+//-V:CHECK_NOTHROW:530
+//-V:REQUIRE_THROWS:530
+//-V:REQUIRE_THROWS_AS:530
+//-V:REQUIRE_THROWS_WITH:530
+//-V:REQUIRE_THROWS_MATCHES:530
+//-V:REQUIRE_NOTHROW:530
+
+// A bool handed to nlohmann::json, QVariant or the editor's property setters is meant to become a JSON / variant
+// boolean, which is all V601 reports in this code base.
+//-V::601
+
+// The engine compares floats exactly against the literal defaults of the original (an exponent of 1, a span of 0, the
+// untouched value of a property) to tell "not set" from "set"; an epsilon there would change which scenes take a path.
+//-V::550
+
+// An exception handler that stays empty is a deliberate fallback in this code base (a number that does not parse keeps
+// its default, a file that cannot be read is skipped, a thread that cannot start leaves its rows to the caller): the
+// handlers say so in a comment or are followed by the fallback.
+//-V::565
+
+// Two members or locals taking the same call (a spin box factory, a vector of the same size) are not a copy-paste
+// mistake where the calls are of a widget helper or a sized container.
+//-V::656
+
+// The literals of the original's files and of the UCRT math tables are written the way the original writes them, so a
+// float that is stored and read back stays the same text.
+//-V::624
+
+// glVertexAttribPointer takes the byte offset of an attribute as a pointer.
+//-V::566
+
+// Tables of similar calls (the editor's smoke checks, the mdl field readers, the attribute pointers) read better the
+// way they are, and the smoke check is one long list of steps on purpose.
+//-V::525
+//-V::537
+//-V::553

@@ -1,0 +1,17 @@
+#!/bin/bash
+# The editor's GPU preview on a real EGL Wayland session: starts a private headless sway on the GPU's render node (nothing reaches
+# the desktop), runs lwe-editor --smoke in it as a Wayland client with LWE_EDITOR_SMOKE_GL=1 (the engine's pictures arrive as
+# dma-buf and the viewport draws them with GL; the smoke reads one back) and stops the session.
+# usage: tools/check_editor_gl.sh <lwe-editor> <assets dir> [render node, default the first]
+# Writes the window as it was drawn to $LWE_EDITOR_SMOKE_GL_PICTURE when that is set.
+set -e
+editor=${1:?usage: check_editor_gl.sh <lwe-editor> <assets dir> [render node]}
+assets=${2:?usage: check_editor_gl.sh <lwe-editor> <assets dir> [render node]}
+node=${3:-$(ls /dev/dri/renderD* | head -1)}
+here=$(cd "$(dirname "$0")" && pwd)
+ulimit -c 0
+
+WLR_RENDER_DRM_DEVICE=$node WLR_RENDERER=gles2 python3 "$here/desktop_session.py" start sway > /dev/null
+trap 'python3 "$here/desktop_session.py" stop sway > /dev/null 2>&1 || true' EXIT
+eval "$(python3 "$here/desktop_session.py" env sway)"
+LWE_ASSETS_DIR=$assets LWE_EDITOR_SMOKE_GL=1 LWE_HEADLESS_DEVICE=$node QT_QPA_PLATFORM=wayland timeout 600 "$editor" --smoke

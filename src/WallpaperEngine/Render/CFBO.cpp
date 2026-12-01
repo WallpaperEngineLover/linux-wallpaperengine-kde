@@ -1,4 +1,7 @@
 #include "CFBO.h"
+#include "WallpaperEngine/Render/DrawStats.h"
+
+#include <utility>
 
 #include <algorithm>
 
@@ -41,12 +44,10 @@ CFBO::CFBO (
     std::string name, const TextureFormat format, const uint32_t flags, const float scale, uint32_t realWidth,
     uint32_t realHeight, uint32_t textureWidth, uint32_t textureHeight, const glm::vec4& borderColor,
     const uint32_t mipLevels
-) :
-    m_scale (scale), m_name (std::move (name)), m_format (format), m_flags (flags),
-    m_mipLevels (std::max (mipLevels, 1u)) {
+) : m_name (std::move (name)), m_format (format), m_flags (flags), m_mipLevels (std::max (mipLevels, 1u)) {
     constexpr GLenum drawBuffers[1] = { GL_COLOR_ATTACHMENT0 };
     glGenFramebuffers (1, &this->m_framebuffer);
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
     glGenTextures (1, &this->m_texture);
     glBindTexture (GL_TEXTURE_2D, this->m_texture);
 
@@ -211,7 +212,7 @@ void CFBO::attachDepthBuffer () {
     );
     glBindRenderbuffer (GL_RENDERBUFFER, 0);
 
-    glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
     glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, this->m_depthbuffer);
 
     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -221,7 +222,7 @@ void CFBO::attachDepthBuffer () {
 	this->m_depthbuffer = GL_NONE;
     }
 
-    glBindFramebuffer (GL_FRAMEBUFFER, previous);
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previous);
 }
 
 void CFBO::resize (uint32_t width, uint32_t height, const uint32_t mipLevels) {
@@ -239,10 +240,10 @@ void CFBO::resize (uint32_t width, uint32_t height, const uint32_t mipLevels) {
     glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previous);
 
     if (this->m_format == TextureFormat_D32f) {
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
 	glBindTexture (GL_TEXTURE_2D, this->m_texture);
 	this->setupDepthOnly (width, height);
-	glBindFramebuffer (GL_FRAMEBUFFER, previous);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previous);
     } else {
 	glBindTexture (GL_TEXTURE_2D, this->m_texture);
 	for (uint32_t level = 0; level < this->m_mipLevels; level++) {
@@ -262,13 +263,13 @@ void CFBO::resize (uint32_t width, uint32_t height, const uint32_t mipLevels) {
 	    glBindRenderbuffer (GL_RENDERBUFFER, 0);
 	}
 
-	glBindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
 	GLfloat previousClearColor[4] = {};
 	glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
 	glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
 	glClear (GL_COLOR_BUFFER_BIT);
 	glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
-	glBindFramebuffer (GL_FRAMEBUFFER, previous);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previous);
     }
 
     this->m_resolution = { width, height, width, height };
@@ -292,11 +293,20 @@ uint32_t CFBO::getMipLevels () const { return this->m_mipLevels; }
 
 const std::string& CFBO::getName () const { return this->m_name; }
 
-const float& CFBO::getScale () const { return this->m_scale; }
-
 TextureFormat CFBO::getFormat () const { return this->m_format; }
 
 uint32_t CFBO::getFlags () const { return this->m_flags; }
+
+void CFBO::swapContents (CFBO& other) {
+    std::swap (this->m_framebuffer, other.m_framebuffer);
+    std::swap (this->m_depthbuffer, other.m_depthbuffer);
+    std::swap (this->m_texture, other.m_texture);
+    std::swap (this->m_mipLevels, other.m_mipLevels);
+    std::swap (this->m_resolution, other.m_resolution);
+    std::swap (this->m_format, other.m_format);
+    std::swap (this->m_flags, other.m_flags);
+    std::swap (this->m_frames, other.m_frames);
+}
 
 GLuint CFBO::getFramebuffer () const { return this->m_framebuffer; }
 

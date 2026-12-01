@@ -28,6 +28,9 @@ os.close(write_end)
 reader.join()
 data = b"".join(chunks)
 width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
-image = Image.frombuffer("RGBA", (width, height), data, "raw", "BGRA", stride, 1)
+# QImage::Format of the reply: RGB32, ARGB32 and ARGB32_Premultiplied are BGRA in memory, the 8888 ones RGBA (KWin 6.8 sends RGBA8888)
+rgba_formats = {16, 17, 18}
+order = "RGBA" if int(meta.get("format", 6)) in rgba_formats else "BGRA"
+image = Image.frombuffer("RGBA", (width, height), data, "raw", order, stride, 1)
 image.convert("RGB").save(sys.argv[1])
 print(width, height, len(data), dict((str(k), str(v)) for k, v in meta.items() if k not in ("width", "height", "stride")))

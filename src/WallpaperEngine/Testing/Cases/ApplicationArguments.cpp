@@ -136,6 +136,11 @@ TEST_CASE ("A screen can only be given once and the render scale stays between 0
     CHECK (parse ({ "--render-scale", "0.5", "/lwe/a" }).general ().screenRenderScales.empty ());
 }
 
+TEST_CASE ("The playback speed is floored at 0.1 like the original's global rate") {
+    CHECK (parse ({ "--speed", "0.02", "/lwe/a" }).render ().playbackSpeed == Approx (0.1f));
+    CHECK (parse ({ "--speed", "0.5", "/lwe/a" }).render ().playbackSpeed == Approx (0.5f));
+}
+
 TEST_CASE ("A span group shares one wallpaper and its options between its screens") {
     const auto parsed = parse (
 	{ "--screen-span", "DP-1,,HDMI-1", "--bg", "/lwe/a", "--scaling", "fill", "--zoom", "2", "--clamp", "repeat",
@@ -425,6 +430,16 @@ TEST_CASE ("LED options turn the output on and read the server") {
     CHECK (leds.enabled);
     CHECK_FALSE (leds.boost);
     CHECK (leds.reduceFps);
+    CHECK (leds.scene);
+    CHECK (leds.video);
+    CHECK (leds.sourceMonitor.empty ());
+
+    const auto picked = parse ({ "--leds-no-scene", "--leds-no-video", "--leds-monitor", "DP-2", "/lwe/a" });
+
+    CHECK_FALSE (picked.context->settings.leds.scene);
+    CHECK_FALSE (picked.context->settings.leds.video);
+    CHECK (picked.context->settings.leds.sourceMonitor == "DP-2");
+    CHECK (parse ({ "--leds-monitor", "auto", "/lwe/a" }).context->settings.leds.sourceMonitor.empty ());
     CHECK (leds.brightness == Approx (0.25f));
 
     const auto hostOnly = parse ({ "--leds-server", "rgb.lan", "/lwe/a" });
@@ -463,6 +478,45 @@ TEST_CASE ("Screenshots need a known image format and a delay of at most 5000 fr
     CHECK (parse ({ "--screenshot", "/tmp/a.bmp", "/lwe/a" }).context->settings.screenshot.take);
     CHECK_FALSE (parse ({ "/lwe/a" }).context->settings.screenshot.take);
 
+    CHECK_FALSE (parsed.context->settings.screenshot.repeat);
+    CHECK (parse ({ "--screenshot", "/tmp/live.bmp", "--screenshot-delay", "2", "--screenshot-repeat", "/lwe/a" })
+	       .context->settings.screenshot.repeat);
+
+    CHECK (
+	parse (
+	    { "--screenshot", "/tmp/live.bmp", "--screenshot-repeat", "--screenshot-mailbox", "/tmp/live.frames",
+	      "/lwe/a" }
+	)
+	    .context->settings.screenshot.mailbox
+	== "/tmp/live.frames"
+    );
+    CHECK ((parsed.context->settings.screenshot.mailbox).empty ());
+
+    CHECK (parsed.context->settings.screenshot.dmabufFd == -1);
+    CHECK (
+	parse ({ "--screenshot", "/tmp/live.bmp", "--screenshot-repeat", "--screenshot-dmabuf-fd", "7", "/lwe/a" })
+	    .context->settings.screenshot.dmabufFd
+	== 7
+    );
+
+    // a numbered sequence for frame exports: one integer conversion, repeats every delay frames, ends after the count
+    const auto sequence = parse (
+	{ "--screenshot", "/tmp/f_%06d.bmp", "--screenshot-delay", "1", "--screenshot-sequence", "--screenshot-count",
+	  "150", "/lwe/a" }
+    );
+
+    CHECK (sequence.context->settings.screenshot.sequence);
+    CHECK (sequence.context->settings.screenshot.repeat);
+    CHECK (sequence.context->settings.screenshot.count == 150);
+    CHECK_FALSE (parsed.context->settings.screenshot.sequence);
+    CHECK (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%d.bmp"));
+    CHECK (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%06d.png"));
+    CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f.bmp"));
+    CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%d_%d.bmp"));
+    CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%s.bmp"));
+    CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%99999d.bmp"));
+    refuses ({ "--screenshot", "/tmp/f.bmp", "--screenshot-sequence", "/lwe/a" }, "one integer conversion");
+
     refuses ({ "--screenshot", "/tmp/shot", "/lwe/a" }, "Cannot determine screenshot format");
     refuses ({ "--screenshot", "/tmp/shot.gif", "/lwe/a" }, "unknown extension .gif");
 }
@@ -490,6 +544,7 @@ TEST_CASE ("Rendering switches and quality levels") {
 	  "/tmp/lwe-control",
 	  "--disable-particles",
 	  "--expand-canvas",
+	  "--effect-bounds",
 	  "--repair-assets",
 	  "--post-processing",
 	  "displayhdr",
@@ -515,6 +570,7 @@ TEST_CASE ("Rendering switches and quality levels") {
     CHECK (general.controlFile == "/tmp/lwe-control");
     CHECK (general.disableParticles);
     CHECK (general.expandCanvas);
+    CHECK (general.effectBounds);
     CHECK (general.repairAssets);
     CHECK_FALSE (general.postProcessingDisabled);
     CHECK (general.ultraPostProcessing);
@@ -541,6 +597,10 @@ TEST_CASE ("Rendering switches and quality levels") {
     CHECK (disabled.general ().shadowQuality == 3);
     CHECK (disabled.general ().msaaSamples == 8);
     CHECK (disabled.general ().supersampling == 2);
+
+    CHECK (parse ({ "--resolution", "quarter", "/lwe/a" }).general ().resolution == 2);
+    CHECK (parse ({ "--resolution", "half", "/lwe/a" }).general ().resolution == 1);
+    CHECK (parse ({ "/lwe/a" }).general ().resolution == 0);
 
     const auto defaults = parse (
 	{ "--post-processing", "enabled", "--volumetrics", "medium", "--msaa", "none", "--ssaa", "none", "/lwe/a" }
@@ -785,7 +845,8 @@ TEST_CASE ("Playlist items can be objects with a daytime end and the clock picks
     CHECK (playlist->slots[0].end == 0.5f);
     CHECK (playlist->slots[1].end == 0.0f);
     CHECK (playlist->settings.isDaytime ());
-    CHECK (playlist->settings.randomTransition);
+    REQUIRE (playlist->settings.transition.has_value ());
+    CHECK (playlist->settings.transition->id == WallpaperEngine::Render::WeTransition::Choice::Random);
     CHECK (playlist->settings.transitionMs == 900);
     CHECK (playlist->scheduleEnds () == std::vector<float> { 0.5f, 1.0f });
     CHECK (parsed.general ().defaultBackground == playlist->items[playlist->initialIndex ()]);
@@ -794,7 +855,7 @@ TEST_CASE ("Playlist items can be objects with a daytime end and the clock picks
 
     CHECK (week.general ().defaultPlaylist->settings.isDayOfWeek ());
     CHECK (week.general ().defaultPlaylist->scheduleEnds () == std::vector<float> { 3.0f, 7.0f });
-    CHECK_FALSE (week.general ().defaultPlaylist->settings.randomTransition);
+    CHECK_FALSE (week.general ().defaultPlaylist->settings.transition.has_value ());
 
     const auto idle = parse ({ "--playlist", "idle" });
 
@@ -886,23 +947,35 @@ TEST_CASE ("A playlist item's preset name is looked up in the saved presets of i
 
     steam.config (
 	R"({"steamuser":{"general":{"wpresets":{")" + a
-	+ R"(":{"presets":[{"name":"other","speed":1},{"name":"x","speed":7}]}},"playlists":[
+	+ R"(":{"presets":[{"name":"other","properties":{"speed":1}},{"name":"x","properties":{"speed":7}},
+	{"name":"flat","speed":3},{"name":"twice","properties":{"speed":4}},{"name":"twice","properties":{"speed":5}},
+	{"name":"empty","properties":null}]}},"playlists":[
 	{"name":"day","items":[{"file":")"
-	+ a + R"(","preset":"x"},{"file":")" + b + R"(","preset":"missing"},")" + a
-	+ R"("],"settings":{"mode":"never"}}]}}})"
+	+ a + R"(","preset":"x"},{"file":")" + b + R"(","preset":"missing"},{"file":")" + a
+	+ R"(","preset":"flat"},{"file":")" + a + R"(","preset":"twice"},{"file":")" + a + R"(","preset":"empty"},")"
+	+ a + R"("],"settings":{"mode":"never"}}]}}})"
     );
 
     const auto parsed = parse ({ "--playlist", "day" });
     const auto& presets = parsed.general ().defaultPlaylist->presets;
 
-    REQUIRE (presets.size () == 3);
+    REQUIRE (presets.size () == 6);
     CHECK (presets[0].name == "x");
     REQUIRE (presets[0].values.has_value ());
     CHECK (presets[0].values->at ("speed") == 7);
     CHECK (presets[1].name == "missing");
     CHECK_FALSE (presets[1].values.has_value ());
-    CHECK (presets[2].name.empty ());
+
+    CHECK (presets[2].name == "flat");
     CHECK_FALSE (presets[2].values.has_value ());
+
+    CHECK (presets[3].name == "twice");
+    REQUIRE (presets[3].values.has_value ());
+    CHECK (presets[3].values->at ("speed") == 4);
+    CHECK (presets[4].name == "empty");
+    CHECK_FALSE (presets[4].values.has_value ());
+    CHECK (presets[5].name.empty ());
+    CHECK_FALSE (presets[5].values.has_value ());
 }
 
 TEST_CASE ("A logon playlist starts with the item after the one the last session showed") {

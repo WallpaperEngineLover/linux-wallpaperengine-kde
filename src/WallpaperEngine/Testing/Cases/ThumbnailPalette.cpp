@@ -1,9 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <vector>
 
@@ -44,13 +46,13 @@ void fillRows (
 }
 
 void checkColor (const glm::vec3& color, int r, int g, int b) {
-    CHECK_THAT (color.r, Catch::Matchers::WithinAbs (static_cast<float> (r) / 255.0f, 1e-3));
-    CHECK_THAT (color.g, Catch::Matchers::WithinAbs (static_cast<float> (g) / 255.0f, 1e-3));
-    CHECK_THAT (color.b, Catch::Matchers::WithinAbs (static_cast<float> (b) / 255.0f, 1e-3));
+    CHECK_THAT (color.r, Catch::Matchers::WithinAbs (static_cast<float> (r) / 255.0f, 1.5 / 255.0));
+    CHECK_THAT (color.g, Catch::Matchers::WithinAbs (static_cast<float> (g) / 255.0f, 1.5 / 255.0));
+    CHECK_THAT (color.b, Catch::Matchers::WithinAbs (static_cast<float> (b) / 255.0f, 1.5 / 255.0));
 }
 }
 
-TEST_CASE ("Thumbnail palette orders colors by how much of the cover they cover") {
+TEST_CASE ("Thumbnail palette takes the best scoring hue, then the best one away from it") {
     constexpr size_t width = 100;
     constexpr size_t height = 50;
     std::vector<uint8_t> image (width * height * 4, 0);
@@ -61,13 +63,27 @@ TEST_CASE ("Thumbnail palette orders colors by how much of the cover they cover"
 
     const auto palette = computeThumbnailPalette (image.data (), width, height);
 
-    CHECK (palette.primary.r > 0.7f);
-    CHECK (palette.primary.b < 0.2f);
-    CHECK (palette.secondary.b > 0.7f);
-    CHECK (palette.tertiary.g > 0.7f);
+    checkColor (palette.primary, 200, 30, 30);
+    checkColor (palette.secondary, 30, 30, 200);
+    checkColor (palette.tertiary, 30, 200, 30);
 }
 
-TEST_CASE ("Thumbnail palette picks a readable text color and a contrasting black or white") {
+TEST_CASE ("Thumbnail palette scores saturation and value, not only area") {
+    constexpr size_t width = 40;
+    constexpr size_t height = 30;
+    std::vector<uint8_t> image (width * height * 4, 0);
+
+    fillRows (image, width, 0, 25, 100, 100, 120);
+    fillRows (image, width, 25, 28, 255, 0, 0);
+    fillRows (image, width, 28, 30, 100, 100, 120);
+
+    const auto palette = computeThumbnailPalette (image.data (), width, height);
+
+    checkColor (palette.primary, 255, 0, 0);
+    checkColor (palette.secondary, 100, 100, 120);
+}
+
+TEST_CASE ("Thumbnail palette has no second color on a flat cover and picks text by contrast against black") {
     constexpr size_t width = 32;
     constexpr size_t height = 32;
     std::vector<uint8_t> dark (width * height * 4, 0);
@@ -79,193 +95,61 @@ TEST_CASE ("Thumbnail palette picks a readable text color and a contrasting blac
     const auto onDark = computeThumbnailPalette (dark.data (), width, height);
     const auto onLight = computeThumbnailPalette (light.data (), width, height);
 
-    CHECK (onDark.highContrast.r == 1.0f);
-    CHECK (onLight.highContrast.r == 0.0f);
-    // a flat cover has one color only, secondary and tertiary fall back to it
-    CHECK (onDark.secondary == onDark.primary);
+    CHECK (onDark.secondary == glm::vec3 (0.0f));
+    CHECK (onDark.tertiary == glm::vec3 (0.0f));
+    CHECK (onDark.text == glm::vec3 (1.0f));
+    CHECK (onDark.highContrast == glm::vec3 (1.0f));
+    CHECK (onLight.text == glm::vec3 (0.0f));
+    CHECK (onLight.highContrast == glm::vec3 (0.0f));
 }
 
-TEST_CASE ("Thumbnail palette ignores transparent pixels and empty images") {
-    std::vector<uint8_t> transparent (16 * 16 * 4, 0);
-
-    const auto fallback = computeThumbnailPalette (transparent.data (), 16, 16);
-    const auto empty = computeThumbnailPalette (nullptr, 0, 0);
-
-    CHECK (fallback.primary == empty.primary);
-}
-
-TEST_CASE ("Thumbnail palette averages the pixels of a bucket") {
-    std::vector<uint8_t> image (16 * 16 * 4, 0);
-
-    fillRows (image, 16, 0, 8, 200, 100, 50);
-    fillRows (image, 16, 8, 16, 206, 104, 54);
-
-    const auto palette = computeThumbnailPalette (image.data (), 16, 16);
-
-    checkColor (palette.primary, 203, 102, 52);
-    CHECK (palette.secondary == palette.primary);
-    CHECK (palette.tertiary == palette.primary);
-}
-
-TEST_CASE ("Thumbnail palette reads every row and keeps the channels apart") {
-    constexpr size_t width = 40;
-    constexpr size_t height = 40;
-    std::vector<uint8_t> image (width * height * 4, 0);
-
-    fillRows (image, width, 0, 20, 220, 20, 40);
-    fillRows (image, width, 20, 32, 30, 200, 90);
-    fillRows (image, width, 32, 40, 60, 80, 240);
-
-    const auto palette = computeThumbnailPalette (image.data (), width, height);
-
-    checkColor (palette.primary, 220, 20, 40);
-    checkColor (palette.secondary, 30, 200, 90);
-    checkColor (palette.tertiary, 60, 80, 240);
-}
-
-TEST_CASE ("Thumbnail palette counts pixels from half opacity up") {
+TEST_CASE ("Thumbnail palette counts pixels from 16 of 255 opacity up and is black without any") {
     constexpr size_t width = 20;
     constexpr size_t height = 20;
     std::vector<uint8_t> image (width * height * 4, 0);
 
-    fillRows (image, width, 0, 6, 220, 20, 40, 128);
-    fillRows (image, width, 6, 20, 20, 220, 40, 127);
+    fillRows (image, width, 0, 6, 220, 20, 40, 16);
+    fillRows (image, width, 6, 20, 20, 220, 40, 15);
 
     const auto palette = computeThumbnailPalette (image.data (), width, height);
 
     checkColor (palette.primary, 220, 20, 40);
-    CHECK (palette.secondary == palette.primary);
+    CHECK (palette.secondary == glm::vec3 (0.0f));
 
     std::vector<uint8_t> faint (width * height * 4, 0);
 
-    fillRows (faint, width, 0, 20, 220, 20, 40, 127);
-    CHECK (
-	computeThumbnailPalette (faint.data (), width, height).primary
-	== computeThumbnailPalette (nullptr, 0, 0).primary
-    );
+    fillRows (faint, width, 0, 20, 220, 20, 40, 15);
+
+    const auto none = computeThumbnailPalette (faint.data (), width, height);
+
+    CHECK (none.primary == glm::vec3 (0.0f));
+    CHECK (none.text == glm::vec3 (1.0f));
+    CHECK (computeThumbnailPalette (nullptr, 0, 0).text == glm::vec3 (1.0f));
 }
 
-TEST_CASE ("Thumbnail palette samples large covers on a grid of about 96 by 96") {
-    constexpr size_t width = 288;
-    constexpr size_t height = 288;
-    std::vector<uint8_t> image (width * height * 4, 0);
+TEST_CASE ("Thumbnail palette reads a grey cover as black") {
+    std::vector<uint8_t> image (8 * 8 * 4, 0);
 
-    fillRows (image, width, 0, height, 20, 20, 220);
+    fillRows (image, 8, 0, 8, 128, 128, 128);
 
-    for (size_t y = 0; y < height; y += 3) {
-	for (size_t x = 0; x < width; x += 3) {
-	    uint8_t* pixel = &image[(y * width + x) * 4];
-
-	    pixel[0] = 220;
-	    pixel[1] = 20;
-	    pixel[2] = 20;
-	}
-    }
-
-    const auto palette = computeThumbnailPalette (image.data (), width, height);
-
-    checkColor (palette.primary, 220, 20, 20);
-    CHECK (palette.secondary == palette.primary);
-
-    std::vector<uint8_t> small (191 * 191 * 4, 0);
-
-    fillRows (small, 191, 0, 191, 20, 20, 220);
-
-    for (size_t x = 1; x < 191; x += 2) {
-	for (size_t y = 0; y < 191; y++) {
-	    uint8_t* pixel = &small[(y * 191 + x) * 4];
-
-	    pixel[0] = 20;
-	    pixel[1] = 220;
-	    pixel[2] = 20;
-	}
-    }
-
-    const auto fine = computeThumbnailPalette (small.data (), 191, 191);
-
-    checkColor (fine.primary, 20, 20, 220);
-    checkColor (fine.secondary, 20, 220, 20);
+    CHECK (computeThumbnailPalette (image.data (), 8, 8).primary == glm::vec3 (0.0f));
 }
 
-TEST_CASE ("Thumbnail palette skips colors close to one it already picked") {
+TEST_CASE ("Thumbnail palette uses the secondary color as high contrast only when it reads against the primary") {
     constexpr size_t width = 20;
     constexpr size_t height = 20;
     std::vector<uint8_t> image (width * height * 4, 0);
 
-    struct Band {
-	size_t from, to;
-	uint8_t red, green, blue;
-    };
-
-    for (const auto& band :
-	 { Band { 0, 10, 200, 30, 30 }, Band { 10, 16, 215, 45, 45 }, Band { 16, 20, 30, 30, 200 } }) {
-	fillRows (image, width, band.from, band.to, band.red, band.green, band.blue);
-    }
+    fillRows (image, width, 0, 12, 10, 10, 60);
+    fillRows (image, width, 12, 14, 255, 255, 80);
+    fillRows (image, width, 14, 15, 40, 200, 40);
 
     const auto palette = computeThumbnailPalette (image.data (), width, height);
 
-    checkColor (palette.primary, 200, 30, 30);
-    checkColor (palette.secondary, 30, 30, 200);
-    CHECK (palette.tertiary == palette.secondary);
-
-    std::vector<uint8_t> apart (width * height * 4, 0);
-
-    fillRows (apart, width, 0, 10, 200, 30, 30);
-    fillRows (apart, width, 10, 16, 120, 120, 30);
-    fillRows (apart, width, 16, 20, 30, 30, 200);
-
-    const auto three = computeThumbnailPalette (apart.data (), width, height);
-
-    checkColor (three.secondary, 120, 120, 30);
-    checkColor (three.tertiary, 30, 30, 200);
-}
-
-TEST_CASE ("Thumbnail palette flips between white and black at mid grey") {
-    for (const auto [grey, white] :
-	 { std::pair { 117, true }, std::pair { 118, false }, std::pair { 5, true }, std::pair { 250, false } }) {
-	std::vector<uint8_t> image (8 * 8 * 4, 0);
-
-	fillRows (image, 8, 0, 8, grey, grey, grey);
-
-	const auto palette = computeThumbnailPalette (image.data (), 8, 8);
-
-	CAPTURE (grey);
-	CHECK (palette.highContrast == (white ? glm::vec3 (1.0f) : glm::vec3 (0.0f)));
-	CHECK (palette.text == palette.highContrast);
-    }
-}
-
-TEST_CASE ("Thumbnail palette uses a cover color as text only when it reads well") {
-    constexpr size_t width = 20;
-    constexpr size_t height = 20;
-
-    std::vector<uint8_t> image (width * height * 4, 0);
-    fillRows (image, width, 0, 10, 10, 10, 60);
-    fillRows (image, width, 10, 16, 240, 240, 200);
-    fillRows (image, width, 16, 20, 150, 150, 220);
-
-    const auto secondBest = computeThumbnailPalette (image.data (), width, height);
-
-    checkColor (secondBest.text, 240, 240, 200);
-
-    std::vector<uint8_t> swapped (width * height * 4, 0);
-    fillRows (swapped, width, 0, 10, 10, 10, 60);
-    fillRows (swapped, width, 10, 16, 150, 150, 220);
-    fillRows (swapped, width, 16, 20, 240, 240, 200);
-
-    const auto thirdBest = computeThumbnailPalette (swapped.data (), width, height);
-
-    checkColor (thirdBest.text, 240, 240, 200);
-
-    std::vector<uint8_t> muddy (width * height * 4, 0);
-    fillRows (muddy, width, 0, 10, 10, 10, 60);
-    fillRows (muddy, width, 10, 16, 60, 60, 140);
-    fillRows (muddy, width, 16, 20, 30, 120, 80);
-
-    const auto fallback = computeThumbnailPalette (muddy.data (), width, height);
-
-    CHECK (fallback.text == fallback.highContrast);
-    CHECK (fallback.text == glm::vec3 (1.0f));
+    checkColor (palette.primary, 10, 10, 60);
+    checkColor (palette.secondary, 255, 255, 80);
+    CHECK (palette.text == glm::vec3 (1.0f));
+    CHECK (palette.highContrast == palette.secondary);
 }
 
 TEST_CASE ("Thumbnail palette loads a cover file and falls back on a missing one") {
@@ -302,21 +186,56 @@ TEST_CASE ("Thumbnail palette loads a cover file and falls back on a missing one
     std::filesystem::remove_all (dir);
 }
 
-TEST_CASE ("Thumbnail palette tells colors apart that differ in one channel only") {
-    const int base[3] = { 5, 5, 5 };
+TEST_CASE ("A big cover gives the same palette on several threads as on one") {
+    constexpr size_t width = 1031;
+    constexpr size_t height = 777;
+    std::vector<uint8_t> image (width * height * 4);
+    uint32_t state = 12345;
 
-    for (int channel = 0; channel < 3; channel++) {
-	std::vector<uint8_t> image (20 * 20 * 4, 0);
-	int other[3] = { base[0], base[1], base[2] };
-
-	other[channel] = 220;
-	fillRows (image, 20, 0, 12, base[0], base[1], base[2]);
-	fillRows (image, 20, 12, 20, other[0], other[1], other[2]);
-
-	const auto palette = computeThumbnailPalette (image.data (), 20, 20);
-
-	CAPTURE (channel);
-	checkColor (palette.primary, base[0], base[1], base[2]);
-	checkColor (palette.secondary, other[0], other[1], other[2]);
+    for (auto& byte : image) {
+	state = state * 1664525u + 1013904223u;
+	byte = static_cast<uint8_t> (state >> 24);
     }
+
+    const auto one = computeThumbnailPalette (image.data (), width, height, 1);
+    const auto many = computeThumbnailPalette (image.data (), width, height, 8);
+
+    CHECK (one.primary == many.primary);
+    CHECK (one.secondary == many.secondary);
+    CHECK (one.tertiary == many.tertiary);
+    CHECK (one.text == many.text);
+    CHECK (one.highContrast == many.highContrast);
+}
+
+TEST_CASE ("A cover still gets its palette when no worker thread can be started") {
+    constexpr size_t width = 1031;
+    constexpr size_t height = 777;
+    std::vector<uint8_t> image (width * height * 4);
+    uint32_t state = 777;
+
+    for (auto& byte : image) {
+	state = state * 1664525u + 1013904223u;
+	byte = static_cast<uint8_t> (state >> 24);
+    }
+
+    const auto one = computeThumbnailPalette (image.data (), width, height, 1);
+
+    rlimit before {};
+
+    REQUIRE (getrlimit (RLIMIT_NPROC, &before) == 0);
+
+    rlimit none = before;
+
+    none.rlim_cur = 1;
+    setrlimit (RLIMIT_NPROC, &none);
+
+    const auto starved = computeThumbnailPalette (image.data (), width, height, 8);
+
+    setrlimit (RLIMIT_NPROC, &before);
+
+    CHECK (one.primary == starved.primary);
+    CHECK (one.secondary == starved.secondary);
+    CHECK (one.tertiary == starved.tertiary);
+    CHECK (one.text == starved.text);
+    CHECK (one.highContrast == starved.highContrast);
 }

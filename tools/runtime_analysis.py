@@ -27,6 +27,9 @@ engine is left out (symbols the parsers never reach stay unresolved). seeds fill
 installed workshop items and run starts one target (-t seconds, -j workers) with crashes written to
 build-fuzz/crashes/<target>.
 
+LWE_RA_ITEMS=scenario=item,... swaps the library item of a scenario (and of the swap list) for one that exists in this library; a scenario
+whose item is missing is skipped or fails to load.
+
 Results go to <out dir> (default build/runtime-analysis/<tool>), one folder per scenario with the engine log, the
 sanitizer reports (<tool>.<pid>) or heaptrack's summary, and summary.txt with one line per scenario.
 Suppressions are in tools/runtime_analysis/.
@@ -84,7 +87,7 @@ def build(tool, jobs):
     target = ROOT / folder
     link = f'-L{SANITIZER_LIBS} -Wl,-rpath,{SANITIZER_LIBS}' if SANITIZER_LIBS.is_dir() else ''
     subprocess.run(['cmake', '-S', str(ROOT), '-B', str(target), '-DCMAKE_BUILD_TYPE=Release',
-                    f'-DLWE_SANITIZE={sanitize}', f'-DCMAKE_EXE_LINKER_FLAGS={link}',
+                    f'-DLWE_SANITIZE={sanitize}', '-DLWE_DISABLE_EDITOR=ON', f'-DCMAKE_EXE_LINKER_FLAGS={link}',
                     f'-DCMAKE_SHARED_LINKER_FLAGS={link}'], check=True)
     subprocess.run(['nice', 'cmake', '--build', str(target), '-j', str(jobs)], check=True)
 
@@ -140,7 +143,6 @@ def mapping_rss_kb(pgid):
 
 def print_mapping_growth(rounds, rows=8):
     """which mappings grew between the first and the last round of a swap run"""
-    # a round after the engine died has no mappings to compare
     seen = [(number, snapshot) for number, snapshot in enumerate(rounds, 1) if snapshot]
     if len(seen) < 2:
         return
@@ -366,7 +368,6 @@ REPORT_MARKERS = {
 
 
 def rss_growth(samples):
-    # RSS of the process group over the last 70% of the run (the first 30% is loading), in MB per minute
     if len(samples) < 20:
         return None
     steady = samples[len(samples) * 3 // 10:]
@@ -607,7 +608,17 @@ def fuzz_run(options):
                     f'-workers={options.jobs}', '-print_final_stats=1'], env=env, cwd=work)
 
 
+def apply_item_overrides():
+    global SWAP_ITEMS
+    for pair in filter(None, os.environ.get('LWE_RA_ITEMS', '').split(',')):
+        name, item = pair.split('=')
+        old, extra = SCENARIOS[name]
+        SCENARIOS[name] = (item, extra)
+        SWAP_ITEMS = [item if i == old else i for i in SWAP_ITEMS]
+
+
 def main():
+    apply_item_overrides()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     b = sub.add_parser('build')

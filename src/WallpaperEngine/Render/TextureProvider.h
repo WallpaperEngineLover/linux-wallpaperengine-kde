@@ -30,6 +30,7 @@ public:
     [[nodiscard]] virtual const glm::vec4* getResolution () const = 0;
     [[nodiscard]] virtual bool isAnimated () const = 0;
     [[nodiscard]] virtual bool isReady () const = 0;
+    [[nodiscard]] virtual uint64_t getContentVersion () const { return 0; }
 
     virtual void incrementUsageCount () const = 0;
     virtual void decrementUsageCount () const = 0;

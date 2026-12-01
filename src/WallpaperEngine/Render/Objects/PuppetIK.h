@@ -23,7 +23,6 @@ struct PuppetBoneIK {
     uint32_t flags = 0;
     int depth = 2;
     float rotateDistance = 50.0f;
-    /** "ikrminl"/"ikrmaxl" in radians, "ikce" joints only */
     float minAngle = 0.0f;
     float maxAngle = 0.0f;
     float mass = 1000.0f;
@@ -38,7 +37,6 @@ struct PuppetRopeEnvironment {
     bool wind = false;
     glm::vec3 windDirection = glm::vec3 (0.0f);
     float windStrength = 0.0f;
-    /** wind noise runs over (clock, x / width * 10) */
     float clock = 0.0f;
     float width = 0.0f;
 
@@ -79,7 +77,6 @@ struct PuppetConstraintRule {
     uint32_t flags = 0;
     uint32_t weight = 0;
     uint32_t target = 0;
-    /** flags & 2 only */
     float start = 0.0f;
     float range = 0.00000011920929f;
 };
@@ -95,7 +92,6 @@ struct PuppetIKRig {
     std::vector<std::vector<PuppetConstraintRule>> extraRules;
 };
 
-/** Blends via WE's euler angles, row lengths and position */
 glm::mat4 blendPuppetTransform (const glm::mat4& from, const glm::mat4& to, float weight);
 
 /** sub_14026F4C0 */

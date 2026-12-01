@@ -1,9 +1,11 @@
 #include "HyprlandIPC.h"
 
 #include "SessionBus.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -38,8 +40,7 @@ bool onHyprland (const char* currentDesktop) {
 	return false;
     }
 
-    std::string lowered (currentDesktop);
-    std::ranges::transform (lowered, lowered.begin (), [] (unsigned char c) { return std::tolower (c); });
+    const std::string lowered = WallpaperEngine::Data::Utils::lowerCase (currentDesktop);
     return lowered.find ("hyprland") != std::string::npos;
 }
 }
@@ -108,4 +109,13 @@ WallpaperEngine::Desktop::hyprlandRequest (const std::string& socketPath, const 
     close (fd);
 
     return response;
+}
+
+std::string WallpaperEngine::Desktop::findHyprlandSocket () {
+    const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
+
+    return findHyprlandSocket (
+	runtime != nullptr ? runtime : "", std::getenv ("HYPRLAND_INSTANCE_SIGNATURE"), std::getenv ("WAYLAND_DISPLAY"),
+	std::getenv ("XDG_CURRENT_DESKTOP")
+    );
 }

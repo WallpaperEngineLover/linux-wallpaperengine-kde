@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <memory>
 #include <mutex>
@@ -16,6 +14,7 @@
 #include <stdexcept>
 
 #include "ShaderCache.h"
+#include "ShaderDump.h"
 
 #include "SPIRV/GlslangToSpv.h"
 #include "glslang/Include/ResourceLimits.h"
@@ -184,15 +183,11 @@ describeFailure (const std::string& name, const std::string& stage, const std::s
     }
 
     // the whole thing is ~500 lines with includes, too much for the log every time
-    if (const char* dir = std::getenv ("LWE_SHADER_DUMP_DIR"); dir != nullptr && *dir != '\0') {
-	std::string file = name.empty () ? "shader" : name;
-	std::replace (file.begin (), file.end (), '/', '_');
-	const auto path = std::filesystem::path (dir) / (file + "." + stage + ".glsl");
+    std::string file = name.empty () ? "shader" : name;
+    std::replace (file.begin (), file.end (), '/', '_');
 
-	std::error_code ec;
-	std::filesystem::create_directories (dir, ec);
-	std::ofstream (path) << source;
-	out << "full source written to " << path.string () << '\n';
+    if (const auto path = dumpShaderText (file + "." + stage + ".glsl", source)) {
+	out << "full source written to " << path->string () << '\n';
     }
 
     return out.str ();

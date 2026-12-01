@@ -12,6 +12,10 @@ const WallpaperEngine::Render::Wallpapers::CScene& sceneOf (const v8::FunctionCa
 }
 
 void get_cursor_world_position (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "cursorWorldPosition", "accessed")) {
+	return;
+    }
+
     const auto& scene = sceneOf (info);
 
     info.GetReturnValue ().Set (
@@ -20,6 +24,10 @@ void get_cursor_world_position (const v8::FunctionCallbackInfo<v8::Value>& info)
 }
 
 void get_cursor_screen_position (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "cursorScreenPosition", "accessed")) {
+	return;
+    }
+
     const auto& scene = sceneOf (info);
 
     info.GetReturnValue ().Set (
@@ -28,12 +36,13 @@ void get_cursor_screen_position (const v8::FunctionCallbackInfo<v8::Value>& info
 }
 
 void get_cursor_left_down (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (JS::rejectInModuleBody (info, "cursorLeftDown", "accessed")) {
+	return;
+    }
+
     ScriptEngine::from (info.GetIsolate ()).noteButtonStateRead ();
     info.GetReturnValue ().Set (sceneOf (info).isCursorLeftDown ());
 }
-
-// read-only properties, writes are ignored instead of aborting the calling script
-void input_set_value (const v8::FunctionCallbackInfo<v8::Value>&) { }
 }
 
 InputObject::InputObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene) :
@@ -41,17 +50,13 @@ InputObject::InputObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
     auto* isolate = engine.getIsolate ();
     const auto context = engine.getContext ();
     const v8::Local<v8::Object> instance = v8::Object::New (isolate);
-    const v8::Local<v8::Function> setter = JS::function (context, input_set_value, {}, 1);
+    const auto accessor = [&] (const char* name, v8::FunctionCallback getter) {
+	JS::defineReadOnlyAccessor (context, instance, name, getter);
+    };
 
-    instance->SetAccessorProperty (
-	JS::name (isolate, "cursorWorldPosition"), JS::function (context, get_cursor_world_position), setter
-    );
-    instance->SetAccessorProperty (
-	JS::name (isolate, "cursorScreenPosition"), JS::function (context, get_cursor_screen_position), setter
-    );
-    instance->SetAccessorProperty (
-	JS::name (isolate, "cursorLeftDown"), JS::function (context, get_cursor_left_down), setter
-    );
+    accessor ("cursorWorldPosition", get_cursor_world_position);
+    accessor ("cursorScreenPosition", get_cursor_screen_position);
+    accessor ("cursorLeftDown", get_cursor_left_down);
 
     this->m_instance.Reset (isolate, instance);
 }

@@ -16,17 +16,26 @@
 
 #include "../Render/TextureProvider.h"
 #include "WallpaperEngine/Render/WallpaperState.h"
+#include "WallpaperEngine/Render/WeTransitions.h"
 #include "WallpaperEngine/VideoPlayback/VideoSegment.h"
 
 #include "WallpaperEngine/Data/Model/Project.h"
 
+namespace argparse {
+class ArgumentParser;
+}
+
 namespace WallpaperEngine::Application {
 using namespace WallpaperEngine::Data::Assets;
+inline constexpr float MIN_PLAYBACK_SPEED = 0.1f;
+
 class ApplicationContext {
 public:
     ApplicationContext (int argc, char* argv[]);
 
     void loadSettingsFromArgv ();
+
+    void applyParsedSettings ();
 
     [[nodiscard]] std::optional<bool> resolveObjectVisibility (int id, const std::string& name) const;
 
@@ -69,7 +78,7 @@ public:
 	bool videoSequence = false;
 	bool beginFirst = false;
 	bool playIntro = false;
-	bool randomTransition = false;
+	std::optional<Render::WeTransition::Choice> transition;
 	int transitionMs = 0;
 
 	[[nodiscard]] bool hasIntro () const { return this->mode == "timer" && this->beginFirst && this->playIntro; }
@@ -114,7 +123,6 @@ public:
 		? &*this->presets[index].values
 		: nullptr;
 	}
-	/** the item chosen when the playlist was selected, so every reader agrees on what was started with */
 	std::optional<std::size_t> startIndex;
 
 	[[nodiscard]] std::size_t initialIndex () const;
@@ -167,6 +175,7 @@ public:
 	    bool disableParticles = false;
 	    bool expandCanvas = false;
 	    bool repairAssets = false;
+	    bool effectBounds = false;
 	    bool postProcessingDisabled = false;
 	    bool ultraPostProcessing = false;
 	    bool displayHDR = false;
@@ -174,6 +183,10 @@ public:
 	    int shadowQuality = 2;
 	    int msaaSamples = 0;
 	    int supersampling = 1;
+	    /** Wallpaper Engine's "resolution" setting: 0 full, 1 half, 2 quarter (renderer flags 0x10 and 0x20) */
+	    int resolution = 0;
+	    /** WE's "reflection" setting (renderer flag 0x80): off leaves _rt_MipMappedFrameBuffer unrefreshed */
+	    bool reflections = true;
 	    std::vector<std::string> disabledObjects;
 	    std::vector<std::string> enabledObjects;
 	    std::vector<std::string> disabledEffects;
@@ -216,8 +229,6 @@ public:
 	    std::string frameLimiter;
 	    std::string transition;
 	    int transitionMs = 0;
-	    /** --transition / --transition-duration or their control file keys were given, a playlist's "random" yields
-	     */
 	    bool transitionChosen = false;
 	    bool transitionMsChosen = false;
 	    bool freezeAnimations = false;
@@ -231,6 +242,7 @@ public:
 	    std::optional<int> batteryFPS;
 	    int idlePauseMinutes = 0;
 	    bool pauseOnLock = false;
+	    bool userPause = false;
 	    bool hdr = false;
 	    struct {
 		bool baseOnly = false;
@@ -271,7 +283,6 @@ public:
 	    std::optional<std::string> audioScreen;
 	    std::optional<int> ambientVolume;
 	    HRTF_MODE hrtf;
-	    /** WE's audioinputdevice, audioinputvolume and audioinputthreshold */
 	    WallpaperEngine::Audio::AudioInput input;
 	} audio;
 
@@ -283,6 +294,9 @@ public:
 	    /** WE's brightnessfactor, 1 = as is */
 	    float brightness;
 	    bool reduceFps;
+	    bool scene;
+	    bool video;
+	    std::string sourceMonitor;
 	} leds;
 
 	struct {
@@ -297,6 +311,13 @@ public:
 	    /** In frames, not seconds */
 	    uint32_t delay;
 	    std::filesystem::path path;
+	    bool repeat;
+	    /** the path is a printf pattern with one integer conversion (`frame_%06d.bmp`): every picture gets the next
+	     * number, starting at 0 (implies repeat) */
+	    bool sequence;
+	    uint32_t count;
+	    std::filesystem::path mailbox;
+	    int dmabufFd;
 	} screenshot;
     } settings = {
         .general = {
@@ -403,6 +424,9 @@ public:
             .boost = true,
             .brightness = 1.0f,
             .reduceFps = false,
+            .scene = true,
+            .video = true,
+            .sourceMonitor = "",
         },
         .mouse = {
             .enabled = true,
@@ -413,6 +437,11 @@ public:
             .take = false,
             .delay = 5,
             .path = "",
+            .repeat = false,
+            .sequence = false,
+            .count = 0,
+            .mailbox = "",
+            .dmabufFd = -1,
         },
     };
 
@@ -425,6 +454,36 @@ private:
     int m_argc;
     char** m_argv;
 
+    void addBackgroundArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void
+    addPerformanceArguments (argparse::ArgumentParser& performanceGroup, argparse::ArgumentParser& backgroundGroup);
+    void addAudioArguments (argparse::ArgumentParser& program);
+    void addLedArguments (argparse::ArgumentParser& program);
+    void addScreenshotArguments (argparse::ArgumentParser& program);
+    void addContentArguments (argparse::ArgumentParser& program);
+    void addConfigurationArguments (argparse::ArgumentParser& program);
+    void addDebuggingArguments (argparse::ArgumentParser& program);
+    static void addUsageExamples (argparse::ArgumentParser& program);
+
+    void addDefaultBackgroundArguments (argparse::ArgumentParser& backgroundGroup);
+    void addScreenModeArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addScreenGroupArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addBackgroundSelectionArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addPlacementArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addAlignmentArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addImageArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen);
+    void addDisplayArguments (argparse::ArgumentParser& backgroundGroup);
+    void addPowerArguments (argparse::ArgumentParser& performanceGroup);
+    void addPlaybackArguments (argparse::ArgumentParser& performanceGroup);
+    void addTransitionArguments (argparse::ArgumentParser& performanceGroup);
+    void addPauseArguments (argparse::ArgumentParser& performanceGroup, argparse::ArgumentParser& backgroundGroup);
+    void addVideoArguments (argparse::ArgumentParser& configurationGroup);
+    void addSceneArguments (argparse::ArgumentParser& configurationGroup);
+    void addQualityArguments (argparse::ArgumentParser& configurationGroup);
+    void addInteractionArguments (argparse::ArgumentParser& configurationGroup);
+    void addObjectArguments (argparse::ArgumentParser& configurationGroup);
+    void addAudioObjectArguments (argparse::ArgumentParser& configurationGroup);
+
     void validateAssets ();
     void validateScreenshot () const;
 
@@ -436,9 +495,9 @@ private:
     [[nodiscard]] static std::optional<WallpaperEngine::Data::JSON::JSON>
     parseConfigJson (const std::filesystem::path& path);
     [[nodiscard]] static PlaylistSettings parsePlaylistSettings (const WallpaperEngine::Data::JSON::JSON& playlistJson);
-    void collectPlaylistItems (
+    static void collectPlaylistItems (
 	const WallpaperEngine::Data::JSON::JSON& playlistJson, const std::string& name, PlaylistDefinition& definition
-    ) const;
+    );
     [[nodiscard]] std::optional<PlaylistDefinition> buildPlaylistDefinition (
 	const WallpaperEngine::Data::JSON::JSON& playlistJson, const std::string& fallbackName
     ) const;
@@ -448,4 +507,6 @@ private:
     std::map<std::string, PlaylistDefinition> m_configPlaylists;
     bool m_loadedConfigPlaylists = false;
 };
+
+bool screenshotPatternValid (const std::string& pattern);
 }

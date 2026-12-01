@@ -104,6 +104,7 @@ if [ -f "$deb" ]; then
 fi
 
 if [ "$kind" = deb ]; then
+    sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 -y install coreutils >/dev/null 2>&1; true'
     out=$(cdp 'window.electronAPI.updates.installApp()' 1500); sleep 20
     version=$(sshv 'dpkg-query -W -f="\${Version}" we-manager 2>/dev/null')
     [ "$version" = 0.99.0 ] && pass "the .deb update installed (we-manager $version)" || fail "after installApp the package is $version: $out"
@@ -130,6 +131,7 @@ if echo "$out" | grep -q '"installed": true'; then
 fi
 if [ "$kind" = deb ]; then
     for _ in $(seq 30); do [ "$(cdp '1 + 1' 20)" = 2 ] && break; sleep 3; done
+    sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 -y install coreutils >/dev/null 2>&1; true'
     out=$(cdp "window.electronAPI.updates.installApp('v0.98.0')" 1500); sleep 20
     version=$(sshv 'dpkg-query -W -f="\${Version}" we-manager 2>/dev/null')
     [ "$version" = 0.98.0 ] && pass "the .deb went back to 0.98.0" || fail "after installApp('v0.98.0') the package is $version: $out"

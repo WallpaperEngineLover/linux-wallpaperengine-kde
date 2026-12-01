@@ -6,9 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "WallpaperEngine/Data/Utils/ByteOut.h"
+
 namespace WallpaperEngine::Led::OpenRgb {
 constexpr uint32_t kProtocolVersion = 3;
 constexpr size_t kHeaderSize = 16;
+// an UpdateLeds packet counts its LEDs in 16 bits
+constexpr uint32_t kMaxLeds = 65535;
 
 enum PacketId : uint32_t {
     RequestControllerCount = 0,
@@ -20,7 +24,7 @@ enum PacketId : uint32_t {
     SetCustomMode = 1100,
 };
 
-void put32 (std::vector<uint8_t>& out, uint32_t value);
+using Data::Utils::put32;
 
 struct Header {
     uint32_t device = 0;

@@ -66,7 +66,6 @@ int main (int argc, char** argv) {
     ALuint source;
     alGenSources (1, &source);
 
-    // sf::Music: buffers of rate * channels samples, one second
     const size_t chunk = static_cast<size_t> (rate) * channels * 2;
 
     for (size_t done = 0; done < dataSize; done += chunk) {

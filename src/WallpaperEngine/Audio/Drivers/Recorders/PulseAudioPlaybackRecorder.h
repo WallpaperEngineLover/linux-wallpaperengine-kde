@@ -25,7 +25,6 @@ public:
 	std::string monitorName;
 	bool captureLost = false;
 	pa_context* context = nullptr;
-	/** capture thread only: the device asked for and what the source list lookup found so far */
 	std::string wantedInput = "default";
 	std::string defaultMonitor;
 	std::string foundSource;
@@ -39,7 +38,6 @@ public:
 	bool monitor = false;
     };
 
-    /** the server's sources, what --audio-input takes; nothing when the sound server did not answer in time */
     [[nodiscard]] static std::optional<std::vector<InputInfo>> listInputs ();
 
     PulseAudioPlaybackRecorder ();

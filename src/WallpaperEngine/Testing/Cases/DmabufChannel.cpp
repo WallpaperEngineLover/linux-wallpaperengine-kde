@@ -3,6 +3,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "WallpaperEngine/Render/FrameDmabufExporter.h"
 #include "WallpaperEngine/WebBrowser/IPC/DmabufChannel.h"
 
 using namespace WallpaperEngine::WebBrowser::IPC;
@@ -131,4 +132,36 @@ TEST_CASE ("the receiver notices the host going away and a frame without planes 
     CHECK (closed);
 
     close (mainEnd);
+}
+
+TEST_CASE ("pieces of a split output are blitted into the rows the screenshot bitmap puts them in", "[dmabuf]") {
+    using WallpaperEngine::Render::FrameDmabufExporter;
+    using Rectangle = FrameDmabufExporter::Rectangle;
+
+    FrameDmabufExporter::Piece whole;
+
+    whole.width = 1280;
+    whole.height = 720;
+
+    CHECK (FrameDmabufExporter::destination (whole, 720) == Rectangle { 0, 0, 1280, 720 });
+
+    whole.source.vflip = true;
+    CHECK (FrameDmabufExporter::destination (whole, 720) == Rectangle { 0, 720, 1280, 0 });
+
+    FrameDmabufExporter::Piece right;
+
+    right.x = 960;
+    right.width = 960;
+    right.height = 1080;
+    CHECK (FrameDmabufExporter::destination (right, 1080) == Rectangle { 960, 0, 1920, 1080 });
+
+    FrameDmabufExporter::Piece below;
+
+    below.y = 100;
+    below.width = 960;
+    below.height = 980;
+    CHECK (FrameDmabufExporter::destination (below, 1080) == Rectangle { 0, 0, 960, 980 });
+
+    below.source.vflip = true;
+    CHECK (FrameDmabufExporter::destination (below, 1080) == Rectangle { 0, 980, 960, 0 });
 }

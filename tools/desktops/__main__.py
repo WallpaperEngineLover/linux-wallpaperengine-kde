@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 
-from .runner import REPO, ROOTFS, Userland
+from .runner import REPO, ROOTFS
 from .session import KINDS, Session, Unsupported
 
 FEDORA_PACKAGES = REPO / "tools/desktops/rootfs-fedora.txt"

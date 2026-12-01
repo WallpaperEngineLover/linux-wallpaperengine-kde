@@ -31,6 +31,30 @@ Data locations (all overridable):
   differences.
 - `crop.py <id> <ours.png> <out.png> x y w h [zoom]` - same region of both side by side.
 
+`probes/` has the scene generators and readers of the behaviour checks against live WE (2026-11-11). Each `make`s a scene (or
+a set), you render it with `render_we.py` (live WE) and `render_ours.sh` (`LWE_WORKSHOP_DIR=<root>`), and `read` prints what the
+picture shows, so the two outputs can be diffed:
+
+- `vector_string.py` - what a script's string (or Vec of another size) does to a vector property (`color`, `scale`, `origin`,
+  `size`): one scene per case, 26 returns per property.
+- `user_texture_cover.py` - how a user texture fits its layer, solid layer and ordinary image object of an `"instanced": true`
+  model, wide/tall/square test images made of coded cells. WE only loads user files through a workshop style preset
+  (`<root>/9000012` depends on `<root>/9000011`, which needs a `scene.pkg`) and the property type is `scenetexture`.
+- `material_constants.py` - constants of an image object's own material with an animation or script (grab several frames).
+- `text_enum_fallback.py` - horizontalalign / verticalalign strings WE does not know (table lookup, first entry wins: left and center); `make <dir>`, render with `render_we.py` and `render_ours.sh`/`headless_render.sh`, `read <png>` prints where each text sits.
+- `shader_if_expressions.py` - 53 `#if` / `#elif` expressions in one scene (undefined identifiers, `defined`, `%`, ternary, shifts, bit operators, hex, float literals, division by zero, macro recursion, comments, suffixes): green where the branch is taken, red where not, black where the shader failed to build. WE under Wine and this engine give the same answer on all of them (the first 20 also on the Windows VM) since the engine evaluates `#if` itself (`Render/Shaders/ConditionalDirectives.cpp`).
+- `resolution_scale.py` - generator for a static scene (four effect tiles on a high detail texture) for WE's resolution setting; `compare` prints how far each engine's reduced frame is from its own full one. The blur and blur_precise tiles did not render in WE under Wine, so the check was made on library scenes instead: set `general.user.resolution` of both users in `we28/config.json` to `quarter`/`half`, run `render_we.py <ids>` (FORCE=1), render this engine with `--resolution`, and compare the Laplacian energy of the frames (quarter over full agreed to three digits on three scenes).
+- `pointer_state.py` - a shader that shows `g_PointerPosition` and `g_PointerState` as colours; `plan we|ours free|held` prints the pointer plan for `wine/we_cursor.sh` and for `LWE_HEADLESS_CURSOR_PATH` (time 0 so the short headless render sees it); same values in both.
+- `systemfonts.py` - one text per `systemfont_*` family; `read <png>` prints each ink box and its width relative to the first. Capture WE with `winvm/scene_shot.sh` (real Windows fonts) and this engine with `headless_render.sh`: Wine has no Windows fonts.
+- `api_cases.py` - generic script API probe: each group (`api_cases.py list`) is a list of JS expressions run in order in the third update, one text line per case; `make <dir> <group>` (or `<group>_<n>` for one case). Groups cover the scene/layer/effect/engine/input API, `createScriptProperties`, `localStorage`, value coercions, scene settings (`sceneset`), light and group values (`layervalues`) and the script JavaScript environment (`jsenv1`-`jsenv12`: globals, ICU-less locale methods, V8 14.7 built-ins, base64/hex, `fuzz1`/`fuzz2`: hashes of about 125 built-in behaviours, `modules1`: WEMath/WEColor imports). Render with `render_we.py <dir>` and `render_ours.sh` (a private `LWE_WORKSHOP_DIR` root holding the scene dirs, `JOBS=1`), then `line_pairs.py <we frame> <ours png> <prefix> [lines] [--stacks]` stacks the text lines of both pictures. A regex literal with `\p{}` kills a whole probe script in WE (early error), build such cases with `new RegExp` in a try.
+- `voronoi/` - the glass shatter transition's `CreateVoronoiFacets` of the original (`cloneextensions64.dll`) as an oracle: `voronoi_oracle.c` (built with `python3 -m ziglang cc -target x86_64-windows-gnu`, run under Wine, bounds -1 -1 1 1) and `make_cases.py <out dir> [count] [first seed]` (CRT `rand()` site sets as the transition draws them, one answer file each); `LWE_VORONOI_DIR=<out dir> tests "[.realvoronoi]"` compares the cells, their corner order and the facet order. Same corners, corner order, first corner and facet order on 100 sets.
+- `size_assign.py` - does `layer.size = Vec2` change the drawn size (`make <dir> [--image]`, `read <png> [--we]`): no, in both engines.
+- `microtask_order.py` - promise reaction, async function and timer order after the third update, and what a property script that returns a promise or thenable does: identical in both.
+- `preset_layers.py` + `ours_presets.sh` - the `general.wpresets` format and how a user preset layers over a workshop preset:
+  `preset_layers.py config` adds the saved presets to the rig's config.json (back it up and put it back), WE is started with
+  `WE_EXTRA_ARGS="-preset <name>" render_we.py <root>/9000002/project.json`, this engine gets a private Steam tree with one
+  playlist per case.
+
 `wine/` has the lower level real-WE helpers:
 
 - `we_led.sh <scene dir> <out dir>`, `we_patch_led.py`, `gdb_force_led.py`, `led_scenes.py`, `cuestub/` - WE's LED plugin under Wine: a stub of the
@@ -82,6 +106,7 @@ Data locations (all overridable):
   1.21.1 reads from the exe's folder; without the variable the file is removed again. Compare with this engine's
   `--hrtf on`. A sink left as the private server's default by another test (e.g. one with a headphone form factor)
   takes WE's audio away from `lwe_null`: `pactl set-default-sink lwe_null` first.
+- `WE_PULSE_SERVER=unix:<socket> WE_PULSE_COOKIE=<file>` (`audio_sink.sh env` prints both) lets `render_we.py` capture a private sink's monitor for the spectrum, so a tone played into the sink drives audio reactive layers.
 - `WE_WINE_DIR=<wine build root> WE_PREFIX=<prefix>` run WE on another Wine (e.g. WineHQ 11.0 unpacked into
   `~/.local/share/wine11`, prefix `~/.local/share/we_live/wineprefix11` with upstream DXVK 3.1.1 PE DLLs and
   mscoree/mshtml disabled), `WE_WINEDEBUG` sets WINEDEBUG.
@@ -160,6 +185,10 @@ firmware variables, the ISO, and `share/`, which Windows sees as `\\10.0.2.4\qem
 - The evaluation has to be activated online once or it reports "expired" and shuts down every hour:
   `WINVM_RESTRICT=off winvm.sh start`, `winvm.sh run -c 'cscript //nologo C:\Windows\System32\slmgr.vbs /ato'`, then
   boot it offline again (90 days). Otherwise the network is `restrict=on`: nothing but the SMB share.
+- After 42 days the account's password expires and the VM stops at the login screen (the agent never starts, `winvm.sh run`
+  times out): click the password box (`qmp.py <sock> pointer 620 460 1280 800`, `click left`), `type we`, `keys ret`, OK, enter `we`
+  as the new password twice (Windows accepts the same one), OK, then
+  `winvm.sh run -c 'net accounts /maxpwage:unlimited; Set-LocalUser -Name we -PasswordNeverExpires $true'`.
 - `winvm.sh bootstrap` once: types the agent installer into Win+R. The agent (`agent.ps1`, a logon task) runs every
   script `winvm.sh run <file.ps1 | -c '...'>` drops into the share and returns its output. GUI programs go through
   `winvm.sh launch <exe> [args]` (a one-off scheduled task; a program started from a job inherits its output handles
@@ -169,6 +198,7 @@ firmware variables, the ISO, and `share/`, which Windows sees as `\\10.0.2.4\qem
   `launch 'C:\winvm\we28\wallpaper64.exe' '-control openWallpaper -file <scene.json> -monitor 0 -playInWindow -silent'`,
   then `run we_window.ps1` hides the "Wallpaper UI" pop-up (it covers the middle of the window) and prints the client
   rectangle. D3D11 is WARP (Microsoft Basic Display Adapter, feature level 12_1), so heavy scenes are slow.
+- `winvm/scene_shot.sh <scene dir> <out.png> [wait s]` (one agent job per step with a timeout: a stuck agent job blocks every later `winvm.sh run` for up to 10 minutes, then `winvm.sh kill && winvm.sh start`, wait about 90 s for the agent) runs one scene (a loose folder with project.json and scene.json, e.g. a probe's `make` output) on the VM's WE and saves the window's client area; checked 2026-11-12 with `probes/text_enum_fallback.py` and `shader_if_expressions.py`: real Windows gives the same answers as WE under Wine (text enum fallbacks, all 20 `#if` cases). The window is about 1284x781 (the VM screen is 1280x800), the taskbar covers its bottom edge, so read probes by fractions of the scene and keep the layout in the upper part.
 - `grab_frames.py <qmp.sock> <out> <seconds> <x y w h>` decodes the `videotex` kit's frame number from screendumps (~85
   per second), `../videoseam.py` turns such grabs (or `grab_ours.py`'s) into loop seam statistics.
 - `sharedvideo.exe` (built by `wine/sharedvideo/run.sh`'s compiler line) never sees the media engine load on WARP,
@@ -223,11 +253,11 @@ cp wine/rd_trigger.py $WE_LIVE_DIR/`, and `cp wine/qrenderdoc_analytics.json ~/.
   Capture WE and ours within minutes of each other for scenes that follow the clock.
 
   Both engines have to run the same settings: the rig's WE config has `msaa` x2 (`we28/config.json`), so ours needs `--msaa x2`
-  (`phase_scan.py` passes it, `render_ours.sh` does not: `alphatocoverage` materials such as 2924081598's beanstalk come out black
-  without it) and WE's pointer position (`LWE_HEADLESS_CURSOR=0.49792,0.51796`). A scene that changes fast (WE frames one second apart
+  (`phase_scan.py`, `align_scan.py` and `render_ours.sh` pass it: `alphatocoverage` materials such as 2924081598's beanstalk come out
+  black without it) and WE's pointer position (`LWE_HEADLESS_CURSOR=0.49792,0.51796`). A scene that changes fast (WE frames one second apart
   differing by 45) needs offsets a frame apart, not half a second: align with a coarse scan and then refine around the minimum
   (2924081598: frame 126 of the 1/30 s timeline = WE's first capture, 6.3 at 125 and 127 neighbours 15-16, 0.5-1.4 with x2).
-  Compare with `--allow-parallax-overflow` too (both scan tools pass it, `render_ours.sh` does not): ours clamps a parallax displacement
+  Compare with `--allow-parallax-overflow` too (the scan tools and `render_ours.sh` pass it): ours clamps a parallax displacement
   to the image's own size by default, WE does not, so a layer smaller than the screen sits a few pixels off (3468152877's `八重樱1`:
   3.6 px, then the whole item 5.6 -> 1.7). Its y offset still differs by 1.8 px for that layer, unexplained.
 
@@ -242,3 +272,6 @@ cp wine/rd_trigger.py $WE_LIVE_DIR/`, and `cp wine/qrenderdoc_analytics.json ~/.
   renders take far less real time than the scene time they simulate, so the camera is still far away (small moon, 13.8 at the base
   step). Render ours in real time instead (`--fps 15`, no `LWE_FIXED_TIMESTEP`, delay in frames = seconds x 15): 2.2 at 4 s, 11.8 at 2 s,
   14.9 at 8 s.
+- `probes/run_groups.sh <group>...` - one command for `api_cases.py` groups: make, render in live WE and in this engine, `probes/line_diff.py` prints which text lines differ (ink compared with a 2 px tolerance; a wrapped line that is indented differently is not a difference, WE's text drops leading blanks), `OUT=<dir>` keeps the pictures. `material_this.py` writes what `thisObject` is in the script of an image material constant. Groups added 2026-11-14: `depthtest`, `enumjson` (JSON enum strings read back through the table), `meshshape`, `propfuzz9`, `meshmethods1/2` (a 3D model layer made from item 2828779339's `N square.mdl`), `animlayer1`-`4` (the IAnimationLayer of the puppet in item 3641773698).
+- `probes/reflection_probe.py make <dir> [--v4]` - static scene for WE's reflection setting (Knight's background and reflective sheet, fixed lights, no animation): render it with `render_we.py` after setting `general.user.reflection` of both users in `we28/config.json` to true and to false (put the config back), and with this engine with `--reflections on` and `off` (`headless_render.sh`); same frames in both engines, so the pictures can be compared pixel by pixel. It found the missing tangent frame mirror of genericimage2 (see TODO.md).
+- Windows VM settings: live WE there runs as profile `we` of `C:\winvm\we28\config.json`, post-processing `disabled` (the Wine rig's own profile has `enabled`). Render ours with `OURS_ARGS="--post-processing disabled"` when comparing with a VM frame, bloom scenes are brighter otherwise (3800262433).

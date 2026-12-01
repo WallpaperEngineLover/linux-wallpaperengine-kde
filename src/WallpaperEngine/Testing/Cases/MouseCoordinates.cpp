@@ -6,7 +6,6 @@
 
 #include "WallpaperEngine/Render/Wallpapers/MouseMapping.h"
 
-// GLFW y down, GL y up
 TEST_CASE ("GLFW to OpenGL coordinate conversion") {
     const int framebufferHeight = 1080;
 
@@ -39,7 +38,6 @@ TEST_CASE ("Wayland to OpenGL coordinate conversion") {
     CHECK_THAT (openglY, Catch::Matchers::WithinULP (540.0, 0));
 }
 
-// normalized: 0 bottom, 1 top
 TEST_CASE ("OpenGL to normalized coordinate conversion") {
     const int viewportY = 0;
     const int viewportHeight = 1080;
@@ -57,7 +55,6 @@ TEST_CASE ("OpenGL to normalized coordinate conversion") {
     CHECK (std::abs (normalizedY - 0.5) < 0.001);
 }
 
-// CEF has y down
 TEST_CASE ("OpenGL to CEF coordinate conversion") {
     const int viewportHeight = 1080;
     const int viewportY = 0;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <glm/gtc/constants.hpp>
 
 using namespace WallpaperEngine::Audio;
 
@@ -89,7 +90,7 @@ void SpectrumAnalyzer::analyze (int channels, float* bands) {
 	    }
 
 	    const auto x = static_cast<float> (bin - 1);
-	    const float weight = TILT - std::cos (x * 3.1415927f / lastBin) * (1.0f - TILT);
+	    const float weight = TILT - std::cos (x * glm::pi<float> () / lastBin) * (1.0f - TILT);
 	    const float magnitude = std::sqrt (weight * power);
 	    const int target = static_cast<int> (std::pow (x / lastBin, BAND_EXPONENT) * 64.0f) % 64;
 

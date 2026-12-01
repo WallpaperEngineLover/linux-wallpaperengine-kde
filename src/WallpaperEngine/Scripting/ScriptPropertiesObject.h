@@ -26,17 +26,22 @@ namespace WallpaperEngine::Scripting {
 class ScriptEngine;
 class ScriptPropertiesObject {
 public:
-    /** What createScriptProperties () returns until finish (): the add*() defaults in declaration order, used when the
-     *  scene's scriptproperties don't set a name */
+    struct Setting {
+	std::string name;
+	v8::Global<v8::Value> value;
+	v8::Global<v8::Value> config;
+    };
+
     struct Creator {
-	std::vector<std::pair<std::string, v8::Global<v8::Value>>> defaults;
+	std::vector<Setting> defaults;
+	int order = 0;
+	v8::Global<v8::Object> result;
 	const Data::Model::DynamicValue* owner = nullptr;
 	void* handle = nullptr;
     };
 
     struct Instance {
 	Data::Model::DynamicValue* value = nullptr;
-	/** add*() defaults and values a script assigned, WE's scriptProperties is a plain object that keeps them */
 	std::map<std::string, v8::Global<v8::Value>> assigned;
 	void* handle = nullptr;
     };
@@ -57,8 +62,6 @@ public:
     Instance& newInstance (Data::Model::DynamicValue& value);
     [[nodiscard]] Instance* instanceAt (void* handle) const { return m_instanceHandles.find (handle); }
 
-    /** The script of this value is going away: its creators and instances are freed, the JS objects that still hold
-     * their handles find nothing */
     void release (const Data::Model::DynamicValue& value);
     void rebind (const Data::Model::DynamicValue& from, Data::Model::DynamicValue& to);
 

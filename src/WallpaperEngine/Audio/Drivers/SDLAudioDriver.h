@@ -41,7 +41,6 @@ struct SDLAudioBuffer {
     bool hrtfSet LWE_GUARDED_BY (hrtfMutex) = false;
     StreamHrtf hrtf LWE_GUARDED_BY (hrtfMutex) {};
 
-    /** audio callback only: the filters of this callback, OpenAL's voice state and the decoded input */
     StreamHrtf hrtfMixing {};
     std::array<Hrtf::Channel, 2> hrtfChannels {};
     bool hrtfFading = false;
@@ -88,6 +87,11 @@ private:
     /** Changes every time HRTF is turned on, voices and the mixer start over then */
     [[nodiscard]] unsigned getHrtfGeneration () const;
     void mixUpdate (float* out, int frames);
+    void mixVoice (SDLAudioBuffer* buffer, float* out, int frames, Hrtf::Mixer* hrtf);
+    void fillVoiceUpdate (SDLAudioBuffer* buffer, int frames, int channels, bool detached, bool pausing, bool viaHrtf);
+    void deliverVoice (
+	SDLAudioBuffer* buffer, float* out, int frames, int channels, bool ending, bool detached, bool viaHrtf
+    );
     void mixHrtf (const std::vector<SDLAudioBuffer*>& voices, float* out, int frames);
 
     // frames WE's OpenAL Soft mixes per update: its 20 ms default (882 at 44.1 kHz) as a multiple of the WASAPI period

@@ -1,14 +1,17 @@
 #include "ScriptEngine.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/Maths.h"
 
+#include "WallpaperEngine/Data/Parsers/Localization.h"
 #include "WallpaperEngine/Media/ThumbnailPalette.h"
 
 #include "Adapters/ScriptableObjectAdapter.h"
-#include "DecimalPrefix.h"
 #include "JS.h"
 #include "LimitedAllocator.h"
 #include "ScriptPropertiesObject.h"
 #include "ScriptableObject.h"
+#include "WallpaperEngine/Data/Model/Alignment.h"
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Desktop/UserShortcut.h"
 #include "WallpaperEngine/Logging/Log.h"
@@ -17,9 +20,11 @@
 #include "WallpaperEngine/Scripting/Builtins.generated.h"
 
 #include <libplatform/libplatform.h>
+#include <span>
 
 #include "WallpaperEngine/Data/Utils/FloatCompare.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -66,8 +71,7 @@ v8::MaybeLocal<v8::Module> resolveModule (
 // scenescript64's lookup: the lowercased name under scripts/jsmodules/ plus ".js" ('WEMath' -> wemath.js), one module
 // per name like its resolver (sub_1816469C0)
 v8::MaybeLocal<v8::Module> ScriptEngine::importModule (const std::string& specifier) {
-    std::string name (specifier);
-    std::ranges::transform (name, name.begin (), [] (unsigned char c) { return std::tolower (c); });
+    const std::string name = Data::Utils::lowerCase (specifier);
 
     if (const auto it = this->m_imports.find (name); it != this->m_imports.end ()) {
 	return it->second.Get (this->m_isolate);
@@ -150,29 +154,85 @@ v8::Local<v8::Value> ScriptEngine::userPropertyToJs (Property& property) const {
     return this->dynamicToJs (property);
 }
 
-// real WE spreads a number returned for a vector property over every component and the property stays a
-// vector, so the next update() still gets a Vec
-static bool updateVectorFromNumber (DynamicValue& source, float number) {
+// the property keeps its own vector type and takes as many components as it has
+static void setVector (DynamicValue& source, const glm::vec4& components) {
     switch (source.getType ()) {
-	case DynamicValue::Vec4:
-	    source.update (glm::vec4 (number), DynamicValue::UpdateSource::Script);
-	    return true;
-	case DynamicValue::Vec3:
-	    source.update (glm::vec3 (number), DynamicValue::UpdateSource::Script);
-	    return true;
 	case DynamicValue::Vec2:
-	    source.update (glm::vec2 (number), DynamicValue::UpdateSource::Script);
-	    return true;
+	    source.update (glm::vec2 (components), DynamicValue::UpdateSource::Script);
+	    break;
+	case DynamicValue::Vec3:
+	    source.update (glm::vec3 (components), DynamicValue::UpdateSource::Script);
+	    break;
 	default:
-	    return false;
+	    source.update (components, DynamicValue::UpdateSource::Script);
+	    break;
     }
 }
 
-static bool jsToDynamicValue (v8::Isolate* isolate, v8::Local<v8::Value> val, DynamicValue& source) {
+// a vector property (scenescript64 sub_181620E10 cases 1-3): a number goes to every component, an object needs a
+// number for each component of the property's own type, anything else leaves the property as it was
+static bool assignVector (v8::Isolate* isolate, v8::Local<v8::Value> val, DynamicValue& source) {
+    const auto context = isolate->GetCurrentContext ();
+    const auto type = source.getType ();
+
+    // real WE spreads a number returned for a vector property over every component and the property stays a
+    // vector, so the next update() still gets a Vec
+    if (val->IsNumber ()) {
+	setVector (source, glm::vec4 (static_cast<float> (val.As<v8::Number> ()->Value ())));
+	return true;
+    }
+
+    const size_t count = type == DynamicValue::Vec2 ? 2 : (type == DynamicValue::Vec3 ? 3 : 4);
+    glm::vec4 components (0.0f);
+    bool complete = val->IsObject ();
+
+    for (size_t i = 0; complete && i < count; i++) {
+	static constexpr const char* NAMES[] = { "x", "y", "z", "w" };
+	const v8::Local<v8::Value> component = JS::get (context, val, NAMES[i]);
+
+	if (i == 3 && !component->IsNumber ()) {
+	    components[3] = source.getVec4 ().w;
+	    break;
+	}
+
+	complete = component->IsNumber ();
+
+	if (complete) {
+	    components[static_cast<glm::length_t> (i)] = static_cast<float> (component.As<v8::Number> ()->Value ());
+	}
+    }
+
+    if (!complete) {
+	static bool reported = false;
+
+	if (!reported) {
+	    reported = true;
+	    sLog.error (
+		"Script returned something that is no number or Vec of the property's size for a vector "
+		"property, keeping the previous value"
+	    );
+	}
+
+	return false;
+    }
+
+    setVector (source, components);
+
+    return true;
+}
+
+bool WallpaperEngine::Scripting::jsToDynamicValue (
+    v8::Isolate* isolate, v8::Local<v8::Value> val, DynamicValue& source
+) {
     // undefined from update() means nothing changed this frame; update(source) without a value would zero the property
     // (scale 0, invisible)
     if (val.IsEmpty () || val->IsNullOrUndefined ()) {
 	return false;
+    }
+
+    if (const auto type = source.getType ();
+	type == DynamicValue::Vec2 || type == DynamicValue::Vec3 || type == DynamicValue::Vec4) {
+	return assignVector (isolate, val, source);
     }
 
     const auto context = isolate->GetCurrentContext ();
@@ -183,7 +243,7 @@ static bool jsToDynamicValue (v8::Isolate* isolate, v8::Local<v8::Value> val, Dy
 	// the property keeps its own type (scenescript64 sub_181620E10), "alpha = 1" leaves alpha a float
 	if (source.getType () == DynamicValue::Float) {
 	    source.update (static_cast<float> (number), DynamicValue::UpdateSource::Script);
-	} else if (!updateVectorFromNumber (source, static_cast<float> (number))) {
+	} else {
 	    source.update (number, DynamicValue::UpdateSource::Script);
 	}
 	return true;
@@ -195,64 +255,12 @@ static bool jsToDynamicValue (v8::Isolate* isolate, v8::Local<v8::Value> val, Dy
     }
 
     if (val->IsNumber ()) {
-	const auto number = static_cast<float> (val.As<v8::Number> ()->Value ());
-
-	if (!updateVectorFromNumber (source, number)) {
-	    source.update (number, DynamicValue::UpdateSource::Script);
-	}
+	source.update (static_cast<float> (val.As<v8::Number> ()->Value ()), DynamicValue::UpdateSource::Script);
 	return true;
     }
 
     if (val->IsString ()) {
 	const std::string text = JS::toString (isolate, val);
-
-	// a vector property takes a string like WE's Vec constructors do ("x y z", every number read like parseFloat):
-	// 2719499501's flicker script returns `Vec + number`, which is such a string, and the light keeps its colour
-	if (const auto type = source.getType ();
-	    type == DynamicValue::Vec2 || type == DynamicValue::Vec3 || type == DynamicValue::Vec4) {
-	    glm::vec4 components = source.getVec4 ();
-	    const size_t count = type == DynamicValue::Vec2 ? 2 : (type == DynamicValue::Vec3 ? 3 : 4);
-	    const char* position = text.c_str ();
-	    size_t parsed = 0;
-
-	    for (; parsed < count; parsed++) {
-		float number = 0.0f;
-
-		if (!readDecimalPrefix (position, number)) {
-		    break;
-		}
-
-		components[static_cast<glm::length_t> (parsed)] = number;
-
-		// VectorBuilder takes commas as well
-		while (*position == ' ' || *position == ',') {
-		    position++;
-		}
-	    }
-
-	    if (parsed == 0) {
-		static bool reported = false;
-
-		if (!reported) {
-		    reported = true;
-		    sLog.error (
-			"Script returned a string without a number for a vector property, keeping the previous value"
-		    );
-		}
-
-		return false;
-	    }
-
-	    if (type == DynamicValue::Vec2) {
-		source.update (glm::vec2 (components), DynamicValue::UpdateSource::Script);
-	    } else if (type == DynamicValue::Vec3) {
-		source.update (glm::vec3 (components), DynamicValue::UpdateSource::Script);
-	    } else {
-		source.update (components, DynamicValue::UpdateSource::Script);
-	    }
-
-	    return true;
-	}
 
 	source.update (text, DynamicValue::UpdateSource::Script);
 	return true;
@@ -298,14 +306,9 @@ static bool jsToDynamicValue (v8::Isolate* isolate, v8::Local<v8::Value> val, Dy
     return false;
 }
 
-void ScriptEngine::assignJsValue (v8::Local<v8::Value> val, DynamicValue& target) const {
-    jsToDynamicValue (this->m_isolate, val, target);
+bool WallpaperEngine::Scripting::holdsAngleConstant (const DynamicValue& value, const bool inDegrees) {
+    return inDegrees && (value.getType () == DynamicValue::Float || value.getType () == DynamicValue::Int);
 }
-
-// Objects keep "angles" in radians, scripts get degrees: scenescript64 2.8.42 converts every property whose
-// descriptor has flag 4 on the way in (sub_1816208E0, * 57.29578) and out (sub_181620E10, * 0.017453292), and
-// wallpaper64 only sets that flag on the object "angles" property (sub_1401E0530)
-static bool isDegreeProperty (std::string_view name) { return name == "angles"; }
 
 static DynamicValue scaledAngles (const DynamicValue& value, float factor) {
     switch (value.getType ()) {
@@ -322,12 +325,95 @@ static DynamicValue scaledAngles (const DynamicValue& value, float factor) {
     }
 }
 
-v8::Local<v8::Value> ScriptEngine::propertyToJs (DynamicValue& value, std::string_view name) const {
-    if (!isDegreeProperty (name)) {
+namespace {
+struct PropertyTraits {
+    // enum properties are table lookups on the text of the value, anything unknown gives the default entry
+    std::span<const std::string_view> enumNames;
+    std::string_view enumFallback;
+    // objects keep "angles" in radians, scripts get degrees: scenescript64 2.8.42 converts every property whose
+    // descriptor has flag 4 on the way in (sub_1816208E0, * 57.29578) and out (sub_181620E10, * 0.017453292), and
+    // wallpaper64 only sets that flag on the object "angles" property (sub_1401E0530)
+    bool degrees = false;
+    // an object's colour is held as a Vec4 here and is a Vec3 for scripts in WE (checked in live WE with
+    // tools/wecompare/probes/script_types.py: `'w' in value` is false)
+    bool color = false;
+    // integers in WE, they take ToInt32 of a number: 0.5 gives 0, NaN and Infinity give 0, big values wrap (live WE,
+    // propfuzz3); other properties that happen to hold an integer keep their own handling
+    bool int32 = false;
+};
+}
+
+static const PropertyTraits& propertyTraits (std::string_view name) {
+    static constexpr auto anchor = [] {
+	std::array<std::string_view, Data::Model::ALIGNMENT_NAMES.size () + 1> names { "none" };
+
+	std::ranges::copy (Data::Model::ALIGNMENT_NAMES, names.begin () + 1);
+
+	return names;
+    }();
+    static constexpr std::string_view horizontal[] = { "left", "center", "right" };
+    static constexpr std::string_view vertical[] = { "top", "center", "bottom" };
+    static constexpr std::string_view depthTest[] = { "enabled", "disabled" };
+    static constexpr std::string_view light[] = { "point", "lpoint", "lspot", "ldirectional", "ltube" };
+    static const std::pair<std::string_view, PropertyTraits> table[] = {
+	{ "angles", { .degrees = true } },
+	{ "color", { .color = true } },
+	{ "colorBlendMode", { .int32 = true } },
+	{ "sortorder", { .int32 = true } },
+	{ "maxrows", { .int32 = true } },
+	{ "alignment", { Data::Model::ALIGNMENT_NAMES, "center" } },
+	{ "anchor", { anchor, "none" } },
+	{ "horizontalalign", { horizontal, "left" } },
+	{ "verticalalign", { vertical, "center" } },
+	{ "depthtest", { depthTest, "disabled" } },
+	{ "light", { light, "point" } },
+    };
+    static const PropertyTraits plain;
+
+    for (const auto& [key, traits] : table) {
+	if (key == name) {
+	    return traits;
+	}
+    }
+
+    return plain;
+}
+
+static std::string enumChoice (const PropertyTraits& traits, const std::string& text) {
+    if (traits.enumNames.empty () || std::ranges::find (traits.enumNames, text) != traits.enumNames.end ()) {
+	return text;
+    }
+
+    return std::string (traits.enumFallback);
+}
+
+std::string WallpaperEngine::Scripting::enumPropertyValue (std::string_view property, const std::string& text) {
+    return enumChoice (propertyTraits (property), text);
+}
+
+v8::Local<v8::Value> ScriptEngine::propertyToJs (DynamicValue& value, std::string_view name, bool inDegrees) const {
+    const auto& traits = propertyTraits (name);
+
+    if (traits.color && value.getType () == DynamicValue::Vec4) {
+	DynamicValue rgb (glm::vec3 (value.getVec4 ()));
+
+	return this->dynamicToJs (rgb);
+    }
+
+    // a JSON string of an enum property went through the same table lookup as a script's write: an unknown name
+    // reads back as the table's default (live WE, probes/api_cases.py enumjson)
+    if (value.getType () == DynamicValue::String) {
+	return JS::string (this->m_isolate, enumChoice (traits, value.getString ()));
+    }
+
+    // a float effect constant with "conversion":"rad2deg" is held in radians, its script reads degrees (live WE,
+    // probes/angle_script_units.py)
+    if (!traits.degrees && !holdsAngleConstant (value, inDegrees)) {
 	return this->dynamicToJs (value);
     }
 
-    DynamicValue degrees = scaledAngles (value, 57.29578f);
+    DynamicValue degrees = value.getType () == DynamicValue::Int ? DynamicValue (value.getFloat () * Maths::RAD_TO_DEG)
+								 : scaledAngles (value, Maths::RAD_TO_DEG);
 
     return this->dynamicToJs (degrees);
 }
@@ -347,8 +433,39 @@ static bool matchesPropertyType (v8::Local<v8::Value> val, const DynamicValue& t
     }
 }
 
-void ScriptEngine::assignPropertyJsValue (v8::Local<v8::Value> val, DynamicValue& target, std::string_view name) const {
+void ScriptEngine::assignPropertyJsValue (
+    v8::Local<v8::Value> val, DynamicValue& target, std::string_view name, bool inDegrees
+) const {
     if (val.IsEmpty () || !matchesPropertyType (val, target)) {
+	return;
+    }
+
+    // an integer result (return 300, or a double that happens to be whole) must not be read as radians because the
+    // JSON default made the value an Int: live WE draws `return 300` on a rad2deg angle at 300 degrees (Windows VM)
+    if (val->IsNumber () && holdsAngleConstant (target, inDegrees)) {
+	target.update (
+	    static_cast<float> (val.As<v8::Number> ()->Value ()) * Maths::DEG_TO_RAD, DynamicValue::UpdateSource::Script
+	);
+	return;
+    }
+
+    // enum properties are table lookups on the text of the value: a name that is not in the table (another spelling, a
+    // number) sets the table's default entry (live WE probes api_cases.py propfuzz4)
+    const auto& traits = propertyTraits (name);
+
+    if (!traits.enumNames.empty ()) {
+	if (val->IsNullOrUndefined ()) {
+	    return;
+	}
+
+	const v8::TryCatch tryCatch (this->m_isolate);
+	v8::Local<v8::String> text;
+
+	if (!val->ToString (this->getContext ()).ToLocal (&text)) {
+	    return;
+	}
+
+	target.update (enumChoice (traits, JS::toString (this->m_isolate, text)), DynamicValue::UpdateSource::Script);
 	return;
     }
 
@@ -364,18 +481,25 @@ void ScriptEngine::assignPropertyJsValue (v8::Local<v8::Value> val, DynamicValue
 	return;
     }
 
-    if (!isDegreeProperty (name)) {
+    if (traits.int32 && val->IsNumber ()) {
+	target.update (val->Int32Value (this->getContext ()).FromMaybe (0), DynamicValue::UpdateSource::Script);
+	return;
+    }
+
+    // a number goes into every component as it is and is shown multiplied by 57.29578 afterwards, only a vector is
+    // converted from degrees on the way in (live WE: angles = 1 reads back 57.29578, angles = Vec3 reads back as given)
+    if (!traits.degrees || val->IsNumber ()) {
 	jsToDynamicValue (this->m_isolate, val, target);
 	return;
     }
 
-    DynamicValue degrees = scaledAngles (target, 57.29578f);
+    DynamicValue degrees = scaledAngles (target, Maths::RAD_TO_DEG);
 
     if (!jsToDynamicValue (this->m_isolate, val, degrees)) {
 	return;
     }
 
-    const DynamicValue radians = scaledAngles (degrees, 0.017453292f);
+    const DynamicValue radians = scaledAngles (degrees, Maths::DEG_TO_RAD);
 
     switch (radians.getType ()) {
 	case DynamicValue::Float:
@@ -558,6 +682,11 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
 
     this->m_context.Reset (this->m_isolate, context);
 
+    // the host's names come first in live WE's global object, before the classes of baseclasses.js
+    for (const char* name : { "thisLayer", "thisObject", "engine", "input", "localStorage", "context" }) {
+	JS::define (context, context->Global (), name, v8::Undefined (this->m_isolate));
+    }
+
     // WE's own Vec2/Vec3/Vec4/Mat3/Mat4 classes, the natives below only create instances of them
     if (const auto baseClasses = this->readScriptAsset ("scripts/jsclasses/baseclasses.js"); baseClasses.has_value ()) {
 	this->evaluateGlobalScript (*baseClasses, "baseclasses.js");
@@ -577,7 +706,17 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
     this->m_localStorageObject = std::make_unique<LocalStorageObject> (
 	this->m_isolate, context,
 	LocalStorageObject::Host {
-	    .identity = [&scene] { return scene.getSceneFile ().generic_string (); },
+	    .identity =
+		[&scene] {
+		    // the editor's preview runs a staged copy: the project's own path keeps the stores of one project
+		    // together between runs
+		    if (const char* named = std::getenv ("LWE_LOCALSTORAGE_IDENTITY");
+			named != nullptr && named[0] != '\0') {
+			return std::string (named);
+		    }
+
+		    return scene.getSceneFile ().generic_string ();
+		},
 	    .screen = [&scene] { return scene.getStorageScreen (); },
 	    .evaluatingModuleBody = [this] { return this->isEvaluatingModuleBody (); },
 	}
@@ -590,10 +729,16 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
 
     JS::define (context, global, "engine", this->m_engineObject->getInstance ());
     JS::define (context, global, "input", this->m_inputObject->getInstance ());
-    JS::define (context, global, "thisScene", this->m_sceneObject->getInstance ());
-    JS::define (context, global, "console", this->m_consoleObject->getInstance ());
+    // live WE: console is writable and configurable but not enumerable, `context` is an empty plain object
+    global
+	->DefineOwnProperty (
+	    context, JS::name (this->m_isolate, "console"), this->m_consoleObject->getInstance (), v8::DontEnum
+	)
+	.Check ();
     JS::define (context, global, "localStorage", this->m_localStorageObject->getInstance ());
+    JS::define (context, global, "context", v8::Object::New (this->m_isolate));
     JS::define (context, global, "shared", v8::Object::New (this->m_isolate));
+    JS::define (context, global, "thisScene", this->m_sceneObject->getInstance ());
 }
 
 ScriptEngine::~ScriptEngine () {
@@ -603,7 +748,6 @@ ScriptEngine::~ScriptEngine () {
     // its thread talks to the isolate
     this->m_watchdog.reset ();
 
-    // every handle has to go before the isolate does
     this->m_scriptModules.clear ();
     this->m_animationLayerEndedCallbacks.clear ();
     this->m_imports.clear ();
@@ -625,7 +769,6 @@ ScriptEngine::~ScriptEngine () {
 }
 
 namespace {
-// the line the first stack frame inside `context` points at, with a caret under the column
 std::string sourceExcerpt (const std::string& stack, const char* context, const std::string& source) {
     const std::string marker = std::string (context) + ":";
     const auto at = stack.find (marker);
@@ -764,7 +907,6 @@ ScriptLayerHandle ScriptEngine::createLayerScript (
 
     this->ensureLayerRegistry ();
 
-    // initial scriptProperties and text as temporary globals for the IIFE
     const v8::Local<v8::Object> seedProps = v8::Object::New (this->m_isolate);
 
     for (auto& [name, dynVal] : initialScriptProps) {
@@ -953,7 +1095,6 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
 	}
     }
 
-    // drop the closures so GC can collect them
     if (const auto layers = JS::get (context, this->getGlobalThis (), "__textLayers"); layers->IsObject ()) {
 	layers.As<v8::Object> ()->Delete (context, static_cast<uint32_t> (handle)).FromMaybe (false);
     }
@@ -1237,7 +1378,6 @@ void ScriptEngine::bindThisLayer (ScriptableObject& object, LoadedModule* module
     if (module->thisObject.IsEmpty ()) {
 	const auto owner = module->thisObjectFactory (*this);
 
-	// an effect's material only exists once its passes are set up, ask again next time
 	if (owner->IsNullOrUndefined ()) {
 	    JS::set (context, global, "thisObject", owner);
 	    return;
@@ -1277,14 +1417,13 @@ void ScriptEngine::dispatchAnimationEvents () {
 	    JS::set (context, eventObject, "name", JS::string (this->m_isolate, event.name));
 	    JS::set (context, eventObject, "frame", v8::Number::New (this->m_isolate, event.frame));
 
-	    v8::Local<v8::Value> args[] = { eventObject, this->propertyToJs (module.value, module.propertyName) };
+	    v8::Local<v8::Value> args[] = { eventObject, this->moduleToJs (module) };
 	    v8::Local<v8::Value> result;
 
 	    if (!this->call (module, "animationEvent", 2, args).ToLocal (&result)) {
 		logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	    } else {
-		// like update(), the handler's return value becomes the property's new value
-		this->assignPropertyJsValue (result, module.value, module.propertyName);
+		this->assignModuleResult (result, module);
 	    }
 
 	    break;
@@ -1298,7 +1437,7 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
     // init() gets the base value once before update() runs, scripts stash it
     {
 	const v8::TryCatch tryCatch (this->m_isolate);
-	v8::Local<v8::Value> initArgs[] = { this->propertyToJs (module.value, module.propertyName) };
+	v8::Local<v8::Value> initArgs[] = { this->moduleToJs (module) };
 	const DynamicValue valueBeforeInit (module.value);
 	v8::Local<v8::Value> initResult;
 
@@ -1310,7 +1449,7 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
 	    && valueBeforeInit.getString () == module.value.getString ()
 	) {
 	    // init() may hand back a different starting value, unless something already moved the property meanwhile
-	    this->assignPropertyJsValue (initResult, module.value, module.propertyName);
+	    this->assignModuleResult (initResult, module);
 	}
     }
 
@@ -1320,6 +1459,25 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
 	v8::Local<v8::Value> applyArgs[] = { this->initialUserProperties () };
 
 	if (this->call (module, "applyUserProperties", 1, applyArgs).IsEmpty ()) {
+	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
+	}
+    }
+
+    // right after, a script that exports applyGeneralSettings() gets WE's general settings, which hold the interface
+    // language only (checked in live WE: one member, `language`, "en-us"; tools/wecompare/probes/general_settings.py)
+    {
+	const v8::TryCatch tryCatch (this->m_isolate);
+	const auto context = this->getContext ();
+	const v8::Local<v8::Object> settings = v8::Object::New (this->m_isolate);
+
+	JS::set (
+	    context, settings, "language",
+	    JS::string (this->m_isolate, Data::Parsers::Localization::interfaceLanguage ())
+	);
+
+	v8::Local<v8::Value> settingsArgs[] = { settings };
+
+	if (this->call (module, "applyGeneralSettings", 1, settingsArgs).IsEmpty ()) {
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	}
     }
@@ -1473,7 +1631,6 @@ void ScriptEngine::dispatchCursorEvent (
     const Scope scope (*this);
     const auto context = this->getContext ();
 
-    // Vec3 per WE's lib.sceneScript.d.ts, scripts call add()/subtract() on them
     const auto makePosition = [this] (const glm::vec3& value) {
 	DynamicValue position (value);
 
@@ -1502,9 +1659,17 @@ void ScriptEngine::dispatchCursorEvent (
 
 	v8::Local<v8::Value> args[] = { event };
 
+	const std::string_view name = handler;
+
+	this->m_inButtonCallback = name == "cursorDown" || name == "cursorUp" || name == "cursorClick";
+	this->m_userCommandAvailable = this->m_inButtonCallback;
+
 	if (this->call (module, handler, 1, args).IsEmpty ()) {
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	}
+
+	this->m_inButtonCallback = false;
+	this->m_userCommandAvailable = false;
     }
 
     this->m_runningModule = nullptr;
@@ -1624,13 +1789,13 @@ void ScriptEngine::dispatchClipEvent (const ScriptableObject& owner, const std::
 	this->m_runningModule = &module;
 	this->bindThisLayer (*module.object, &module);
 
-	v8::Local<v8::Value> args[] = { event, this->propertyToJs (module.value, module.propertyName) };
+	v8::Local<v8::Value> args[] = { event, this->moduleToJs (module) };
 	v8::Local<v8::Value> result;
 
 	if (!this->call (module, "animationEvent", 2, args).ToLocal (&result)) {
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	} else {
-	    this->assignPropertyJsValue (result, module.value, module.propertyName);
+	    this->assignModuleResult (result, module);
 	}
 
 	this->m_runningModule = previous;
@@ -1661,6 +1826,29 @@ v8::MaybeLocal<v8::Value> ScriptEngine::callAsModule (const std::string& key, v8
     return result;
 }
 
+void ScriptEngine::setPropertyDegreesProbe (const std::string& key, std::function<std::optional<bool> ()> probe) {
+    if (const auto it = this->m_scriptModules.find (key); it != this->m_scriptModules.end ()) {
+	it->second.degreesProbe = std::move (probe);
+	it->second.inDegrees.reset ();
+    }
+}
+
+bool ScriptEngine::moduleInDegrees (LoadedModule& module) {
+    if (!module.inDegrees.has_value () && module.degreesProbe) {
+	module.inDegrees = module.degreesProbe ();
+    }
+
+    return module.inDegrees.value_or (false);
+}
+
+v8::Local<v8::Value> ScriptEngine::moduleToJs (LoadedModule& module) const {
+    return this->propertyToJs (module.value, module.propertyName, ScriptEngine::moduleInDegrees (module));
+}
+
+void ScriptEngine::assignModuleResult (v8::Local<v8::Value> result, LoadedModule& module) const {
+    this->assignPropertyJsValue (result, module.value, module.propertyName, ScriptEngine::moduleInDegrees (module));
+}
+
 void ScriptEngine::setThisObjectFactory (
     const std::string& key, std::function<v8::Local<v8::Value> (ScriptEngine&)> factory
 ) {
@@ -1678,7 +1866,6 @@ void ScriptEngine::initializePending () {
     const Scope scope (*this);
     LoadedModule* previous = this->m_runningModule;
 
-    // init () can create layers with scripts of their own
     for (bool again = true; again;) {
 	again = false;
 
@@ -1785,7 +1972,7 @@ void ScriptEngine::tick () {
 	}
 
 	const v8::TryCatch tryCatch (this->m_isolate);
-	v8::Local<v8::Value> args[] = { this->propertyToJs (module.value, module.propertyName) };
+	v8::Local<v8::Value> args[] = { this->moduleToJs (module) };
 	v8::Local<v8::Value> result;
 
 	// scenescript64 keeps the index of the export being called (+1580, 1 = update) for IModelData.replaceData
@@ -1798,7 +1985,7 @@ void ScriptEngine::tick () {
 	    continue;
 	}
 
-	this->assignPropertyJsValue (result, module.value, module.propertyName);
+	this->assignModuleResult (result, module);
     }
 
     this->dispatchAnimationEvents ();
@@ -1809,7 +1996,6 @@ Media::ThumbnailPalette ScriptEngine::thumbnailPaletteFor (const Media::MediaSou
 	return {};
     }
 
-    // every module gets the event, decode the cover once per file
     if (this->m_palettePath == *media.cover) {
 	return this->m_palette;
     }
@@ -1822,7 +2008,6 @@ Media::ThumbnailPalette ScriptEngine::thumbnailPaletteFor (const Media::MediaSou
 
 v8::MaybeLocal<v8::Value>
 ScriptEngine::callEvent (LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]) {
-    // with its own layer as thisLayer
     LoadedModule* previous = this->m_runningModule;
     this->m_runningModule = &module;
 

@@ -97,6 +97,26 @@ std::vector<std::filesystem::path> steamLibraries () {
 }
 }
 
+std::vector<std::filesystem::path> Steam::FileSystem::workshopContentDirectories (int appID) {
+    std::vector<std::filesystem::path> found;
+
+    // steamLibraries () refuses to run without a home directory; an editor has no use for that error
+    if (getenv ("HOME") == nullptr) {
+	return found;
+    }
+
+    for (const auto& library : steamLibraries ()) {
+	const auto content = library / "steamapps/workshop/content" / std::to_string (appID);
+	std::error_code error;
+
+	if (std::filesystem::is_directory (content, error)) {
+	    found.push_back (content);
+	}
+    }
+
+    return found;
+}
+
 std::filesystem::path Steam::FileSystem::workshopDirectory (int appID, const std::string& contentID) {
     for (const auto& library : steamLibraries ()) {
 	auto currentpath = library / "steamapps/workshop/content" / std::to_string (appID) / contentID;

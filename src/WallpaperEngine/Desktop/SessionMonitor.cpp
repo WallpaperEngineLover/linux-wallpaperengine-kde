@@ -11,7 +11,6 @@
 #include <poll.h>
 #include <string>
 #include <string_view>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <tuple>
 #include <unistd.h>
@@ -19,6 +18,7 @@
 #include "WallpaperEngine/Desktop/DlopenX11.h"
 #include "WallpaperEngine/Desktop/HyprlandIPC.h"
 #include "WallpaperEngine/Desktop/SessionBus.h"
+#include "WallpaperEngine/Desktop/SessionType.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Logging/ThreadGuard.h"
 #include "nlohmann/json.hpp"
@@ -276,17 +276,11 @@ private:
 class OutputPower {
 public:
     static std::unique_ptr<OutputPower> detect () {
-	const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
-
 	if (const char* sway = std::getenv ("SWAYSOCK"); sway != nullptr && *sway != '\0') {
 	    return std::unique_ptr<OutputPower> (new OutputPower (Kind::Sway, sway));
 	}
 
-	if (auto hypr = findHyprlandSocket (
-		runtime != nullptr ? runtime : "", std::getenv ("HYPRLAND_INSTANCE_SIGNATURE"),
-		std::getenv ("WAYLAND_DISPLAY"), std::getenv ("XDG_CURRENT_DESKTOP")
-	    );
-	    !hypr.empty ()) {
+	if (auto hypr = findHyprlandSocket (); !hypr.empty ()) {
 	    return std::unique_ptr<OutputPower> (new OutputPower (Kind::Hyprland, hypr));
 	}
 
@@ -587,12 +581,10 @@ DBusHandlerResult noteSignal (DBusConnection*, DBusMessage* message, void* data)
 }
 }
 
-SessionMonitor::SessionMonitor () :
-    m_wakeFd (eventfd (0, EFD_CLOEXEC | EFD_NONBLOCK)), m_sources (std::make_unique<Sources> ()) {
+SessionMonitor::SessionMonitor () : m_sources (std::make_unique<Sources> ()) {
 #ifdef LWE_KWIN_DPMS
     // main thread: connectWayland picks the route to the compositor once (Flatpak helper)
-    if (const char* type = std::getenv ("XDG_SESSION_TYPE"); type != nullptr && std::string_view (type) == "wayland"
-	&& std::getenv ("WAYLAND_DISPLAY") != nullptr && isKDESession ()) {
+    if (sessionType () == "wayland" && std::getenv ("WAYLAND_DISPLAY") != nullptr && isKDESession ()) {
 	this->m_sources->kwinDisplay = connectWayland ();
     }
 #endif
@@ -602,10 +594,6 @@ SessionMonitor::SessionMonitor () :
 	    WallpaperEngine::Logging::guardThread ("Session monitor", [this] { this->run (); });
 	});
     } catch (...) {
-	if (this->m_wakeFd >= 0) {
-	    close (this->m_wakeFd);
-	}
-
 #ifdef LWE_KWIN_DPMS
 	if (this->m_sources->kwinDisplay != nullptr) {
 	    wl_display_disconnect (this->m_sources->kwinDisplay);
@@ -618,7 +606,7 @@ SessionMonitor::SessionMonitor () :
 
 SessionMonitor::~SessionMonitor () {
     this->m_stop = true;
-    this->wake ();
+    this->m_wake.wake ();
 
     if (this->m_thread.joinable ()) {
 	this->m_thread.join ();
@@ -626,22 +614,9 @@ SessionMonitor::~SessionMonitor () {
 
     closeBus (this->m_sources->systemBus);
     closeBus (this->m_sources->sessionBus);
-
-    if (this->m_wakeFd >= 0) {
-	close (this->m_wakeFd);
-    }
 }
 
-void SessionMonitor::wake () const {
-    if (this->m_wakeFd >= 0) {
-	const uint64_t one = 1;
-	std::ignore = write (this->m_wakeFd, &one, sizeof (one));
-    }
-}
-
-void SessionMonitor::run () {
-    auto& sources = *this->m_sources;
-
+void SessionMonitor::openSources (Sources& sources) {
     sources.systemBus = privateBus (DBUS_BUS_SYSTEM);
     sources.sessionBus = privateBus (DBUS_BUS_SESSION);
 
@@ -681,7 +656,7 @@ void SessionMonitor::run () {
     }
 
     // an X server tells nothing by itself, it is asked once a second
-    if (const char* type = std::getenv ("XDG_SESSION_TYPE"); type == nullptr || std::string_view (type) == "x11") {
+    if (const auto type = sessionType (); type.empty () || type == "x11") {
 	sources.dpms = std::make_unique<X11Dpms> ();
 
 	if (!sources.dpms->open ()) {
@@ -689,7 +664,7 @@ void SessionMonitor::run () {
 	}
     }
 
-    if (const char* type = std::getenv ("XDG_SESSION_TYPE"); type != nullptr && std::string_view (type) == "wayland") {
+    if (sessionType () == "wayland") {
 	sources.outputPower = OutputPower::detect ();
     }
 
@@ -704,6 +679,115 @@ void SessionMonitor::run () {
 	}
     }
 #endif
+}
+
+bool SessionMonitor::recheckLockState (Sources& sources) {
+    // a call that timed out says nothing, the state from before stays
+    if (!sources.session.empty ()) {
+	if (const auto hint = logindLockedHint (sources.systemBus, sources.session); hint.has_value ()) {
+	    sources.hint = *hint;
+	}
+    }
+
+    std::optional<bool> active;
+    bool saverOnBus = false;
+
+    if (sources.sessionBus != nullptr) {
+	for (const auto& name : SCREEN_SAVERS) {
+	    if (this->m_stop) {
+		break;
+	    }
+
+	    saverOnBus = saverOnBus || dbus_bus_name_has_owner (sources.sessionBus, name.service, nullptr);
+
+	    if (const auto answer = screenSaverActive (sources.sessionBus, name); answer.has_value ()) {
+		active = active.value_or (false) || *answer;
+	    }
+	}
+    }
+
+    if (this->m_stop) {
+	return false;
+    }
+
+    // a locker that went away while locked never sends ActiveChanged(false)
+    sources.screenSaver = active.value_or (saverOnBus && sources.screenSaverSignal == 1);
+
+    if (sources.sessionBus != nullptr) {
+	if (const auto off = mutterDisplayOff (sources.sessionBus); off.has_value ()) {
+	    sources.mutterOff = *off;
+	}
+    }
+
+    const bool locked = sources.hint || sources.screenSaver;
+
+    if (locked != this->m_locked) {
+	this->m_locked = locked;
+	sLog.out (
+	    "Lock: session ", locked ? "locked" : "unlocked", " (logind hint ", sources.hint ? "set" : "clear",
+	    ", screen saver ", sources.screenSaver ? "active" : "inactive", ")"
+	);
+    }
+
+    return true;
+}
+
+bool SessionMonitor::watchBuses (Sources& sources, pollfd (&fds)[4]) {
+    // the blocking calls read the socket and queue whatever else arrived, poll never sees that again
+    bool queued = false;
+
+    for (int i = 0; i < 2; i++) {
+	DBusConnection* bus = i == 0 ? sources.systemBus : sources.sessionBus;
+
+	if (bus != nullptr && dbus_connection_get_is_connected (bus)) {
+	    int fd = -1;
+	    dbus_connection_get_unix_fd (bus, &fd);
+	    fds[1 + i].fd = fd;
+	    queued = queued || dbus_connection_get_dispatch_status (bus) == DBUS_DISPATCH_DATA_REMAINS;
+	}
+    }
+
+    return queued;
+}
+
+bool SessionMonitor::displaysOff (Sources& sources, pollfd (&fds)[4]) {
+    bool displayOff = sources.mutterOff;
+
+    if (sources.dpms != nullptr) {
+	displayOff = displayOff || sources.dpms->blanked ().value_or (false);
+    }
+
+    if (sources.outputPower != nullptr) {
+	const auto now = std::chrono::steady_clock::now ();
+
+	if (now - sources.outputsChecked >= std::chrono::milliseconds (DPMS_POLL_MS)) {
+	    sources.outputsOff = sources.outputPower->blanked ().value_or (false);
+	    sources.outputsChecked = now;
+	}
+
+	displayOff = displayOff || sources.outputsOff;
+    }
+
+#ifdef LWE_KWIN_DPMS
+    if (sources.kwin != nullptr) {
+	if (sources.kwin->failed ()) {
+	    sLog.debug ("Display: lost the Wayland connection used for KWin's DPMS state");
+	    sources.kwin.reset ();
+	} else {
+	    displayOff = displayOff || sources.kwin->allOff ();
+	    sources.kwin->beforePoll ();
+	    fds[3].fd = sources.kwin->fd ();
+	}
+    }
+#endif
+
+    return displayOff;
+}
+
+void SessionMonitor::run () {
+    auto& sources = *this->m_sources;
+
+    SessionMonitor::openSources (sources);
 
     auto nextRecheck = std::chrono::steady_clock::now ();
 
@@ -711,104 +795,20 @@ void SessionMonitor::run () {
 	if (sources.changed.exchange (false) || std::chrono::steady_clock::now () >= nextRecheck) {
 	    nextRecheck = std::chrono::steady_clock::now () + RECHECK_INTERVAL;
 
-	    // a call that timed out says nothing, the state from before stays
-	    if (!sources.session.empty ()) {
-		if (const auto hint = logindLockedHint (sources.systemBus, sources.session); hint.has_value ()) {
-		    sources.hint = *hint;
-		}
-	    }
-
-	    std::optional<bool> active;
-	    bool saverOnBus = false;
-
-	    if (sources.sessionBus != nullptr) {
-		for (const auto& name : SCREEN_SAVERS) {
-		    if (this->m_stop) {
-			break;
-		    }
-
-		    saverOnBus = saverOnBus || dbus_bus_name_has_owner (sources.sessionBus, name.service, nullptr);
-
-		    if (const auto answer = screenSaverActive (sources.sessionBus, name); answer.has_value ()) {
-			active = active.value_or (false) || *answer;
-		    }
-		}
-	    }
-
-	    if (this->m_stop) {
+	    if (!this->recheckLockState (sources)) {
 		break;
-	    }
-
-	    // a locker that went away while locked never sends ActiveChanged(false)
-	    sources.screenSaver = active.value_or (saverOnBus && sources.screenSaverSignal == 1);
-
-	    if (sources.sessionBus != nullptr) {
-		if (const auto off = mutterDisplayOff (sources.sessionBus); off.has_value ()) {
-		    sources.mutterOff = *off;
-		}
-	    }
-
-	    const bool locked = sources.hint || sources.screenSaver;
-
-	    if (locked != this->m_locked) {
-		this->m_locked = locked;
-		sLog.out (
-		    "Lock: session ", locked ? "locked" : "unlocked", " (logind hint ", sources.hint ? "set" : "clear",
-		    ", screen saver ", sources.screenSaver ? "active" : "inactive", ")"
-		);
 	    }
 	}
 
 	pollfd fds[4] = {
-	    { .fd = this->m_wakeFd, .events = POLLIN, .revents = 0 },
+	    { .fd = this->m_wake.fd (), .events = POLLIN, .revents = 0 },
 	    { .fd = -1, .events = POLLIN, .revents = 0 },
 	    { .fd = -1, .events = POLLIN, .revents = 0 },
 	    { .fd = -1, .events = POLLIN, .revents = 0 },
 	};
 
-	// the blocking calls above read the socket and queue whatever else arrived, poll never sees that again
-	bool queued = false;
-
-	for (int i = 0; i < 2; i++) {
-	    DBusConnection* bus = i == 0 ? sources.systemBus : sources.sessionBus;
-
-	    if (bus != nullptr && dbus_connection_get_is_connected (bus)) {
-		int fd = -1;
-		dbus_connection_get_unix_fd (bus, &fd);
-		fds[1 + i].fd = fd;
-		queued = queued || dbus_connection_get_dispatch_status (bus) == DBUS_DISPATCH_DATA_REMAINS;
-	    }
-	}
-
-	bool displayOff = sources.mutterOff;
-
-	if (sources.dpms != nullptr) {
-	    displayOff = displayOff || sources.dpms->blanked ().value_or (false);
-	}
-
-	if (sources.outputPower != nullptr) {
-	    const auto now = std::chrono::steady_clock::now ();
-
-	    if (now - sources.outputsChecked >= std::chrono::milliseconds (DPMS_POLL_MS)) {
-		sources.outputsOff = sources.outputPower->blanked ().value_or (false);
-		sources.outputsChecked = now;
-	    }
-
-	    displayOff = displayOff || sources.outputsOff;
-	}
-
-#ifdef LWE_KWIN_DPMS
-	if (sources.kwin != nullptr) {
-	    if (sources.kwin->failed ()) {
-		sLog.debug ("Display: lost the Wayland connection used for KWin's DPMS state");
-		sources.kwin.reset ();
-	    } else {
-		displayOff = displayOff || sources.kwin->allOff ();
-		sources.kwin->beforePoll ();
-		fds[3].fd = sources.kwin->fd ();
-	    }
-	}
-#endif
+	const bool queued = SessionMonitor::watchBuses (sources, fds);
+	const bool displayOff = SessionMonitor::displaysOff (sources, fds);
 
 	if (displayOff != this->m_displayOff) {
 	    this->m_displayOff = displayOff;
@@ -831,8 +831,7 @@ void SessionMonitor::run () {
 #endif
 
 	if (fds[0].revents & POLLIN) {
-	    uint64_t value;
-	    std::ignore = read (this->m_wakeFd, &value, sizeof (value));
+	    this->m_wake.drain ();
 	}
 
 	// unread messages count against the session bus quota, read them even when only the other bus spoke

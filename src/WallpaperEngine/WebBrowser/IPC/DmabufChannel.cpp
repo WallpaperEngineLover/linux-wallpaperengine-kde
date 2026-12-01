@@ -7,7 +7,6 @@
 
 namespace WallpaperEngine::WebBrowser::IPC {
 namespace {
-    // what travels in the message body, the descriptors ride in the control data
     struct Wire {
 	uint32_t width;
 	uint32_t height;
@@ -19,7 +18,6 @@ namespace {
 	uint64_t offset[DmabufFrame::MAX_PLANES];
     };
 
-    // a message whose body is the wire struct and whose control data is the given buffer
     msghdr makeMessage (iovec& vector, Wire* wire, char* control, const size_t controlLength) {
 	vector = { wire, sizeof (Wire) };
 
@@ -85,6 +83,59 @@ bool sendDmabufFrame (const int socket, const DmabufFrame& frame) {
     return sent == static_cast<ssize_t> (sizeof (wire));
 }
 
+namespace {
+    // the descriptors that came with the message go into the frame, the ones past its planes are closed
+    int takeDescriptors (msghdr& message, DmabufFrame& frame) {
+	int count = 0;
+
+	for (cmsghdr* header = CMSG_FIRSTHDR (&message); header != nullptr; header = CMSG_NXTHDR (&message, header)) {
+	    if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+		continue;
+	    }
+
+	    const int incoming = static_cast<int> ((header->cmsg_len - CMSG_LEN (0)) / sizeof (int));
+	    const int kept = incoming < DmabufFrame::MAX_PLANES ? incoming : DmabufFrame::MAX_PLANES;
+
+	    for (int i = 0; i < incoming; i++) {
+		int descriptor;
+		memcpy (&descriptor, CMSG_DATA (header) + sizeof (int) * i, sizeof (int));
+
+		if (i < kept && count < DmabufFrame::MAX_PLANES) {
+		    frame.fd[count++] = descriptor;
+		} else {
+		    close (descriptor);
+		}
+	    }
+	}
+
+	return count;
+    }
+
+    bool wellFormed (
+	const Wire& wire, const msghdr& message, ssize_t received, int descriptors, uint32_t maxWidth,
+	uint32_t maxHeight
+    ) {
+	return received == static_cast<ssize_t> (sizeof (wire)) && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
+	    && wire.planeCount >= 1 && wire.planeCount <= DmabufFrame::MAX_PLANES
+	    && static_cast<int> (wire.planeCount) == descriptors && wire.width >= 1 && wire.height >= 1
+	    && wire.width <= maxWidth && wire.height <= maxHeight;
+    }
+
+    void fillFromWire (DmabufFrame& frame, const Wire& wire) {
+	frame.width = wire.width;
+	frame.height = wire.height;
+	frame.fourcc = wire.fourcc;
+	frame.modifier = wire.modifier;
+	frame.planeCount = static_cast<int> (wire.planeCount);
+	frame.sequence = wire.sequence;
+
+	for (int i = 0; i < frame.planeCount; i++) {
+	    frame.stride[i] = wire.stride[i];
+	    frame.offset[i] = wire.offset[i];
+	}
+    }
+}
+
 std::optional<DmabufFrame>
 receiveLatestDmabufFrame (const int socket, const uint32_t maxWidth, const uint32_t maxHeight, bool& closed) {
     std::optional<DmabufFrame> latest;
@@ -115,49 +166,14 @@ receiveLatestDmabufFrame (const int socket, const uint32_t maxWidth, const uint3
 	}
 
 	DmabufFrame frame;
-	int count = 0;
+	const int count = takeDescriptors (message, frame);
 
-	for (cmsghdr* header = CMSG_FIRSTHDR (&message); header != nullptr; header = CMSG_NXTHDR (&message, header)) {
-	    if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
-		continue;
-	    }
-
-	    const int incoming = static_cast<int> ((header->cmsg_len - CMSG_LEN (0)) / sizeof (int));
-	    const int kept = incoming < DmabufFrame::MAX_PLANES ? incoming : DmabufFrame::MAX_PLANES;
-
-	    for (int i = 0; i < incoming; i++) {
-		int descriptor;
-		memcpy (&descriptor, CMSG_DATA (header) + sizeof (int) * i, sizeof (int));
-
-		if (i < kept && count < DmabufFrame::MAX_PLANES) {
-		    frame.fd[count++] = descriptor;
-		} else {
-		    close (descriptor);
-		}
-	    }
-	}
-
-	const bool wellFormed = received == static_cast<ssize_t> (sizeof (wire))
-	    && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && wire.planeCount >= 1
-	    && wire.planeCount <= DmabufFrame::MAX_PLANES && static_cast<int> (wire.planeCount) == count
-	    && wire.width >= 1 && wire.height >= 1 && wire.width <= maxWidth && wire.height <= maxHeight;
-
-	if (!wellFormed) {
+	if (!wellFormed (wire, message, received, count, maxWidth, maxHeight)) {
 	    frame.closeAll ();
 	    continue;
 	}
 
-	frame.width = wire.width;
-	frame.height = wire.height;
-	frame.fourcc = wire.fourcc;
-	frame.modifier = wire.modifier;
-	frame.planeCount = static_cast<int> (wire.planeCount);
-	frame.sequence = wire.sequence;
-
-	for (int i = 0; i < frame.planeCount; i++) {
-	    frame.stride[i] = wire.stride[i];
-	    frame.offset[i] = wire.offset[i];
-	}
+	fillFromWire (frame, wire);
 
 	if (latest) {
 	    latest->closeAll ();

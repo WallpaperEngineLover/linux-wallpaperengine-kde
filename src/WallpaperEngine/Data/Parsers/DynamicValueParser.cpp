@@ -67,6 +67,94 @@ std::optional<glm::vec3> relativeAnimationBase (const json& value) {
     return base;
 }
 
+std::optional<std::string> stringOption (const json& options, const char* key) {
+    const auto it = options.find (key);
+
+    return it != options.end () && it->is_string () ? std::optional (it->get<std::string> ()) : std::nullopt;
+}
+
+std::optional<float> numberOption (const json& options, const char* key) {
+    const auto it = options.find (key);
+
+    return it != options.end () && it->is_number () ? std::optional (it->get<float> ()) : std::nullopt;
+}
+
+std::optional<bool> boolOption (const json& options, const char* key) {
+    const auto it = options.find (key);
+
+    return it != options.end () && it->is_boolean () ? std::optional (it->get<bool> ()) : std::nullopt;
+}
+
+PropertyAnimation::Mode animationMode (const std::string& mode) {
+    if (mode == "loop") {
+	return PropertyAnimation::Mode::Loop;
+    }
+
+    return mode == "mirror" ? PropertyAnimation::Mode::Mirror : PropertyAnimation::Mode::Single;
+}
+
+void readAnimationEvents (PropertyAnimation& animation, const json& events) {
+    for (const auto& event : events) {
+	if (event.is_object () && event.contains ("frame") && event.contains ("name")) {
+	    animation.events.push_back (
+		AnimationEvent {
+		    .frame = event["frame"].get<float> (),
+		    .name = event["name"].get<std::string> (),
+		}
+	    );
+	}
+    }
+}
+
+void readAnimationRelations (PropertyAnimation& animation, const json& options) {
+    if (const auto it = options.find ("children"); it != options.end () && it->is_array ()) {
+	for (const auto& child : *it) {
+	    if (child.is_object () && child.contains ("key") && child["key"].is_string ()) {
+		animation.children.push_back (child["key"].get<std::string> ());
+	    }
+	}
+    }
+
+    if (const auto it = options.find ("parent"); it != options.end () && it->is_object ()) {
+	if (it->contains ("key") && (*it)["key"].is_string ()) {
+	    animation.parent = (*it)["key"].get<std::string> ();
+	}
+    }
+}
+
+// the options of an animation; a value of the wrong type is ignored
+void readAnimationOptions (PropertyAnimation& animation, const json& options) {
+    if (const auto name = stringOption (options, "name")) {
+	animation.name = *name;
+    }
+
+    if (const auto fps = numberOption (options, "fps")) {
+	animation.fps = *fps;
+    }
+
+    if (const auto length = numberOption (options, "length")) {
+	animation.length = *length;
+    }
+
+    if (const auto mode = stringOption (options, "mode")) {
+	animation.mode = animationMode (*mode);
+    }
+
+    if (const auto paused = boolOption (options, "startpaused")) {
+	animation.startPaused = *paused;
+    }
+
+    if (const auto wrap = boolOption (options, "wraploop")) {
+	animation.wrapLoop = *wrap;
+    }
+
+    if (const auto it = options.find ("events"); it != options.end () && it->is_array ()) {
+	readAnimationEvents (animation, *it);
+    }
+
+    readAnimationRelations (animation, options);
+}
+
 std::shared_ptr<const PropertyAnimation> parseAnimation (const json& data, const json& value) {
     auto animation = std::make_shared<PropertyAnimation> ();
 
@@ -90,54 +178,8 @@ std::shared_ptr<const PropertyAnimation> parseAnimation (const json& data, const
 
     const auto options = data.find ("options");
 
-    if (options == data.end () || !options->is_object ()) {
-	return animation;
-    }
-
-    if (const auto it = options->find ("name"); it != options->end () && it->is_string ()) {
-	animation->name = it->get<std::string> ();
-    }
-    if (const auto it = options->find ("fps"); it != options->end () && it->is_number ()) {
-	animation->fps = it->get<float> ();
-    }
-    if (const auto it = options->find ("length"); it != options->end () && it->is_number ()) {
-	animation->length = it->get<float> ();
-    }
-    if (const auto it = options->find ("mode"); it != options->end () && it->is_string ()) {
-	const auto mode = it->get<std::string> ();
-	animation->mode = mode == "loop" ? PropertyAnimation::Mode::Loop
-	    : mode == "mirror"           ? PropertyAnimation::Mode::Mirror
-					 : PropertyAnimation::Mode::Single;
-    }
-    if (const auto it = options->find ("startpaused"); it != options->end () && it->is_boolean ()) {
-	animation->startPaused = it->get<bool> ();
-    }
-    if (const auto it = options->find ("wraploop"); it != options->end () && it->is_boolean ()) {
-	animation->wrapLoop = it->get<bool> ();
-    }
-    if (const auto it = options->find ("events"); it != options->end () && it->is_array ()) {
-	for (const auto& event : *it) {
-	    if (event.is_object () && event.contains ("frame") && event.contains ("name")) {
-		animation->events.push_back (
-		    AnimationEvent {
-			.frame = event["frame"].get<float> (),
-			.name = event["name"].get<std::string> (),
-		    }
-		);
-	    }
-	}
-    }
-    if (const auto it = options->find ("children"); it != options->end () && it->is_array ()) {
-	for (const auto& child : *it) {
-	    if (child.is_object () && child.contains ("key") && child["key"].is_string ()) {
-		animation->children.push_back (child["key"].get<std::string> ());
-	    }
-	}
-    }
-    if (const auto it = options->find ("parent"); it != options->end () && it->is_object ()) {
-	if (it->contains ("key") && (*it)["key"].is_string ()) {
-	    animation->parent = (*it)["key"].get<std::string> ();
-	}
+    if (options != data.end () && options->is_object ()) {
+	readAnimationOptions (*animation, *options);
     }
 
     if (animation->wrapLoop) {
@@ -250,6 +292,60 @@ void DynamicValueParser::closeLoop (std::vector<AnimationKeyframe>& keys, const 
 	: AnimationKeyframe::Handle { .enabled = false, .x = last.back.x, .y = last.back.y };
 }
 
+namespace {
+void setNumberOrText (DynamicValue& value, const std::string& str) {
+    std::size_t parsed = 0;
+
+    try {
+	const float f = std::stof (str, &parsed);
+
+	if (parsed == str.size ()) {
+	    value.update (f, DynamicValue::UpdateSource::Initialization);
+	} else {
+	    value.update (str, DynamicValue::UpdateSource::Initialization);
+	}
+    } catch (const std::exception&) {
+	value.update (str, DynamicValue::UpdateSource::Initialization);
+    }
+}
+
+void setFromString (DynamicValue& value, const json& valueIt, bool expectColor) {
+    if (expectColor) {
+	value.update (
+	    WallpaperEngine::Data::Builders::ColorBuilder::parse (valueIt), DynamicValue::UpdateSource::Initialization
+	);
+	return;
+    }
+
+    const std::string str = valueIt;
+    const int size = isNumericVector (str) ? WallpaperEngine::Data::Builders::VectorBuilder::preparseSize (str) : 1;
+
+    if (size == 1) {
+	setNumberOrText (value, str);
+    } else if (size == 2) {
+	value.update (static_cast<glm::vec2> (valueIt), DynamicValue::UpdateSource::Initialization);
+    } else if (size == 3) {
+	value.update (static_cast<glm::vec3> (valueIt), DynamicValue::UpdateSource::Initialization);
+    } else {
+	value.update (static_cast<glm::vec4> (valueIt), DynamicValue::UpdateSource::Initialization);
+    }
+}
+
+void setInitialValue (DynamicValue& value, const json& valueIt, bool expectColor) {
+    if (valueIt.is_string ()) {
+	setFromString (value, valueIt, expectColor);
+    } else if (valueIt.is_number_integer ()) {
+	value.update (valueIt.get<int> (), DynamicValue::UpdateSource::Initialization);
+    } else if (valueIt.is_number_float ()) {
+	value.update (valueIt.get<float> (), DynamicValue::UpdateSource::Initialization);
+    } else if (valueIt.is_boolean ()) {
+	value.update (valueIt.get<bool> (), DynamicValue::UpdateSource::Initialization);
+    } else if (valueIt.is_null ()) {
+	value.update (DynamicValue::UpdateSource::Initialization);
+    }
+}
+}
+
 DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Properties& properties, bool expectColor) {
     auto value = std::make_unique<DynamicValue> ();
     auto valueIt = data;
@@ -269,43 +365,7 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
 	}
     }
 
-    if (valueIt.is_string ()) {
-	if (expectColor) {
-	    value->update (Builders::ColorBuilder::parse (valueIt), DynamicValue::UpdateSource::Initialization);
-	} else {
-	    std::string str = valueIt;
-	    int size = isNumericVector (str) ? Builders::VectorBuilder::preparseSize (str) : 1;
-
-	    if (size == 1) {
-		std::size_t parsed = 0;
-		try {
-		    float f = std::stof (str, &parsed);
-
-		    if (parsed == str.size ()) {
-			value->update (f, DynamicValue::UpdateSource::Initialization);
-		    } else {
-			value->update (str, DynamicValue::UpdateSource::Initialization);
-		    }
-		} catch (const std::exception&) {
-		    value->update (str, DynamicValue::UpdateSource::Initialization);
-		}
-	    } else if (size == 2) {
-		value->update (static_cast<glm::vec2> (valueIt), DynamicValue::UpdateSource::Initialization);
-	    } else if (size == 3) {
-		value->update (static_cast<glm::vec3> (valueIt), DynamicValue::UpdateSource::Initialization);
-	    } else {
-		value->update (static_cast<glm::vec4> (valueIt), DynamicValue::UpdateSource::Initialization);
-	    }
-	}
-    } else if (valueIt.is_number_integer ()) {
-	value->update (valueIt.get<int> (), DynamicValue::UpdateSource::Initialization);
-    } else if (valueIt.is_number_float ()) {
-	value->update (valueIt.get<float> (), DynamicValue::UpdateSource::Initialization);
-    } else if (valueIt.is_boolean ()) {
-	value->update (valueIt.get<bool> (), DynamicValue::UpdateSource::Initialization);
-    } else if (valueIt.is_null ()) {
-	value->update (DynamicValue::UpdateSource::Initialization);
-    }
+    setInitialValue (*value, valueIt, expectColor);
 
     if (data.is_object ()) {
 	if (const auto animation = data.find ("animation");

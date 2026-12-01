@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -17,9 +16,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "WallpaperEngine/Led/LedHub.h"
 #include "WallpaperEngine/Led/LedLayout.h"
 #include "WallpaperEngine/Led/LedOutput.h"
 #include "WallpaperEngine/Led/OpenRgbProtocol.h"
+#include "WallpaperEngine/Led/VideoFeed.h"
 
 using namespace WallpaperEngine::Led;
 using namespace std::chrono_literals;
@@ -283,6 +284,17 @@ TEST_CASE ("A controller description of protocol 3 is read") {
     CHECK_FALSE (OpenRgb::parseController (std::span (data).first (data.size () / 2), 0).has_value ());
 }
 
+TEST_CASE ("A controller with more LEDs than a packet can address is refused") {
+    CHECK (OpenRgb::parseController (controllerData ("Board", { { "Strip", 65535 } }), 0).has_value ());
+    CHECK_FALSE (OpenRgb::parseController (controllerData ("Board", { { "Strip", 65536 } }), 0).has_value ());
+    CHECK_FALSE (
+	OpenRgb::parseController (controllerData ("Board", { { "A", 40000 }, { "B", 40000 } }), 0).has_value ()
+    );
+    CHECK_FALSE (
+	OpenRgb::parseController (controllerData ("Board", { { "A", 65535 }, { "B", 65535 } }), 0).has_value ()
+    );
+}
+
 TEST_CASE ("Leds sit at the centre of their cell in the frame") {
     OpenRgb::Device device;
 
@@ -450,4 +462,116 @@ TEST_CASE ("The output keeps trying while no server is there") {
     CHECK (output.deviceCount () == 0);
     output.stop ();
     CHECK_FALSE (output.running ());
+}
+
+TEST_CASE ("A video frame is cut to the grid with its bottom row first and no filtering") {
+    constexpr int width = 160;
+    constexpr int height = 40;
+    std::vector<uint8_t> frame (width * height * 4, 255);
+
+    for (int row = 0; row < height; row++) {
+	for (int column = 0; column < width; column++) {
+	    uint8_t* pixel = frame.data () + (row * width + column) * 4;
+	    const bool lower = row < height / 2;
+
+	    pixel[0] = lower ? 255 : 0;
+	    pixel[1] = column >= 120 ? 255 : 0;
+	    pixel[2] = lower ? 0 : 255;
+	}
+    }
+
+    std::vector<uint8_t> grid (kFrameBytes);
+    VideoFeed::sample (frame, width, height, grid);
+
+    const auto at = [&] (const int x, const int y) { return grid.data () + (y * kFrameWidth + x) * 3; };
+
+    CHECK (at (0, 0)[2] == 255);
+    CHECK (at (0, 0)[0] == 0);
+    CHECK (at (0, 9)[0] == 255);
+    CHECK (at (0, 9)[2] == 0);
+    CHECK (at (79, 0)[1] == 255);
+    CHECK (at (59, 0)[1] == 0);
+    CHECK (at (60, 0)[1] == 255);
+}
+
+TEST_CASE ("The grid only reads the rows the feed asks for") {
+    for (const auto& [width, height] : { std::pair { 160, 40 }, std::pair { 1920, 1080 }, std::pair { 3840, 2160 },
+					 std::pair { 1001, 333 }, std::pair { 81, 11 } }) {
+	std::vector<uint8_t> full (static_cast<size_t> (width) * height * 4);
+	uint32_t state = 7;
+
+	for (auto& byte : full) {
+	    state = state * 1664525u + 1013904223u;
+	    byte = static_cast<uint8_t> (state >> 24);
+	}
+
+	const auto rows = VideoFeed::sampledRows (width, height);
+	CHECK (rows.size () <= 20);
+	CHECK (std::is_sorted (rows.begin (), rows.end ()));
+
+	std::vector<uint8_t> sparse (full.size (), 0);
+
+	for (const int row : rows) {
+	    const size_t offset = static_cast<size_t> (row) * width * 4;
+
+	    std::copy_n (full.begin () + offset, static_cast<size_t> (width) * 4, sparse.begin () + offset);
+	}
+
+	std::vector<uint8_t> fromFull (kFrameBytes);
+	std::vector<uint8_t> fromSparse (kFrameBytes);
+
+	VideoFeed::sample (full, width, height, fromFull);
+	VideoFeed::sample (sparse, width, height, fromSparse);
+
+	CHECK (fromFull == fromSparse);
+    }
+}
+
+TEST_CASE ("A video feed captures every 750 ms and crossfades to the new grid in steps of 2/15 every 100 ms") {
+    VideoFeed feed;
+    std::vector<std::vector<uint8_t>> sent;
+    int level = 254;
+    const auto start = VideoFeed::Clock::now ();
+    const auto source = [&] (std::vector<uint8_t>& rgba, int& width, int& height) {
+	width = 4;
+	height = 4;
+	rgba.assign (4 * 4 * 4, static_cast<uint8_t> (level));
+	return true;
+    };
+    const auto sink = [&] (std::span<const uint8_t> rgb) { sent.emplace_back (rgb.begin (), rgb.end ()); };
+
+    feed.tick (start, source, sink);
+
+    for (int ms = 100; ms <= 3000; ms += 50) {
+	if (ms == 1500) {
+	    level = 0;
+	}
+
+	feed.tick (start + std::chrono::milliseconds (ms), source, sink);
+    }
+
+    std::vector<int> first;
+
+    first.reserve (sent.size ());
+    for (const auto& grid : sent) {
+	first.push_back (grid[0]);
+    }
+
+    const std::vector<int> expected {
+	0,   0,   0,   0,  0,  0,  0, 0, 33, 67, 101, 135, 169, 203, 237, 254, 220,
+	186, 152, 118, 84, 50, 16, 0, 0, 0,  0,  0,   0,   0,   0,   0,   0,   0,
+    };
+
+    CHECK (first == expected);
+}
+
+TEST_CASE ("The source monitor picks the wallpaper shown on that output") {
+    CHECK (wantsFeed ("", "DP-1", {}));
+    CHECK (wantsFeed ("DP-1", "DP-1", {}));
+    CHECK_FALSE (wantsFeed ("DP-2", "DP-1", {}));
+    CHECK (wantsFeed ("DP-1", "DP-1#2", {}));
+    CHECK_FALSE (wantsFeed ("DP-1", "DP-10#1", {}));
+    CHECK_FALSE (wantsFeed ("DP-1", "", {}));
+    CHECK (wantsFeed ("HDMI-1", "span:DP-1", { "DP-1", "HDMI-1" }));
+    CHECK_FALSE (wantsFeed ("DP-3", "span:DP-1", { "DP-1", "HDMI-1" }));
 }

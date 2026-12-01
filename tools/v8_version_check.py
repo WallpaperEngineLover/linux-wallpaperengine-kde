@@ -22,7 +22,6 @@ import urllib.request
 from pathlib import Path
 
 CACHE = Path.home () / '.cache/lwe-v8-headers'
-# the files that include V8 headers
 PATTERNS = (
     '/Scripting/', 'Objects/CImage.cpp', 'Objects/CMesh.cpp', 'Testing/Cases/ModuleNamespaceTiming.cpp',
     'Testing/Cases/ScriptWatchdog.cpp', 'Testing/Cases/ScriptLimits.cpp'

@@ -17,11 +17,11 @@ cdp() { sshv ". ~/sessenv; cd ~/wem; NODE_EXTRA_CA_CERTS= timeout ${CDP_TIMEOUT:
 [ -f "$ENGINE_TARBALL" ] || { echo "ENGINE_TARBALL is not set to the candidate's portable tarball"; exit 2; }
 
 remove_cmd=$(sshv '. /etc/os-release; case " $ID $ID_LIKE " in
-  *" arch "*) echo "sudo pacman -Rdd --noconfirm vulkan-icd-loader" ;;
+  *" arch "*) echo "sudo pacman -Sy --noconfirm >/dev/null 2>&1; sudo pacman -Rdd --noconfirm vulkan-icd-loader" ;;
   *linuxmint*) echo "sudo apt-get -o DPkg::Lock::Timeout=180 remove -y libvulkan1" ;;
   *" ubuntu "*|*" debian "*) echo "sudo dpkg --remove --force-depends libvulkan1" ;;
   *" fedora "*) echo "sudo rpm -e --nodeps vulkan-loader" ;;
-  *suse*) echo "sudo rpm -e --nodeps libvulkan1" ;;
+  *suse*) echo "sudo zypper --non-interactive ref -f >/dev/null 2>&1; sudo rpm -e --nodeps libvulkan1" ;;
 esac')
 # Ubuntu 24.04 gets the distribution build, whose own libraries (freeglut and the rest) are missing on a fresh install: nothing has to be
 # removed there, and removing libvulkan1 leaves apt with broken dependents (dpkg) or takes the GNOME session along (apt-get remove)

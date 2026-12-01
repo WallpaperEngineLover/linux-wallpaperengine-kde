@@ -26,10 +26,10 @@ public:
     void resize (uint32_t width, uint32_t height, uint32_t mipLevels = 0);
 
     void generateMipmaps () const;
+    void swapContents (CFBO& other);
     [[nodiscard]] uint32_t getMipLevels () const;
 
     [[nodiscard]] const std::string& getName () const;
-    [[nodiscard]] const float& getScale () const;
     [[nodiscard]] TextureFormat getFormat () const override;
     [[nodiscard]] uint32_t getFlags () const override;
     [[nodiscard]] GLuint getFramebuffer () const;
@@ -55,7 +55,6 @@ private:
     GLuint m_depthbuffer = GL_NONE;
     GLuint m_texture = GL_NONE;
     glm::vec4 m_resolution = {};
-    float m_scale = 0;
     std::string m_name;
     TextureFormat m_format = TextureFormat_UNKNOWN;
     uint32_t m_flags = TextureFlags_NoFlags;

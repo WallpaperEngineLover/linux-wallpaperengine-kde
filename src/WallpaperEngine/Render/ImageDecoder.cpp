@@ -46,7 +46,6 @@ int orientationFromTiff (const uint8_t* tiff, size_t size) {
 	    break;
 	}
 
-	// 0x0112 Orientation, SHORT
 	if (read16 (tiff + entry, bigEndian) == 0x0112 && read16 (tiff + entry + 2, bigEndian) == 3) {
 	    const int value = read16 (tiff + entry + 8, bigEndian);
 	    return value >= 1 && value <= 8 ? value : 1;
@@ -75,7 +74,6 @@ int jpegOrientation (const uint8_t* data, size_t size) {
 	    continue;
 	}
 
-	// start of scan or end of image, no more metadata
 	if (marker == 0xDA || marker == 0xD9) {
 	    return 1;
 	}

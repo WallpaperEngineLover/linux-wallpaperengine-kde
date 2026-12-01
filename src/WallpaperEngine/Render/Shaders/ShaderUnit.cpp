@@ -1,7 +1,11 @@
 #include "ShaderUnit.h"
+
+#include "ConditionalDirectives.h"
 #include "ShaderCache.h"
 #include "SourceMemo.h"
 
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
+#include "WallpaperEngine/Data/Utils/WordChar.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 
 #include "WallpaperEngine/Logging/Log.h"
@@ -14,7 +18,6 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <ranges>
 #include <regex>
 #include <set>
 #include <string>
@@ -84,6 +87,22 @@ struct ShaderRegexTraits : std::regex_traits<char> {
 using Regex = std::basic_regex<char, ShaderRegexTraits>;
 constexpr size_t MEMO_BYTES = 24 * 1024 * 1024;
 using RegexIterator = std::regex_iterator<std::string::const_iterator, char, ShaderRegexTraits>;
+
+// a writable global copy of a varying the fragment shader writes to (the input itself is read only)
+constexpr const char* kShadowPrefix = "wpeVar_";
+
+std::string shadowVaryingWithLocal (
+    std::string source, const std::string& name, const std::string& copyType, const std::string& inputType
+) {
+    const std::string copy = kShadowPrefix + name;
+
+    source = std::regex_replace (source, Regex ("(^|[^.\\w])" + name + "\\b"), "$1" + copy);
+
+    return std::regex_replace (
+	source, Regex ("\\bvarying\\s+" + copyType + "\\s+" + copy + "\\s*;"),
+	"varying " + inputType + " " + name + "; " + copyType + " " + copy + ";"
+    );
+}
 }
 
 // the wpe_ defines rename words GLSL reserves that are plain identifiers in HLSL (3681571511's fxaa has a
@@ -117,7 +136,14 @@ using RegexIterator = std::regex_iterator<std::string::const_iterator, char, Sha
 	  "#define texSample2D texture\n"                                                                              \
 	  "#define texSample2DLod textureLod\n"                                                                        \
 	  "#define texSample3D texture\n"                                                                              \
+	  "#define DECLARE_SAMPLER2D_PARAMETER(t) sampler2D t\n"                                                       \
+	  "#define MAKE_SAMPLER2D_ARGUMENT(t) t\n"                                                                     \
+	  "#define DECLARE_SAMPLER2D_COMPARE_PARAMETER(t) sampler2DShadow t\n"                                         \
+	  "#define MAKE_SAMPLER2D_COMPARE_ARGUMENT(t) t\n"                                                             \
+	  "#define texLoad2D(s, u, r) texelFetch(s, ivec2((u) * (r)), 0)\n"                                            \
+	  "#define texSample2DBackBuffer(s, u, r) texture(s, (u))\n"                                                   \
 	  "#define sampler2DComparison sampler2DShadow\n"                                                              \
+	  "#define sampler2DBackBuffer sampler2D\n"                                                                    \
 	  "#define texSample2DCompare(s, u, d) vec4 (texture (s, vec3 (u, d)))\n"                                      \
 	  "#define atan2 atan\n"                                                                                       \
 	  "#define fmod(x, y) ((x)-(y)*trunc((x)/(y)))\n"                                                              \
@@ -145,10 +171,24 @@ using RegexIterator = std::regex_iterator<std::string::const_iterator, char, Sha
 	  "#define this wpe_this\n"                                                                                    \
 	  "#define union wpe_union\n"                                                                                  \
 	  "#define using wpe_using\n"                                                                                  \
-	  "#define GLSL 1\n\n";
+	  "#define GLSL 1\n"                                                                                           \
+	  "vec2 step(vec2 edge, float x) { return step(edge, vec2(x)); }\n"                                            \
+	  "vec3 step(vec3 edge, float x) { return step(edge, vec3(x)); }\n"                                            \
+	  "vec4 step(vec4 edge, float x) { return step(edge, vec4(x)); }\n"                                            \
+	  "float step(int edge, float x) { return step(float(edge), x); }\n"                                           \
+	  "float step(float edge, int x) { return step(edge, float(x)); }\n"                                           \
+	  "float step(int edge, int x) { return step(float(edge), float(x)); }\n"                                      \
+	  "vec2 step(int edge, vec2 x) { return step(float(edge), x); }\n"                                             \
+	  "vec3 step(int edge, vec3 x) { return step(float(edge), x); }\n"                                             \
+	  "vec4 step(int edge, vec4 x) { return step(float(edge), x); }\n\n";
+// HLSL's clip discards the fragment when any component is negative
 #define FRAGMENT_SHADER_DEFINES                                                                                        \
     "out vec4 out_FragColor;\n"                                                                                        \
-    "#define varying in\n"
+    "#define varying in\n"                                                                                             \
+    "void clip(float x) { if (x < 0.0) discard; }\n"                                                                   \
+    "void clip(vec2 x) { if (any(lessThan(x, vec2(0.0)))) discard; }\n"                                                \
+    "void clip(vec3 x) { if (any(lessThan(x, vec3(0.0)))) discard; }\n"                                                \
+    "void clip(vec4 x) { if (any(lessThan(x, vec4(0.0)))) discard; }\n"
 #define GEOMETRY_SHADER_DEFINES "#define GEOMETRY 1\n"
 #define GEOMETRY_INPUT_PREFIX "wpeGs_"
 #define VERTEX_SHADER_DEFINES                                                                                          \
@@ -157,9 +197,8 @@ using RegexIterator = std::regex_iterator<std::string::const_iterator, char, Sha
 #define DEFINE_COMBO(name, value) "#define " + (name) + " " + std::to_string (value) + "\n";
 
 namespace {
-bool isWordChar (const char c) { return std::isalnum (static_cast<unsigned char> (c)) || c == '_'; }
+using WallpaperEngine::Data::Utils::isWordChar;
 
-// every place where name stands as a whole word right before a '(' (blanks between are fine), until the test says yes
 bool anyCallOf (const std::string& source, const std::string_view name, const std::function<bool (size_t)>& accept) {
     for (size_t at = source.find (name); at != std::string::npos; at = source.find (name, at + name.size ())) {
 	if (at > 0 && isWordChar (source[at - 1])) {
@@ -262,7 +301,6 @@ std::string_view wordAt (const std::string_view text, size_t& at) {
     return text.substr (start, at - start);
 }
 
-// the word a "#define" line names and the text after it, empty when the line is something else
 std::pair<std::string_view, size_t> definedName (const std::string_view line) {
     size_t at = 0;
 
@@ -285,8 +323,6 @@ std::pair<std::string_view, size_t> definedName (const std::string_view line) {
     return { name, at };
 }
 
-// the shader's code without comments and without the branches of "#if 0": a leftover declaration or call in either
-// is neither a definition nor a call
 std::string activeCode (const std::string& source) {
     std::string plain;
     plain.reserve (source.size ());
@@ -364,7 +400,6 @@ std::string activeCode (const std::string& source) {
     return code;
 }
 
-// the type names a shader brings itself, "#define half float" or "struct Light"
 std::set<std::string, std::less<>> declaredTypeNames (const std::string& source) {
     std::set<std::string, std::less<>> names;
 
@@ -384,7 +419,6 @@ std::set<std::string, std::less<>> declaredTypeNames (const std::string& source)
 	return std::ranges::find (TYPE_WORDS, word) != std::end (TYPE_WORDS) || names.contains (word);
     };
 
-    // an alias may name another one, a few rounds settle a chain
     for (int round = 0, grown = 1; round < 4 && grown != 0; round++) {
 	grown = 0;
 
@@ -413,7 +447,6 @@ std::set<std::string, std::less<>> declaredTypeNames (const std::string& source)
     return names;
 }
 
-// "#define name ..." in any form, object-like or with parameters
 bool definesMacro (const std::string& source, const std::string_view name) {
     for (size_t start = 0; start < source.size ();) {
 	size_t end = source.find ('\n', start);
@@ -448,7 +481,6 @@ bool definesFunction (const std::string& source, const std::string_view name) {
 	    wordEnd--;
 	}
 
-	// float[2] max (...)
 	if (wordEnd > 0 && source[wordEnd - 1] == ']') {
 	    return true;
 	}
@@ -526,8 +558,6 @@ constexpr int WANTS_MAX = 1;
 constexpr int WANTS_MIN = 2;
 constexpr int DEFINES_LOG10 = 4;
 
-// what the compat header has to know about a shader: which of min and max it calls without bringing its own, and
-// whether it brings a log10
 int scanCompat (const std::string& source) {
     // compile() runs again for every pass a text layer rebuilds, the scans are worth keeping per source
     static WallpaperEngine::Render::Shaders::SourceMemo<int> decided (1 << 20);
@@ -614,6 +644,15 @@ std::vector<std::vector<std::string>> conditionalBranch (const std::string& sour
     return levels;
 }
 
+// WE resolves a shader's #if chain itself with its own expression evaluator before anything compiles it
+// (sub_14016B0E0, predefining SHADERVERSION 69), glslang's preprocessor would read some expressions differently
+std::string resolveConditionals (std::string prefix, const std::string& body) {
+    MacroTable macros = { { "SHADERVERSION", "69" } };
+    prefix += body;
+
+    return resolveDirectives (std::move (prefix), macros);
+}
+
 std::optional<std::string> includeFilename (const std::string& source, const size_t start) {
     const size_t lineEnd = std::min (source.find ('\n', start), source.size ());
     const size_t quoteStart = source.find ('"', start);
@@ -629,6 +668,447 @@ std::optional<std::string> includeFilename (const std::string& source, const siz
     }
 
     return source.substr (quoteStart + 1, quoteEnd - quoteStart - 1);
+}
+}
+
+namespace {
+// a constant expression of numbers, + - * /, parentheses, int () / float () casts and the object like macros of the
+// text
+class ConstantExpression {
+public:
+    ConstantExpression (
+	std::string_view text, const std::unordered_map<std::string, std::string>& macros, int depth = 0,
+	bool integer = false
+    ) : m_text (text), m_macros (macros), m_depth (depth), m_integer (integer) { }
+
+    std::optional<double> evaluate () {
+	const auto value = this->sum ();
+	this->skipSpace ();
+
+	if (!value.has_value () || this->m_position != this->m_text.size ()) {
+	    return std::nullopt;
+	}
+
+	return value;
+    }
+
+private:
+    std::string_view m_text;
+    const std::unordered_map<std::string, std::string>& m_macros;
+    size_t m_position = 0;
+    int m_depth;
+    bool m_integer;
+    int m_nesting = 0;
+
+    void skipSpace () {
+	while (this->m_position < this->m_text.size ()
+	       && std::isspace (static_cast<unsigned char> (this->m_text[this->m_position]))) {
+	    this->m_position++;
+	}
+    }
+
+    bool take (const char c) {
+	this->skipSpace ();
+
+	if (this->m_position < this->m_text.size () && this->m_text[this->m_position] == c) {
+	    this->m_position++;
+	    return true;
+	}
+
+	return false;
+    }
+
+    std::optional<double> sum () { return this->chain ("+-", &ConstantExpression::product); }
+
+    std::optional<double> product () { return this->chain ("*/", &ConstantExpression::unary); }
+
+    std::optional<double>
+    chain (const std::string_view operators, std::optional<double> (ConstantExpression::*operand) ()) {
+	auto value = (this->*operand) ();
+
+	while (value.has_value ()) {
+	    const auto op = std::ranges::find_if (operators, [this] (const char c) { return this->take (c); });
+
+	    if (op == operators.end ()) {
+		break;
+	    }
+
+	    const auto next = (this->*operand) ();
+
+	    if (!next.has_value ()) {
+		return std::nullopt;
+	    }
+
+	    switch (*op) {
+		case '+':
+		    value = *value + *next;
+		    break;
+		case '-':
+		    value = *value - *next;
+		    break;
+		case '*':
+		    value = *value * *next;
+		    break;
+		default:
+		    if (*next == 0.0 && !this->m_integer) {
+			return std::nullopt;
+		    }
+
+		    // a count written in C: 7 / 2 is 3, and a division by zero is 0 like WE's evaluator takes it
+		    value = this->m_integer ? (*next == 0.0 ? 0.0 : std::trunc (*value / *next)) : *value / *next;
+		    break;
+	    }
+	}
+
+	return value;
+    }
+
+    std::optional<double> unary () {
+	// every parenthesis and every minus comes through here, a text of 100000 of them must not use up the stack
+	if (this->m_nesting >= 256) {
+	    return std::nullopt;
+	}
+
+	this->m_nesting++;
+
+	std::optional<double> result;
+
+	if (this->take ('-')) {
+	    const auto value = this->unary ();
+	    result = value.has_value () ? std::optional<double> (-*value) : std::nullopt;
+	} else {
+	    result = this->primary ();
+	}
+
+	this->m_nesting--;
+
+	return result;
+    }
+
+    std::optional<double> primary () {
+	this->skipSpace ();
+
+	if (this->m_position >= this->m_text.size ()) {
+	    return std::nullopt;
+	}
+
+	if (this->take ('(')) {
+	    const auto value = this->sum ();
+	    return this->take (')') ? value : std::nullopt;
+	}
+
+	const char first = this->m_text[this->m_position];
+
+	if (std::isdigit (static_cast<unsigned char> (first)) || first == '.') {
+	    size_t end = this->m_position;
+
+	    while (end < this->m_text.size ()
+		   && (std::isdigit (static_cast<unsigned char> (this->m_text[end])) || this->m_text[end] == '.')) {
+		end++;
+	    }
+
+	    double value = 0.0;
+	    const auto parsed
+		= std::from_chars (this->m_text.data () + this->m_position, this->m_text.data () + end, value);
+	    this->m_position = end;
+
+	    if (parsed.ec != std::errc ()) {
+		return std::nullopt;
+	    }
+
+	    if (this->m_position < this->m_text.size ()
+		&& (this->m_text[this->m_position] == 'f' || this->m_text[this->m_position] == 'u')) {
+		this->m_position++;
+	    }
+
+	    return value;
+	}
+
+	if (std::isalpha (static_cast<unsigned char> (first)) || first == '_') {
+	    size_t end = this->m_position;
+
+	    while (end < this->m_text.size () && isWordChar (this->m_text[end])) {
+		end++;
+	    }
+
+	    const std::string name (this->m_text.substr (this->m_position, end - this->m_position));
+	    this->m_position = end;
+
+	    if (name == "int" || name == "uint" || name == "float") {
+		if (!this->take ('(')) {
+		    return std::nullopt;
+		}
+
+		const auto value = this->sum ();
+
+		if (!value.has_value () || !this->take (')')) {
+		    return std::nullopt;
+		}
+
+		return name == "float" ? *value : std::trunc (*value);
+	    }
+
+	    const auto macro = this->m_macros.find (name);
+
+	    if (macro == this->m_macros.end () || this->m_depth > 16) {
+		return std::nullopt;
+	    }
+
+	    return ConstantExpression (macro->second, this->m_macros, this->m_depth + 1, this->m_integer).evaluate ();
+	}
+
+	return std::nullopt;
+    }
+};
+
+std::unordered_map<std::string, std::string> objectMacros (const std::string& text) {
+    std::unordered_map<std::string, std::string> macros;
+    const std::string_view all = text;
+    size_t position = 0;
+
+    while (position < all.size ()) {
+	size_t end = all.find ('\n', position);
+	end = end == std::string_view::npos ? all.size () : end;
+	const std::string_view line = all.substr (position, end - position);
+	position = end + 1;
+
+	const auto [name, after] = definedName (line);
+	const auto blank = [] (const char c) { return c == ' ' || c == '\t'; };
+
+	if (name.empty () || std::isdigit (static_cast<unsigned char> (name.front ())) || after >= line.size ()
+	    || !blank (line[after])) {
+	    continue;
+	}
+
+	size_t from = after;
+	size_t to = line.size ();
+
+	while (from < to && blank (line[from])) {
+	    from++;
+	}
+
+	while (to > from && blank (line[to - 1])) {
+	    to--;
+	}
+
+	std::string_view value = line.substr (from, to - from);
+
+	if (const size_t comment = value.find ("//"); comment != std::string_view::npos) {
+	    value = value.substr (0, comment);
+	}
+
+	macros[std::string (name)] = std::string (value);
+    }
+
+    return macros;
+}
+
+struct Edit {
+    size_t from;
+    size_t to;
+    std::string text;
+};
+
+template <typename Rule> size_t rewriteMatches (std::string& source, const Regex& pattern, Rule&& rule) {
+    std::string result;
+    size_t last = 0;
+    size_t count = 0;
+
+    for (auto it = RegexIterator (source.cbegin (), source.cend (), pattern); it != RegexIterator (); ++it) {
+	const std::optional<Edit> edit = rule (*it);
+
+	if (!edit.has_value ()) {
+	    continue;
+	}
+
+	result.append (source, last, edit->from - last);
+	result += edit->text;
+	last = edit->to;
+	count++;
+    }
+
+    if (count != 0) {
+	result.append (source, last, std::string::npos);
+	source = std::move (result);
+    }
+
+    return count;
+}
+
+const Regex& mainOpenPattern () {
+    static const Regex pattern (R"(\bvoid\s+main\s*\([^)]*\)\s*\{)");
+
+    return pattern;
+}
+
+bool insertAtMainStart (std::string& source, const std::string& code) {
+    std::smatch match;
+
+    if (!std::regex_search (source, match, mainOpenPattern ())) {
+	return false;
+    }
+
+    source.insert (match.position (0) + match.length (0), code);
+
+    return true;
+}
+
+std::string replaceLogged (
+    std::string source, const Regex& pattern, const std::string& format, std::string_view message,
+    const std::string& file
+) {
+    const size_t count = rewriteMatches (source, pattern, [&format] (const auto& match) -> std::optional<Edit> {
+	const auto from = static_cast<size_t> (match.position (0));
+
+	return Edit { from, from + static_cast<size_t> (match.length (0)), match.format (format) };
+    });
+
+    if (count != 0) {
+	sLog.out (message, file);
+    }
+
+    return source;
+}
+
+std::string joinNames (const std::vector<std::string>& names) {
+    std::string joined;
+
+    for (const auto& name : names) {
+	joined += (joined.empty () ? "" : ", ") + name;
+    }
+
+    return joined;
+}
+
+std::unordered_map<std::string, std::set<std::string>> declaredTypes (const std::string& source) {
+    static const Regex decl (R"(\b(float|int|uint|bool|[biu]?vec[234]|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\b)");
+    std::unordered_map<std::string, std::set<std::string>> types;
+
+    for (auto it = RegexIterator (source.cbegin (), source.cend (), decl); it != RegexIterator (); ++it) {
+	types[(*it)[2].str ()].insert ((*it)[1].str ());
+    }
+
+    return types;
+}
+
+size_t loopBodyEnd (const std::string& text, const size_t headerEnd) {
+    int depth = 1;
+    size_t cursor = headerEnd;
+
+    for (; cursor < text.size () && depth > 0; cursor++) {
+	depth += text[cursor] == '(' ? 1 : (text[cursor] == ')' ? -1 : 0);
+    }
+
+    while (cursor < text.size () && std::isspace (static_cast<unsigned char> (text[cursor]))) {
+	cursor++;
+    }
+
+    if (cursor >= text.size () || text[cursor] != '{') {
+	const size_t end = text.find (';', cursor);
+
+	return end == std::string::npos ? text.size () : end;
+    }
+
+    depth = 0;
+
+    for (; cursor < text.size (); cursor++) {
+	depth += text[cursor] == '{' ? 1 : (text[cursor] == '}' ? -1 : 0);
+
+	if (depth == 0) {
+	    return cursor;
+	}
+    }
+
+    return text.size ();
+}
+
+std::optional<int> highestArrayIndex (
+    const std::string& text, const std::string& name, const size_t declarationEnd,
+    const std::unordered_map<std::string, std::string>& macros
+) {
+    const Regex use (R"(\b)" + name + R"(\b)");
+    std::unordered_map<std::string, Regex> loops;
+    int highest = -1;
+
+    for (auto it = RegexIterator (text.cbegin (), text.cend (), use); it != RegexIterator (); ++it) {
+	const auto position = static_cast<size_t> (it->position (0));
+
+	if (position < declarationEnd) {
+	    continue;
+	}
+
+	size_t cursor = position + name.size ();
+
+	while (cursor < text.size () && std::isspace (static_cast<unsigned char> (text[cursor]))) {
+	    cursor++;
+	}
+
+	if (cursor >= text.size () || text[cursor] != '[') {
+	    return std::nullopt;
+	}
+
+	const size_t close = text.find (']', cursor);
+
+	if (close == std::string::npos) {
+	    return std::nullopt;
+	}
+
+	const std::string index = text.substr (cursor + 1, close - cursor - 1);
+
+	if (const auto constant = ConstantExpression (index, macros).evaluate (); constant.has_value ()) {
+	    highest = std::max (highest, static_cast<int> (*constant));
+	    continue;
+	}
+
+	static const Regex identifier (R"(^\s*([A-Za-z_]\w*)\s*$)");
+	std::smatch variable;
+
+	if (!std::regex_match (index, variable, identifier)) {
+	    return std::nullopt;
+	}
+
+	auto cached = loops.find (variable[1].str ());
+
+	if (cached == loops.end ()) {
+	    cached = loops
+			 .emplace (
+			     variable[1].str (),
+			     Regex (
+				 R"(for\s*\(\s*(?:int|uint)\s+)" + variable[1].str () + R"(\s*=\s*([^;]+);\s*)"
+				 + variable[1].str () + R"(\s*(<=|<)\s*([^;]+);)"
+			     )
+			 )
+			 .first;
+	}
+
+	const Regex& loop = cached->second;
+	std::optional<std::pair<std::string, std::string>> bounds;
+	std::string op;
+	size_t headerEnd = 0;
+
+	for (auto candidate
+	     = RegexIterator (text.cbegin (), text.cbegin () + static_cast<std::ptrdiff_t> (position), loop);
+	     candidate != RegexIterator (); ++candidate) {
+	    bounds = std::make_pair ((*candidate)[1].str (), (*candidate)[3].str ());
+	    op = (*candidate)[2].str ();
+	    headerEnd = static_cast<size_t> (candidate->position (0) + candidate->length (0));
+	}
+
+	if (!bounds.has_value () || position > loopBodyEnd (text, headerEnd)) {
+	    return std::nullopt;
+	}
+
+	const auto start = ConstantExpression (bounds->first, macros).evaluate ();
+	const auto limit = ConstantExpression (bounds->second, macros).evaluate ();
+
+	if (!start.has_value () || !limit.has_value ()) {
+	    return std::nullopt;
+	}
+
+	highest = std::max (highest, static_cast<int> (*limit) - (op == "<" ? 1 : 0));
+    }
+
+    return highest;
 }
 }
 
@@ -651,14 +1131,12 @@ void ShaderUnit::preprocess () {
     this->preprocessRequires ();
     this->preprocessVariables ();
 
-    // every combo permutation brings the same source again
     static SourceMemo<std::string> rewritten (MEMO_BYTES);
     const std::string inputKey = sourceDigest ({ this->m_preprocessed });
 
     if (auto found = rewritten.find (inputKey)) {
 	this->m_preprocessed = std::move (*found);
     } else {
-	this->preprocessBalanceConditionals ();
 	this->preprocessSwizzledDeclarations ();
 	this->preprocessScalarSwizzles ();
 
@@ -863,88 +1341,89 @@ std::string ShaderUnit::resolveRequireModule (const std::string& moduleName) con
     return "";
 }
 
-std::string ShaderUnit::generateLightingV1 () const {
-    // wallpaper64.exe 2.8.42 sub_140169140, from the pass's LIGHTS_* defines (sub_1401A5C40). WE emits nothing when the
-    // pass's LIGHTING combo is 0; its default is only parsed after the requires, so the preprocessor decides that here
-    const auto count = [this] (const std::string& name) {
-	for (const ComboMap* combos : { &this->m_overrideCombos, &this->m_combos }) {
-	    if (const auto it = combos->find (name); it != combos->end ()) {
-		return std::max (it->second, 0);
-	    }
-	}
-	return 0;
-    };
-    const int points = count ("LIGHTS_POINT");
-    const int spots = count ("LIGHTS_SPOT");
-    const int tubes = count ("LIGHTS_TUBE");
-    const int directionals = count ("LIGHTS_DIRECTIONAL");
-    const int spotShadowCookies = count ("LIGHTS_SPOT_SHADOW_COOKIE");
-    const int spotShadows = count ("LIGHTS_SPOT_SHADOW");
-    const int spotCookies = count ("LIGHTS_SPOT_COOKIE");
-    const int directionalShadows = count ("LIGHTS_DIRECTIONAL_SHADOW");
-    const int pointShadows = count ("LIGHTS_POINT_SHADOW");
-    const int features = spotShadowCookies + spotShadows + spotCookies + 3 * directionalShadows;
-    std::string out = "// begin of generated module LightingV1\n#if LIGHTING\n";
+namespace {
+struct LightCounts {
+    int points = 0;
+    int spots = 0;
+    int tubes = 0;
+    int directionals = 0;
+    int spotShadowCookies = 0;
+    int spotShadows = 0;
+    int spotCookies = 0;
+    int directionalShadows = 0;
+    int pointShadows = 0;
 
-    const auto declare = [&out] (const char* type, const char* name, const int size) {
-	out += std::string ("uniform ") + type + " " + name + "[" + std::to_string (size) + "];\n";
-    };
-    const auto index = [] (const char* name, const int value) {
-	return std::string ("\tconst uint ") + name + " = " + std::to_string (value) + "u;\n";
-    };
+    // matrices and transforms the shadow and cookie lights share, three per shadowed directional light
+    [[nodiscard]] int features () const {
+	return spotShadowCookies + spotShadows + spotCookies + 3 * directionalShadows;
+    }
+};
 
-    if (points) {
-	declare ("vec4", "g_LPoint_Color", points);
-	declare ("vec4", "g_LPoint_Origin", points);
+void declareLightUniform (std::string& out, const char* type, const char* name, const int size) {
+    out += std::string ("uniform ") + type + " " + name + "[" + std::to_string (size) + "];\n";
+}
+
+std::string lightIndexConstant (const char* name, const int value) {
+    return std::string ("\tconst uint ") + name + " = " + std::to_string (value) + "u;\n";
+}
+
+void declareLightUniforms (std::string& out, const LightCounts& lights) {
+    const int features = lights.features ();
+
+    if (lights.points) {
+	declareLightUniform (out, "vec4", "g_LPoint_Color", lights.points);
+	declareLightUniform (out, "vec4", "g_LPoint_Origin", lights.points);
     }
-    if (spots) {
-	declare ("vec4", "g_LSpot_Color", spots);
-	declare ("vec4", "g_LSpot_Origin", spots);
-	declare ("vec4", "g_LSpot_Direction", spots);
-	declare ("vec4", "g_LSpot_Exponent", spots);
+    if (lights.spots) {
+	declareLightUniform (out, "vec4", "g_LSpot_Color", lights.spots);
+	declareLightUniform (out, "vec4", "g_LSpot_Origin", lights.spots);
+	declareLightUniform (out, "vec4", "g_LSpot_Direction", lights.spots);
+	declareLightUniform (out, "vec4", "g_LSpot_Exponent", lights.spots);
     }
-    if (tubes) {
-	declare ("vec4", "g_LTube_Color", tubes);
-	declare ("vec4", "g_LTube_OriginA", tubes);
-	declare ("vec4", "g_LTube_OriginB", tubes);
+    if (lights.tubes) {
+	declareLightUniform (out, "vec4", "g_LTube_Color", lights.tubes);
+	declareLightUniform (out, "vec4", "g_LTube_OriginA", lights.tubes);
+	declareLightUniform (out, "vec4", "g_LTube_OriginB", lights.tubes);
     }
-    if (directionals) {
-	declare ("vec4", "g_LDirectional_Color", directionals);
-	declare ("vec4", "g_LDirectional_Direction", directionals);
+    if (lights.directionals) {
+	declareLightUniform (out, "vec4", "g_LDirectional_Color", lights.directionals);
+	declareLightUniform (out, "vec4", "g_LDirectional_Direction", lights.directionals);
     }
     if (features) {
-	declare ("mat4", "g_LFeature_ShadowProjection", features);
-	declare ("vec4", "g_LFeature_ShadowProjectionTransform", features);
+	declareLightUniform (out, "mat4", "g_LFeature_ShadowProjection", features);
+	declareLightUniform (out, "vec4", "g_LFeature_ShadowProjectionTransform", features);
     }
-    if (pointShadows) {
-	declare ("vec4", "g_LFeature_ShadowPointProjection", pointShadows);
-	declare ("vec4", "g_LFeature_ShadowPointProjectionTransform", pointShadows);
+    if (lights.pointShadows) {
+	declareLightUniform (out, "vec4", "g_LFeature_ShadowPointProjection", lights.pointShadows);
+	declareLightUniform (out, "vec4", "g_LFeature_ShadowPointProjectionTransform", lights.pointShadows);
     }
+}
 
-    out += "vec3 PerformLighting_V1(vec3 worldPos, vec3 color, vec3 normal, vec3 viewVector, vec3 specularTint, vec3 "
-	   "ambient, float roughness, float metallic)\n{\n\tvec3 light = CAST3(0.0);\n";
-
+void addPointLights (std::string& out, const LightCounts& lights) {
     int light = 0;
 
-    for (; light < pointShadows; light++) {
-	out += "{\n" + index ("i", light);
+    for (; light < lights.pointShadows; light++) {
+	out += "{\n" + lightIndexConstant ("i", light);
 	out += "\tvec3 lightDelta = g_LPoint_Origin[i].xyz - worldPos;\n"
 	       "\tvec4 projectedCoords = CalculateProjectedCoordsPoint(worldPos, g_LPoint_Origin[i].xyz, "
 	       "g_LFeature_ShadowPointProjection[i], g_LFeature_ShadowPointProjectionTransform[i]);\n"
 	       "\tfloat shadowFactor = PerformPointShadowMapping(projectedCoords);\n"
 	       "\tlight += ComputePBRLightShadow(normal, lightDelta, viewVector, color, g_LPoint_Color[i].rgb, "
-	       "g_LPoint_Color[i].w, g_LPoint_Origin[i].w, specularTint, ambient, roughness, metallic, shadowFactor);\n"
+	       "g_LPoint_Color[i].w, g_LPoint_Origin[i].w, specularTint, ambient, roughness, metallic, "
+	       "shadowFactor);\n"
 	       "}\n";
     }
-    for (; light < points; light++) {
-	out += "{\n" + index ("i", light);
+    for (; light < lights.points; light++) {
+	out += "{\n" + lightIndexConstant ("i", light);
 	out += "\tvec3 lightDelta = g_LPoint_Origin[i].xyz - worldPos;\n"
 	       "\tlight += ComputePBRLightShadow(normal, lightDelta, viewVector, color, g_LPoint_Color[i].rgb, "
 	       "g_LPoint_Color[i].w, g_LPoint_Origin[i].w, specularTint, ambient, roughness, metallic, 1.0);\n"
 	       "}\n";
     }
+}
 
-    // spots: shadow and cookie, cookie, shadow, plain, one running index
+// spots: shadow and cookie, cookie, shadow, plain, one running index
+void addSpotLights (std::string& out, const LightCounts& lights) {
     const std::string spotCookieSample = "\tvec3 projectedCoords = CalculateProjectedCoords(worldPos, "
 					 "g_LFeature_ShadowProjection[i]);\n";
     const std::string spotShadowSample = "\tfloat shadowFactor = PerformShadowMapping(projectedCoords, "
@@ -963,38 +1442,42 @@ std::string ShaderUnit::generateLightingV1 () const {
     const std::string cookieSample = "\tvec3 colorCookie = texSample2D(COOKIE_SAMPLER, projectedCoords.xy).rgb;\n";
     int spot = 0;
 
-    for (int n = 0; n < spotShadowCookies; n++, spot++) {
-	out += "{\n" + index ("i", spot) + spotDelta + spotCookieSample + spotShadowSample + cookieSample
+    for (int n = 0; n < lights.spotShadowCookies; n++, spot++) {
+	out += "{\n" + lightIndexConstant ("i", spot) + spotDelta + spotCookieSample + spotShadowSample + cookieSample
 	    + spotLight ("colorCookie", "shadowFactor") + "}\n";
     }
-    for (int n = 0; n < spotCookies; n++, spot++) {
-	out += "{\n" + index ("i", spot) + spotDelta + spotCookieSample + cookieSample
+    for (int n = 0; n < lights.spotCookies; n++, spot++) {
+	out += "{\n" + lightIndexConstant ("i", spot) + spotDelta + spotCookieSample + cookieSample
 	    + spotLight ("colorCookie", "1.0") + "}\n";
     }
-    for (int n = 0; n < spotShadows; n++, spot++) {
-	out += "{\n" + index ("i", spot) + spotDelta + spotCone + spotCookieSample + spotShadowSample
+    for (int n = 0; n < lights.spotShadows; n++, spot++) {
+	out += "{\n" + lightIndexConstant ("i", spot) + spotDelta + spotCone + spotCookieSample + spotShadowSample
 	    + spotLight ("spotCookie", "shadowFactor") + "}\n";
     }
-    for (; spot < spots; spot++) {
-	out += "{\n" + index ("i", spot) + spotDelta + spotCone + spotLight ("spotCookie", "1.0") + "}\n";
+    for (; spot < lights.spots; spot++) {
+	out += "{\n" + lightIndexConstant ("i", spot) + spotDelta + spotCone + spotLight ("spotCookie", "1.0") + "}\n";
     }
+}
 
-    for (int tube = 0; tube < tubes; tube++) {
-	out += "{\n" + index ("i", tube);
+void addTubeLights (std::string& out, const LightCounts& lights) {
+    for (int tube = 0; tube < lights.tubes; tube++) {
+	out += "{\n" + lightIndexConstant ("i", tube);
 	out += "\tvec3 lightDelta = PointSegmentDelta(worldPos, g_LTube_OriginA[i].xyz, g_LTube_OriginB[i].xyz);\n"
 	       "\tlight += ComputePBRLightShadow(normal, lightDelta, viewVector, color, g_LTube_Color[i].rgb, "
 	       "g_LTube_Color[i].w, g_LTube_OriginA[i].w, specularTint, ambient, roughness, metallic, 1.0);\n"
 	       "}\n";
     }
+}
 
-    // shadowed directional lights read three cascades starting after the spots' shadow/cookie matrices; WE moves that
-    // start by one per light, not three
-    int cascade = spotShadowCookies + spotCookies + spotShadows;
+// shadowed directional lights read three cascades starting after the spots' shadow/cookie matrices; WE moves that
+// start by one per light, not three
+void addDirectionalLights (std::string& out, const LightCounts& lights) {
+    int cascade = lights.spotShadowCookies + lights.spotCookies + lights.spotShadows;
     int directional = 0;
 
-    for (; directional < directionalShadows; directional++, cascade++) {
-	out += "{\n" + index ("i", directional) + index ("p1", cascade) + index ("p2", cascade + 1)
-	    + index ("p3", cascade + 2);
+    for (; directional < lights.directionalShadows; directional++, cascade++) {
+	out += "{\n" + lightIndexConstant ("i", directional) + lightIndexConstant ("p1", cascade)
+	    + lightIndexConstant ("p2", cascade + 1) + lightIndexConstant ("p3", cascade + 2);
 	out += "\tvec4 projectedCoords1 = CalculateProjectedCoordsCascades(worldPos, "
 	       "g_LFeature_ShadowProjection[p1]);\n"
 	       "\tvec4 projectedCoords2 = CalculateProjectedCoordsCascades(worldPos, "
@@ -1012,45 +1495,52 @@ std::string ShaderUnit::generateLightingV1 () const {
 	       "g_LDirectional_Color[i].rgb, specularTint, ambient, roughness, metallic, shadowFactor);\n"
 	       "}\n";
     }
-    for (; directional < directionals; directional++) {
-	out += "{\n" + index ("i", directional);
+    for (; directional < lights.directionals; directional++) {
+	out += "{\n" + lightIndexConstant ("i", directional);
 	out += "\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[i].xyz, viewVector, color, "
 	       "g_LDirectional_Color[i].rgb, specularTint, ambient, roughness, metallic, 1.0);\n"
 	       "}\n";
     }
+}
+}
+
+std::string ShaderUnit::generateLightingV1 () const {
+    // wallpaper64.exe 2.8.42 sub_140169140, from the pass's LIGHTS_* defines (sub_1401A5C40). WE emits nothing when the
+    // pass's LIGHTING combo is 0; its default is only parsed after the requires, so the preprocessor decides that here
+    const auto count = [this] (const std::string& name) {
+	for (const ComboMap* combos : { &this->m_overrideCombos, &this->m_combos }) {
+	    if (const auto it = combos->find (name); it != combos->end ()) {
+		return std::max (it->second, 0);
+	    }
+	}
+	return 0;
+    };
+    LightCounts lights;
+
+    lights.points = count ("LIGHTS_POINT");
+    lights.spots = count ("LIGHTS_SPOT");
+    lights.tubes = count ("LIGHTS_TUBE");
+    lights.directionals = count ("LIGHTS_DIRECTIONAL");
+    lights.spotShadowCookies = count ("LIGHTS_SPOT_SHADOW_COOKIE");
+    lights.spotShadows = count ("LIGHTS_SPOT_SHADOW");
+    lights.spotCookies = count ("LIGHTS_SPOT_COOKIE");
+    lights.directionalShadows = count ("LIGHTS_DIRECTIONAL_SHADOW");
+    lights.pointShadows = count ("LIGHTS_POINT_SHADOW");
+
+    std::string out = "// begin of generated module LightingV1\n#if LIGHTING\n";
+
+    declareLightUniforms (out, lights);
+
+    out += "vec3 PerformLighting_V1(vec3 worldPos, vec3 color, vec3 normal, vec3 viewVector, vec3 specularTint, vec3 "
+	   "ambient, float roughness, float metallic)\n{\n\tvec3 light = CAST3(0.0);\n";
+
+    addPointLights (out, lights);
+    addSpotLights (out, lights);
+    addTubeLights (out, lights);
+    addDirectionalLights (out, lights);
 
     out += "\treturn light;\n}\n#endif\n// end of generated module LightingV1\n";
     return out;
-}
-
-void ShaderUnit::preprocessBalanceConditionals () {
-    static const Regex directive (R"((?:^|\n)[ \t]*#(ifndef|ifdef|if|endif)\b)");
-
-    int depth = 0;
-    std::vector<size_t> extraEndifs;
-
-    auto begin = RegexIterator (this->m_preprocessed.cbegin (), this->m_preprocessed.cend (), directive);
-    auto end = RegexIterator ();
-
-    for (auto it = begin; it != end; ++it) {
-	const std::string& keyword = (*it)[1].str ();
-
-	if (keyword == "endif") {
-	    if (depth == 0) {
-		extraEndifs.push_back (it->position (1) - 1);
-	    } else {
-		depth--;
-	    }
-	} else {
-	    depth++;
-	}
-    }
-
-    // comment out the extra #endif directives, from the end so earlier offsets stay valid
-    for (unsigned long& extraEndif : std::views::reverse (extraEndifs)) {
-	sLog.out ("Found #endif with no matching #if in shader ", this->m_file, ", ignoring it");
-	this->m_preprocessed.replace (extraEndif, 2, "//");
-    }
 }
 
 void ShaderUnit::preprocessSwizzledDeclarations () {
@@ -1099,11 +1589,15 @@ void ShaderUnit::preprocessScalarSwizzles () {
     }
 }
 
-std::string ShaderUnit::applyVectorTruncationCompatibility (std::string source) const {
-    static const Regex vectorDecl (R"(\b(vec[234])\s+([A-Za-z_][A-Za-z0-9_]*)\b)");
-    static const Regex narrowAssign (R"(\b(vec[23])\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*([^;{}]+);)");
+namespace {
+using VectorWidths = std::unordered_map<std::string, int>;
 
-    std::unordered_map<std::string, int> widths;
+// the width of every vecN name the shader declares, 0 for a name declared with more than one width
+VectorWidths declaredVectorWidths (const std::string& source) {
+    static const Regex vectorDecl (R"(\b(vec[234])\s+([A-Za-z_][A-Za-z0-9_]*)\b)");
+
+    VectorWidths widths;
+
     for (auto it = RegexIterator (source.cbegin (), source.cend (), vectorDecl); it != RegexIterator (); ++it) {
 	const int width = (*it)[1].str ().back () - '0';
 	const std::string name = (*it)[2].str ();
@@ -1116,99 +1610,100 @@ std::string ShaderUnit::applyVectorTruncationCompatibility (std::string source) 
 	}
     }
 
+    return widths;
+}
+
+// whether the ( at index is a plain grouping paren: not a call, and not swizzled or indexed afterwards
+bool isGroupingParen (const std::string& expr, size_t i) {
+    size_t prev = i;
+    while (prev > 0 && std::isspace (static_cast<unsigned char> (expr[prev - 1]))) {
+	prev--;
+    }
+    if (prev > 0 && isWordChar (expr[prev - 1])) {
+	return false;
+    }
+
+    int nested = 0;
+    size_t close = i;
+    for (; close < expr.size (); close++) {
+	if (expr[close] == '(' || expr[close] == '[') {
+	    nested++;
+	} else if ((expr[close] == ')' || expr[close] == ']') && --nested == 0) {
+	    break;
+	}
+    }
+    size_t next = close + 1;
+    while (next < expr.size () && std::isspace (static_cast<unsigned char> (expr[next]))) {
+	next++;
+    }
+
+    return !(close >= expr.size () || (next < expr.size () && (expr[next] == '.' || expr[next] == '[')));
+}
+
+// HLSL truncates a wider operand anywhere the result narrows, so plain grouping parens are
+// looked through too: "vec2 uv = (v4 * res.xy) / 4" -> "(v4.xy * res.xy) / 4". call arguments,
+// indices and groups that get swizzled or indexed afterwards keep their operands as they are
+std::string truncateOperands (const std::string& expr, int targetWidth, const VectorWidths& widths, bool& changed) {
     static const char* swizzles[] = { "", "", ".xy", ".xyz" };
 
-    bool changed = false;
+    std::vector<bool> groups;
+    int blocked = 0;
+    std::string fixed;
 
-    const auto truncate = [&] (const std::string& expr, const int targetWidth) {
-	// HLSL truncates a wider operand anywhere the result narrows, so plain grouping parens are
-	// looked through too: "vec2 uv = (v4 * res.xy) / 4" -> "(v4.xy * res.xy) / 4". call arguments,
-	// indices and groups that get swizzled or indexed afterwards keep their operands as they are
-	std::vector<bool> groups;
-	int blocked = 0;
-	std::string fixed;
+    for (size_t i = 0; i < expr.size ();) {
+	const char c = expr[i];
 
-	for (size_t i = 0; i < expr.size ();) {
-	    const char c = expr[i];
+	if (c == '(' || c == '[') {
+	    const bool grouping = c == '(' && isGroupingParen (expr, i);
 
-	    if (c == '(' || c == '[') {
-		bool grouping = c == '(';
-
-		if (grouping) {
-		    size_t prev = i;
-		    while (prev > 0 && std::isspace (static_cast<unsigned char> (expr[prev - 1]))) {
-			prev--;
-		    }
-		    if (prev > 0
-			&& (std::isalnum (static_cast<unsigned char> (expr[prev - 1])) || expr[prev - 1] == '_')) {
-			grouping = false;
-		    }
-		}
-
-		if (grouping) {
-		    int nested = 0;
-		    size_t close = i;
-		    for (; close < expr.size (); close++) {
-			if (expr[close] == '(' || expr[close] == '[') {
-			    nested++;
-			} else if ((expr[close] == ')' || expr[close] == ']') && --nested == 0) {
-			    break;
-			}
-		    }
-		    size_t next = close + 1;
-		    while (next < expr.size () && std::isspace (static_cast<unsigned char> (expr[next]))) {
-			next++;
-		    }
-		    if (close >= expr.size () || (next < expr.size () && (expr[next] == '.' || expr[next] == '['))) {
-			grouping = false;
-		    }
-		}
-
-		groups.push_back (grouping);
-		blocked += grouping ? 0 : 1;
-	    } else if ((c == ')' || c == ']') && !groups.empty ()) {
-		blocked -= groups.back () ? 0 : 1;
-		groups.pop_back ();
-	    }
-
-	    if (!(std::isalpha (static_cast<unsigned char> (c)) || c == '_')) {
-		fixed += c;
-		i++;
-		continue;
-	    }
-
-	    size_t end = i;
-	    while (end < expr.size () && (std::isalnum (static_cast<unsigned char> (expr[end])) || expr[end] == '_')) {
-		end++;
-	    }
-
-	    const std::string ident = expr.substr (i, end - i);
-	    fixed += ident;
-
-	    size_t before = i;
-	    while (before > 0 && std::isspace (static_cast<unsigned char> (expr[before - 1]))) {
-		before--;
-	    }
-	    size_t after = end;
-	    while (after < expr.size () && std::isspace (static_cast<unsigned char> (expr[after]))) {
-		after++;
-	    }
-
-	    const bool member = before > 0 && expr[before - 1] == '.';
-	    const bool accessed
-		= after < expr.size () && (expr[after] == '.' || expr[after] == '(' || expr[after] == '[');
-	    const auto found = widths.find (ident);
-
-	    if (blocked == 0 && !member && !accessed && found != widths.end () && found->second > targetWidth) {
-		fixed += swizzles[targetWidth];
-		changed = true;
-	    }
-
-	    i = end;
+	    groups.push_back (grouping);
+	    blocked += grouping ? 0 : 1;
+	} else if ((c == ')' || c == ']') && !groups.empty ()) {
+	    blocked -= groups.back () ? 0 : 1;
+	    groups.pop_back ();
 	}
 
-	return fixed;
-    };
+	if (!(std::isalpha (static_cast<unsigned char> (c)) || c == '_')) {
+	    fixed += c;
+	    i++;
+	    continue;
+	}
+
+	size_t end = i;
+	while (end < expr.size () && isWordChar (expr[end])) {
+	    end++;
+	}
+
+	const std::string ident = expr.substr (i, end - i);
+	fixed += ident;
+
+	size_t before = i;
+	while (before > 0 && std::isspace (static_cast<unsigned char> (expr[before - 1]))) {
+	    before--;
+	}
+	size_t after = end;
+	while (after < expr.size () && std::isspace (static_cast<unsigned char> (expr[after]))) {
+	    after++;
+	}
+
+	const bool member = before > 0 && expr[before - 1] == '.';
+	const bool accessed = after < expr.size () && (expr[after] == '.' || expr[after] == '(' || expr[after] == '[');
+	const auto found = widths.find (ident);
+
+	if (blocked == 0 && !member && !accessed && found != widths.end () && found->second > targetWidth) {
+	    fixed += swizzles[targetWidth];
+	    changed = true;
+	}
+
+	i = end;
+    }
+
+    return fixed;
+}
+
+// "vec2 a = <expression>;" with the expression's wider operands cut to the declared width
+std::string truncateNarrowAssignments (const std::string& source, const VectorWidths& widths, bool& changed) {
+    static const Regex narrowAssign (R"(\b(vec[23])\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*([^;{}]+);)");
 
     std::string result;
     size_t last = 0;
@@ -1217,100 +1712,147 @@ std::string ShaderUnit::applyVectorTruncationCompatibility (std::string source) 
 	const size_t exprStart = it->position (2);
 
 	result.append (source, last, exprStart - last);
-	result += truncate ((*it)[2].str (), (*it)[1].str ().back () - '0');
+	result += truncateOperands ((*it)[2].str (), (*it)[1].str ().back () - '0', widths, changed);
 	last = exprStart + it->length (2);
     }
 
     result.append (source, last, std::string::npos);
 
-    // the coordinates of a 2D sample are a float2 in HLSL, "texSample2D(s, uv.xy - (k * v4))" truncates v4
+    return result;
+}
+
+// the coordinates of a 2D sample are a float2 in HLSL, "texSample2D(s, uv.xy - (k * v4))" truncates v4: the text
+// from after the first comma of the call to the second one (or the closing paren)
+bool sampleCoordinateRange (const std::string& text, size_t open, size_t& argStart, size_t& argEnd) {
+    argStart = std::string::npos;
+    argEnd = std::string::npos;
+    int nested = 0;
+
+    for (size_t i = open; i < text.size (); i++) {
+	const char c = text[i];
+
+	if (c == '(' || c == '[') {
+	    nested++;
+	} else if (c == ')' || c == ']') {
+	    if (--nested == 0) {
+		if (argStart != std::string::npos && argEnd == std::string::npos) {
+		    argEnd = i;
+		}
+		break;
+	    }
+	} else if (c == ',' && nested == 1) {
+	    if (argStart == std::string::npos) {
+		argStart = i + 1;
+	    } else if (argEnd == std::string::npos) {
+		argEnd = i;
+	    }
+	} else if (c == ';' || c == '{' || c == '}') {
+	    break;
+	}
+    }
+
+    return argStart != std::string::npos && argEnd != std::string::npos;
+}
+
+std::string truncateSampleCoordinates (const std::string& result, const VectorWidths& widths, bool& changed) {
     static const Regex sampleCall (R"(\btexSample2D(?:Lod)?\s*\()");
+
     std::string sampled;
-    last = 0;
+    size_t last = 0;
 
     for (auto it = RegexIterator (result.cbegin (), result.cend (), sampleCall); it != RegexIterator (); ++it) {
 	const size_t open = it->position () + it->length () - 1;
-	size_t argStart = std::string::npos;
-	size_t argEnd = std::string::npos;
-	int nested = 0;
+	size_t argStart;
+	size_t argEnd;
 
-	for (size_t i = open; i < result.size (); i++) {
-	    const char c = result[i];
-
-	    if (c == '(' || c == '[') {
-		nested++;
-	    } else if (c == ')' || c == ']') {
-		if (--nested == 0) {
-		    if (argStart != std::string::npos && argEnd == std::string::npos) {
-			argEnd = i;
-		    }
-		    break;
-		}
-	    } else if (c == ',' && nested == 1) {
-		if (argStart == std::string::npos) {
-		    argStart = i + 1;
-		} else if (argEnd == std::string::npos) {
-		    argEnd = i;
-		}
-	    } else if (c == ';' || c == '{' || c == '}') {
-		break;
-	    }
-	}
-
-	if (argStart == std::string::npos || argEnd == std::string::npos || argStart < last) {
+	if (!sampleCoordinateRange (result, open, argStart, argEnd) || argStart < last) {
 	    continue;
 	}
 
 	sampled.append (result, last, argStart - last);
-	sampled += truncate (result.substr (argStart, argEnd - argStart), 2);
+	sampled += truncateOperands (result.substr (argStart, argEnd - argStart), 2, widths, changed);
 	last = argEnd;
     }
+
+    sampled.append (result, last, std::string::npos);
+
+    return sampled;
+}
+}
+
+std::string ShaderUnit::applyVectorTruncationCompatibility (std::string source) const {
+    const VectorWidths widths = declaredVectorWidths (source);
+    bool changed = false;
+
+    const std::string assigned = truncateNarrowAssignments (source, widths, changed);
+    const std::string sampled = truncateSampleCoordinates (assigned, widths, changed);
 
     if (!changed) {
 	return source;
     }
 
-    sampled.append (result, last, std::string::npos);
     sLog.out ("Applied vector truncation compatibility in shader ", this->m_file);
 
     return sampled;
 }
 
+namespace {
+bool isMacroLikeName (const std::string& name) {
+    return name.size () > 1
+	&& std::ranges::all_of (name, [] (unsigned char c) { return std::isupper (c) || std::isdigit (c) || c == '_'; })
+	&& std::ranges::any_of (name, [] (unsigned char c) { return std::isupper (c); });
+}
+}
+
 std::string ShaderUnit::applyFloatConditionCompatibility (std::string source) const {
-    static const Regex floatDecl (R"(\b(float|vec[234]|int|bool|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\b)");
     static const Regex ternaryCond (R"(\b([A-Za-z_][A-Za-z0-9_]*)\s*\?)");
     static const Regex ifCond (R"(\bif\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\))");
 
-    std::unordered_map<std::string, bool> onlyFloat;
-    for (auto it = RegexIterator (source.cbegin (), source.cend (), floatDecl); it != RegexIterator (); ++it) {
-	const bool isFloat = (*it)[1].str () == "float";
-	const std::string name = (*it)[2].str ();
-	const auto found = onlyFloat.find (name);
+    const auto types = declaredTypes (source);
 
-	if (found == onlyFloat.end ()) {
-	    onlyFloat.emplace (name, isFloat);
-	} else if (!isFloat) {
-	    found->second = false;
+    // nothing for a name no scalar or vector declaration names, else whether every such declaration is a float
+    const auto onlyFloat = [&types] (const std::string& name) -> std::optional<bool> {
+	const auto found = types.find (name);
+
+	if (found == types.end ()) {
+	    return std::nullopt;
 	}
-    }
 
-    std::string result;
-    size_t last = 0;
-    bool changed = false;
+	std::optional<bool> result;
 
-    auto rewrite = [&] (const Regex& pattern, bool ternary) {
-	result.clear ();
-	last = 0;
+	for (const auto& type : found->second) {
+	    if (type == "float" || type == "int" || type == "bool" || type.starts_with ("vec")
+		|| type.starts_with ("mat")) {
+		result = result.value_or (true) && type == "float";
+	    }
+	}
 
-	for (auto it = RegexIterator (source.cbegin (), source.cend (), pattern); it != RegexIterator (); ++it) {
-	    const std::string name = (*it)[1].str ();
-	    const auto found = onlyFloat.find (name);
-	    if (found == onlyFloat.end () || !found->second) {
-		continue;
+	return result;
+    };
+
+    size_t count = 0;
+
+    const auto rewrite = [&] (const Regex& pattern, const bool ternary) {
+	count += rewriteMatches (source, pattern, [&] (const auto& match) -> std::optional<Edit> {
+	    const std::string name = match[1].str ();
+	    const auto isFloat = onlyFloat (name);
+	    // a combo or macro (SHOUTING_CASE, never declared here) that expands to a number is a condition in HLSL
+	    const bool macro = !isFloat.has_value () && isMacroLikeName (name);
+
+	    if (!macro && !isFloat.value_or (false)) {
+		return std::nullopt;
 	    }
 
-	    const size_t nameStart = it->position (1);
-	    const size_t nameEnd = nameStart + name.size ();
+	    const auto nameStart = static_cast<size_t> (match.position (1));
+
+	    // WE's own #if evaluator reads `bool (` as an unknown name and stops there, a condition of a directive or a
+	    // macro body has to stay as written
+	    const size_t lineStart = source.rfind ('\n', nameStart) + 1;
+	    const size_t firstOnLine = source.find_first_not_of (" \t", lineStart);
+
+	    if (firstOnLine != std::string::npos && source[firstOnLine] == '#') {
+		return std::nullopt;
+	    }
 
 	    if (ternary) {
 		size_t before = nameStart;
@@ -1318,7 +1860,7 @@ std::string ShaderUnit::applyFloatConditionCompatibility (std::string source) co
 		    before--;
 		}
 		if (before == 0) {
-		    continue;
+		    return std::nullopt;
 		}
 
 		// only where the float is the whole condition (or a whole && / || operand), not e.g. `x == f ? ..`
@@ -1327,24 +1869,18 @@ std::string ShaderUnit::applyFloatConditionCompatibility (std::string source) co
 		const bool assignment = prev == '=' && std::string ("=!<>").find (beforePrev) == std::string::npos;
 
 		if (!assignment && prev != '(' && prev != ',' && prev != '&' && prev != '|') {
-		    continue;
+		    return std::nullopt;
 		}
 	    }
 
-	    result.append (source, last, nameStart - last);
-	    result += "(" + name + " != 0.0)";
-	    last = nameEnd;
-	    changed = true;
-	}
-
-	result.append (source, last, std::string::npos);
-	source = result;
+	    return Edit { nameStart, nameStart + name.size (), macro ? "bool(" + name + ")" : "(" + name + " != 0.0)" };
+	});
     };
 
     rewrite (ternaryCond, true);
     rewrite (ifCond, false);
 
-    if (changed) {
+    if (count != 0) {
 	sLog.out ("Applied float condition compatibility in shader ", this->m_file);
     }
 
@@ -1352,14 +1888,9 @@ std::string ShaderUnit::applyFloatConditionCompatibility (std::string source) co
 }
 
 std::string ShaderUnit::applyBoolArithmeticCompatibility (std::string source) const {
-    static const Regex decl (R"(\b(float|int|uint|bool|[biu]?vec[234]|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\b)");
     static const Regex assign (R"(\b([A-Za-z_][A-Za-z0-9_]*)\s*([-+*/]?=)\s*([A-Za-z_][A-Za-z0-9_]*)\s*;)");
 
-    // every type each name is declared with (#if branches may declare it differently)
-    std::unordered_map<std::string, std::set<std::string>> types;
-    for (auto it = RegexIterator (source.cbegin (), source.cend (), decl); it != RegexIterator (); ++it) {
-	types[(*it)[2].str ()].insert ((*it)[1].str ());
-    }
+    const auto types = declaredTypes (source);
 
     const auto only = [] (const std::set<std::string>& set, std::initializer_list<const char*> allowed) {
 	return std::ranges::all_of (set, [&allowed] (const std::string& type) {
@@ -1367,30 +1898,26 @@ std::string ShaderUnit::applyBoolArithmeticCompatibility (std::string source) co
 	});
     };
 
-    std::string result;
-    size_t last = 0;
+    const size_t count = rewriteMatches (source, assign, [&] (const auto& match) -> std::optional<Edit> {
+	const auto target = types.find (match[1].str ());
+	const auto value = types.find (match[3].str ());
 
-    for (auto it = RegexIterator (source.cbegin (), source.cend (), assign); it != RegexIterator (); ++it) {
-	const auto target = types.find ((*it)[1].str ());
-	const auto value = types.find ((*it)[3].str ());
 	if (target == types.end () || value == types.end () || value->second != std::set<std::string> { "bool" }
 	    || !only (target->second, { "int", "uint", "float" })) {
-	    continue;
+	    return std::nullopt;
 	}
 
 	const std::string cast = target->second == std::set<std::string> { "uint" } ? "uint" : "int";
-	result.append (source, last, it->position (3) - last);
-	result += cast + "(" + (*it)[3].str () + ")";
-	last = it->position (3) + it->length (3);
+	const auto start = static_cast<size_t> (match.position (3));
+
+	return Edit { start, start + static_cast<size_t> (match.length (3)), cast + "(" + match[3].str () + ")" };
+    });
+
+    if (count != 0) {
+	sLog.out ("Applied bool arithmetic compatibility in shader ", this->m_file);
     }
 
-    if (last == 0) {
-	return source;
-    }
-
-    result.append (source, last, std::string::npos);
-    sLog.out ("Applied bool arithmetic compatibility in shader ", this->m_file);
-    return result;
+    return source;
 }
 
 std::string ShaderUnit::applyLinkedVaryingCompatibility (std::string source) const {
@@ -1448,16 +1975,15 @@ std::string ShaderUnit::applyNarrowFragmentVaryingCompatibility (std::string sou
     }
 
     static const Regex vertexVarying (R"(\bvarying\s+vec([34])\s+([A-Za-z_][A-Za-z0-9_]*)\s*;)");
-    static const Regex mainOpen (R"(\bvoid\s+main\s*\([^)]*\)\s*\{)");
     static const char* swizzles[] = { "", "", ".xy", ".xyz" };
 
-    if (!std::regex_search (source, mainOpen)) {
+    if (!std::regex_search (source, mainOpenPattern ())) {
 	return source;
     }
 
     const std::string& linked = this->m_link->m_preprocessed;
     std::string copyCode;
-    std::string names;
+    std::vector<std::string> names;
 
     for (auto it = RegexIterator (linked.cbegin (), linked.cend (), vertexVarying); it != RegexIterator (); ++it) {
 	const int vertexWidth = (*it)[1].str ()[0] - '0';
@@ -1479,26 +2005,20 @@ std::string ShaderUnit::applyNarrowFragmentVaryingCompatibility (std::string sou
 
 	const int width = declMatch[1].str ()[0] - '0';
 	const std::string type = "vec" + std::to_string (width);
-	const std::string copy = "wpeVar_" + name;
+	const std::string copy = kShadowPrefix + name;
 
-	source = std::regex_replace (source, Regex ("(^|[^.\\w])" + name + "\\b"), "$1" + copy);
-	source = std::regex_replace (
-	    source, Regex ("\\bvarying\\s+" + type + "\\s+" + copy + "\\s*;"),
-	    "varying vec" + std::to_string (vertexWidth) + " " + name + "; " + type + " " + copy + ";"
-	);
+	source = shadowVaryingWithLocal (std::move (source), name, type, "vec" + std::to_string (vertexWidth));
 	copyCode += " " + copy + " = " + name + swizzles[width] + ";";
-	names += (names.empty () ? "" : ", ") + name;
+	names.push_back (name);
     }
 
     if (copyCode.empty ()) {
 	return source;
     }
 
-    std::smatch mainMatch;
-    std::regex_search (source, mainMatch, mainOpen);
-    source.insert (mainMatch.position (0) + mainMatch.length (0), copyCode);
+    insertAtMainStart (source, copyCode);
 
-    sLog.out ("Applied narrow fragment varying compatibility in ", this->m_file, " for ", names);
+    sLog.out ("Applied narrow fragment varying compatibility in ", this->m_file, " for ", joinNames (names));
 
     return source;
 }
@@ -1560,8 +2080,7 @@ std::string ShaderUnit::applyFragmentVaryingShadowCompatibility (std::string sou
 	return source;
     }
 
-    static const Regex mainOpen (R"(\bvoid\s+main\s*\([^)]*\)\s*\{)");
-    if (!std::regex_search (source, mainOpen)) {
+    if (!std::regex_search (source, mainOpenPattern ())) {
 	return source;
     }
 
@@ -1569,50 +2088,318 @@ std::string ShaderUnit::applyFragmentVaryingShadowCompatibility (std::string sou
     // write it, the input keeps its name to link)
     std::string copyCode;
     for (const auto& [type, name] : shadowed) {
-	const std::string copy = "wpeVar_" + name;
-	const Regex use ("(^|[^.\\w])" + name + "\\b");
-	const Regex decl ("\\bvarying\\s+" + type + "\\s+" + copy + "\\s*;");
+	const std::string copy = kShadowPrefix + name;
 
-	source = std::regex_replace (source, use, "$1" + copy);
-	source = std::regex_replace (source, decl, "varying " + type + " " + name + "; " + type + " " + copy + ";");
+	source = shadowVaryingWithLocal (std::move (source), name, type, type);
 	copyCode += " " + copy + " = " + name + ";";
     }
 
-    std::smatch mainMatch;
-    std::regex_search (source, mainMatch, mainOpen);
-    source.insert (mainMatch.position (0) + mainMatch.length (0), copyCode);
+    insertAtMainStart (source, copyCode);
 
-    std::string names;
+    std::vector<std::string> names;
+    names.reserve (shadowed.size ());
     for (const auto& [type, name] : shadowed) {
-	names += (names.empty () ? "" : ", ") + name;
+	names.push_back (name);
     }
-    sLog.out ("Applied fragment varying shadow compatibility in ", this->m_file, " for ", names);
+    sLog.out ("Applied fragment varying shadow compatibility in ", this->m_file, " for ", joinNames (names));
 
     return source;
 }
 
-std::string ShaderUnit::applyDirectiveSemicolonCompatibility (const std::string& source) const {
-    static const Regex directive (R"((^|\n)([ \t]*#[ \t]*(?:if|elif)\b[^\n;]*?)[ \t]*;[ \t]*(?=\r?\n|$))");
+std::string ShaderUnit::applyVertexVaryingInitCompatibility (std::string source) const {
+    if (this->m_type != GLSLContext::UnitType_Vertex) {
+	return source;
+    }
 
-    std::string result = std::regex_replace (source, directive, "$1$2");
-    if (result != source) {
-	sLog.out ("Dropped trailing semicolon from #if/#elif directive(s) in ", this->m_file);
+    static const Regex varyingDecl (R"(\bvarying\s+(vec[234]|float)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;)");
+    static const Regex directive (R"(^\s*#\s*(\w+))");
+
+    // a varying the vertex shader leaves unwritten (gradient_color.vert only writes v_TexCoord.zw under MASK) reads as
+    // zero in Direct3D, GLSL leaves it undefined: the fragment shader of gradient_color sampled its mask at garbage
+    // coordinates and drew a different picture each run. Every declaration gets its zero at the top of main(), under
+    // the #if branches it sits in
+    // (declarations in comments and in "#if 0" branches are not declarations: activeCode leaves them out)
+    const std::string scan = activeCode (source);
+    std::vector<std::vector<std::string>> frames;
+    std::string code;
+    size_t position = 0;
+
+    while (position < scan.size ()) {
+	size_t end = scan.find ('\n', position);
+
+	if (end == std::string::npos) {
+	    end = scan.size ();
+	}
+
+	const std::string line = scan.substr (position, end - position);
+	position = end + 1;
+
+	std::smatch match;
+
+	if (std::regex_search (line, match, directive)) {
+	    const std::string name = match[1].str ();
+
+	    if (name == "if" || name == "ifdef" || name == "ifndef") {
+		frames.push_back ({ line });
+	    } else if ((name == "elif" || name == "else") && !frames.empty ()) {
+		frames.back ().push_back (line);
+	    } else if (name == "endif" && !frames.empty ()) {
+		frames.pop_back ();
+	    }
+
+	    continue;
+	}
+
+	for (auto it = RegexIterator (line.cbegin (), line.cend (), varyingDecl); it != RegexIterator (); ++it) {
+	    const std::string type = (*it)[1].str ();
+	    const std::string name = (*it)[2].str ();
+
+	    // a fragment that declares it with another width links as that width (audio_buffer_accumulation writes a
+	    // vec2 the fragment reads as a vec3), a whole vector write would not match there
+	    if (this->m_link != nullptr) {
+		const Regex linkedDecl (R"(\bvarying\s+(vec[234]|float)\s+)" + name + "\\s*;");
+		std::smatch linkedMatch;
+
+		if (std::regex_search (this->m_link->m_preprocessed, linkedMatch, linkedDecl)
+		    && linkedMatch[1].str () != type) {
+		    continue;
+		}
+	    }
+
+	    code += "\n";
+
+	    for (const auto& frame : frames) {
+		for (const auto& entry : frame) {
+		    code += entry + "\n";
+		}
+	    }
+
+	    code += "lweZeroVarying (" + name + ");\n";
+
+	    for (size_t i = 0; i < frames.size (); i++) {
+		code += "#endif\n";
+	    }
+	}
+    }
+
+    // the overloads keep the call independent of the width the varying ends up with: a vertex vec2 whose fragment side
+    // is a vec3 is linked as a vec3
+    static constexpr std::string_view helpers
+	= "void lweZeroVarying (out float v) { v = 0.0; }\nvoid lweZeroVarying (out vec2 v) { v = vec2 (0.0); }\n"
+	  "void lweZeroVarying (out vec3 v) { v = vec3 (0.0); }\nvoid lweZeroVarying (out vec4 v) { v = vec4 (0.0); "
+	  "}\n";
+    std::smatch mainMatch;
+
+    if (code.empty () || !std::regex_search (source, mainMatch, mainOpenPattern ())) {
+	return source;
+    }
+
+    const auto mainStart = static_cast<size_t> (mainMatch.position (0));
+
+    insertAtMainStart (source, code);
+    source.insert (mainStart, helpers);
+
+    sLog.out ("Applied vertex varying zero initialization in ", this->m_file);
+
+    return source;
+}
+
+namespace {
+// the asset shaders the rewrites below were written against: one that stops matching means WE's assets changed
+struct AssetPatch {
+    std::string_view patch;
+    std::string_view shader;
+    GLSLContext::UnitType type;
+};
+
+constexpr AssetPatch ASSET_PATCHES[] = {
+    { "puppet frame", "genericimage2", GLSLContext::UnitType_Vertex },
+    { "puppet frame", "genericimage3", GLSLContext::UnitType_Vertex },
+    { "puppet frame", "genericimage4", GLSLContext::UnitType_Vertex },
+    { "refraction offset", "genericparticle", GLSLContext::UnitType_Fragment },
+    { "refraction offset", "genericropeparticle", GLSLContext::UnitType_Fragment },
+    { "tangent flip", "genericimage2", GLSLContext::UnitType_Vertex },
+};
+}
+
+void ShaderUnit::noteAssetPatch (const std::string_view patch, const bool applied) const {
+    if (applied) {
+	return;
+    }
+
+    const auto expected = std::ranges::find_if (ASSET_PATCHES, [&] (const AssetPatch& entry) {
+	return entry.patch == patch && entry.type == this->m_type && entry.shader == this->m_file;
+    });
+
+    if (expected != std::end (ASSET_PATCHES)) {
+	sLog.out (
+	    "The ", patch, " patch found nothing to change in shader ", this->m_file,
+	    ", the file is not the one WE ships"
+	);
+    }
+}
+
+std::string ShaderUnit::applyHlslAttributeCompatibility (std::string source) const {
+    static const Regex attribute (
+	R"(([;{}]|^|\n)([ \t]*)\[\s*[A-Za-z_]\w*\s*(?:\([^()\[\]]*\))?\s*\](?=\s*(?:for|while|do|if|switch)\b))"
+    );
+
+    return replaceLogged (
+	std::move (source), attribute, "$1$2", "Dropped HLSL flow control attribute(s) in ", this->m_file
+    );
+}
+
+std::string ShaderUnit::applyPuppetFrameCompatibility (std::string source) const {
+    // genericimage2.vert and genericimage4.vert rely on the GPU skinning branch (SKINNING) to turn their constant
+    // normal and tangent; puppets are skinned on the CPU here, so the skinned frame comes in as two attributes when
+    // LWE_SKINNED_FRAME is set
+    if (this->m_type != GLSLContext::UnitType_Vertex) {
+	return source;
+    }
+
+    struct Rule {
+	const char* constant;
+	const char* replacement;
+    };
+    static const Rule rules[] = {
+	{ "vec3 normal = vec3(0, 0, 1.0);", "vec3 normal = a_LweNormal;" },
+	{ "vec3 tangent = vec3(1.0, 0, 0);", "vec3 tangent = a_LweTangent;" },
+	{ "vec4 tangent = vec4(1, 0, 0, 1);", "vec4 tangent = vec4(a_LweTangent, 1.0);" },
+    };
+    bool changed = false;
+
+    for (const auto& rule : rules) {
+	const auto at = source.find (rule.constant);
+
+	if (at == std::string::npos) {
+	    continue;
+	}
+
+	source.replace (
+	    at, std::string_view (rule.constant).size (),
+	    std::string ("\n#if LWE_SKINNED_FRAME\n\t") + rule.replacement + "\n#else\n\t" + rule.constant
+		+ "\n#endif\n"
+	);
+	changed = true;
+    }
+
+    const auto main = source.find ("void main");
+
+    this->noteAssetPatch ("puppet frame", changed);
+
+    if (!changed || main == std::string::npos) {
+	return source;
+    }
+
+    source.insert (main, "#if LWE_SKINNED_FRAME\nattribute vec3 a_LweNormal;\nattribute vec3 a_LweTangent;\n#endif\n");
+    sLog.out ("Applied puppet frame compatibility in ", this->m_file);
+
+    return source;
+}
+
+std::string ShaderUnit::applyHlslRefractionOffsetCompatibility (std::string source) const {
+    // genericparticle.frag and genericropeparticle.frag mirror the refraction offset in y inside "#ifndef HLSL"; live
+    // WE runs the HLSL build and only matches without the mirror (tools/wecompare/probes/refract_probe.py)
+    static const Regex mirror (
+	R"(#[ \t]*ifndef[ \t]+HLSL[ \t]*\r?\n[ \t]*screenRefractionOffset\.y[ \t]*=[ \t]*-[ \t]*screenRefractionOffset\.y[ \t]*;[ \t]*\r?\n[ \t]*#[ \t]*endif[ \t]*\r?\n?)"
+    );
+
+    if (source.find ("screenRefractionOffset") == std::string::npos) {
+	this->noteAssetPatch ("refraction offset", false);
+
+	return source;
+    }
+
+    std::string result = std::regex_replace (source, mirror, "");
+    const bool changed = result != source;
+
+    this->noteAssetPatch ("refraction offset", changed);
+
+    if (changed) {
+	sLog.out ("Dropped the refraction offset mirror in ", this->m_file);
     }
 
     return result;
 }
 
-std::string ShaderUnit::applyHlslAttributeCompatibility (const std::string& source) const {
-    static const Regex attribute (
-	R"(([;{}]|^|\n)([ \t]*)\[\s*(?:loop|unroll|branch|flatten|fastopt|allow_uav_condition|forcecase|call)\s*(?:\(\s*\w*\s*\))?\s*\](?=\s*(?:for|while|do|if|switch)\b))"
-    );
+std::string ShaderUnit::applyHlslTangentFlipCompatibility (std::string source) const {
+    // genericimage2.vert mirrors v_ScreenPos, v_Tangent and v_Bitangent in y inside "#ifdef HLSL" (Direct3D screen y
+    // runs down): the projection here already turns the screen position, only the tangent frame (the object's own, WE's
+    // matrices) needs it, reflections of the Knight sheet (2515150033) matched live WE only with it
+    // (tools/wecompare/probes/reflection_probe.py)
+    static const Regex flip (R"(^[ \t]*v_(?:Bi)?[Tt]angent\.y\s*=\s*-\s*v_(?:Bi)?[Tt]angent\.y\s*;[ \t]*\r?\n?)");
+    const std::string marker = "#ifdef HLSL";
+    std::string result;
+    size_t position = 0;
 
-    std::string result = std::regex_replace (source, attribute, "$1$2");
+    while (true) {
+	const auto open = source.find (marker, position);
+
+	if (open == std::string::npos) {
+	    break;
+	}
+
+	const auto bodyStart = source.find ('\n', open);
+	const auto close = bodyStart == std::string::npos ? std::string::npos : source.find ("#endif", bodyStart);
+
+	if (close == std::string::npos) {
+	    break;
+	}
+
+	const std::string body = source.substr (bodyStart + 1, close - bodyStart - 1);
+
+	if (body.find ("#if") != std::string::npos
+	    || (body.find ("v_Tangent") == std::string::npos && body.find ("v_Bitangent") == std::string::npos)) {
+	    result += source.substr (position, close - position);
+	    position = close;
+	    continue;
+	}
+
+	std::string kept;
+	std::string moved;
+	size_t line = 0;
+
+	while (line < body.size ()) {
+	    const auto end = body.find ('\n', line);
+	    const std::string text = body.substr (line, end == std::string::npos ? std::string::npos : end - line + 1);
+
+	    (std::regex_search (text, flip) ? moved : kept) += text;
+	    line = end == std::string::npos ? body.size () : end + 1;
+	}
+
+	if (moved.empty ()) {
+	    result += source.substr (position, close - position);
+	    position = close;
+	    continue;
+	}
+
+	const auto closeEnd = source.find ('\n', close);
+	const auto afterClose = closeEnd == std::string::npos ? source.size () : closeEnd + 1;
+
+	result += source.substr (position, bodyStart + 1 - position) + kept + source.substr (close, afterClose - close);
+	result += moved;
+	position = afterClose;
+    }
+
+    result += source.substr (std::min (position, source.size ()));
+
+    this->noteAssetPatch ("tangent flip", result != source);
+
     if (result != source) {
-	sLog.out ("Dropped HLSL flow control attribute(s) in ", this->m_file);
+	sLog.out ("Applied HLSL tangent frame mirror compatibility in ", this->m_file);
     }
 
     return result;
+}
+
+namespace {
+std::optional<int> integerOf (const std::string& text) {
+    int value = 0;
+    const auto result = std::from_chars (text.data (), text.data () + text.size (), value);
+
+    return result.ec == std::errc () && result.ptr == text.data () + text.size () ? std::optional<int> (value)
+										  : std::nullopt;
+}
 }
 
 std::string ShaderUnit::applyPackedFloatArrayCompatibility (std::string source) const {
@@ -1651,7 +2438,7 @@ std::string ShaderUnit::applyPackedFloatArrayCompatibility (std::string source) 
 
     std::set<std::string> names;
     for (auto it = RegexIterator (source.cbegin (), source.cend (), declaration); it != RegexIterator (); ++it) {
-	if (std::stoi ((*it)[2].str ()) % 4 == 0) {
+	if (const auto size = integerOf ((*it)[2].str ()); size && *size % 4 == 0) {
 	    names.insert ((*it)[1].str ());
 	}
     }
@@ -1704,6 +2491,463 @@ std::string ShaderUnit::applyPackedFloatArrayCompatibility (std::string source) 
     return source;
 }
 
+std::string ShaderUnit::applyUniformAssignmentCompatibility (std::string source) const {
+    static const Regex declaration (
+	R"(([ \t]*)uniform[ \t]+((?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?)[ \t]+([A-Za-z_]\w*)[ \t]*(?:\[[^\]]*\])?[ \t]*;)([^\n]*))"
+    );
+    static const Regex assignment (
+	R"(\b([A-Za-z_]\w*)\b[ \t]*(?:\[[^\]]*\])?(?:\.[xyzwrgba]+)?[ \t]*(?:[-+*/]?=)(?!=))"
+    );
+
+    std::optional<std::unordered_map<std::string, size_t>> assignedAt;
+
+    const size_t count = rewriteMatches (source, declaration, [&] (const auto& match) -> std::optional<Edit> {
+	if (match[4].str ().find ("material") != std::string::npos) {
+	    return std::nullopt;
+	}
+
+	if (!assignedAt.has_value ()) {
+	    assignedAt.emplace ();
+
+	    for (auto it = RegexIterator (source.cbegin (), source.cend (), assignment); it != RegexIterator (); ++it) {
+		(*assignedAt)[(*it)[1].str ()] = static_cast<size_t> (it->position (1));
+	    }
+	}
+
+	const auto end = static_cast<size_t> (match.position (0) + match.length (0));
+	const auto assigned = assignedAt->find (match[3].str ());
+
+	if (assigned == assignedAt->end () || assigned->second < end) {
+	    return std::nullopt;
+	}
+
+	return Edit { static_cast<size_t> (match.position (0)), end,
+		      match[1].str () + match[2].str () + match[4].str () };
+    });
+
+    if (count != 0) {
+	sLog.out ("Made ", count, " assigned uniform(s) plain globals in ", this->m_file);
+    }
+
+    return source;
+}
+
+std::string ShaderUnit::applyScalarVectorInitializerCompatibility (std::string source) const {
+    static const Regex scalarInitializer (
+	R"(\b([biu]?vec[234])([ \t]+[A-Za-z_]\w*[ \t]*=[ \t]*)(-?[ \t]*(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?[fF]?)[ \t]*;)"
+    );
+
+    return replaceLogged (
+	std::move (source), scalarInitializer, "$1$2$1($3);", "Gave scalar initialized vector(s) a constructor in ",
+	this->m_file
+    );
+}
+
+std::string ShaderUnit::applyNegationCompatibility (std::string source) const {
+    static const Regex negation (R"(!(?!=)[ \t]*([A-Za-z_]\w*)(?![\w.\[(])(?![ \t]+\())");
+
+    if (source.find ('!') == std::string::npos) {
+	return source;
+    }
+
+    std::string result;
+    result.reserve (source.size () + 64);
+    size_t position = 0;
+
+    while (position < source.size ()) {
+	size_t end = source.find ('\n', position);
+	end = end == std::string::npos ? source.size () : end + 1;
+
+	const std::string line = source.substr (position, end - position);
+	const size_t first = line.find_first_not_of (" \t");
+
+	if (line.find ('!') == std::string::npos || (first != std::string::npos && line[first] == '#')) {
+	    result += line;
+	} else {
+	    result += std::regex_replace (line, negation, "!bool($1)");
+	}
+
+	position = end;
+    }
+
+    if (result != source) {
+	sLog.out ("Made negated operand(s) boolean in ", this->m_file);
+    }
+
+    return result;
+}
+
+std::string ShaderUnit::applyBoolOperandCompatibility (std::string source) const {
+    // a ternary in the parentheses already is a number (float () of a vector one would cut it to its first component)
+    static const Regex comparison (R"(\(([^()\n&|?:]*(?:<=|>=|==|!=|<|>)[^()\n&|?:]*)\))");
+
+    const size_t count = rewriteMatches (source, comparison, [&] (const auto& match) -> std::optional<Edit> {
+	const auto start = static_cast<size_t> (match.position (0));
+	const size_t end = start + static_cast<size_t> (match.length (0));
+
+	size_t before = start;
+	while (before > 0 && std::isspace (static_cast<unsigned char> (source[before - 1]))) {
+	    before--;
+	}
+
+	size_t after = end;
+	while (after < source.size () && std::isspace (static_cast<unsigned char> (source[after]))) {
+	    after++;
+	}
+
+	// HLSL multiplies the booleans of two comparisons, GLSL has no arithmetic on bool
+	const bool timesBefore = before > 0 && source[before - 1] == '*' && (before < 2 || source[before - 2] != '*');
+	const bool timesAfter = after < source.size () && source[after] == '*'
+	    && (after + 1 >= source.size () || source[after + 1] != '=');
+
+	if (!timesBefore && !timesAfter) {
+	    return std::nullopt;
+	}
+
+	size_t wordStart = before;
+
+	while (wordStart > 0 && isWordChar (source[wordStart - 1])) {
+	    wordStart--;
+	}
+
+	if (const std::string word = source.substr (wordStart, before - wordStart);
+	    !word.empty () && word != "return" && word != "else") {
+	    return std::nullopt;
+	}
+
+	return Edit { start, end, "float" + match.str (0) };
+    });
+
+    if (count != 0) {
+	sLog.out ("Made ", count, " comparison operand(s) numeric in ", this->m_file);
+    }
+
+    return source;
+}
+
+std::string ShaderUnit::applyScalarVectorComparisonCompatibility (std::string source) const {
+    // `if (dist < minimum_dist)` with a float and a vec2: fxc takes the first component of the vector (3552259317's
+    // procedural_noise draws its confetti through it, live WE)
+    static const Regex compare (
+	R"(\bif[ \t]*\([ \t]*([A-Za-z_]\w*)[ \t]*(<=|>=|==|!=|<|>)[ \t]*([A-Za-z_]\w*)[ \t]*\))"
+    );
+
+    struct Declaration {
+	size_t end;
+	std::string type;
+    };
+    std::unordered_map<std::string, std::vector<Declaration>> declarations;
+
+    const auto typeAt = [&source, &declarations] (const std::string& name, const size_t position) {
+	auto found = declarations.find (name);
+
+	if (found == declarations.end ()) {
+	    const Regex declaration (R"(\b(float|vec[234])[ \t]+(?:[^;(){}\n]*,[ \t]*)?)" + name + R"(\b)");
+	    std::vector<Declaration> all;
+
+	    for (auto it = RegexIterator (source.cbegin (), source.cend (), declaration); it != RegexIterator ();
+		 ++it) {
+		all.push_back ({ static_cast<size_t> (it->position (0) + it->length (0)), (*it)[1].str () });
+	    }
+
+	    found = declarations.emplace (name, std::move (all)).first;
+	}
+
+	std::string type;
+
+	for (const auto& declared : found->second) {
+	    if (declared.end > position) {
+		break;
+	    }
+
+	    type = declared.type;
+	}
+
+	return type;
+    };
+
+    const size_t count = rewriteMatches (source, compare, [&] (const auto& match) -> std::optional<Edit> {
+	const auto at = static_cast<size_t> (match.position (0));
+	const std::string left = typeAt (match[1].str (), at);
+	const std::string right = typeAt (match[3].str (), at);
+
+	if (left == "float" && right.starts_with ("vec")) {
+	    const auto end = static_cast<size_t> (match.position (3) + match.length (3));
+	    return Edit { end, end, ".x" };
+	}
+
+	if (left.starts_with ("vec") && right == "float") {
+	    const auto end = static_cast<size_t> (match.position (1) + match.length (1));
+	    return Edit { end, end, ".x" };
+	}
+
+	return std::nullopt;
+    });
+
+    if (count != 0) {
+	sLog.out ("Took the first component of ", count, " vector condition operand(s) in ", this->m_file);
+    }
+
+    return source;
+}
+
+std::string ShaderUnit::applyVectorOperandNarrowingCompatibility (std::string source) const {
+    static const Regex declaration (R"(\b(vec[234])[ \t]+([A-Za-z_]\w*)\b)");
+    std::unordered_map<std::string, std::string> types;
+    std::set<std::string> conflicting;
+
+    for (auto it = RegexIterator (source.cbegin (), source.cend (), declaration); it != RegexIterator (); ++it) {
+	const auto found = types.find ((*it)[2].str ());
+
+	if (found == types.end ()) {
+	    types.emplace ((*it)[2].str (), (*it)[1].str ());
+	} else if (found->second != (*it)[1].str ()) {
+	    conflicting.insert ((*it)[2].str ());
+	}
+    }
+
+    for (const auto& name : conflicting) {
+	types.erase (name);
+    }
+
+    // the rewrite needs a vec4 on the left of a vec3 operand
+    const auto hasType = [&types] (const std::string_view wanted) {
+	return std::ranges::any_of (types, [wanted] (const auto& entry) { return entry.second == wanted; });
+    };
+
+    if (!hasType ("vec4") || !hasType ("vec3")) {
+	return source;
+    }
+
+    const auto typeOf = [&types] (const std::string& name) {
+	const auto found = types.find (name);
+	return found == types.end () ? std::string () : found->second;
+    };
+
+    // `col * (u_max - u_min)` with a vec4 next to vec3s: fxc narrows the vec4 to the width of the other operand
+    // (3552259317's procedural_noise: WE has compiled blobs for its RGB color mode)
+    static const Regex wide (R"(\b([A-Za-z_]\w*)\b[ \t]*([*+\-/])[ \t]*(\([^()\n,]*\)|[A-Za-z_]\w*\b))");
+
+    const size_t count = rewriteMatches (source, wide, [&] (const auto& match) -> std::optional<Edit> {
+	const std::string left = match[1].str ();
+	const std::string right = match[3].str ();
+	const auto start = static_cast<size_t> (match.position (1));
+
+	if (typeOf (left) != "vec4" || (start > 0 && source[start - 1] == '.')) {
+	    return std::nullopt;
+	}
+
+	const auto afterRight = static_cast<size_t> (match.position (3) + match.length (3));
+	if (afterRight < source.size ()
+	    && (source[afterRight] == '.' || source[afterRight] == '[' || source[afterRight] == '(')) {
+	    return std::nullopt;
+	}
+
+	std::vector<std::string> names;
+	std::string word;
+	for (const char c : right + " ") {
+	    if (isWordChar (c)) {
+		word += c;
+	    } else if (!word.empty ()) {
+		names.push_back (word);
+		word.clear ();
+	    }
+	}
+
+	const bool allVec3 = !names.empty ()
+	    && std::ranges::all_of (names, [&typeOf] (const std::string& name) { return typeOf (name) == "vec3"; });
+
+	if (!allVec3) {
+	    return std::nullopt;
+	}
+
+	const size_t end = start + left.size ();
+
+	return Edit { end, end, ".xyz" };
+    });
+
+    if (count != 0) {
+	sLog.out ("Narrowed ", count, " vec4 operand(s) next to vec3 ones in ", this->m_file);
+    }
+
+    return source;
+}
+
+std::string ShaderUnit::applyMacroRedefinitionCompatibility (std::string source) const {
+    std::set<std::string, std::less<>> defined;
+    std::string result;
+    result.reserve (source.size () + 64);
+    const std::string_view all = source;
+    size_t position = 0;
+    size_t count = 0;
+
+    while (position < all.size ()) {
+	size_t end = all.find ('\n', position);
+	end = end == std::string_view::npos ? all.size () : end + 1;
+
+	const std::string_view line = all.substr (position, end - position);
+	const auto [name, after] = definedName (line);
+
+	if (!name.empty () && !std::isdigit (static_cast<unsigned char> (name.front ()))
+	    && (after >= line.size () || line[after] != '(') && !defined.emplace (name).second) {
+	    result += "#undef ";
+	    result += name;
+	    result += '\n';
+	    count++;
+	}
+
+	result += line;
+	position = end;
+    }
+
+    if (count == 0) {
+	return source;
+    }
+
+    sLog.out ("Undefined ", count, " macro(s) before their redefinition in ", this->m_file);
+
+    return result;
+}
+
+std::string ShaderUnit::applyEffectMatrixFlipCompatibility (std::string source) const {
+    static const Regex effectMatrix (R"(\bg_EffectModelViewProjectionMatrix\b)");
+
+    if (source.find ("g_EffectModelViewProjectionMatrix") == std::string::npos
+	|| !std::regex_search (source, effectMatrix)) {
+	return source;
+    }
+
+    static const Regex flip (
+	R"(#[ \t]*(?:if[ \t]+HLSL|ifdef[ \t]+HLSL|if[ \t]+defined[ \t]*\([ \t]*HLSL[ \t]*\))[^\n]*\n[ \t]*([A-Za-z_]\w*)\.y[ \t]*=[ \t]*-[ \t]*\1\.y[ \t]*;[^\n]*\n[ \t]*#[ \t]*endif[^\n]*\n?)"
+    );
+
+    return replaceLogged (
+	std::move (source), flip, "$1.y = -$1.y;\n", "Took the HLSL flip of the effect matrix in ", this->m_file
+    );
+}
+
+std::string ShaderUnit::applyVertexPositionFlipCompatibility (std::string source) const {
+    if (this->m_type != GLSLContext::UnitType_Vertex || source.find ("a_Position") == std::string::npos) {
+	return source;
+    }
+
+    // `vec3 position = a_Position;` ... `mul (vec4 (position, 1.0), g_ModelViewProjectionMatrix)`: the shader moves the
+    // vertex itself (the vertex mode of transform, skew, spin and foliagesway)
+    static const Regex declaration (R"(\bvec3(\s+)([A-Za-z_]\w*)(\s*=\s*)a_Position(\s*;))");
+    std::smatch found;
+
+    if (!std::regex_search (source, found, declaration)) {
+	return source;
+    }
+
+    const std::string variable = found[2].str ();
+    const Regex assigned ("\\b" + variable + R"((?:\.[xyzw]+)?\s*(?:[-+*/]?=)(?!=))");
+    const Regex multiplied (
+	R"(\bmul\s*\(\s*vec4\s*\(\s*)" + variable + R"(\s*,\s*1(?:\.0*)?\s*\)\s*,\s*g_ModelViewProjectionMatrix\s*\))"
+    );
+
+    // a_Position of WE's quads points up (the quad probe, tools/wecompare/probes/effect_quad.py: the top of a layer has
+    // the larger y in every pass), ours points down and the matrices make up for it, which only shows for a shader that
+    // moves the vertex before the multiplication: it gets WE's y on the way in and gives ours back on the way out.
+    // Equal to the shader as it was for one that does not (-(-y) is exact)
+    const auto declared = static_cast<size_t> (found.position (0));
+    const std::string rest = source.substr (declared + static_cast<size_t> (found.length (0)));
+
+    if (!std::regex_search (rest, assigned) || !std::regex_search (rest, multiplied)) {
+	return source;
+    }
+
+    source.replace (
+	declared, static_cast<size_t> (found.length (0)),
+	"vec3" + found[1].str () + variable + found[3].str () + "vec3 (a_Position.x, -a_Position.y, a_Position.z)"
+	    + found[4].str ()
+    );
+
+    const std::string unflipped
+	= "mul (vec4 (" + variable + ".x, -" + variable + ".y, " + variable + ".z, 1.0), g_ModelViewProjectionMatrix)";
+
+    return replaceLogged (
+	std::move (source), multiplied, unflipped, "Gave the vertex shader WE's y direction of a_Position in ",
+	this->m_file
+    );
+}
+
+namespace {
+bool hasAssignedBrace (const std::string& source) {
+    for (size_t at = source.find ('{'); at != std::string::npos; at = source.find ('{', at + 1)) {
+	size_t before = at;
+
+	while (before > 0 && std::isspace (static_cast<unsigned char> (source[before - 1]))) {
+	    before--;
+	}
+
+	if (before > 0 && source[before - 1] == '=') {
+	    return true;
+	}
+    }
+
+    return false;
+}
+}
+
+std::string ShaderUnit::applyVectorBraceInitializerCompatibility (std::string source) const {
+    static const Regex braceInitializer (R"(\b([biu]?vec[234])(\s+[A-Za-z_]\w*\s*=\s*)\{([^{};]*)\}\s*;)");
+
+    if (!hasAssignedBrace (source)) {
+	return source;
+    }
+
+    const size_t count = rewriteMatches (source, braceInitializer, [] (const auto& match) -> std::optional<Edit> {
+	return Edit { static_cast<size_t> (match.position (0)),
+		      static_cast<size_t> (match.position (0) + match.length (0)),
+		      match[1].str () + match[2].str () + match[1].str () + " (" + match[3].str () + ");" };
+    });
+
+    if (count != 0) {
+	sLog.out ("Rewrote ", count, " vector brace initializer(s) in ", this->m_file);
+    }
+
+    return source;
+}
+
+std::string ShaderUnit::applyFragmentPositionCompatibility (std::string source) const {
+    if (this->m_type != GLSLContext::UnitType_Fragment) {
+	return source;
+    }
+
+    static const Regex position (R"(\bgl_Position\b)");
+
+    if (source.find ("gl_Position") == std::string::npos || !std::regex_search (source, position)) {
+	return source;
+    }
+
+    sLog.out ("Read gl_Position as the fragment position in ", this->m_file);
+
+    return std::regex_replace (source, position, "gl_FragCoord");
+}
+
+std::string ShaderUnit::applyConstFunctionReturnCompatibility (std::string source) const {
+    static const Regex constReturn (
+	R"((^|\n)([ \t]*)const\s+((?:float|int|uint|bool|void|[biu]?vec[234]|mat[234](?:x[234])?)\s+[A-Za-z_]\w*\s*\())"
+    );
+
+    if (source.find ("const") == std::string::npos) {
+	return source;
+    }
+
+    const size_t count = rewriteMatches (source, constReturn, [] (const auto& match) -> std::optional<Edit> {
+	return Edit { static_cast<size_t> (match.position (0)),
+		      static_cast<size_t> (match.position (0) + match.length (0)),
+		      match[1].str () + match[2].str () + match[3].str () };
+    });
+
+    if (count != 0) {
+	sLog.out ("Dropped const from ", count, " function return type(s) in ", this->m_file);
+    }
+
+    return source;
+}
+
 std::string ShaderUnit::applyNonConstantConstCompatibility (std::string source) const {
     static const Regex constLocal (R"((^|\n)([ \t]+)const\s+([^;=]+=([^;]*);))");
     static const Regex variableDecl (
@@ -1721,16 +2965,11 @@ std::string ShaderUnit::applyNonConstantConstCompatibility (std::string source) 
 	}
     }
 
-    std::string result;
-    size_t count = 0;
-    auto last = source.cbegin ();
-
-    for (auto it = RegexIterator (source.cbegin (), source.cend (), constLocal); it != RegexIterator (); ++it) {
-	const auto& match = *it;
+    const size_t count = rewriteMatches (source, constLocal, [&names] (const auto& match) -> std::optional<Edit> {
 	const Regex nonConstant (R"(\b(?:)" + names + R"()\b)");
 
 	if (!std::regex_search (match[4].first, match[4].second, nonConstant)) {
-	    continue;
+	    return std::nullopt;
 	}
 
 	// later consts reading this one aren't constant either
@@ -1738,27 +2977,22 @@ std::string ShaderUnit::applyNonConstantConstCompatibility (std::string source) 
 	    names += "|" + nameMatch[1].str ();
 	}
 
-	result.append (last, match[0].first);
-	result += match[1].str () + match[2].str () + match[3].str ();
-	last = match[0].second;
-	count++;
+	return Edit { static_cast<size_t> (match.position (0)),
+		      static_cast<size_t> (match.position (0) + match.length (0)),
+		      match[1].str () + match[2].str () + match[3].str () };
+    });
+
+    if (count != 0) {
+	sLog.out ("Dropped const from ", count, " non-constant local(s) in ", this->m_file);
     }
 
-    if (count == 0) {
-	return source;
-    }
-
-    result.append (last, source.cend ());
-    sLog.out ("Dropped const from ", count, " non-constant local(s) in ", this->m_file);
-
-    return result;
+    return source;
 }
 
 std::string ShaderUnit::applyNonConstantGlobalConstCompatibility (std::string source) const {
     static const Regex constGlobal (
 	R"((^|\n)[ \t]*const\s+((?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?)\s+([A-Za-z_]\w*))\s*=([^;]*);)"
     );
-    static const Regex mainOpen (R"(\bvoid\s+main\s*\([^)]*\)\s*\{)");
 
     std::vector<bool> topLevel (source.size () + 1, false);
     int depth = 0;
@@ -1832,20 +3066,15 @@ std::string ShaderUnit::applyNonConstantGlobalConstCompatibility (std::string so
 
     result.append (last, source.cend ());
 
-    const auto mains = std::distance (RegexIterator (result.cbegin (), result.cend (), mainOpen), RegexIterator ());
+    const auto mains
+	= std::distance (RegexIterator (result.cbegin (), result.cend (), mainOpenPattern ()), RegexIterator ());
     if (mains != 1) {
 	return source;
     }
 
-    std::smatch mainMatch;
-    std::regex_search (result, mainMatch, mainOpen);
-    result.insert (mainMatch.position (0) + mainMatch.length (0), assignments);
+    insertAtMainStart (result, assignments);
 
-    std::string names;
-    for (const auto& name : moved) {
-	names += (names.empty () ? "" : ", ") + name;
-    }
-    sLog.out ("Moved non-constant global const initializer(s) into main() in ", this->m_file, ": ", names);
+    sLog.out ("Moved non-constant global const initializer(s) into main() in ", this->m_file, ": ", joinNames (moved));
 
     return result;
 }
@@ -1864,58 +3093,18 @@ int ShaderUnit::defineValue (const std::string& name, const std::string& source)
     // the shader's own fallback, like "#ifndef TRAILSUBDIVISION #define TRAILSUBDIVISION 0"
     std::smatch match;
     if (std::regex_search (source, match, Regex ("#define\\s+" + name + "\\s+(-?\\d+)"))) {
-	return std::stoi (match[1].str ());
+	return integerOf (match[1].str ()).value_or (0);
     }
 
     return 0;
 }
 
 namespace {
-int evaluateCount (const std::string& text, size_t& at) {
-    const auto skip = [&] () {
-	while (at < text.size () && std::isspace (static_cast<unsigned char> (text[at]))) {
-	    at++;
-	}
-    };
-    const std::function<int ()> sum = [&] () -> int {
-	const std::function<int ()> factor = [&] () -> int {
-	    skip ();
-	    if (at < text.size () && text[at] == '(') {
-		at++;
-		const int value = sum ();
-		skip ();
-		at++;
-		return value;
-	    }
-	    if (at < text.size () && text[at] == '-') {
-		at++;
-		return -factor ();
-	    }
-	    int value = 0;
-	    while (at < text.size () && std::isdigit (static_cast<unsigned char> (text[at]))) {
-		value = value * 10 + (text[at++] - '0');
-	    }
-	    return value;
-	};
-	const auto product = [&] () {
-	    int value = factor ();
-	    for (skip (); at < text.size () && (text[at] == '*' || text[at] == '/'); skip ()) {
-		const char op = text[at++];
-		const int right = factor ();
-		value = op == '*' ? value * right : (right != 0 ? value / right : 0);
-	    }
-	    return value;
-	};
-	int value = product ();
-	for (skip (); at < text.size () && (text[at] == '+' || text[at] == '-'); skip ()) {
-	    const char op = text[at++];
-	    const int right = product ();
-	    value = op == '+' ? value + right : value - right;
-	}
-	return value;
-    };
+int evaluateCount (const std::string& text) {
+    static const std::unordered_map<std::string, std::string> noMacros;
+    const auto count = ConstantExpression (text, noMacros, 0, true).evaluate ();
 
-    return sum ();
+    return count.has_value () ? static_cast<int> (*count) : 0;
 }
 }
 
@@ -1952,8 +3141,7 @@ std::string ShaderUnit::applyGeometryDialect (std::string source) const {
 	    last = (*it)[0].second;
 	}
 	resolved.append (last, expression.cend ());
-	size_t at = 0;
-	const int count = std::max (1, evaluateCount (resolved, at));
+	const int count = std::max (1, evaluateCount (resolved));
 
 	source.replace (
 	    match.position (0), match.length (0),
@@ -2049,55 +3237,107 @@ void ShaderUnit::parseComboConfiguration (const std::string& content, const int 
     }
 }
 
-void ShaderUnit::parseParameterConfiguration (
-    const std::string& type, const std::string& name, const std::string& content
-) {
-    // WE only takes the comment as metadata when it parses to a JSON object and skips the uniform silently
-    // otherwise (sub_14016CE60), a plain "// note" behind a uniform is common
+namespace {
+// numbers like 01 are not JSON, but WE reads them (the shift_hue effect's uniform comment has "range":[0,01] and its
+// Speed binding works in WE), so a comment that fails to parse gets a second try without the leading zeros
+std::string dropNumberLeadingZeros (const std::string& content) {
+    std::string out;
+    out.reserve (content.size ());
+
+    for (size_t i = 0; i < content.size ();) {
+	const char c = content[i];
+
+	if (c == '"') {
+	    const auto start = i++;
+
+	    while (i < content.size () && content[i] != '"') {
+		i += content[i] == '\\' ? 2 : 1;
+	    }
+
+	    i = std::min (i + 1, content.size ());
+	    out.append (content, start, i - start);
+	    continue;
+	}
+
+	const bool numberStart = c == '0'
+	    && (out.empty () || std::string_view ("[,:{ \t\r\n-").find (out.back ()) != std::string_view::npos);
+
+	if (numberStart) {
+	    auto end = i;
+
+	    while (end < content.size () && content[end] == '0') {
+		end++;
+	    }
+
+	    const bool digitsFollow = end < content.size () && std::isdigit (static_cast<unsigned char> (content[end]));
+
+	    if (!digitsFollow) {
+		out.push_back ('0');
+	    }
+
+	    i = end;
+
+	    continue;
+	}
+
+	out.push_back (c);
+	i++;
+    }
+
+    return out;
+}
+}
+
+namespace {
+// WE only takes the comment as metadata when it parses to a JSON object and skips the uniform silently
+// otherwise (sub_14016CE60), a plain "// note" behind a uniform is common
+std::optional<JSON> parseParameterMetadata (const std::string& content) {
     JSON data;
+
     try {
 	data = JSON::parseAsset (content);
     } catch (const std::exception&) {
-	return;
-    }
-
-    if (!data.is_object ()) {
-	return;
-    }
-
-    const auto material = data.optional ("material");
-    const auto defvalue = data.optional ("default");
-    const auto combo = data.find ("combo");
-
-    auto constant = this->m_constants.end ();
-
-    if (material.has_value ()) {
-	constant = this->m_constants.find (*material);
-    }
-
-    if (constant == this->m_constants.end () && !defvalue.has_value ()) {
-	if (type != "sampler2D") {
-	    sLog.exception ("Cannot parse parameter data for ", name, " in shader ", this->m_file);
+	try {
+	    data = JSON::parseAsset (dropNumberLeadingZeros (content));
+	} catch (const std::exception&) {
+	    return std::nullopt;
 	}
     }
 
-    std::unique_ptr<Variables::ShaderVariable> parameter;
+    if (!data.is_object ()) {
+	return std::nullopt;
+    }
 
-    // a uniform may name a material constant and leave "default" out (shadowcasterfoliage4.vert), the constant gives
-    // the value then and the default is only a placeholder: zero
+    return data;
+}
+
+bool isSamplerType (const std::string& type) {
+    return type == "sampler2D" || type == "sampler2DComparison" || type == "sampler2DBackBuffer";
+}
+
+// a uniform may name a material constant and leave "default" out (shadowcasterfoliage4.vert), the constant gives
+// the value then and the default is only a placeholder: zero. Nothing for a type that is not a value type
+std::unique_ptr<Variables::ShaderVariable>
+makeValueParameter (const std::string& type, const std::optional<JSON>& defvalue) {
     if (type == "vec4") {
-	parameter = std::make_unique<Variables::ShaderVariableVector4> (
+	return std::make_unique<Variables::ShaderVariableVector4> (
 	    defvalue.has_value () ? VectorBuilder::parse<glm::vec4> (defvalue->get<std::string> ()) : glm::vec4 (0.0f)
 	);
-    } else if (type == "vec3") {
-	parameter = std::make_unique<Variables::ShaderVariableVector3> (
+    }
+
+    if (type == "vec3") {
+	return std::make_unique<Variables::ShaderVariableVector3> (
 	    defvalue.has_value () ? VectorBuilder::parse<glm::vec3> (*defvalue) : glm::vec3 (0.0f)
 	);
-    } else if (type == "vec2") {
-	parameter = std::make_unique<Variables::ShaderVariableVector2> (
+    }
+
+    if (type == "vec2") {
+	return std::make_unique<Variables::ShaderVariableVector2> (
 	    defvalue.has_value () ? VectorBuilder::parse<glm::vec2> (*defvalue) : glm::vec2 (0.0f)
 	);
-    } else if (type == "float") {
+    }
+
+    if (type == "float") {
 	float number = 0.0f;
 
 	if (defvalue.has_value ()) {
@@ -2106,8 +3346,10 @@ void ShaderUnit::parseParameterConfiguration (
 					    : defvalue->get<float> ();
 	}
 
-	parameter = std::make_unique<Variables::ShaderVariableFloat> (number);
-    } else if (type == "int") {
+	return std::make_unique<Variables::ShaderVariableFloat> (number);
+    }
+
+    if (type == "int") {
 	int number = 0;
 
 	if (defvalue.has_value ()) {
@@ -2116,118 +3358,161 @@ void ShaderUnit::parseParameterConfiguration (
 		: defvalue->get<int> ();
 	}
 
-	parameter = std::make_unique<Variables::ShaderVariableInteger> (number);
-    } else if (type == "sampler2D" || type == "sampler2DComparison") {
-	const auto textureName = data.find ("default");
-	const auto requireany = data.find ("requireany");
-	const auto require = data.find ("require");
-	constexpr std::string_view prefix = "g_Texture";
-	size_t index = 0;
-	const char* digits = name.data () + std::min (name.size (), prefix.size ());
-	const char* nameEnd = name.data () + name.size ();
+	return std::make_unique<Variables::ShaderVariableInteger> (number);
+    }
 
-	if (!name.starts_with (prefix) || std::from_chars (digits, nameEnd, index).ptr != nameEnd) {
-	    sLog.error ("Cannot determine texture slot for ", name, " in shader ", this->m_file);
-	    return;
-	}
+    return nullptr;
+}
+}
 
-	if (combo != data.end ()) {
-	    const auto textureSlotUsed = this->m_passTextures.contains (static_cast<int> (index))
-		|| this->m_overrideTextures.contains (static_cast<int> (index));
-	    bool isRequired = false;
-	    int comboValue = 1;
+// a sampler with a "combo" turns that combo on when the slot needs its texture: the pass gave one, or the "require"
+// conditions are not met by the combos the unit has
+void ShaderUnit::discoverTextureCombo (size_t index, const JSON& data, const std::optional<JSON>& defvalue) {
+    const auto combo = data.find ("combo");
 
-	    if (textureSlotUsed) {
-		// texture already exists, so the combo must be set; these tend to have no default value
-		isRequired = true;
-	    } else if (require != data.end ()) {
-		if (requireany != data.end () && requireany->get<bool> ()) {
-		    // requireany: any one mismatching value makes this required (OR semantics)
-		    for (const auto& item : require->items ()) {
-			const std::string& macro = item.key ();
-			const auto it = this->m_combos.find (macro);
+    if (combo == data.end ()) {
+	return;
+    }
 
-			if (it == this->m_combos.end () || this->m_overrideCombos.contains (macro)
-			    || it->second != item.value ()) {
-			    isRequired = true;
-			    break;
-			}
-		    }
-		} else {
+    const auto requireany = data.find ("requireany");
+    const auto require = data.find ("require");
+    const auto textureSlotUsed = this->m_passTextures.contains (static_cast<int> (index))
+	|| this->m_overrideTextures.contains (static_cast<int> (index));
+    bool isRequired = false;
+    int comboValue = 1;
+
+    if (textureSlotUsed) {
+	// texture already exists, so the combo must be set; these tend to have no default value
+	isRequired = true;
+    } else if (require != data.end ()) {
+	if (requireany != data.end () && requireany->get<bool> ()) {
+	    // requireany: any one mismatching value makes this required (OR semantics)
+	    for (const auto& item : require->items ()) {
+		const std::string& macro = item.key ();
+		const auto it = this->m_combos.find (macro);
+
+		if (it == this->m_combos.end () || this->m_overrideCombos.contains (macro)
+		    || it->second != item.value ()) {
 		    isRequired = true;
-
-		    // require without requireany: every listed value must match (AND semantics)
-		    for (const auto& item : require->items ()) {
-			const std::string& macro = item.key ();
-			const auto it = this->m_combos.find (macro);
-
-			// a missing macro is fine here, only the value comparison matters
-			if ((it != this->m_combos.end () || this->m_overrideCombos.contains (macro))
-			    && it->second == item.value ()) {
-			    isRequired = false;
-			    break;
-			}
-		    }
+		    break;
 		}
 	    }
+	} else {
+	    isRequired = true;
 
-	    if (isRequired && !textureSlotUsed) {
-		if (!defvalue.has_value ()) {
+	    // require without requireany: every listed value must match (AND semantics)
+	    for (const auto& item : require->items ()) {
+		const std::string& macro = item.key ();
+		const auto it = this->m_combos.find (macro);
+
+		// a missing macro is fine here, only the value comparison matters
+		if ((it != this->m_combos.end () || this->m_overrideCombos.contains (macro))
+		    && it->second == item.value ()) {
 		    isRequired = false;
-		} else {
-		    if (this->m_combos.contains (*combo) || this->m_overrideCombos.contains (*combo)) {
-			isRequired = false;
-		    } else if (defvalue->is_string ()) {
-			comboValue = std::stoi (defvalue->get<std::string> ());
-		    } else if (defvalue->is_number ()) {
-			comboValue = *defvalue;
-		    } else {
-			sLog.exception (
-			    "Cannot determine default value for combo ", combo->get<std::string> (),
-			    " because it's not specified by the shader and is not given a default value: ", this->m_file
-			);
-		    }
+		    break;
 		}
 	    }
-
-	    if (isRequired) {
-		this->m_discoveredCombos.emplace (*combo, comboValue);
-		this->m_usedCombos.emplace (*combo, true);
-	    }
 	}
+    }
 
-	// an empty "default" (refract.frag's normal map) means no texture unless the effect supplies one, not a blank
-	// asset lookup
-	if (textureName != data.end () && !textureName->get<std::string> ().empty ()) {
-	    this->m_defaultTextures.emplace (index, *textureName);
-	}
-
-	if (const auto formatCombo = data.find ("formatcombo");
-	    formatCombo != data.end () && formatCombo->is_boolean () && formatCombo->get<bool> ()) {
-	    this->m_formatComboSlots.insert (static_cast<int> (index));
-	}
-
-	if (const auto components = data.find ("components"); components != data.end () && components->is_array ()) {
-	    auto& combos = this->m_componentCombos[static_cast<int> (index)];
-
-	    for (const auto& component : *components) {
-		const auto componentCombo = component.is_object () ? component.find ("combo") : component.end ();
-		combos.push_back (
-		    componentCombo != component.end () && componentCombo->is_string ()
-			? componentCombo->get<std::string> ()
-			: std::string ()
+    if (isRequired && !textureSlotUsed) {
+	if (!defvalue.has_value ()) {
+	    isRequired = false;
+	} else {
+	    if (this->m_combos.contains (*combo) || this->m_overrideCombos.contains (*combo)) {
+		isRequired = false;
+	    } else if (defvalue->is_string ()) {
+		comboValue = std::stoi (defvalue->get<std::string> ());
+	    } else if (defvalue->is_number ()) {
+		comboValue = *defvalue;
+	    } else {
+		sLog.exception (
+		    "Cannot determine default value for combo ", combo->get<std::string> (),
+		    " because it's not specified by the shader and is not given a default value: ", this->m_file
 		);
 	    }
 	}
+    }
 
+    if (isRequired) {
+	this->m_discoveredCombos.emplace (*combo, comboValue);
+	this->m_usedCombos.emplace (*combo, true);
+    }
+}
+
+// g_TextureN: its default texture, whether its format or components switch combos
+void ShaderUnit::parseSamplerParameter (
+    const std::string& name, const JSON& data, const std::optional<JSON>& defvalue
+) {
+    const auto textureName = data.find ("default");
+    constexpr std::string_view prefix = "g_Texture";
+    size_t index = 0;
+    const char* digits = name.data () + std::min (name.size (), prefix.size ());
+    const char* nameEnd = name.data () + name.size ();
+
+    if (!name.starts_with (prefix) || std::from_chars (digits, nameEnd, index).ptr != nameEnd) {
+	sLog.error ("Cannot determine texture slot for ", name, " in shader ", this->m_file);
 	return;
-    } else {
+    }
+
+    this->discoverTextureCombo (index, data, defvalue);
+
+    // an empty "default" (refract.frag's normal map) means no texture unless the effect supplies one, not a blank
+    // asset lookup
+    if (textureName != data.end () && !textureName->get<std::string> ().empty ()) {
+	this->m_defaultTextures.emplace (index, *textureName);
+    }
+
+    if (const auto formatCombo = data.find ("formatcombo");
+	formatCombo != data.end () && formatCombo->is_boolean () && formatCombo->get<bool> ()) {
+	this->m_formatComboSlots.insert (static_cast<int> (index));
+    }
+
+    if (const auto components = data.find ("components"); components != data.end () && components->is_array ()) {
+	auto& combos = this->m_componentCombos[static_cast<int> (index)];
+
+	for (const auto& component : *components) {
+	    const auto componentCombo = component.is_object () ? component.find ("combo") : component.end ();
+	    combos.push_back (
+		componentCombo != component.end () && componentCombo->is_string () ? componentCombo->get<std::string> ()
+										   : std::string ()
+	    );
+	}
+    }
+}
+
+void ShaderUnit::parseParameterConfiguration (
+    const std::string& type, const std::string& name, const std::string& content
+) {
+    const auto parsed = parseParameterMetadata (content);
+
+    if (!parsed.has_value ()) {
+	return;
+    }
+
+    const JSON& data = *parsed;
+    const auto material = data.optional ("material");
+    const auto defvalue = data.optional ("default");
+
+    if (const auto constant = material.has_value () ? this->m_constants.find (*material) : this->m_constants.end ();
+	constant == this->m_constants.end () && !defvalue.has_value () && !isSamplerType (type)) {
+	sLog.exception ("Cannot parse parameter data for ", name, " in shader ", this->m_file);
+    }
+
+    if (isSamplerType (type)) {
+	this->parseSamplerParameter (name, data, defvalue);
+	return;
+    }
+
+    auto parameter = makeValueParameter (type, defvalue);
+
+    if (parameter == nullptr) {
 	sLog.error ("Unknown parameter type: ", type, " for ", name, " in shader ", this->m_file);
 	return;
     }
 
     // a parameter that names no material has nothing to be found by and goes with this call
-    if (material.has_value () && parameter != nullptr) {
+    if (material.has_value ()) {
 	parameter->setIdentifierName (*material);
 	parameter->setName (name);
 	parameter->setInDegrees (data.optional ("conversion", std::string ()) == "rad2deg");
@@ -2240,6 +3525,8 @@ void ShaderUnit::parseParameterConfiguration (
 const ComboMap& ShaderUnit::getCombos () const { return this->m_combos; }
 
 const ComboMap& ShaderUnit::getDiscoveredCombos () const { return this->m_discoveredCombos; }
+
+bool ShaderUnit::declaresCombo (const std::string& name) const { return this->m_usedCombos.contains (name); }
 
 void ShaderUnit::releaseSources () {
     for (const char* identifier : { "MORPHING" }) {
@@ -2259,8 +3546,6 @@ bool ShaderUnit::refersTo (const std::string& identifier) const {
 	return it != this->m_referenced.end () && it->second;
     }
 
-    const auto isWordChar = [] (const char c) { return std::isalnum (static_cast<unsigned char> (c)) || c == '_'; };
-
     for (size_t at = this->m_preprocessed.find (identifier); at != std::string::npos;
 	 at = this->m_preprocessed.find (identifier, at + 1)) {
 	const size_t end = at + identifier.size ();
@@ -2274,22 +3559,141 @@ bool ShaderUnit::refersTo (const std::string& identifier) const {
     return false;
 }
 
+uint64_t ShaderUnit::getFileDigest () const {
+    if (!this->m_fileDigest.has_value ()) {
+	if (this->m_released) {
+	    sLog.exception ("Shader ", this->m_file, " was hashed after its sources were released");
+	}
+
+	this->m_fileDigest = WallpaperEngine::Data::Utils::fnv1a (this->m_content);
+    }
+
+    return *this->m_fileDigest;
+}
+
 void ShaderUnit::linkToUnit (const ShaderUnit* unit) { this->m_link = unit; }
 
 void ShaderUnit::feedGeometryStage () { this->m_feedsGeometry = true; }
 
 const ShaderUnit* ShaderUnit::getLinkedUnit () const { return this->m_link; }
 
-const std::string& ShaderUnit::compile () {
-    if (this->m_released) {
-	sLog.exception ("Shader ", this->m_file, " was compiled after its sources were released");
+namespace {
+const Regex& varyingArrayDeclaration () {
+    static const Regex declaration (
+	R"(\b(?:varying|out)[ \t]+(?:(?:lowp|mediump|highp|flat|smooth)[ \t]+)?[A-Za-z_]\w*[ \t]+([A-Za-z_]\w*)[ \t]*\[([^\]\n]+)\][ \t]*;)"
+    );
+
+    return declaration;
+}
+
+bool mayDeclareVaryingArray (const std::string& text) {
+    if (text.find ('[') == std::string::npos
+	|| (text.find ("varying") == std::string::npos && text.find ("out ") == std::string::npos)) {
+	return false;
     }
 
-    if (!this->m_final.empty ()) {
-	return this->m_final;
+    for (size_t position = 0; position < text.size ();) {
+	size_t end = text.find ('\n', position);
+	end = end == std::string::npos ? text.size () : end;
+
+	const std::string_view line (text.data () + position, end - position);
+
+	if (line.find ('[') != std::string_view::npos
+	    && (line.find ("varying") != std::string_view::npos || line.find ("out") != std::string_view::npos)) {
+	    return true;
+	}
+
+	position = end + 1;
     }
 
-    LWE_ZONE_TEXT ("unit compile", this->m_file);
+    return false;
+}
+
+template <typename Rule> size_t rewriteVaryingLengths (std::string& text, Rule&& rule) {
+    return rewriteMatches (text, varyingArrayDeclaration (), [&rule] (const auto& match) -> std::optional<Edit> {
+	const std::optional<int> length = rule (match);
+
+	if (!length.has_value ()) {
+	    return std::nullopt;
+	}
+
+	const auto from = static_cast<size_t> (match.position (2));
+
+	return Edit { from, from + static_cast<size_t> (match.length (2)), std::to_string (*length) };
+    });
+}
+}
+
+void ShaderUnit::trimVaryingArrays () {
+    if (this->m_type != GLSLContext::UnitType_Vertex || !mayDeclareVaryingArray (this->m_final)) {
+	return;
+    }
+
+    static const std::unordered_map<std::string, std::string> noMacros;
+    std::optional<std::unordered_map<std::string, std::string>> macros;
+
+    const auto macrosFor = [&] (const bool needed) -> const std::unordered_map<std::string, std::string>& {
+	if (!needed) {
+	    return noMacros;
+	}
+
+	if (!macros.has_value ()) {
+	    macros = objectMacros (this->m_final);
+	}
+
+	return *macros;
+    };
+
+    rewriteVaryingLengths (this->m_final, [&] (const auto& match) -> std::optional<int> {
+	const std::string name = match[1].str ();
+	const std::string length = match[2].str ();
+	const bool named
+	    = std::ranges::any_of (length, [] (const unsigned char c) { return std::isalpha (c) || c == '_'; });
+	const auto declared = ConstantExpression (length, macrosFor (named)).evaluate ();
+
+	// only the arrays that can fill the varying slots: GL gives every element of a vec3 array a location
+	if (!declared.has_value () || *declared < 17.0) {
+	    return std::nullopt;
+	}
+
+	const auto highest = highestArrayIndex (
+	    this->m_final, name, static_cast<size_t> (match.position (0) + match.length (0)), macrosFor (true)
+	);
+
+	if (!highest.has_value () || *highest < 0 || *highest + 1 >= static_cast<int> (*declared)) {
+	    return std::nullopt;
+	}
+
+	this->m_trimmedVaryingArrays[name] = *highest + 1;
+	sLog.out (
+	    "Cut varying array ", name, " of ", this->m_file, " from ", static_cast<int> (*declared), " to ",
+	    *highest + 1, " elements"
+	);
+
+	return *highest + 1;
+    });
+}
+
+void ShaderUnit::applyVaryingLengths (const std::map<std::string, int>& sizes) {
+    if (sizes.empty () || !mayDeclareVaryingArray (this->m_final)) {
+	return;
+    }
+
+    // the vertex unit decides, the fragment shader declares the same length
+    const size_t count = rewriteVaryingLengths (this->m_final, [&sizes] (const auto& match) -> std::optional<int> {
+	const auto found = sizes.find (match[1].str ());
+
+	return found == sizes.end () ? std::nullopt : std::optional<int> (found->second);
+    });
+
+    if (count != 0) {
+	sLog.out ("Gave the varying arrays of ", this->m_file, " the lengths its vertex unit cut them to");
+    }
+}
+
+const std::map<std::string, int>& ShaderUnit::getTrimmedVaryingArrays () const { return this->m_trimmedVaryingArrays; }
+
+void ShaderUnit::writeCompileHeader () {
     this->m_final = SHADER_HEADER (this->m_file);
     const int scan = scanCompat (this->m_preprocessed);
     this->m_final += minMaxCompat (scan);
@@ -2298,8 +3702,6 @@ const std::string& ShaderUnit::compile () {
     if ((scan & DEFINES_LOG10) == 0) {
 	this->m_final += "#define log10(x) (log2(x) * 0.301029995663981)\n";
     }
-
-    static SourceMemo<std::string> compatCache (MEMO_BYTES);
 
     if (this->m_feedsGeometry) {
 	this->m_final += "// outputs renamed for the geometry stage\n";
@@ -2312,62 +3714,45 @@ const std::string& ShaderUnit::compile () {
     } else {
 	this->m_final += VERTEX_SHADER_DEFINES;
     }
+}
 
-    std::map<std::string, bool> addedCombos;
+void ShaderUnit::defineCombos () {
+    std::set<std::string> addedCombos;
 
-    for (const auto& [name, value] : this->m_overrideCombos) {
-	std::string uppercase;
-	std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
-
-	if (!addedCombos.contains (uppercase)) {
-	    this->m_final += DEFINE_COMBO (uppercase, value);
-	    addedCombos.emplace (uppercase, true);
+    // the first spelling of a name wins, combos are matched by their uppercase name
+    const auto define = [&] (const std::string& name, const int value) {
+	if (addedCombos.insert (name).second) {
+	    this->m_final += DEFINE_COMBO (name, value);
 	}
-    }
+    };
+    const auto defineAll = [&] (const auto& combos) {
+	for (const auto& [name, value] : combos) {
+	    std::string uppercase;
+	    std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
 
-    for (const auto& [name, value] : this->m_combos) {
-	std::string uppercase;
-	std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
-
-	if (!addedCombos.contains (uppercase)) {
-	    this->m_final += DEFINE_COMBO (uppercase, value);
-	    addedCombos.emplace (uppercase, true);
+	    define (uppercase, value);
 	}
-    }
+    };
 
-    for (const auto& [name, value] : this->m_discoveredCombos) {
-	std::string uppercase;
-	std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
-
-	if (!addedCombos.contains (uppercase)) {
-	    this->m_final += DEFINE_COMBO (uppercase, value);
-	    addedCombos.emplace (uppercase, true);
-	}
-    }
+    defineAll (this->m_overrideCombos);
+    defineAll (this->m_combos);
+    defineAll (this->m_discoveredCombos);
 
     if (this->m_link != nullptr) {
-	for (const auto& [name, value] : this->m_link->getCombos ()) {
-	    std::string uppercase;
-	    std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
-
-	    if (!addedCombos.contains (uppercase)) {
-		this->m_final += DEFINE_COMBO (uppercase, value);
-		addedCombos.emplace (uppercase, true);
-	    }
-	}
-
-	for (const auto& [name, value] : this->m_link->getDiscoveredCombos ()) {
-	    std::string uppercase;
-	    std::ranges::transform (name, std::back_inserter (uppercase), ::toupper);
-
-	    if (!addedCombos.contains (uppercase)) {
-		this->m_final += DEFINE_COMBO (uppercase, value);
-		addedCombos.emplace (uppercase, true);
-	    }
-	}
+	defineAll (this->m_link->getCombos ());
+	defineAll (this->m_link->getDiscoveredCombos ());
     }
 
-    // these passes only read what's in the key (plus defines for geometry), so permutations share results
+    // a sampler marked formatcombo whose texture is not known yet reads as the plain format (0): fur4 calls
+    // ConvertTextureFormat (TEX8FORMAT, ...) without a condition. CPass sets the real format and builds again
+    for (const int slot : this->m_formatComboSlots) {
+	define ("TEX" + std::to_string (slot) + "FORMAT", 0);
+    }
+}
+
+// the key the rewritten text is kept under: those passes only read what is in the key (plus the defines for geometry),
+// so permutations share results
+std::string ShaderUnit::compatKey () const {
     const std::string type = std::to_string (this->m_type) + (this->m_feedsGeometry ? "g" : "");
     std::string comboKey;
 
@@ -2380,16 +3765,85 @@ const std::string& ShaderUnit::compile () {
 	}
     }
 
-    const std::string cacheKey = sourceDigest (
+    return sourceDigest (
 	{ type, this->m_type == GLSLContext::UnitType_Geometry ? std::string_view (this->m_final) : std::string_view (),
 	  comboKey, this->m_preprocessed,
 	  this->m_link != nullptr ? std::string_view (this->m_link->m_preprocessed) : std::string_view () }
     );
+}
 
-    if (auto cached = compatCache.find (cacheKey)) {
-	this->m_final += *cached;
+std::string ShaderUnit::rewriteForGlsl () const {
+    LWE_ZONE ("unit compat rewrites");
+
+    using Rewrite = std::string (ShaderUnit::*) (std::string) const;
+    static constexpr Rewrite rewrites[] = {
+	&ShaderUnit::applyHlslTangentFlipCompatibility,
+	&ShaderUnit::applyHlslRefractionOffsetCompatibility,
+	&ShaderUnit::applyPuppetFrameCompatibility,
+	&ShaderUnit::applyPackedFloatArrayCompatibility,
+	&ShaderUnit::applyHlslAttributeCompatibility,
+	&ShaderUnit::applyNonConstantGlobalConstCompatibility,
+	&ShaderUnit::applyLinkedVaryingCompatibility,
+	&ShaderUnit::applyNarrowFragmentVaryingCompatibility,
+	&ShaderUnit::applyFragmentTexCoordCompatibility,
+	&ShaderUnit::applyFragmentVaryingShadowCompatibility,
+	&ShaderUnit::applyVectorTruncationCompatibility,
+	&ShaderUnit::applyFloatConditionCompatibility,
+	&ShaderUnit::applyBoolArithmeticCompatibility,
+	&ShaderUnit::applyNonConstantConstCompatibility,
+	&ShaderUnit::applyConstFunctionReturnCompatibility,
+	&ShaderUnit::applyFragmentPositionCompatibility,
+	&ShaderUnit::applyVectorBraceInitializerCompatibility,
+	&ShaderUnit::applyEffectMatrixFlipCompatibility,
+	&ShaderUnit::applyVertexPositionFlipCompatibility,
+	&ShaderUnit::applyMacroRedefinitionCompatibility,
+	&ShaderUnit::applyUniformAssignmentCompatibility,
+	&ShaderUnit::applyScalarVectorInitializerCompatibility,
+	&ShaderUnit::applyNegationCompatibility,
+	&ShaderUnit::applyBoolOperandCompatibility,
+	&ShaderUnit::applyScalarVectorComparisonCompatibility,
+	&ShaderUnit::applyVectorOperandNarrowingCompatibility,
+	&ShaderUnit::applyVertexVaryingInitCompatibility,
+    };
+
+    std::string compat = this->m_type == GLSLContext::UnitType_Geometry
+	? this->applyGeometryDialect (this->m_preprocessed)
+	: this->applyGeometryOutputNames (this->m_preprocessed);
+
+    for (const Rewrite rewrite : rewrites) {
+	compat = (this->*rewrite) (std::move (compat));
+    }
+
+    return compat;
+}
+
+const std::string& ShaderUnit::compile () {
+    if (this->m_released) {
+	sLog.exception ("Shader ", this->m_file, " was compiled after its sources were released");
+    }
+
+    if (!this->m_final.empty ()) {
+	return this->m_final;
+    }
+
+    LWE_ZONE_TEXT ("unit compile", this->m_file);
+    static SourceMemo<std::string> compatCache (MEMO_BYTES);
+
+    this->writeCompileHeader ();
+    this->defineCombos ();
+
+    const std::string cacheKey = this->compatKey ();
+
+    // whichever way the rewritten text was found, what depends on the resolved #if chain happens last
+    const auto finish = [this] (const std::string& compat) -> const std::string& {
+	this->m_final = resolveConditionals (std::move (this->m_final), compat);
+	this->trimVaryingArrays ();
 
 	return this->m_final;
+    };
+
+    if (auto cached = compatCache.find (cacheKey)) {
+	return finish (*cached);
     }
 
     // the rewrites only change with a rebuild, so a run after the first one reads them back
@@ -2397,38 +3851,16 @@ const std::string& ShaderUnit::compile () {
 
     if (auto stored = ShaderCache::get ().loadText ("compat", diskKey); stored.has_value ()) {
 	compatCache.insert (cacheKey, *stored, stored->size ());
-	this->m_final += *stored;
 
-	return this->m_final;
+	return finish (*stored);
     }
 
-    std::string compat;
-    {
-	LWE_ZONE ("unit compat rewrites");
-	compat = this->applyNonConstantConstCompatibility (this->applyBoolArithmeticCompatibility (
-	    this->applyFloatConditionCompatibility (this->applyVectorTruncationCompatibility (
-		this->applyFragmentVaryingShadowCompatibility (this->applyFragmentTexCoordCompatibility (
-		    this->applyNarrowFragmentVaryingCompatibility (this->applyLinkedVaryingCompatibility (
-			this->applyNonConstantGlobalConstCompatibility (this->applyDirectiveSemicolonCompatibility (
-			    this->applyHlslAttributeCompatibility (this->applyPackedFloatArrayCompatibility (
-				this->m_type == GLSLContext::UnitType_Geometry
-				    ? this->applyGeometryDialect (this->m_preprocessed)
-				    : this->applyGeometryOutputNames (this->m_preprocessed)
-			    ))
-			))
-		    ))
-		))
-	    ))
-	));
-    }
+    const std::string compat = this->rewriteForGlsl ();
 
     compatCache.insert (cacheKey, compat, compat.size ());
     ShaderCache::get ().storeText ("compat", diskKey, compat);
 
-    this->m_final += compat;
-
-    // actual GLSL compilation happens in the pass, which has the context this unit doesn't
-    return this->m_final;
+    return finish (compat);
 }
 
 const std::vector<Variables::ShaderVariable*>& ShaderUnit::getParameters () const { return this->m_parameters; }

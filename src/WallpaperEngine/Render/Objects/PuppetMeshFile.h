@@ -64,7 +64,6 @@ private:
     size_t m_offset;
 };
 
-/** headerOffset is 8 bytes before the vertices */
 struct PuppetMeshBlock {
     size_t headerOffset = 0;
     uint32_t vertexBytes = 0;
@@ -81,13 +80,10 @@ struct PuppetVertexLayout {
 struct PuppetMeshFile {
     int version = 0;
     std::string tag;
-    /** file size without MDLS */
     size_t skeleton = 0;
-    /** after the meshes (MDLS, MDAT, MDLA... in any order), or the skeleton when the meshes don't parse */
     size_t sections = 0;
     uint32_t meshCount = 0;
     PuppetVertexLayout layout;
-    /** false when the stride was guessed */
     bool declaredLayout = false;
     size_t indexEnd = 0;
     /** flags: 4 bone alpha, 8 draw order, 0x1000 morph alpha; 0 when the header doesn't match the mesh */
@@ -122,15 +118,12 @@ struct MdlvMeshes {
     size_t end = 0;
 };
 
-/** throws std::runtime_error on another tag or a truncated file */
 MdlvMeshes readMdlvMeshes (const std::vector<char>& data);
 
 /** Sections are "TAGnnnn\0" + absolute offset of the next, until an empty tag or EOF */
 std::optional<size_t> findMdlSection (const std::vector<char>& data, size_t first, std::string_view tag);
 
-/** nullopt when no usable mesh is found, never throws */
 std::optional<PuppetMeshFile> readPuppetMeshFile (const std::vector<char>& data);
 
-/** Like WE's loader; the first "MDLS" past the first mesh when the meshes don't parse, file size without one */
 size_t findPuppetSkeleton (const std::vector<char>& data);
 }

@@ -11,5 +11,7 @@ std::string findHyprlandSocket (
     const std::string& runtimeDir, const char* signature, const char* waylandDisplay, const char* currentDesktop
 );
 
+std::string findHyprlandSocket ();
+
 std::optional<std::string> hyprlandRequest (const std::string& socketPath, const std::string& request);
 }

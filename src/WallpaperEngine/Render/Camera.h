@@ -44,7 +44,6 @@ public:
     [[nodiscard]] float getNearZ () const;
     [[nodiscard]] float getFarZ () const;
 
-    // per frame view from a camera object in WE's world space (y up, origin bottom left); identity without one in 2D
     void setWorldView (const glm::mat4& view);
     /** 2D scenes: general zoom times the camera object's zoom, scales around the scene center (sub_14017FA70) */
     void setZoom (float zoom);
