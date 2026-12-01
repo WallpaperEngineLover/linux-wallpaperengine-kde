@@ -9,16 +9,16 @@ namespace WallpaperEngine::Editor::PuppetMath {
 // The arithmetic resourcecompiler64 does with its own float code, as the puppet compiler ports it (PuppetCompiler.cpp),
 // shared with the model compiler of skeletal FBX files
 
-// sub_140025BB0: matrix times matrix, every column summed from the left
+// matrix times matrix, every column summed from the left
 glm::mat4 multiply (const glm::mat4& a, const glm::mat4& b);
 
-// sub_140039AD0: the 4 x 4 inverse
+// the 4 x 4 inverse
 glm::mat4 inverse (const glm::mat4& matrix);
 
-// sub_140025EF0: matrix times vector, the four column terms added in pairs
+// matrix times vector, the four column terms added in pairs
 glm::vec4 transform (const glm::mat4& m, const glm::vec4& v);
 
-// sub_140025860: the closed form Euler matrix (z, y, x) of three angles; the memory of the result (glm's column major
+// the closed form Euler matrix (z, y, x) of three angles; the memory of the result (glm's column major
 // order) is the 16 floats the compiler writes, its translation row is `origin`
 glm::mat4 eulerMatrix (const glm::vec3& angles, const glm::vec3& origin);
 

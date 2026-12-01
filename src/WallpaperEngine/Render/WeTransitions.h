@@ -14,7 +14,6 @@ namespace WallpaperEngine::Render::WeTransition {
 /**
  * The 27 playlist transitions of Wallpaper Engine 2.8.42 (assets/shaders/HLSL/dx11playlisttransition.{vert,geom,frag},
  * FADEEFFECT is the id). They draw the old wallpaper's last frame over the new one with a premultiplied alpha,
- * wallpaper64.exe sub_140058770.
  */
 constexpr int Count = 27;
 constexpr int Bricks = 16;
@@ -40,7 +39,7 @@ const char* fragmentShaderSource ();
 [[nodiscard]] float progress (double elapsedSeconds, int durationMs);
 [[nodiscard]] double totalSeconds (int durationMs);
 
-/** what a playlist's `settings.transition` asks for (wallpaper64.exe sub_140075790) */
+/** what a playlist's `settings.transition` asks for */
 struct Choice {
     enum : int { Off = -1, Held = -2, Random = -3 };
 
@@ -65,7 +64,7 @@ struct VoronoiFacet {
     std::vector<glm::vec2> corners;
 };
 [[nodiscard]] std::vector<VoronoiFacet> voronoiFacets (const std::vector<glm::vec2>& sites);
-/** wallpaper64.exe sub_14005CD80: 35 to 45 random sites, their cells as prisms of two caps and side quads (stride 11
+/** 35 to 45 random sites, their cells as prisms of two caps and side quads (stride 11
  * floats) */
 [[nodiscard]] std::vector<float> glassShatterMesh (float aspect, const std::function<int ()>& rand15);
 [[nodiscard]] std::array<float, 16> glassShatterViewProjection (float aspect);

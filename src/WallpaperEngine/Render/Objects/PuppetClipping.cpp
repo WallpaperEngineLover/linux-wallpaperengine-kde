@@ -54,7 +54,7 @@ bool contains (const std::vector<uint32_t>& list, uint32_t value) {
     return std::find (list.begin (), list.end (), value) != list.end ();
 }
 
-// sub_140261880 after the records: a record whose sources are all targets of another one is nested in it, a loop
+// WE after the records: a record whose sources are all targets of another one is nested in it, a loop
 // in that chain drops the link
 void linkParents (std::vector<PuppetClipping::Record>& records) {
     if (records.size () <= 1) {
@@ -195,7 +195,7 @@ struct Entry {
     std::vector<uint32_t> targets;
 };
 
-// sub_14020B720 walks the parts in their drawing order and finds them in the records by range index, so everything
+// WE walks the parts in their drawing order and finds them in the records by range index, so everything
 // below works on positions in that order
 std::vector<PuppetClipping::Record>
 recordsInDrawOrder (const std::vector<PuppetClipping::Record>& records, const std::vector<uint32_t>& order) {
@@ -311,7 +311,6 @@ public:
 	this->m_pending.clear ();
     }
 
-    // sub_14020CAB0
     void drawMasked (const Entry& entry, const std::vector<uint32_t>& targets) {
 	auto& commands = this->m_clipping.commands;
 	std::vector<int> chain;
@@ -408,7 +407,7 @@ void PuppetClipping::build (const std::vector<uint16_t>& meshIndices) {
 		writer.drawMasked (entry, entry.targets);
 	    }
 	} else if (flags & AtTargetsTarget) {
-	    // WE's loop (0x14020c2a0) looks up the first part every step, so every later part joins and draws again
+	    // WE's loop looks up the first part every step, so every later part joins and draws again
 	    const auto found = targetRecord.find (part);
 	    if (found == targetRecord.end ()) {
 		continue;

@@ -6,7 +6,7 @@ using WallpaperEngine::Render::Objects::PuppetAnimationClip;
 using WallpaperEngine::Render::Objects::puppetDuration;
 using WallpaperEngine::Render::Objects::puppetFrameTime;
 
-// sub_1401A8C10 stores frameCount / fps and 1 / fps; live WE reports 11 for a 330 frame clip at 30 fps, the frame count
+// WE stores frameCount / fps and 1 / fps; live WE reports 11 for a 330 frame clip at 30 fps, the frame count
 // times the frame time is 11.000000953674316
 TEST_CASE ("A clip's duration is its frame count over its fps") {
     PuppetAnimationClip clip;

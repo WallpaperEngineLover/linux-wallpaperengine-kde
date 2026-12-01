@@ -92,7 +92,7 @@ Render::CObject* CScene::createPlaceholderLayer () {
 }
 
 std::optional<std::pair<std::string, std::string>> CScene::createLayerKey (const std::string& scriptPath) {
-    // scenescript64 sub_181633290: backslashes become slashes, leading slashes are dropped, the first folder picks the
+    // backslashes become slashes, leading slashes are dropped, the first folder picks the
     // kind (exact, case sensitive), anything else creates nothing (live WE 2.8.42, probes/create_layer_paths.py)
     std::string path = scriptPath;
 
@@ -162,7 +162,7 @@ Render::CObject* CScene::createLayer (const std::string& scriptPath) {
 }
 
 // scripts written against a workshop dependency's original layout use the un-prefixed name, and scenescript64
-// (sub_18162EFA0) sends these values through the path resolver, which falls back to the dependency's prefixed copy
+//  sends these values through the path resolver, which falls back to the dependency's prefixed copy
 std::optional<JSON> CScene::workshopAliased (const JSON& config, std::initializer_list<const char*> keys) const {
     JSON aliased = config;
     bool changed = false;
@@ -193,13 +193,13 @@ std::optional<JSON> CScene::workshopAliased (const JSON& config, std::initialize
 }
 
 Render::CObject* CScene::createLayerFromConfig (JSON config) {
-    // WE (scenescript64 sub_180011340): a config with "color" and no layer type key becomes a solid layer
+    // WE: a config with "color" and no layer type key becomes a solid layer
     static constexpr std::array layerTypes
 	= { "model", "particle", "sprite", "image", "text", "light", "sound", "camera" };
 
     if (config.contains ("color")
 	&& std::ranges::none_of (layerTypes, [&config] (const char* key) { return config.contains (key); })) {
-	// ortho scenes get the depth tested material (sub_181633290)
+	// ortho scenes get the depth tested material
 	config["image"] = this->getCamera ().isOrthogonal () ? "models/util/solidlayer_depthtest.json"
 							     : "models/util/solidlayer.json";
     }
@@ -333,8 +333,8 @@ void CScene::releaseModelData (uint32_t token) { this->m_modelData.release (toke
 
 namespace {
 std::set<std::string> providedSemantics (const uint32_t format) {
-    // semantic of every vertex format bit and of every attribute name WE's shader translation knows (0x140482AF0,
-    // 0x140484A90), sub_1400D7B60 only compares semantic names
+    // semantic of every vertex format bit and of every attribute name WE's shader translation knows, WE only compares
+    // semantic names
     static const std::pair<uint32_t, const char*> formatSemantics[] = {
 	{ 0x1, "POSITION" },      { 0x10000, "POSITION" },      { 0x2000000, "POSITION" },    { 0x2, "NORMAL" },
 	{ 0x4, "TANGENT" },       { 0x800000, "BLENDINDICES" }, { 0x1000000, "BLENDWEIGHT" }, { 0x8, "TEXCOORD" },
@@ -399,7 +399,7 @@ bool needsMoreVertexData (const std::string& vertexSource, const std::set<std::s
     return false;
 }
 
-// the program WE compiles for the material by itself (sub_1401A5C40): the pass's combos plus the scene wide defines
+// the program WE compiles for the material by itself: the pass's combos plus the scene wide defines
 // every pass gets
 ModelData::Error checkMaterialShader (
     const Project& project, const MaterialPass& pass, const std::string& material, const uint32_t format,

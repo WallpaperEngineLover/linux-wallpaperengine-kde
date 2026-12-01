@@ -12,7 +12,7 @@ class CScene;
 namespace WallpaperEngine::Render {
 class CFBO;
 
-// LightingV1 shadow maps (2.8.42 sub_140190C80 atlas and matrices, sub_140196530 casters): square tiles of one D32F
+// LightingV1 shadow maps (2.8.42 atlas and matrices and casters): square tiles of one D32F
 // atlas in WE's reversed depth, exactly what its lit materials compare
 class ShadowMapping {
 public:
@@ -31,14 +31,14 @@ public:
 
     void render (std::vector<Entry>& entries);
 
-    /** Size of one shadow tile for WE's shadow quality 1..4 (sub_14025D3E0) */
+    /** Size of one shadow tile for WE's shadow quality 1..4 */
     [[nodiscard]] static int tileSize (int quality);
-    /** Right handed PerspectiveFov with Direct3D's reversed depth, like WE's device (sub_14009A360) */
+    /** Right handed PerspectiveFov with Direct3D's reversed depth, like WE's device */
     [[nodiscard]] static glm::mat4 perspective (float fovRadians, float aspect, float near, float far);
 
 private:
     void setup ();
-    /** The row packing of sub_140190C80, returns the space the tiles take */
+    /** The row packing, returns the space the tiles take */
     static glm::ivec2 pack (std::vector<Entry>& entries);
     void drawCasters (const glm::mat4& viewProjection, const glm::mat4& direct3D) const;
 

@@ -5,7 +5,7 @@
 #include <utility>
 
 namespace WallpaperEngine::Application {
-/** WE's frame limiter (main loop sub_140110630): a one second budget shared by fps frames instead of a fixed 1/fps
+/** WE's frame limiter (main loop): a one second budget shared by fps frames instead of a fixed 1/fps
  * sleep. Each frame sleeps its share of what is left of the budget minus the time it already worked, so a frame that
  * ran long or a sleep that came back short is made up by the frames after it. The window starts over when the budget
  * runs out or after fps frames */

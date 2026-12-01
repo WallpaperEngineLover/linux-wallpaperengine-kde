@@ -179,7 +179,7 @@ TextureUniquePtr buildRawTexture (const std::string& filename, const std::string
 	}
     }
 
-    // wallpaper64.exe 2.8.42 sub_1400EB570 animates a file by its extension, a GIF under any other name loads as a
+    // WE animates a file by its extension, a GIF under any other name loads as a
     // still image. The texture is the GIF's logical screen and gets texture flag 1, point sampling
     const bool animatedGif = !video && lowerExtension (filename) == ".gif"
 	&& GifAnimation::canvasSize (contents.data (), contents.size (), width, height);
@@ -914,7 +914,7 @@ void TextureCache::repaintConditionalTextures () {
 	    continue;
 	}
 
-	// patches are picked while parsing (sub_14015C8D0), so parse again
+	// patches are picked while parsing, so parse again
 	try {
 	    const auto contents = entry->project->assetLocator->texture (entry->filename);
 	    auto stream = BinaryReader (contents);

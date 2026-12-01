@@ -65,7 +65,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     glm::vec2 size = this->getSize ();
 
-    // a shape's quad is a square of the scene height (shape load sub_14025FAC0, renderer +136)
+    // a shape's quad is a square of the scene height (shape load, renderer +136)
     if (this->getImage ().shape) {
 	const auto sceneHeight = static_cast<float> (scene.getHeight ());
 
@@ -83,7 +83,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 	bufferSize = glm::min (bufferSize, glm::vec2 (scene.getCanvasWidth (), scene.getCanvasHeight ()));
     }
 
-    // sub_1401EA500 never makes a layer buffer smaller than 4x4, after the reduction division of sub_1402091E0
+    // WE never makes a layer buffer smaller than 4x4, after the reduction division
     bufferSize = glm::max (this->reducedBufferSize (bufferSize), glm::vec2 (4.0f));
 
     this->updateScenePosition (size);
@@ -129,7 +129,7 @@ void CImage::registerLayerProperties (const Image& image) {
     }
 
     // animation layers carry their own property scripts, WE runs them with the layer as thisObject (the JSON loader
-    // sub_1401730D0 binds them to the IAnimationLayer object, sub_14026C980 lists its properties and methods)
+    // WE binds them to the IAnimationLayer object, WE lists its properties and methods)
     for (size_t layerIndex = 0; layerIndex < image.animationLayers.size (); layerIndex++) {
 	this->registerAnimationLayerProperties (layerIndex, *image.animationLayers[layerIndex]);
     }
@@ -146,7 +146,7 @@ bool CImage::loadLayerTexture (glm::vec2& size) {
 	sLog.error ("Image ", image.id, " has no texture, drawing it empty: ", e.what ());
     }
 
-    // WE skips "" texture names (sub_1401556E0), the sampler falls back to "error" (sub_1401515B0): a 6x6 checker
+    // WE skips "" texture names, the sampler falls back to "error": a 6x6 checker
     // that autosize shrinks the layer to (2282018774). --repair-assets loads materials/.tex instead
     if (this->m_texture == nullptr && !this->m_image.model->solidlayer
 	&& !image.model->material->passes.front ()->textures.contains (0)) {
@@ -216,18 +216,18 @@ void CImage::createLayerBuffers (const glm::vec2& bufferSize) {
     std::ostringstream nameA, nameB;
 
     // WE renders layers with LIGHTING or REFLECTION unlit into _rt_imageLayerAlbedo_<id> when they have offscreen
-    // passes and lights them last (sub_1401914B0); here the first pass is lit instead, through PRELIGHTING
+    // passes and lights them last; here the first pass is lit instead, through PRELIGHTING
     nameA << "_rt_imageLayerComposite_" << this->getImage ().id << "_a";
     nameB << "_rt_imageLayerComposite_" << this->getImage ().id << "_b";
 
-    // sub_1401E8AA0: buffer flags are the object's clampuvs/nointerpolation (else the texture's)
+    // buffer flags are the object's clampuvs/nointerpolation (else the texture's)
     const auto& renderable = this->getImage ().renderable;
     const bool noInterpolation = renderable.noInterpolation->value->getBool ()
 	|| (this->m_texture->getFlags () & TextureFlags_NoInterpolation) != 0;
     const uint32_t compositeFlags = (renderable.clampUVs->value->getBool () ? TextureFlags_ClampUVs : 0)
 	| (noInterpolation ? TextureFlags_NoInterpolation : 0);
 
-    // layer buffers are 16 bit float in HDR scene rendering (sub_1401E7170)
+    // layer buffers are 16 bit float in HDR scene rendering
     const TextureFormat layerFormat = this->getScene ().isHDR () ? TextureFormat_RGBA16161616f : TextureFormat_ARGB8888;
     const auto mainFBO = scene.create (
 	nameA.str (), layerFormat, compositeFlags, 1, { bufferSize.x, bufferSize.y }, { bufferSize.x, bufferSize.y }
@@ -358,7 +358,7 @@ void CImage::updateTextures () const {
 
 void CImage::renderPassthroughChildren (const std::shared_ptr<const CFBO>& buffer) {
     // the buffer holds the layer's quad (m_pos, copy pass texcoords: v = 1 at m_pos.y), children land in it through
-    // model = inverse (layer world), view = identity, ortho (-w/2, w/2, -h/2, h/2, -1000, 1000) (sub_1401ECB20).
+    // model = inverse (layer world), view = identity, ortho (-w/2, w/2, -h/2, h/2, -1000, 1000).
     // Fullscreen layers keep the scene's camera
     glm::mat4 transform (1.0f);
     glm::mat4 viewProjection = this->getScene ().getWorldViewProjection ();
@@ -397,12 +397,12 @@ void CImage::renderPassthroughChildren (const std::shared_ptr<const CFBO>& buffe
 bool CImage::usesPooledBuffer () const {
     const int colorBlendMode = this->m_image.colorBlendMode->value->getInt ();
 
-    // puppets only with effects, an animated texture, a blend map or a prelighting material (sub_14020AE00)
+    // puppets only with effects, an animated texture, a blend map or a prelighting material
     const bool namedPuppet = this->m_hasPuppetMesh
 	&& (!this->m_image.effects.empty () || (this->m_texture != nullptr && this->m_texture->isAnimated ())
 	    || this->m_blendMap.pass != nullptr || this->m_puppetPrelight.pass != nullptr);
 
-    // 0x800000 / 0x1000000 are distance / height fog (sub_140186440), dependencies and layerimage sources get 0x1010
+    // 0x800000 / 0x1000000 are distance / height fog, dependencies and layerimage sources get 0x1010
     return (colorBlendMode == 0 || colorBlendMode == 31) && !this->m_image.renderable.ledSource->value->getBool ()
 	&& !namedPuppet && !this->m_readByOtherLayer && !this->m_emitterImageSource
 	&& !this->getScene ().hasDistanceFog () && !this->getScene ().hasHeightFog ();
@@ -627,7 +627,7 @@ CImage::~CImage () {
 glm::vec2 CImage::reducedBufferSize (const glm::vec2 size) const {
     const int reduction = this->getScene ().getReductionScale ();
 
-    // a fullscreen layer keeps its size, a sprite sheet's frame size does not count as one (sub_1402091E0)
+    // a fullscreen layer keeps its size, a sprite sheet's frame size does not count as one
     if (reduction <= 1 || (this->getImage ().model->fullscreen && !this->m_texture->isAnimated ())) {
 	return size;
     }
@@ -637,7 +637,7 @@ glm::vec2 CImage::reducedBufferSize (const glm::vec2 size) const {
 }
 
 bool CImage::followsOutputSize () const {
-    // a fullscreen layer takes its texture's size (sub_1401912C0), which for the usual one is _rt_FullFrameBuffer
+    // a fullscreen layer takes its texture's size, which for the usual one is _rt_FullFrameBuffer
     return this->getImage ().model->fullscreen && this->m_texture == this->getScene ().getFBO ();
 }
 
@@ -872,7 +872,7 @@ void CImage::addCompositePass (bool baseOnly) {
     // drawing the last effect pass straight to the screen would leave _a one pass behind (or empty)
     const bool copyForReaders = this->copiesForReaders ();
 
-    // fog sends every layer through its buffer and a FOG_COMPUTED composite (sub_1401E6F50, sub_1401EBBC0)
+    // fog sends every layer through its buffer and a FOG_COMPUTED composite
     // only a layer whose own shader has the FOG combo (genericimage4, not genericimage2) is fogged in live WE (probe
     // tools/wecompare/probes/generic4_reflection.py --general fogdistance=true ...)
     // (the combo's value is the material's own or the shader's default, so a material that writes FOG: 1 itself is
@@ -885,13 +885,12 @@ void CImage::addCompositePass (bool baseOnly) {
     this->m_materials.colorBlendingPass = nullptr;
 
     // children go into the layer's buffer, which then needs a composite onto the scene even without effects
-    // (sub_1401E8AA0 with children, sub_140208670)
     if (baseOnly || this->getImage ().shape
 	|| !(colorBlendMode > 0 || copyForReaders || fog || this->m_hasPassthroughChildren)) {
 	return;
     }
 
-    // scenes from version 3 on composite with genericimage4, the one with fog (sub_1401EBBC0)
+    // scenes from version 3 on composite with genericimage4, the one with fog
     const auto& project = this->getScene ().getScene ().project;
     this->m_materials.colorBlending.material = MaterialParser::loadPassthrough (project);
     ComboMap combos;
@@ -902,7 +901,7 @@ void CImage::addCompositePass (bool baseOnly) {
     if (fog) {
 	combos.emplace ("FOG_COMPUTED", 1);
     }
-    // draws the warped mesh over the flat texture in the buffer (sub_140208670)
+    // draws the warped mesh over the flat texture in the buffer
     if (this->m_hasPuppetMesh) {
 	combos.merge (this->puppetVertexAlphaCombos ());
     }
@@ -920,7 +919,6 @@ void CImage::addCompositePass (bool baseOnly) {
     ));
     this->m_materials.colorBlendingPass = this->m_passes.back ();
     // the layer buffer already holds color and alpha, WE draws this composite with a white renderer color
-    // (sub_1401E8AA0 sets renderer +288..+300 to 1 before it)
     this->m_passes.back ()->setNeutralColor (true);
 
     if (fog) {
@@ -928,7 +926,7 @@ void CImage::addCompositePass (bool baseOnly) {
     }
 }
 
-// lit layer with effects (sub_140209540): first pass lights the flat texture, the mesh is drawn by the same
+// lit layer with effects: first pass lights the flat texture, the mesh is drawn by the same
 // material with LIGHTING/REFLECTION off and is the only pass with vertex alpha
 void CImage::addLitPuppetMeshPass (bool lit) {
     const auto& materialPasses = this->getImage ().model->material->passes;
@@ -1025,7 +1023,7 @@ void CImage::choosePuppetMeshPass (size_t passCountBeforeTrailingPasses) {
 }
 
 void CImage::detectMorphShader () {
-    // WE sets MORPHING on any shader (sub_140209540), only shaders with MORPHING code use it
+    // WE sets MORPHING on any shader, only shaders with MORPHING code use it
     this->m_puppetMorphShader = false;
 
     if (const auto& material = this->getImage ().model->material; material != nullptr && !material->passes.empty ()) {
@@ -1055,7 +1053,7 @@ void CImage::setup () {
 
     const auto& debug = this->getScene ().getContext ().getApp ().getContext ().settings.render.debug;
 
-    // a shape has no image of its own, only its effect is drawn (sub_14025FAF0)
+    // a shape has no image of its own, only its effect is drawn
     if (!this->getImage ().shape) {
 	this->addBasePasses ();
     }
@@ -1083,7 +1081,7 @@ void CImage::setup () {
     this->detectMorphShader ();
     this->setupPuppetPrelight ();
     this->setupPuppetClipping ();
-    // offscreen when a visible effect adds passes (sub_1401E7170)
+    // offscreen when a visible effect adds passes
     this->setupPuppetBlendMap (std::ranges::find (passFromEffect, true) != passFromEffect.end ());
 
     passVisibility.resize (this->m_passes.size (), nullptr);
@@ -1208,7 +1206,7 @@ void CImage::rebuildActivePasses () {
     this->dropHiddenSourceComposite ();
     this->moveBlendToLastPass ();
 
-    // a shape's last pass goes onto the scene additively (its blend override sub_140260790 writes 2)
+    // a shape's last pass goes onto the scene additively (its blend override WE writes 2)
     if (this->getImage ().shape && !this->m_passes.empty ()) {
 	this->m_passes.back ()->setBlendingMode (BlendingMode_Additive);
     }
@@ -1224,7 +1222,7 @@ void CImage::rebuildActivePasses () {
 }
 
 void CImage::dropChildrenOnlyComposite () {
-    // WE skips the children-only composite while an effect runs, the last effect pass draws instead (sub_1401EBF60)
+    // WE skips the children-only composite while an effect runs, the last effect pass draws instead
     if (this->m_hasActiveEffectPass && this->m_hasPassthroughChildren && !this->m_passes.empty ()
 	&& this->m_passes.back () == this->m_materials.colorBlendingPass
 	&& this->m_image.colorBlendMode->value->getInt () == 0 && !this->copiesForReaders ()
@@ -1236,7 +1234,7 @@ void CImage::dropChildrenOnlyComposite () {
 }
 
 void CImage::dropHiddenSourceComposite () {
-    // a hidden layerimage source keeps its buffer but skips the composite (sub_1401D3AE0)
+    // a hidden layerimage source keeps its buffer but skips the composite
     if (this->m_emitterImageSource && !this->shouldRenderFinalPass (true) && this->m_passes.size () > 1
 	&& this->m_passes.back () == this->m_materials.colorBlendingPass) {
 	const auto index = std::ranges::find (this->m_allPasses, this->m_passes.back ()) - this->m_allPasses.begin ();
@@ -1262,7 +1260,7 @@ void CImage::moveBlendToLastPass () {
 	(*first)->setBlendingMode (BlendingMode_Normal);
 
 	// the pass that draws an image's effects onto the scene also takes the image material's depth test and write
-	// (sub_1401EBF60 through image slot 33 sub_140209160, material bytes +498/+499): a 3D layer behind a model
+	// : a 3D layer behind a model
 	// stays behind it (3453730450's moon_BBB)
 	const auto& materialPasses = this->getImage ().model->material->passes;
 
@@ -1276,7 +1274,7 @@ void CImage::moveBlendToLastPass () {
 }
 
 void CImage::configurePassthroughComposite () {
-    // passthrough with children and no other composite: slot 30 (sub_140208670) draws it with effectpassthrough or
+    // passthrough with children and no other composite: slot 30 draws it with effectpassthrough or
     // fullscreenlayer.json, colour tints, alpha does nothing (live WE)
     if (this->m_materials.colorBlendingPass != nullptr && !this->m_passes.empty ()
 	&& this->m_passes.back () == this->m_materials.colorBlendingPass) {
@@ -1399,7 +1397,7 @@ void CImage::setupPasses () {
 	);
 	pass->setModelViewProjectionMatrixInverse (inverseProjection);
 	// what WE's intermediate passes see as g_EffectModelViewProjectionMatrix: their geometry where the layer
-	// is on screen (sub_1401EBF60), the final pass keeps its own MVP
+	// is on screen, the final pass keeps its own MVP
 	pass->setEffectModelViewProjectionMatrix (
 	    projection == &this->m_modelViewProjectionCopy       ? &this->m_effectModelViewProjectionCopy
 		: projection == &this->m_modelViewProjectionPass ? &this->m_effectModelViewProjectionPass
@@ -1574,7 +1572,7 @@ bool CImage::refreshPasses () {
 }
 
 void CImage::drawPasses (bool effectBounds) {
-    // WE (sub_140207B50): a passthrough layer without copybackground clears its buffer to 0,0,0,0 instead of
+    // WE: a passthrough layer without copybackground clears its buffer to 0,0,0,0 instead of
     // drawing the scene behind it, so its effects start from a transparent image
     const Effects::CPass* skippedBasePass = this->m_image.model->passthrough
 	    && !this->m_image.copyBackground->value->getBool () && !this->m_allPasses.empty ()
@@ -1622,7 +1620,7 @@ void CImage::drawPasses (bool effectBounds) {
 
 void CImage::runEffectSwaps () {
     for (auto& swap : this->m_effectSwaps) {
-	// a hidden effect's records, its swaps included, are skipped by WE's render loop (sub_1401E8AA0: effect flag 1)
+	// a hidden effect's records, its swaps included, are skipped by WE's render loop
 	if (swap.visible != nullptr && !swap.visible->getBool ()) {
 	    continue;
 	}
@@ -1714,7 +1712,7 @@ const glm::vec3& CImage::getColor () const {
     // white fill (checked against WE with 3765586324's local file background, black and white color alike)
     const glm::vec3 color
 	= this->showsUserTextureOnSolidLayer () ? glm::vec3 (1.0f) : this->m_image.color->value->getVec3 ();
-    // the object's brightness only scales its color in HDR scene rendering (sub_140207740)
+    // the object's brightness only scales its color in HDR scene rendering
     m_colorCache = color * (this->getScene ().isHDR () ? this->m_image.brightness->value->getFloat () : 1.0f);
     return m_colorCache;
 }
@@ -1826,8 +1824,8 @@ std::optional<glm::vec4> CImage::userTextureRect (const glm::vec2& bufferSize) c
 }
 
 glm::vec2 CImage::uvScaleOf (const TextureProvider& texture) {
-    // image size over texture size whether or not the texture is animated (sub_1402091E0 reads the header's sizes, the
-    // gif frame size only goes into the layer size; sub_1401EDE30 puts the result at the quad's far corner). An
+    // image size over texture size whether or not the texture is animated (WE reads the header's sizes, the
+    // gif frame size only goes into the layer size; WE puts the result at the quad's far corner). An
     // animated texture's atlas is wider than its header says, so its scale comes from the header alone
     if (texture.isAnimated ()) {
 	if (const auto* animated = dynamic_cast<const CTexture*> (&texture); animated != nullptr) {
@@ -1854,7 +1852,7 @@ glm::vec2 CImage::textureUvScale () const {
 }
 
 // an animated texture only moves through its frames where the material turns SPRITESHEET on (WE uppercases the names
-// of the material's combos, sub_1402BFB48); without it the layer's copy into an effect chain draws the whole image like
+// of the material's combos); without it the layer's copy into an effect chain draws the whole image like
 // any other texture (live WE, 1302449230: flagged animated, ten 64x64 frames of a 3840x2160 photo)
 bool CImage::materialUsesSpriteSheet () const {
     return std::ranges::any_of (this->getImage ().model->material->passes, [] (const auto& pass) {
@@ -1894,7 +1892,7 @@ void CImage::updateScenePosition (const glm::vec2& size) {
 
     this->m_displaySize = displaySize;
 
-    // WE's quad (sub_1401EDE30) is centered on the object, size truncated to int; m_pos is y down
+    // WE's quad is centered on the object, size truncated to int; m_pos is y down
     const glm::vec2 half = (model.fullscreen ? displaySize : glm::trunc (displaySize)) / 2.0f;
     this->m_pos = { -half.x, half.y, half.x, -half.y };
 }
@@ -1916,7 +1914,7 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
 	: DepthRange::toClip (glm::ortho<float> (0.0, size.x, 0.0, size.y));
     this->m_modelViewProjectionCopyInverse = glm::inverse (this->m_modelViewProjectionCopy);
     this->m_modelMatrix = DepthRange::toClip (glm::ortho<float> (0.0, size.x, 0.0, size.y));
-    // WE's buffer ortho has near -1000 / far 1000 (sub_14009A630), so the mesh keeps its z
+    // WE's buffer ortho has near -1000 / far 1000, so the mesh keeps its z
     const glm::mat4 placement = glm::translate (glm::mat4 (1.0f), glm::vec3 (size / 2.0f, 0.0f));
     this->m_puppetPrelight.projection = this->getImage ().model->passthrough
 	? this->m_modelViewProjectionCopy * glm::scale (placement, glm::vec3 (1.0f, -1.0f, 0.0f))
@@ -1924,7 +1922,7 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
 	    * glm::scale (placement, glm::vec3 (1.0f, -1.0f, 1.0f));
 }
 
-// sub_140260190: a shape whose last effect pass sets point0..3 (the light shafts' perspective gizmo) swaps its square
+// a shape whose last effect pass sets point0..3 (the light shafts' perspective gizmo) swaps its square
 // for the quad through those four points, positions (p - 0.5) * size, texcoords = p, triangles (0,1,2) (0,2,3)
 void CImage::uploadShapePointMesh (const glm::vec2& size) {
     if (!this->getImage ().shape || this->getImage ().effects.empty ()) {
@@ -1997,7 +1995,7 @@ void CImage::updateGeometryBuffers () {
 void CImage::updateScreenSpacePosition () {
     this->updateGeometryBuffers ();
 
-    // WE multiplies the world matrix into the model stack (sub_1401E8AA0), seen here from y down scene space
+    // WE multiplies the world matrix into the model stack, seen here from y down scene space
     const auto& scene = this->getScene ();
     const glm::mat4 flipY = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
     const glm::mat4 toScene = flipY
@@ -2027,7 +2025,7 @@ void CImage::updateScreenSpacePosition () {
 	objectTransform.emplace (objectModel, viewProjection);
     }
 
-    // CScene::renderFrame() already folds in disableparallax. Ortho scenes only (sub_14018AAC0), outside the rotation
+    // CScene::renderFrame already folds in disableparallax. Ortho scenes only, outside the rotation
     if (scene.getScene ().camera.parallax.enabled->value->getBool () && !fullscreen && !camera.isPerspective ()) {
 	glm::vec2 offset = scene.getParallaxOffset (this->getImage ());
 
@@ -2074,7 +2072,7 @@ void CImage::updateScreenSpacePosition () {
 	bufferToScene[3][0] = this->m_pos.x;
 	bufferToScene[3][1] = this->m_pos.w;
 	this->m_effectModelViewProjectionCopy = mvp * bufferToScene;
-	// later passes draw WE's unit quad (-1..1), sub_1401EBF60 scales it by half the layer size first
+	// later passes draw WE's unit quad (-1..1), WE scales it by half the layer size first
 	glm::mat4 unitToBuffer (1.0f);
 	unitToBuffer[0][0] = bufferSize.x * 0.5f;
 	unitToBuffer[1][1] = bufferSize.y * 0.5f;
@@ -2092,7 +2090,7 @@ void CImage::updateScreenSpacePosition () {
 glm::mat4 CImage::getViewProjection () const {
     const auto& camera = this->getScene ().getCamera ();
 
-    // "perspective" layers get their own camera in 2D scenes (sub_1401E8AA0 -> sub_1401E5B60)
+    // "perspective" layers get their own camera in 2D scenes
     if (camera.isOrthogonal () && this->getImage ().perspective->value->getBool ()) {
 	return camera.getPerspectiveLayerViewProjection ();
     }
@@ -2111,7 +2109,7 @@ void CImage::updateLightingTransform (
     );
     const glm::mat3 flip = glm::mat3 (glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f)));
 
-    // WE's normal matrix: model rows at unit length (sub_1400D8300)
+    // WE's normal matrix: model rows at unit length
     const auto inverseLength = [] (const float squared) {
 	const auto estimate = std::bit_cast<float> (0x5F375A86u - (std::bit_cast<uint32_t> (squared) >> 1));
 	return (1.5f - squared * 0.5f * estimate * estimate) * estimate;
@@ -2149,7 +2147,7 @@ void CImage::updateLightingTransform (
 
     this->m_lightingCopyModel = this->m_lightingSceneModel * copyToScene;
 
-    // prelighting vertices are the puppet's own, moved by half the texture into the buffer (sub_140207B50)
+    // prelighting vertices are the puppet's own, moved by half the texture into the buffer
     const glm::mat4 modelToCopy
 	= glm::scale (glm::translate (glm::mat4 (1.0f), glm::vec3 (size / 2.0f, 0.0f)), glm::vec3 (1.0f, -1.0f, 1.0f));
 
@@ -2221,7 +2219,7 @@ GLuint CImage::getTexCoordCopy () const { return this->m_texcoordCopy; }
 
 GLuint CImage::getTexCoordPass () const { return this->m_texcoordPass; }
 
-// sub_1402066A0: texcoords 0.15 texel in from every edge, on the plain draw unless
+// texcoords 0.15 texel in from every edge, on the plain draw unless
 // fullscreen/nopadding/passthrough/solidlayer and the last effect pass unless fullscreen/passthrough/solidlayer. Texel
 // = the texture's storage size, else the object's size
 void CImage::uploadSceneTexCoords (const glm::vec4& copy) {

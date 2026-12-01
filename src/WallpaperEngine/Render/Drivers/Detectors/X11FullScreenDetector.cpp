@@ -256,7 +256,6 @@ bool X11FullScreenDetector::galaWindowCovers (bool& focused) const {
 bool X11FullScreenDetector::applicationFocused (Window ourWindow) const {
     const Window active = this->activeWindow ();
 
-    // sub_14003D050
     if (active == None || active == ourWindow || hasDesktopWindowType (this->m_display, active)) {
 	return false;
     }

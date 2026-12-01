@@ -8,7 +8,7 @@ using namespace WallpaperEngine::Render;
 using namespace WallpaperEngine::Data::Model;
 
 namespace {
-// sub_1401E7170: backbuffer names (any case) are the scene's format, the rest go through sub_1401E53A0's table,
+// backbuffer names (any case) are the scene's format, the rest go through WE's table,
 // unknown names are RGBA8
 TextureFormat parseFormat (const std::string& name, const bool hdr) {
     static const std::map<std::string, TextureFormat> formats = {
@@ -55,7 +55,7 @@ TextureFormat parseFormat (const std::string& name, const bool hdr) {
 FBOProvider::FBOProvider (const FBOProvider* parent) : m_parent (parent) { }
 
 std::shared_ptr<CFBO> FBOProvider::create (const FBO& base, const glm::vec2 objectSize, const bool hdr) {
-    // clamped unless uvs is "repeat" (sub_1401EA500)
+    // clamped unless uvs is "repeat"
     const uint32_t flags = base.repeat ? TextureFlags_NoFlags : TextureFlags_ClampUVs;
     const glm::uvec2 size = base.bufferSize (objectSize);
 

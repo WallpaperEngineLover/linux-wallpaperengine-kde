@@ -7,7 +7,7 @@
 
 namespace WallpaperEngine::Application {
 /**
- * Where WE's daytime and dayofweek playlists (wallpaper64.exe 2.8.42, sub_140075A90 and sub_140067A00) switch.
+ * Where WE's daytime and dayofweek playlists (wallpaper64.exe 2.8.42) switch.
  * Every item has an end, the first item whose end is past the clock is the one shown, the last item when none is.
  */
 

@@ -42,7 +42,7 @@ TEST_CASE ("Simplex noise stays in range and is continuous") {
 }
 
 TEST_CASE ("3D simplex noise matches wallpaper64.exe") {
-    // sub_1400FD010 run under emulation with these inputs
+    // WE run under emulation with these inputs
     struct Sample {
 	float x, y, z, expected;
     };

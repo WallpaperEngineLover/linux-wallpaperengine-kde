@@ -357,7 +357,7 @@ IdxBlend azIndex (unsigned azCount, float azimuth) {
 }
 
 /**
- * ApplyCoeffs. The DLL mixes with the SSE variant (sub_1801A5EA0/sub_1801A6010), which goes through the taps in
+ * ApplyCoeffs. The DLL mixes with the SSE variant, which goes through the taps in
  * pairs: an odd IR size also gets the next tap of the (resampled, so not zero) response
  */
 void applyCoeffs (std::array<float, 2>* values, unsigned irSize, const HrirArray& coeffs, float left, float right) {
@@ -426,7 +426,7 @@ void WallpaperEngine::Audio::Hrtf::getCoeffs (
 	d += static_cast<float> (store.delays[idx[1]][ear]) * blend[1];
 	d += static_cast<float> (store.delays[idx[2]][ear]) * blend[2];
 	d += static_cast<float> (store.delays[idx[3]][ear]) * blend[3];
-	// fastf2u: cvtss2si, rounded to nearest (0x18018AE8D), not truncated like the indices
+	// fastf2u: cvtss2si, rounded to nearest, not truncated like the indices
 	out.delay[ear] = static_cast<unsigned> (std::lrint (d * (1.0f / HrirDelayFracOne)));
     }
 

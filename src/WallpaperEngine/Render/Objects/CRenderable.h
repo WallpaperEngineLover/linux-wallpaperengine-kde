@@ -21,7 +21,7 @@ public:
     [[nodiscard]] std::shared_ptr<const TextureProvider> getTexture () const;
 
     [[nodiscard]] double getAnimationTime () const;
-    /** sub_14015F0D0 when every frame time is 0: each rendered frame moves on one frame (back when the clock runs
+    /** WE when every frame time is 0: each rendered frame moves on one frame (back when the clock runs
      *  backwards), a clock that did not move keeps it */
     [[nodiscard]] int zeroLengthTextureFrame (int count) const;
 
@@ -34,15 +34,15 @@ public:
     [[nodiscard]] virtual const glm::vec4& getColor4 () const = 0;
     [[nodiscard]] virtual const glm::vec3& getCompositeColor () const = 0;
     /** Frame (index in the texture's frame list) every animated texture shows while this draws, instead of the
-     *  shared clock (renderer +4908, sub_14015F0D0) */
+     *  shared clock (renderer +4908) */
     [[nodiscard]] virtual std::optional<int> getTextureFrameOverride () const { return std::nullopt; }
 
     using EffectBuffers = std::vector<std::pair<const FBO*, std::shared_ptr<CFBO>>>;
     void registerEffectBuffers (const ImageEffect& effect, EffectBuffers buffers);
-    // IEffect.executeMaterialFunction (2.8.42 sub_1401EE3A0): "clear" clears as many buffers as it names, always the
+    // IEffect.executeMaterialFunction (2.8.42): "clear" clears as many buffers as it names, always the
     // first ones, each to its clear color; false when the effect isn't ours
     [[nodiscard]] bool executeEffectFunction (const ImageEffect& effect, const std::string& name) const;
-    /** WE only keeps a material's first pass (sub_1401515B0), what IEffect.getMaterial hands out */
+    /** WE only keeps a material's first pass, what IEffect.getMaterial hands out */
     void registerEffectMaterial (const ImageEffect& effect, size_t passIndex, Effects::CPass* pass);
     [[nodiscard]] Effects::CPass* getEffectMaterial (const ImageEffect& effect, size_t passIndex) const;
     void releaseEffectMaterials ();

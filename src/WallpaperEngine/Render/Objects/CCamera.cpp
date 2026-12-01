@@ -16,7 +16,7 @@ CCamera::CCamera (Wallpapers::CScene& scene, const SceneCamera& camera) :
     this->registerProperty ("zoom", *camera.zoom->value);
     this->registerProperty ("queuemode", *camera.queueMode);
 
-    // an unknown name is the table's first entry (sub_1401F38C0)
+    // an unknown name is the table's first entry
     camera.queueMode->listen (
 	[mode = camera.queueMode.get ()] (const DynamicValue&, const DynamicValue::UpdateSource source) {
 	    if (mode->getString () != "random" && mode->getString () != "sequential") {
@@ -72,7 +72,7 @@ int CCamera::nextTimeline () {
 }
 
 void CCamera::advanceClock (const CameraTimeline& timeline, const float dt) {
-    // sub_1401A9F60: single stops at the end, loop wraps, mirror bounces
+    // single stops at the end, loop wraps, mirror bounces
     const float length = timeline.length / timeline.fps;
 
     if (timeline.startPaused || this->m_ended || length <= 0.0f) {

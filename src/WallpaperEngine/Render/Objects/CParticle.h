@@ -70,7 +70,7 @@ struct ParticleInstance {
 
     [[nodiscard]] float getLifetimePos () const { return lifetime > 0.0f ? (age / lifetime) : 1.0f; }
 
-    // sub_140236CD0 kills a particle once lifetime < age, so it is still drawn on the frame it reaches its lifetime
+    // WE kills a particle once lifetime < age, so it is still drawn on the frame it reaches its lifetime
     [[nodiscard]] bool isAlive () const {
 	return alive && WallpaperEngine::Data::Utils::isNonZero (lifetime) && !(lifetime < age);
     }
@@ -97,7 +97,7 @@ struct ControlPointData {
 
 using EmitterFunc = std::function<void (std::vector<ParticleInstance>&, uint32_t&, float)>;
 
-/** An emitter's timers, the runtime part of its record in wallpaper64.exe sub_1402378A0 */
+/** An emitter's timers, the runtime part of its record */
 struct EmitterClock {
     float delay { 0.0f };
     /** Counts down while > 0, -1 once it ran out */
@@ -126,7 +126,7 @@ public:
 
     void setup () override;
     void render () override;
-    /** sub_140230650, before scripts */
+    /** before scripts */
     void simulate ();
     void update (float dt);
 
@@ -140,14 +140,14 @@ public:
     [[nodiscard]] const glm::vec3& getCompositeColor () const override;
     [[nodiscard]] bool isPlaying () const override;
     void applyPlayback (Playback playback) override;
-    /** IParticleSystem.emitParticles (sub_14024CAC0): every emitter spawns count more right away, 0 is one */
+    /** IParticleSystem.emitParticles: every emitter spawns count more right away, 0 is one */
     void emitParticles (int count);
-    /** Emitter clocks finished (sub_14022F640) or running again (sub_14022F5B0), static children too */
+    /** Emitter clocks finished or running again, static children too */
     void finishEmitters ();
     void resumeEmitters ();
 
-    // IParticleSystemInstance (instance override at +1912, sub_14024D940) beyond the scene's instanceoverride: colorn
-    // -1 and control point x FLT_MAX until written (sub_14024D760); angle picks controlpointangleN
+    // IParticleSystemInstance (instance override at +1912) beyond the scene's instanceoverride: colorn
+    // -1 and control point x FLT_MAX until written; angle picks controlpointangleN
     [[nodiscard]] glm::vec3 getInstanceColor () const;
     void setInstanceColor (const glm::vec3& color);
     [[nodiscard]] glm::vec3 getInstanceControlPoint (size_t index, bool angle) const;
@@ -222,13 +222,13 @@ protected:
     OperatorFunc createReduceMovementNearControlPointOperator (const ReduceMovementNearControlPointOperator& op);
     OperatorFunc createCollisionOperator (const CollisionOperator& op);
 
-    /** A remap input as wallpaper64.exe reads it during the simulation (sub_14023FBC0 case 19), in its y-up space */
+    /** A remap input as wallpaper64.exe reads it during the simulation, in its y-up space */
     [[nodiscard]] glm::vec3 remapOperatorInput (const ParticleRemap& remap, const ParticleInstance& p) const;
-    /** The same for remapinitialvalue (sub_14023B340 case 15), which reads the particle's base values */
+    /** The same for remapinitialvalue, which reads the particle's base values */
     [[nodiscard]] glm::vec3 remapInitialInput (const ParticleRemap& remap, ParticleInstance& p);
     [[nodiscard]] glm::vec3 remapLayerOrigin () const;
     [[nodiscard]] glm::mat4 localControlPointMatrix (size_t index) const;
-    /** Operators scale some forces by how long frames take (sub_140236CD0): dt * min(1, 0.025 / frame time)^0.7 */
+    /** Operators scale some forces by how long frames take: dt * min(1, 0.025 / frame time)^0.7 */
     [[nodiscard]] float frameScaledDelta (float dt) const;
     /** wallpaper64.exe's time since the layer became visible (+1904), the remap input layertime */
     [[nodiscard]] float layerTime () const;
@@ -259,7 +259,6 @@ protected:
 	int16_t x = 0, y = 0;
 	uint8_t bone = 0xFF;
     };
-    /** sub_1401D3AE0 */
     struct ImageEmitter {
 	int index = 0;
 	std::vector<ImagePixel> pixels;
@@ -302,7 +301,7 @@ protected:
     void addParticleUniforms (Effects::CPass& pass, const glm::vec4* renderVar0);
     void updateMatrices ();
     void updateParticleViewProjection ();
-    /** g_OrientationForward/Right/Up from the renderer's orientation (sub_1402298B0) */
+    /** g_OrientationForward/Right/Up from the renderer's orientation */
     void updateOrientation ();
     void updateParticleRenderVars ();
 
@@ -314,19 +313,18 @@ protected:
     /** WE's world to the camera's space: the 2D scene space, identity in 3D */
     [[nodiscard]] glm::mat4 sceneMatrix () const;
     [[nodiscard]] bool isShown () const;
-    /** The matrix stack top WE simulates this system with (sub_140229760 / sub_140229810) */
+    /** The matrix stack top WE simulates this system with */
     void updateFrame ();
-    /** wallpaper64.exe sub_14022E3E0 */
     void updateControlPoints ();
     [[nodiscard]] DynamicValue* emitterCountOverride () const;
-    /** wallpaper64.exe sub_14022BD40 / sub_14022F890: whether the instanceoverride color applies, and how */
+    /** whether the instanceoverride color applies, and how */
     void refreshColorOverride ();
     void ageAndCompactParticles (float dt);
     void moveControlPoints (float dt);
     void resetFromSpawnValues ();
     void updateSpriteFrames ();
     void pushTrailHistory (float dt);
-    /** wallpaper64.exe sub_14022A360: where an event child sits for one of this system's particles */
+    /** where an event child sits for one of this system's particles */
     [[nodiscard]] glm::mat4 eventPlacement (const ParticleChild& child, const glm::vec3& position) const;
 
     CParticle (CParticle& parent, const ParticleChild& child);
@@ -338,9 +336,9 @@ protected:
     [[nodiscard]] const ParticleInstance* findParticle (uint32_t id) const;
     void passControlPoints (CParticle& child, const ParticleChild& definition) const;
     void restart ();
-    /** sub_14022F6C0 + sub_14022F5B0: timers, sequences and emitters back to their start, particles are kept */
+    /** timers, sequences and emitters back to their start, particles are kept */
     void restartEmission ();
-    /** sub_14022F790, a periodic emitter starts a new period */
+    /** a periodic emitter starts a new period */
     void startEmitterPeriod ();
     [[nodiscard]] bool isFinished () const;
     [[nodiscard]] bool emittersExhausted () const;
@@ -469,7 +467,7 @@ private:
     bool m_hasEventParticle { false };
     bool m_following { false };
     bool m_emissionStopped { false };
-    /** Particles emitParticles () adds to what each emitter spawns, sub_1402378A0's count argument */
+    /** Particles emitParticles  adds to what each emitter spawns, WE's count argument */
     uint32_t m_forcedEmission { 0 };
     bool m_scriptColor { false };
     std::array<std::optional<glm::vec3>, 8> m_scriptControlPoints {};
@@ -516,7 +514,7 @@ private:
     struct ColorOverride {
 	/** override color given and further than 0.9/255 from the particle file's reference color */
 	bool active = false;
-	/** spawn color every particle starts from (sub_1401D15A0), the override color itself only in tint mode */
+	/** spawn color every particle starts from, the override color itself only in tint mode */
 	glm::vec3 tint = glm::vec3 (1.0f);
 	glm::vec3 hsv = glm::vec3 (0.0f);
 	glm::vec3 shift = glm::vec3 (0.0f);
@@ -524,7 +522,7 @@ private:
     ColorOverride m_colorOverride {};
     /** System flag 2 in wallpaper64.exe: angularvelocityrandom or angularmovement, angular speed means something */
     bool m_hasAngularVelocity { false };
-    /** sub_14023FBC0 restores these from the spawn values before the operators when a remapvalue writes them */
+    /** WE restores these from the spawn values before the operators when a remapvalue writes them */
     bool m_resetSizeFromBase { true };
     bool m_resetAlphaFromBase { false };
     bool m_resetColorFromBase { false };

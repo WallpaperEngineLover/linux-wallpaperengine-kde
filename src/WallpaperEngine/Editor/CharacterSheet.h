@@ -9,9 +9,8 @@
 namespace WallpaperEngine::Editor {
 // Character Sheet Creation (Puppet Sheet Creation) of the editor's Image Editing menu: the limbs of a character, each a
 // picture with its own alpha, are padded, given a halo and packed into one texture that a puppet is made from
-// (`finishCharacterSheetCreation`, wallpaperui `sub_1400DF2D0`, editor notes 33 and 55).
-//
-// All of it read from the decompile (editor notes 33 and 55, and the third pass of 2026-11-25 over the disassembly):
+// (`finishCharacterSheetCreation`).
+// All of it follows the original editor:
 // border `(int) (0.125f * max ((w + h) >> 1))` within 30 and 200; every limb padded in place with zeros, its alpha
 // thresholded at 1, optionally replaced by its convex hull (`fillPoly`), then grown by a sixteenth size pass (resized
 // linearly, dilated by border / 16, resized back and added) and an elliptical dilation of the border's size

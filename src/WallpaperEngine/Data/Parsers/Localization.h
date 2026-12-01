@@ -19,7 +19,7 @@ public:
 
     [[nodiscard]] static std::string systemLocale ();
 
-    /** one of WE's 36 language codes (webwallpaper64 table at 0x14011ED20) from the system's locale: exact code, else
+    /** one of WE's 36 language codes (webwallpaper64 table at) from the system's locale: exact code, else
      * first of the language, else en-us */
     [[nodiscard]] static std::string interfaceLanguage ();
 

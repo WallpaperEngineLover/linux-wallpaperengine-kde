@@ -273,13 +273,13 @@ std::optional<std::string> CPass::resolveUserTextureName (const std::string& pro
 }
 
 std::shared_ptr<const TextureProvider> CPass::resolveNamedTexture (const std::string& name) const {
-    // lit materials sample every cookie spot through one alias, the scene's light cookie (sub_140190C80)
+    // lit materials sample every cookie spot through one alias, the scene's light cookie
     if (name == "_alias_lightCookie") {
 	return this->m_renderable.getScene ().getLightCookie ();
     }
 
-    // WE finds only _a of a named layer buffer by name (sub_1401EA500), anything else binds the checker
-    // (sub_1400EEF70). A layer's own buffers stay reachable
+    // WE finds only _a of a named layer buffer by name, anything else binds the checker
+    // . A layer's own buffers stay reachable
     constexpr std::string_view compositePrefix = "_rt_imageLayerComposite_";
 
     if (name.starts_with (compositePrefix)) {
@@ -315,7 +315,7 @@ void CPass::chainTexture (int index, std::shared_ptr<const TextureProvider> text
 }
 
 void CPass::bindMissingTexture (int index) {
-    // WE's missing texture (sub_1400EEF70)
+    // WE's missing texture
     this->chainTexture (index, this->m_renderable.getScene ().getMissingTexture ());
 }
 
@@ -396,7 +396,7 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	this->m_depthState.value_or (std::make_pair (this->m_pass.depthtest, this->m_pass.depthwrite))
     );
 
-    // WE's blend desc uses the colour factors for alpha too, so translucent leaves alpha squared (sub_140099F60)
+    // WE's blend desc uses the colour factors for alpha too, so translucent leaves alpha squared
     switch (blending) {
 	case BlendingMode_Translucent:
 	    glEnable (GL_BLEND);
@@ -406,7 +406,7 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    glEnable (GL_BLEND);
 	    glBlendFunc (GL_SRC_ALPHA, GL_ONE);
 	    break;
-	// WE's blend state builder (sub_140099F60) turns blending off for normal on every target, the scene's
+	// WE's blend state builder turns blending off for normal on every target, the scene's
 	// alpha is masked off anyway, so the pass's RGB replaces what's below regardless of its alpha
 	case BlendingMode_Normal:
 	default:
@@ -414,12 +414,12 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    break;
     }
 
-    // AlphaToCoverageEnable only matters on the multisampled scene target (sub_140099F60)
+    // AlphaToCoverageEnable only matters on the multisampled scene target
     if (blending == BlendingMode_AlphaToCoverage) {
 	glEnable (GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
 
-    // no alpha writes onto the scene target unless the material's alphawriting overrides it (sub_140155FC0)
+    // no alpha writes onto the scene target unless the material's alphawriting overrides it
     const auto& alphaWriting = this->m_pass.alphawriting;
     glColorMask (
 	true, true, true,
@@ -427,7 +427,7 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    || (alphaWriting != "disabled" && this->m_drawTo != this->m_renderable.getScene ().getFBO ())
     );
 
-    // sub_140099F60 with renderer state flag 0x10: alpha op MAX and all four channels written, the color blend stays
+    // WE with renderer state flag 0x10: alpha op MAX and all four channels written, the color blend stays
     if (layerTarget != nullptr && layerTarget->alphaMax) {
 	glBlendEquationSeparate (GL_FUNC_ADD, GL_MAX);
 	glColorMask (true, true, true, true);
@@ -469,7 +469,6 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
     }
 
     // WE picks the no-write depth state for translucent and additive blending whatever the material says
-    // (sub_140099F60: state index | 1 when the blend mode isn't normal or alphatocoverage)
     if (blending == BlendingMode_Translucent || blending == BlendingMode_Additive) {
 	glDepthMask (false);
     }
@@ -556,7 +555,7 @@ CPass::resolveTextureAnimationState (const std::shared_ptr<const TextureProvider
 	state.rotation.w = frameCur->height1 / static_cast<float> (texture->getTextureHeight (state.currentTexture));
     };
 
-    // a layer's own texture animation picks the frame, past the end is the first (sub_14015F0D0)
+    // a layer's own texture animation picks the frame, past the end is the first
     if (const auto frame = this->m_renderable.getTextureFrameOverride (); frame.has_value () && !frames.empty ()) {
 	setFrame (frames[static_cast<size_t> (*frame) < frames.size () ? *frame : 0]);
 	return state;
@@ -594,7 +593,7 @@ void CPass::bindTextureUnit (int index, const std::shared_ptr<const TextureProvi
     }
 
     // reading the scene buffer while the objects draw multisampled gets what they drew so far, WE resolves the bound
-    // target into _rt_FullFrameBuffer (sub_1400D3310)
+    // target into _rt_FullFrameBuffer
     if (texture == this->m_renderable.getScene ().getFBO ()) {
 	this->m_renderable.getScene ().resolveMultisample ();
     }
@@ -901,7 +900,7 @@ void CPass::render (const std::vector<EffectBounds::Rect>* scissors) {
     }
 
     // a passthrough layer draws its children into its buffer: model = inverse (layer world), view = identity and an
-    // ortho of the layer's size (sub_1401ECB20), which comes down to remapping the scene's clip space
+    // ortho of the layer's size, which comes down to remapping the scene's clip space
     const auto* layerTarget = this->m_drawTo == this->m_renderable.getScene ().getFBO () || this->m_followLayerTarget
 	? this->m_renderable.getScene ().getLayerTarget ()
 	: nullptr;
@@ -1373,18 +1372,18 @@ void CPass::addSceneCombos () {
 	this->m_combos.insert_or_assign ("PRELIGHTING", 1);
     }
 
-    // HDR scene rendering defines HDR for every pass (sub_1401A5C40)
+    // HDR scene rendering defines HDR for every pass
     if (this->m_renderable.getScene ().isHDR ()) {
 	this->m_combos.insert_or_assign ("HDR", 1);
     }
 
-    // an alphatocoverage pass gets ALPHATOCOVERAGE (sub_140154480), the shaders' GLSL path discards below 0.5 alpha
+    // an alphatocoverage pass gets ALPHATOCOVERAGE, the shaders' GLSL path discards below 0.5 alpha
     // there (3734636606's invisible "alpha": 0 collider boxes)
     if (this->m_pass.blending == BlendingMode_AlphaToCoverage) {
 	this->m_combos.insert_or_assign ("ALPHATOCOVERAGE", 1);
     }
 
-    // an additive pass gets ADDITIVE (sub_140154480 right after ALPHATOCOVERAGE): fur4, foliage4 and chroma4 fade their
+    // an additive pass gets ADDITIVE: fur4, foliage4 and chroma4 fade their
     // alpha with the fog only then
     if (this->m_pass.blending == BlendingMode_Additive) {
 	this->m_combos.insert_or_assign ("ADDITIVE", 1);
@@ -1428,7 +1427,7 @@ void CPass::compileRequest (const ShaderRequest& request, const bool fresh) {
 
 bool CPass::addLightingCombos () {
     // same for LIGHTING: the light counts of the scene's lightconfig, which the LightingV1 module is generated from
-    // (sub_1401A5C40). The shadow counts are 0 with WE's shadow setting off
+    // . The shadow counts are 0 with WE's shadow setting off
     if (this->getComboValue ("LIGHTING") == 0) {
 	return false;
     }
@@ -1455,7 +1454,7 @@ bool CPass::addLightingCombos () {
 	this->m_combos.insert_or_assign ("LIGHTS_COOKIE", 1);
     }
 
-    // WE's renderer always has flag 0x1000 (sub_140110630), so every pass gets REVERSEDEPTH. Of the shaders drawn
+    // WE's renderer always has flag 0x1000, so every pass gets REVERSEDEPTH. Of the shaders drawn
     // through here only the shadow cascades of common_pbr_2.h read it, the shadow matrices do use reversed depth
     this->m_combos.insert_or_assign ("REVERSEDEPTH", 1);
 
@@ -1463,8 +1462,8 @@ bool CPass::addLightingCombos () {
 }
 
 bool CPass::addFogCombos () {
-    // fog turns into FOG_DIST/FOG_HEIGHT for every pass whose FOG combo (the shader default included) is on
-    // (sub_1401A5C40); that default is only known once the shader is parsed
+    // fog turns into FOG_DIST/FOG_HEIGHT for every pass whose FOG combo (the shader default included) is on; that
+    // default is only known once the shader is parsed
     const auto& scene = this->m_renderable.getScene ();
 
     if (!(scene.hasDistanceFog () || scene.hasHeightFog ()) || this->getComboValue ("FOG") == 0) {
@@ -1558,7 +1557,7 @@ void CPass::setupShaders () {
 
     const ShaderRequest request = this->makeShaderRequest ();
 
-    // every pass of an orthographic scene gets SCENE_ORTHO (renderer flag 0x400, sub_1401A5C40)
+    // every pass of an orthographic scene gets SCENE_ORTHO (renderer flag 0x400)
     if (this->m_renderable.getScene ().getCamera ().isOrthogonal ()) {
 	this->m_combos.insert_or_assign ("SCENE_ORTHO", 1);
     }
@@ -1566,7 +1565,7 @@ void CPass::setupShaders () {
     this->compileRequest (request);
 
     // samplers marked "formatcombo" get TEX<slot>FORMAT set to their texture's format, like wallpaper64.exe
-    // (sub_14015EC30). Which slots those are is only known once the shader is parsed, so rebuild it when one changed
+    // . Which slots those are is only known once the shader is parsed, so rebuild it when one changed
     if (this->applyFormatCombos (request.passTextures, request.overrideTextures)) {
 	this->compileRequest (request);
     }
@@ -1818,7 +1817,7 @@ bool CPass::applyFormatCombos (const TextureMap& passTextures, const TextureMap&
 	    continue;
 	}
 
-	// a bound mask turns on the combos of the components its flags mark as painted (sub_14016C800)
+	// a bound mask turns on the combos of the components its flags mark as painted
 	if (const auto it = componentCombos.find (slot); it != componentCombos.end ()) {
 	    for (size_t i = 0; i < it->second.size () && i < 4; i++) {
 		if (it->second[i].empty () || (texture->getFlags () & (0x100000u << i)) == 0) {
@@ -1927,7 +1926,7 @@ void CPass::bindPassTextures () {
 
 void CPass::bindOverrideTextures () {
     for (const auto& [slot, textureName] : this->m_override.textures) {
-	// WE writes every bound FBO into its slot on each draw (sub_1401EBF60), so overrides there are never sampled
+	// WE writes every bound FBO into its slot on each draw, so overrides there are never sampled
 	if (const auto bind = this->m_binds.find (slot); bind != this->m_binds.end () && bind->second != "previous") {
 	    continue;
 	}
@@ -1989,7 +1988,7 @@ void CPass::addTextureResolutionUniforms () {
     this->addUniform ("g_Texture5", 5);
     this->addUniform ("g_Texture6", 6);
     this->addUniform ("g_Texture7", 7);
-    // renderer +4632, the scene's reduction from WE's resolution setting (sub_1400D8300 case 0x5C)
+    // renderer +4632, the scene's reduction from WE's resolution setting
     this->addUniform (
 	"g_TextureReductionScale", static_cast<float> (this->m_renderable.getScene ().getReductionScale ())
     );
@@ -1998,7 +1997,7 @@ void CPass::addTextureResolutionUniforms () {
     }
     this->addUniform ("g_Texture0Resolution", &this->m_texture0Resolution);
 
-    // g_TextureNTexel (uniforms 71..80, sub_1400D8300): (1 / width, 1 / height, width, height) of the bound texture,
+    // g_TextureNTexel (uniforms 71..80): (1 / width, 1 / height, width, height) of the bound texture,
     // (0.5, 0.5, 2, 2) for an empty slot. Sizes can change (the shadow atlas grows), so it's refreshed every draw
     for (int slot = 0; slot < 10; slot++) {
 	this->m_texels[slot] = glm::vec4 (0.5f, 0.5f, 2.0f, 2.0f);
@@ -2036,7 +2035,7 @@ void CPass::addTextureResolutionUniforms () {
 }
 
 void CPass::registerReflectionReceiver () {
-    // WE ORs the requirement of every texture slot the compiled program uses into the pass (sub_1401515B0); a sampled
+    // WE ORs the requirement of every texture slot the compiled program uses into the pass; a sampled
     // _rt_Reflection turns on the scene's reflection pass and keeps this object out of it (object flag 8)
     auto& scene = this->m_renderable.getScene ();
     const auto reflection = scene.find ("_rt_Reflection");
@@ -2135,7 +2134,7 @@ void CPass::setupUniforms () {
     }
     this->addUniform ("g_Time", &g_Time);
     this->addUniform ("g_Daytime", &g_Daytime);
-    // sub_1400D8300 case 4: the last frame's duration (renderer +332), cursorripple and fluidsimulation scale by it
+    // the last frame's duration (renderer +332), cursorripple and fluidsimulation scale by it
     this->addUniform ("g_Frametime", scene.getFrameDuration ());
     this->addUniform ("g_ModelViewProjectionMatrixInverse", &this->m_modelViewProjectionMatrixInverse);
     this->addUniform ("g_ModelViewProjectionMatrix", &this->m_modelViewProjectionMatrix);
@@ -2353,7 +2352,7 @@ DynamicValue* CPass::getScriptConstant (const std::string& name) {
 	return nullptr;
     }
 
-    // typed like the uniform (sub_140154480), vectors get padded
+    // typed like the uniform, vectors get padded
     const bool scalar = current->getType () == DynamicValue::Float || current->getType () == DynamicValue::Int;
     const glm::vec4 value = scalar ? glm::vec4 (current->getFloat (), 0.0f, 0.0f, 0.0f) : current->getVec4 ();
     std::unique_ptr<DynamicValue> copy;

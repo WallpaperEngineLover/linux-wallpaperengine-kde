@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lists the MDLS IK chains of puppet .mdl files, read like wallpaper64.exe 2.8.42 (sub_140261880).
+"""Lists the MDLS IK chains of puppet .mdl files, read like wallpaper64.exe 2.8.42.
 
 Usage:
     mdl_chains.py <item id>... [--dir workshop dir]

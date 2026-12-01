@@ -16,13 +16,13 @@ class Light;
 
 namespace WallpaperEngine::Render {
 /**
- * Volumetric light of LightingV1 point and spot lights, wallpaper64.exe 2.8.42 sub_140196CE0 (one light into the light
- * buffer) and sub_140198D00 (blur, then added onto the scene before the next object that isn't a light)
+ * Volumetric light of LightingV1 point and spot lights, WE (one light into the light
+ * buffer) and WE (blur, then added onto the scene before the next object that isn't a light)
  */
 class Volumetrics {
 public:
-    /** What a light with castshadow hands its volume when shadows are on (sub_140196CE0 with the light's +824 matrix,
-     *  +784 atlas transform and +800 point projection, all three written by sub_140190C80) */
+    /** What a light with castshadow hands its volume when shadows are on (WE with the light's +824 matrix,
+     *  +784 atlas transform and +800 point projection, all three written) */
     struct Shadow {
 	glm::mat4 matrix {};
 	const glm::vec4* atlasTransform = nullptr;
@@ -36,10 +36,10 @@ public:
 	const Data::Model::Light& light, const glm::mat4& world, const glm::mat4& viewProjection, const Shadow* shadow
     );
     void composite ();
-    /** A spot light's view projection (sub_14025D420), Direct3D depth 0..1, what its volume and cookie use */
+    /** A spot light's view projection, Direct3D depth 0..1, what its volume and cookie use */
     [[nodiscard]] static glm::mat4
     spotViewProjection (const Data::Model::Light& light, const glm::mat4& world, bool orthographic);
-    /** WE's normalize for light bases (sub_14025D420, sub_1400DC250): the 0x5F375A86 inverse square root with one
+    /** WE's normalize for light bases: the 0x5F375A86 inverse square root with one
      *  Newton step, up to 0.17% short of unit length */
     [[nodiscard]] static glm::vec3 approximateNormalize (const glm::vec3& vector);
 

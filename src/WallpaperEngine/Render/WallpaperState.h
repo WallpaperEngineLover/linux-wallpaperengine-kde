@@ -42,7 +42,7 @@ public:
     void resetUVs ();
     /**
      * The canvas units the output leaves out on each side (left, right, bottom, top, negative where it letterboxes)
-     * for WE's alignment mode (0 cover, 1 fit, 2 stretch, 3 center, 4 free), sub_140183A70
+     * for WE's alignment mode (0 cover, 1 fit, 2 stretch, 3 center, 4 free)
      */
     [[nodiscard]] glm::vec4 alignmentMargins (int mode) const;
     void setMargins (const glm::vec4& margins);

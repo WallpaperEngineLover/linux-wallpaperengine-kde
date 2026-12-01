@@ -31,7 +31,7 @@ struct TextureImage {
 
 // A variant of a texture (`variants` of the .tex-json): another picture of the same size that replaces, or with `blend`
 // is laid over, the base where a condition holds. The file carries the conditions and, in every mipmap, the block
-// aligned rectangle in which the variant's pixels differ from the base (editor notes 85, measured with
+// aligned rectangle in which the variant's pixels differ from the base (measured with
 // resourcecompiler64)
 struct TextureVariant {
     TextureImage image;

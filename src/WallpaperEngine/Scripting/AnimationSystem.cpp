@@ -97,7 +97,7 @@ float WallpaperEngine::Scripting::sampleAnimationFrame (const std::vector<Animat
 	}
 
 	// handle x is in half segments. The curve parameter is found by halving steps from an integer
-	// division guess, like the 0.01 frame tolerance and 1000 step limit of sub_1401A9BC0
+	// division guess, like the 0.01 frame tolerance and 1000 step limit
 	const float half = static_cast<float> (end - start) * 0.5f;
 	const float x1 = half * previous.front.x + static_cast<float> (start);
 	const float x2 = half * current.back.x + static_cast<float> (end);
@@ -137,7 +137,7 @@ float WallpaperEngine::Scripting::evaluateAnimationCurve (
 	return sampleAnimationFrame (keys, static_cast<int> (frame));
     }
 
-    // whole frames get sampled and blended, the blend comes from the time in seconds (sub_140171440)
+    // whole frames get sampled and blended, the blend comes from the time in seconds
     const float frameTime = 1.0f / fps;
     const float seconds = frame * frameTime;
     const int whole = static_cast<int> (seconds / frameTime);
@@ -247,7 +247,7 @@ std::vector<AnimationClock::FiredEvent> AnimationClock::tick (float deltaSeconds
     std::vector<FiredEvent> fired;
     const float length = m_definition->length;
 
-    // wallpaper64 sub_140171440 writes every bound property each frame, paused or not, so a paused timeline
+    // WE writes every bound property each frame, paused or not, so a paused timeline
     // keeps its frame on screen even if a script assigned the property in between
     if (!m_playing || length <= 0.0f) {
 	this->applyCurrentFrame ();

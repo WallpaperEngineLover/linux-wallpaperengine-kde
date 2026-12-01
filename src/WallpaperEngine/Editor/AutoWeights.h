@@ -18,12 +18,12 @@ struct AutoWeight {
 };
 
 /**
- * The bone weights the wallpaper editor gives a mesh when its skeleton is confirmed (wallpaperui.exe 2.8.42
- * sub_14031F550, editor notes section 83): vertices near a bone's segment to a child joint, and the corners of the
- * triangle that holds a joint, start with that bone; the weight spreads to the nearest weighted neighbour, round by
- * round, where a straight walk over the mesh can reach the bone; then every vertex mixes in the weights of its
- * neighbours within 5 % of the bounding box diagonal and keeps the four heaviest bones. Checked against the real editor
- * on a set of meshes and skeletons (probes/skin_oracle.py, skin_proto.py): all vertices equal to 5 decimals.
+ * The bone weights the wallpaper editor gives a mesh when its skeleton is confirmed (wallpaperui.exe 2.8.42): vertices
+ * near a bone's segment to a child joint, and the corners of the triangle that holds a joint, start with that bone; the
+ * weight spreads to the nearest weighted neighbour, round by round, where a straight walk over the mesh can reach the
+ * bone; then every vertex mixes in the weights of its neighbours within 5 % of the bounding box diagonal and keeps the
+ * four heaviest bones. Checked against the real editor on a set of meshes and skeletons (probes/skin_oracle.py,
+ * skin_proto.py): all vertices equal to 5 decimals.
  */
 std::vector<AutoWeight> automaticWeights (
     const std::vector<std::array<float, 2>>& points, const std::vector<std::array<uint32_t, 3>>& triangles,
@@ -38,12 +38,10 @@ std::vector<AutoWeight> smoothWeights (
 );
 
 // "Normalize all Weights" (the normalizePuppetWarpWeights case of wallpaperui's genericSceneAction handler): every
-// vertex's four weights divided by their sum, a vertex without weight becomes (1, 0, 0, 0); not run against the editor,
-// read from the decompile
+// vertex's four weights divided by their sum, a vertex without weight becomes (1, 0, 0, 0); not run against the editor
 std::vector<AutoWeight> normalizedWeights (const std::vector<AutoWeight>& current);
 
-// The weights window's brush (wallpaperui.exe 2.8.42, sub_1402A81B0 for the dab and sub_1402A96E0 for one vertex,
-// editor notes section 86; read from the decompile, the Add type also seen in the editor), the same for every vertex
+// The weights window's brush (wallpaperui.exe 2.8.42, the Add type also seen in the editor), the same for every vertex
 // the brush touches: the weight of `bone` moves toward `target` by `strength` and the other three scale to keep the sum
 // at 1 (`normalise`). A vertex that does not carry the bone takes a slot with weight 0, else the lightest one. A
 // negative target is the editor's own formula for taking weight away (it is not what the Subtract brush calls)

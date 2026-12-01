@@ -16,7 +16,7 @@ class Object;
 }
 
 namespace WallpaperEngine::Scripting {
-/** scenescript64 2.8.42 localStorage (sub_181647AA0, sub_181658680..sub_181659150) */
+/** scenescript64 2.8.42 localStorage */
 class LocalStorageObject {
 public:
     struct Host {

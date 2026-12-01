@@ -510,7 +510,7 @@ export default class WallpaperEngineExtension extends Extension {
         window.move_resize_frame(false, area.x, area.y, area.width, area.height);
     }
 
-    // Clicks on desktop icons never reach our surface, but WE polls the left button each frame (sub_14010D9B0) and
+    // Clicks on desktop icons never reach our surface, but WE polls the left button each frame and
     // counts a press over the icon view. Stage events miss Wayland client input, so poll once per painted frame too.
     _pollLeftButton() {
         if (this._wallpapers.size === 0)
@@ -595,7 +595,7 @@ export default class WallpaperEngineExtension extends Extension {
             .filter(connector => this._monitorManager.get_monitor_for_connector(connector) === monitorIndex);
     }
 
-    // WE 2.8 (sub_14003D050 / sub_14003BBA0): visible, unminimized windows on the current desktop. Maximized marks its
+    // WE 2.8: visible, unminimized windows on the current desktop. Maximized marks its
     // monitor; the foreground root window marks focused, and fullscreen if not maximized and at least monitor-sized.
     _collectWindows() {
         const workspace = global.workspace_manager.get_active_workspace();

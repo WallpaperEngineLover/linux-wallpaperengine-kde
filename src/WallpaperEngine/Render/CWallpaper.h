@@ -149,9 +149,9 @@ protected:
     /** FP16 scRGB like WE's HDR swapchain, clipped and sRGB encoded on SDR outputs */
     void setScRGBInput (bool scRGB) { this->m_scRGBInput = scRGB; }
     [[nodiscard]] virtual bool drawsImageAdjustments () const { return false; }
-    /** RGBA8 or RGBA16F like WE's swapchain (sub_14012AC60) */
+    /** RGBA8 or RGBA16F like WE's swapchain */
     void prepareBackBuffer (const glm::ivec2& size, GLenum format);
-    /** ccsimple.json color options and image filter (sub_140181F30) */
+    /** ccsimple.json color options and image filter */
     void renderImageAdjustments (const glm::ivec2& size, GLenum format);
 
     struct BackBuffer {
@@ -162,7 +162,7 @@ protected:
     };
     BackBuffer m_backBuffer;
     bool m_presentBackBuffer = false;
-    /** WE's COL combo (sub_140181F30) */
+    /** WE's COL combo */
 
     const Wallpaper& m_wallpaperData;
 

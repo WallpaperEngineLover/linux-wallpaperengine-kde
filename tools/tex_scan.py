@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Counts what the installed .tex files use, read like wallpaper64.exe 2.8.42's loader (sub_14015E580).
+"""Counts what the installed .tex files use, read like wallpaper64.exe 2.8.42's loader.
 
 Usage:
     tex_scan.py [workshop dir] [more dirs...]

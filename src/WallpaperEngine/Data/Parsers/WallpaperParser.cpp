@@ -40,8 +40,8 @@ bool isPassthroughImage (const Object& object) {
 }
 
 // WE links an object to its parent while creating the objects in array order and resolves parents further down the
-// array in a second pass (sub_140186C90), each time dropping the link when passthrough layers would nest deeper than 3:
-// the passthrough ancestors plus the longest passthrough chain from the object down (sub_1401DE470, sub_1401DE750)
+// array in a second pass, each time dropping the link when passthrough layers would nest deeper than 3:
+// the passthrough ancestors plus the longest passthrough chain from the object down
 class PassthroughLinker {
 public:
     explicit PassthroughLinker (ObjectList& objects) :
@@ -174,7 +174,7 @@ bool isDisabled (const JSON& data) {
     return it != data.end () && it->is_boolean () && it->get<bool> ();
 }
 
-// one file listed under "camera" "paths" (sub_140198E20), every enabled path goes into the list
+// one file listed under "camera" "paths", every enabled path goes into the list
 void parseCameraPathFile (const std::string& filename, const Project& project, std::vector<CameraPath>& paths) {
     JSON file;
 
@@ -281,7 +281,7 @@ std::vector<CameraPath> parseCameraPaths (const JSON& camera, const Project& pro
 
     return paths;
 }
-// a general member's value the way sub_14010D850 reads it: {"value": ...} objects unwrapped, nullptr when missing
+// a general member's value the way WE reads it: {"value":...} objects unwrapped, nullptr when missing
 const JSON* generalValue (const JSON& general, const char* name) {
     const auto it = general.find (name);
 
@@ -343,7 +343,7 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
 
     const auto camera = scene.require ("camera", "Scenes must have a camera section");
     const auto general = scene.require ("general", "Scenes must have a general section");
-    // sub_140186C90: the scene is orthographic only when the member is an object that says "auto": true or has a
+    // the scene is orthographic only when the member is an object that says "auto": true or has a
     // numeric width and height, neither of them 0. Anything else (missing, null, text, a number, a half written block)
     // leaves the scene perspective, a 3D one, and loads
     const auto projectionIt = general.find ("orthogonalprojection");
@@ -383,7 +383,7 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
     const auto& properties = project.properties;
     // particles read it while the objects get parsed below
     project.sceneVersion = scene.optional ("version", 0);
-    // missing keys use the scene constructor's defaults (sub_140186C90); spritesheetrefreshsync is a plain bool
+    // missing keys use the scene constructor's defaults; spritesheetrefreshsync is a plain bool
     const auto syncIt = general.find ("spritesheetrefreshsync");
     const bool spriteSheetRefreshSync = syncIt != general.end () && syncIt->is_boolean () && syncIt->get<bool> ();
 
@@ -413,7 +413,7 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
             },
             .lightConfig = parseLightConfig (general),
             .camera = {
-                // a scene without these keys keeps the scene constructor's flags (sub_140186C90: +224 = 38, bloom 2,
+                // a scene without these keys keeps the scene constructor's flags (+224 = 38, bloom 2,
                 // camerafade 4, clearenabled 0x20); live WE on the Windows VM blooms a scene that has no "bloom" key
                 .fade = general.user ("camerafade", properties, true),
                 .preview = general.optional ("camerapreview", false),

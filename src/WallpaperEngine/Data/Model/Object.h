@@ -22,7 +22,7 @@
 namespace WallpaperEngine::Data::Model {
 using namespace WallpaperEngine::Data::Utils;
 
-/** A 2.7+ particle dependency record: the object a component of the given type reads (wallpaper64.exe sub_14022AF30) */
+/** A 2.7+ particle dependency record: the object a component of the given type reads */
 struct ObjectComponentDependency {
     int id;
     std::string type;
@@ -40,7 +40,7 @@ struct ObjectData {
     mutable std::optional<std::string> attachment;
     // scene.json "sortorder", lower draws first; the array position otherwise
     std::optional<int> sortOrder;
-    /** object +292, 0 unless set (sub_1401E0530) */
+    /** object +292, 0 unless set */
     UserSettingUniquePtr sortOrderValue;
     UserSettingUniquePtr origin;
     UserSettingUniquePtr groupScale;
@@ -51,7 +51,7 @@ struct ObjectData {
     UserSettingUniquePtr disablePropagation;
     // perspective camera in 2D scenes (perspectiveoverridefov), only the object's own flag counts
     UserSettingUniquePtr perspective;
-    /** Drawn into the planar reflection (_rt_Reflection), only a JSON false turns it off (sub_14018FF60) */
+    /** Drawn into the planar reflection (_rt_Reflection), only a JSON false turns it off */
     bool reflected = true;
 };
 
@@ -77,7 +77,7 @@ struct ImageEffect {
     int id;
     std::string name;
     UserSettingUniquePtr visible;
-    /** what the effect.json "conditions" test (sub_1401E7170) */
+    /** what the effect.json "conditions" test */
     ComboMap combos;
     std::vector<ImageEffectPassOverrideUniquePtr> passOverrides;
     EffectUniquePtr effect;
@@ -93,11 +93,11 @@ struct ImageAnimationLayer {
     UserSettingUniquePtr animation;
     /** adds its difference from the rest pose instead of blending towards the clip's pose */
     bool additive = false;
-    /** fade the weight in from the start / out towards the end over blendTime seconds (sub_14026C8B0) */
+    /** fade the weight in from the start / out towards the end over blendTime seconds */
     bool blendIn = false;
     bool blendOut = false;
     float blendTime = 0.5f;
-    /** insert after the last non-additive layer instead of at the end (sub_1401FCC20) */
+    /** insert after the last non-additive layer instead of at the end */
     bool autosort = false;
     std::optional<int64_t> index = std::nullopt;
 };
@@ -110,7 +110,7 @@ enum ImageAlignment {
     ImageAlignment_Right = 8,
 };
 
-/** Only read by scripts (property table sub_1401EE520) */
+/** Only read by scripts (property table) */
 struct RenderableSettings {
     UserSettingUniquePtr ledSource;
     UserSettingUniquePtr noInterpolation;
@@ -125,7 +125,7 @@ struct ImageData {
     UserSettingUniquePtr alpha;
     UserSettingUniquePtr color;
     uint32_t alignment = 0;
-    /** the alignment name, scripts may change it (ILayer.alignment, 2.8.42 sub_140212690) */
+    /** the alignment name, scripts may change it (ILayer.alignment, 2.8.42) */
     UserSettingUniquePtr alignmentName;
     /** In pixels */
     glm::vec2 size;
@@ -247,7 +247,7 @@ public:
 	min (std::move (min)), max (std::move (max)), exponent (std::move (exponent)) { }
     UserSettingUniquePtr min;
     UserSettingUniquePtr max;
-    /** sub_14023B340 case 6: min + random ^ exponent * (max - min) */
+    /** min + random ^ exponent * (max - min) */
     UserSettingUniquePtr exponent;
 };
 
@@ -862,7 +862,7 @@ struct ParticleRenderer {
     bool uvScrolling = false;
     bool fadeAlpha = false;
     bool fadeSize = false;
-    /** "orientation" (sub_1401C22E0): screen 0, upright 1, fixed 2 */
+    /** "orientation": screen 0, upright 1, fixed 2 */
     int orientation = 0;
     /** "axis" normalized, (0, 1, 0) when zero (+12) */
     glm::vec3 axis = { 0.0f, 1.0f, 0.0f };
@@ -967,7 +967,6 @@ struct ParticleData {
     // stops moving them itself
     uint8_t remapOutputControlPoints = 0;
     // the color the file's color initializer (or colorchange) centers on, instanceoverride colors compare against it
-    // (sub_1401C45F0)
     glm::vec3 colorReference = glm::vec3 (1.0f);
     bool hasColor = false;
     /** The override color multiplies the spawn color: no color initializer or a scene older than version 5 */
@@ -1105,13 +1104,13 @@ struct MeshData {
     std::string model;
     /** "model" given as a number: a script's IModelData token (thisScene.createModelData) */
     std::optional<int> modelData;
-    /** "skin": which of a mesh's material names to use, clamped to the last one (sub_140224C70) */
+    /** "skin": which of a mesh's material names to use, clamped to the last one */
     uint32_t skin = 0;
-    /** played on the model's skeleton like a puppet's (sub_14021AD10 -> sub_1402230C0) */
+    /** played on the model's skeleton like a puppet's */
     std::vector<ImageAnimationLayerUniquePtr> animationLayers;
-    /** model property table (sub_140227470): object flag 0x800, which the model constructor sets */
+    /** model property table: object flag 0x800, which the model constructor sets */
     UserSettingUniquePtr castShadow;
-    /** model +784, 1 from the constructor: clips with root motion move the object (sub_140225900) */
+    /** model +784, 1 from the constructor: clips with root motion move the object */
     UserSettingUniquePtr rootMotion;
 };
 

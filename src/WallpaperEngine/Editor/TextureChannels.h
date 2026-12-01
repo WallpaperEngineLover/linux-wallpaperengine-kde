@@ -7,9 +7,9 @@
 #include "WallpaperEngine/Editor/TextureCompiler.h"
 
 namespace WallpaperEngine::Editor {
-// Texture channels of a puppet (editor notes 59, 88, 91): pictures of the puppet's size that replace parts of it, drawn
+// Texture channels of a puppet: pictures of the puppet's size that replace parts of it, drawn
 // through the `puppettexturechannels` shader with a weight per channel. The editor (`finishTextureChannelEditing`,
-// wallpaperui `sub_1401D66B0`) finds the rectangles where a channel's picture differs from the base picture, packs
+// wallpaperui) finds the rectangles where a channel's picture differs from the base picture, packs
 // those pieces into one atlas picture (`<name>_channelmap.png`) and records for every piece an element of the puppet
 // source's `texturechannels[].channels[].elements`.
 
@@ -21,7 +21,7 @@ struct ChannelRect {
     int y1 = 0;
 };
 
-// the rectangles of a channel picture that differ from the base picture (`sub_1401D4FE0`): a pixel differs when a
+// the rectangles of a channel picture that differ from the base picture: a pixel differs when a
 // colour component is 2 or more away or the alpha differs (two transparent pixels are the same), the first such pixel
 // of a row scan not inside a rectangle found before starts a rectangle that grows while a differing pixel touches the
 // row below, the column to the right or the column to the left of it (corners included). Empty when the pictures differ

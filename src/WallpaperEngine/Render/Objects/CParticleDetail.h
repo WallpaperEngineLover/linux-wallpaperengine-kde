@@ -10,7 +10,7 @@
 #include "WallpaperEngine/Maths.h"
 
 namespace WallpaperEngine::Render::Objects::ParticleDetail {
-/** A blend window as sub_1401C2A40 stores it, active only when it changes anything (the loader's blended tags) */
+/** A blend window as WE stores it, active only when it changes anything (the loader's blended tags) */
 struct BlendWindow {
     float inStart;
     float inScale;
@@ -66,7 +66,7 @@ inline RendererPlan planRenderers (const std::vector<ParticleRenderer>& renderer
 	plan.ropeUVScrolling = renderer.uvScrolling;
 
 	if (renderer.name == "ropetrail") {
-	    // clamps from wallpaper64.exe sub_1401C5490
+	    // clamps
 	    plan.trail = true;
 	    plan.trailLength = std::max (renderer.length, 0.001f);
 	    plan.ropeSegments = std::clamp (static_cast<int> (renderer.segments), 2, 32);
@@ -102,14 +102,13 @@ inline uint32_t poolSize (uint32_t asked, size_t floatsPerParticle) {
 						      MAX_VERTEX_FLOATS / std::max<size_t> (floatsPerParticle, 1) }));
 }
 
-/** sub_14022A530 */
 inline float blendWeight (const BlendWindow& window, const ParticleInstance& p) {
     const float life = p.age / p.lifetime;
     return std::clamp ((window.outEnd - life) * window.outScale, 0.0f, 1.0f)
 	* std::clamp ((life - window.inStart) * window.inScale, 0.0f, 1.0f);
 }
 
-/** sub_1401D15A0 cases 0xB/0xC: a color moved in HSV by the override color's distance to the reference */
+/** WE: a color moved in HSV by the override color's distance to the reference */
 inline glm::vec3 shiftColor (const glm::vec3& rgb, const glm::vec3& shift) {
     const glm::vec3 hsv = WallpaperEngine::Maths::rgbToHsv (rgb);
     const float hue = shift.x + hsv.x;

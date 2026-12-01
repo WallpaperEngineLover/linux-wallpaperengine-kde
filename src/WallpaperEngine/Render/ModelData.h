@@ -10,10 +10,10 @@
 
 #include <glm/vec3.hpp>
 
-// script geometry (thisScene.createModelData, 2.8.42 engine slots 10-12: sub_14018C720, sub_1401D6400, sub_14018D8B0),
+// script geometry (thisScene.createModelData, 2.8.42 engine slots 10-12:),
 // shapes become .mdl-like meshes drawn by model layers with the token
 namespace WallpaperEngine::Render::ModelData {
-/** Vertex format bits a script can use (scenescript64 sub_18162FD40) */
+/** Vertex format bits a script can use */
 constexpr uint32_t FORMAT_POSITION = 0x1;
 constexpr uint32_t FORMAT_NORMAL = 0x2;
 constexpr uint32_t FORMAT_TANGENT_SIGNED = 0x4;
@@ -39,7 +39,7 @@ enum class Error : int {
 
 [[nodiscard]] const char* errorMessage (Error error);
 
-/** One shape of a script configuration (scenescript64's 304 byte shape record, sub_181630720) */
+/** One shape of a script configuration (scenescript64's 304 byte shape record) */
 struct ShapeConfig {
     std::vector<float> vertices;
     bool hasVertices = false;
@@ -66,7 +66,7 @@ struct Config {
     std::optional<glm::vec3> boundsMax;
 };
 
-/** A mesh with its GPU buffer record: the 200 byte mesh (sub_1401C2F10) and the 32 byte buffer entry of WE's model
+/** A mesh with its GPU buffer record: the 200 byte mesh and the 32 byte buffer entry of WE's model
  */
 struct Mesh {
     std::string material;
@@ -94,7 +94,7 @@ struct Model {
     std::vector<Mesh> meshes;
     glm::vec3 boundsMin = glm::vec3 (0.0f);
     glm::vec3 boundsMax = glm::vec3 (0.0f);
-    /** bumped when replaceData changes meshes, the layers using it rebuild (the listeners sub_1401D6400 calls) */
+    /** bumped when replaceData changes meshes, the layers using it rebuild (the listeners WE calls) */
     uint64_t structure = 0;
 };
 
@@ -102,13 +102,13 @@ using MaterialCheck = std::function<Error (const std::string& material, uint32_t
 
 class Store {
 public:
-    /** sub_14018C720, 0 and error set on failure */
+    /** 0 and error set on failure */
     uint32_t create (const Config& config, const MaterialCheck& check, Error& error);
-    /** sub_1401D6400: applyData (replace false) or replaceData */
+    /** applyData (replace false) or replaceData */
     void apply (uint32_t token, const Config& config, bool replace, const MaterialCheck& check, Error& error);
-    /** sub_14018D8B0: drops one reference */
+    /** drops one reference */
     void release (uint32_t token);
-    /** A layer takes a reference (sub_14021AD10), nullptr for an unknown token */
+    /** A layer takes a reference, nullptr for an unknown token */
     std::shared_ptr<Model> acquire (int token);
 
 private:

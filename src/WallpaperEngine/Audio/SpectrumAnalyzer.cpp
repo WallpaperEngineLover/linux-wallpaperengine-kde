@@ -7,7 +7,7 @@
 using namespace WallpaperEngine::Audio;
 
 namespace {
-// wallpaper64.exe 2.8.42's capture thread settings (processor constructor sub_1400C0C80)
+// wallpaper64.exe 2.8.42's capture thread settings (processor constructor)
 constexpr float BAND_EXPONENT = 0.25f;
 // 0x3F004189, 2.4.82 had 0x3F000089
 constexpr float TILT = 0.501f;
@@ -35,7 +35,7 @@ SpectrumAnalyzer::SpectrumAnalyzer (int sampleRate) {
 }
 
 void SpectrumAnalyzer::setInputVolume (int volume) {
-    // "audioinputvolume" (default 50) * 0.02 (sub_14006C280), the processor scales every band by it
+    // "audioinputvolume" (default 50) * 0.02, the processor scales every band by it
     this->m_gain.store (static_cast<float> (std::max (volume, 0)) * 0.02f, std::memory_order_relaxed);
 }
 

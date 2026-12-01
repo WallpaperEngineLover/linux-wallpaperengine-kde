@@ -90,7 +90,7 @@ namespace {
 	return level;
     }
 
-    // 2x2 box on colour, alpha pushed through a 1.333 power curve (sub_140059AD0)
+    // 2x2 box on colour, alpha pushed through a 1.333 power curve
     Level nextLevel (const Level& from) {
 	// the mip's alpha for the sum of the four source alphas (0 to 1020): the alpha is averaged and raised to 1.333
 	static const std::vector<uint8_t> alphaOfSum = [] {
@@ -692,7 +692,7 @@ std::vector<uint8_t> compileTexture (const TextureImage& image, const TextureOpt
 }
 
 namespace {
-    // the grid the compiler picks for the frames that do not fill a whole sheet (sub_140063150; probes/sheet_layout.py)
+    // the grid the compiler picks for the frames that do not fill a whole sheet
     int sheetColumns (int count, int frameWidth, int frameHeight) {
 	constexpr int LIMIT = 0x2000;
 	const int maxColumns = LIMIT / frameWidth;

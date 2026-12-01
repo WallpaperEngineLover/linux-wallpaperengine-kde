@@ -213,7 +213,7 @@ public:
 	return -1;
     }
 
-    // the bone constraints window's three kinds of bone (wallpaperui `sub_14017DEE0`): 0 on no IK chain (the regular
+    // the bone constraints window's three kinds of bone: 0 on no IK chain (the regular
     // presets), 1 the end bone of a chain (all of them), 2 a bone between the end and the root of a chain (Not
     // simulated or Inverse kinematics constrained only, the window's "ikIntermediate" mode), 3 the root of a chain (no
     // constraints button at all) the Limb depth of a bone that ends an IK chain (-1 for one that does not): the IK
@@ -424,7 +424,7 @@ protected:
 	}
     }
 
-    // the weights window greys the bones of IK chains (0.3, `sub_140328920`): an end bone and `ikd` parents
+    // the weights window greys the bones of IK chains (0.3): an end bone and `ikd` parents
     [[nodiscard]] std::vector<bool> chainJoints () const {
 	std::vector<bool> inChain (joints.size (), false);
 
@@ -2298,7 +2298,7 @@ void PuppetWarpDialog::refreshBlend () {
 	    return rule.first == static_cast<int> (joint);
 	});
 
-	// the original's list (`getBoneInfos`, wallpaperui sub_1400E6820) leaves out the bone itself and everything
+	// the original's list (`getBoneInfos`) leaves out the bone itself and everything
 	// below it
 	bool below = false;
 

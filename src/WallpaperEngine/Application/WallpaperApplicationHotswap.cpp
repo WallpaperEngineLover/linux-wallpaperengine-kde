@@ -626,7 +626,7 @@ void WallpaperApplication::forEachTargetWallpaper (const HotswapTarget& target, 
 }
 
 std::string WallpaperApplication::storageScreen (const std::string& screen) const {
-    // WE: nothing in a window, "Monitor<index>" on the desktop (sub_14012E710); output names survive reordering
+    // WE: nothing in a window, "Monitor<index>" on the desktop; output names survive reordering
     const auto mode = this->m_context.settings.render.mode;
     return mode == ApplicationContext::NORMAL_WINDOW || mode == ApplicationContext::EXPLICIT_WINDOW ? "" : screen;
 }

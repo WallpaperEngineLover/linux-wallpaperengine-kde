@@ -33,7 +33,7 @@ public:
 
     void setSpeed (double speed);
 
-    /** a playlist with videosequence plays its videos to the end instead of looping them (wallpaper64 sub_140076ED0) */
+    /** a playlist with videosequence plays its videos to the end instead of looping them */
     void setLoop (bool loop);
     [[nodiscard]] bool hasEnded () const;
 
@@ -49,7 +49,7 @@ public:
     void setAudioPolicy (bool muted, std::optional<int> ambientVolume) override;
     void setAudioHushed (bool hushed) override;
 
-    /** WE 2.8 plays videos in its scene renderer (sub_140120050), --hdr has no WE counterpart */
+    /** WE 2.8 plays videos in its scene renderer, --hdr has no WE counterpart */
     [[nodiscard]] bool drawsImageAdjustments () const override { return !this->m_hdr; }
 
 protected:

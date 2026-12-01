@@ -25,7 +25,6 @@ float WallpaperEngine::Maths::fadeValue (float life, float startTime, float endT
     }
 }
 
-/** sub_1401B8C70 */
 glm::vec3 WallpaperEngine::Maths::hsvToRgb (const glm::vec3& hsv) {
     const float chroma = hsv.z * hsv.y;
     const auto sector = static_cast<float> (std::fmod (static_cast<double> (hsv.x * 6.0f), 6.0));
@@ -51,7 +50,6 @@ glm::vec3 WallpaperEngine::Maths::hsvToRgb (const glm::vec3& hsv) {
     return rgb + base;
 }
 
-/** sub_1401B8B90 */
 glm::vec3 WallpaperEngine::Maths::rgbToHsv (const glm::vec3& rgb) {
     const float max = std::fmax (std::fmax (rgb.r, rgb.g), rgb.b);
     const float min = std::fmin (std::fmin (rgb.r, rgb.g), rgb.b);

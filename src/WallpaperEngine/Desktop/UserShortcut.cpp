@@ -350,7 +350,7 @@ std::vector<std::string> terminalPrefix () {
     return { "xterm", "-e" };
 }
 
-// what WE's property panel stores (sub_1401708C0): "<type>:<6 character id>:<path>", type file, directory, web or
+// what WE's property panel stores: "<type>:<6 character id>:<path>", type file, directory, web or
 // cmd; a file's arguments follow the first '|' of the path, a command's the first space
 std::optional<UserShortcut> parseStoredForm (const std::string& value) {
     const auto first = value.find (':');

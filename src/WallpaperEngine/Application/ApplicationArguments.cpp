@@ -521,7 +521,7 @@ void ApplicationContext::addPlacementArguments (argparse::ArgumentParser& backgr
 }
 
 void ApplicationContext::addAlignmentArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen) {
-    // WE's alignment settings in its own units (sub_140181F30 divides them by 100)
+    // WE's alignment settings in its own units
     const auto addAlignmentArgument = [this, &backgroundGroup, &lastScreen] (
 					  const char* name, const char* help, const float maximum,
 					  float WallpaperEngine::Render::WallpaperState::Alignment::* field
@@ -1397,7 +1397,7 @@ void ApplicationContext::addQualityArguments (argparse::ArgumentParser& configur
 	.choices ("on", "off")
 	.action ([this] (const std::string& value) -> void { this->settings.general.reflections = value == "on"; });
 
-    // same names and numbers as Wallpaper Engine's quality settings (sub_14010DAD0)
+    // same names and numbers as Wallpaper Engine's quality settings
     const auto qualityLevel = [] (const std::string& value) {
 	return value == "disabled" ? 0 : value == "low" ? 1 : value == "high" ? 3 : value == "ultra" ? 4 : 2;
     };

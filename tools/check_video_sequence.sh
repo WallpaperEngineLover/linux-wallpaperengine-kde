@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Checks the playlist settings "videosequence" (wallpaper64 2.8.42 sub_140076BE0 / sub_140067720): a video of a timer
+# Checks the playlist settings "videosequence": a video of a timer
 # playlist plays once and the playlist moves on when it ends, with the setting off the 60 minute timer keeps the first
-# video, and "beginfirst" + "playintro" (sub_140067A00): only the first video plays to its end, the second stays. Makes two 3 second video wallpapers and a private HOME whose config.json holds the playlist (the real WE
+# video, and "beginfirst" + "playintro": only the first video plays to its end, the second stays. Makes two 3 second video wallpapers and a private HOME whose config.json holds the playlist (the real WE
 # config is never touched), renders headlessly and counts how often the video was (re)loaded.
 # Usage: tools/check_video_sequence.sh <engine binary> [assets dir]
 set -euo pipefail

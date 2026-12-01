@@ -492,7 +492,7 @@ void Volumetrics::upload (Mesh& mesh, const std::vector<glm::vec3>& vertices, co
 }
 
 void Volumetrics::setup () {
-    // the light's volume, a unit sphere (sub_14025C660): poles, then 23 rings of 25 vertices (seam doubled) every 7.5
+    // the light's volume, a unit sphere: poles, then 23 rings of 25 vertices (seam doubled) every 7.5
     // degrees from the top, 24 slices
     std::vector<glm::vec3> vertices = { { 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f } };
 
@@ -532,7 +532,7 @@ void Volumetrics::setup () {
     this->m_sphere.winding = outwardWinding (vertices, indices, glm::vec3 (0.0f));
 
     // spot lights without a cookie: a cylinder in the light's clip space (a cone in the world) with 32 sides, depth 0
-    // at the near plane and 1 at the far one, the caps fanned out from (0.5, 0.5) (sub_140196CE0)
+    // at the near plane and 1 at the far one, the caps fanned out from (0.5, 0.5)
     vertices = { { 0.5f, 0.5f, 0.0f }, { 0.5f, 0.5f, 1.0f } };
     indices.clear ();
 
@@ -556,7 +556,7 @@ void Volumetrics::setup () {
 
     WallpaperEngine::Render::Volumetrics::upload (this->m_cone, vertices, indices);
     this->m_cone.winding = outwardWinding (vertices, indices, glm::vec3 (0.0f, 0.0f, 0.5f));
-    // cookie spots: the whole frustum as a box in the light's clip space (sub_140196CE0)
+    // cookie spots: the whole frustum as a box in the light's clip space
     vertices = { { -1.0f, -1.0f, 1.0f }, { 1.0f, -1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { -1.0f, 1.0f, 1.0f },
 		 { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { -1.0f, 1.0f, 0.0f } };
     indices = { 1, 0, 2, 2, 0, 3, 4, 5, 6, 4, 6, 7, 3, 0, 4, 3, 4, 7,
@@ -619,7 +619,7 @@ void Volumetrics::setup () {
 void Volumetrics::allocate (const glm::ivec2 size) {
     this->release ();
     this->m_size = size;
-    // the light buffer is 8 bit unless the scene renders in HDR (format 1 or 15, sub_140196CE0)
+    // the light buffer is 8 bit unless the scene renders in HDR (format 1 or 15)
     const bool hdr = this->m_scene.isHDR ();
     createTarget (this->m_light, size, hdr ? GL_RGBA16F : GL_RGBA8, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, GL_RGBA);
     createTarget (this->m_lightB, size, hdr ? GL_RGBA16F : GL_RGBA8, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, GL_RGBA);
@@ -659,8 +659,8 @@ glm::vec3 Volumetrics::approximateNormalize (const glm::vec3& vector) {
 
 glm::mat4
 Volumetrics::spotViewProjection (const Data::Model::Light& light, const glm::mat4& world, const bool orthographic) {
-    // sub_14025D420: the light looks down its x axis (view rows z, y, -x of the normalized world axes) through a
-    // right handed PerspectiveFov (sub_14009A360) of twice the outer cone, aspect 1, near 0.05 (1 in orthographic
+    // the light looks down its x axis (view rows z, y, -x of the normalized world axes) through a
+    // right handed PerspectiveFov of twice the outer cone, aspect 1, near 0.05 (1 in orthographic
     // scenes), far the radius. Depth runs 0..1 like Direct3D, the cone mesh is built in that space
     const glm::vec3 x = approximateNormalize (glm::vec3 (world[0]));
     const glm::vec3 y = approximateNormalize (glm::vec3 (world[1]));
@@ -770,7 +770,7 @@ Volumetrics::LightVolume Volumetrics::measureLightVolume (
     const glm::mat4 lightViewProjection = spot ? spotViewProjection (light, world, orthographic) : glm::mat4 (1.0f);
 
     if (cookie) {
-	// the eye is inside the frustum's planes (sub_1401849E0: x+w, w-x, y+w, w-y, z+w, w-z all >= 0) of the light's
+	// the eye is inside the frustum's planes of the light's
 	// +824 matrix, which has reversed depth (z' = w - z here). That gives 0 <= z <= 2w: the near plane counts, the
 	// far one practically never does (2w lies past the camera's infinite distance once far > 2 near)
 	volume = glm::inverse (lightViewProjection);
@@ -877,7 +877,7 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
     glUniformMatrix4fv (this->locate (program, "u_LightViewProjection"), 1, GL_FALSE, &lightViewProjection[0][0]);
 
     if (cookie) {
-	// the light's own cookie texture (light +816, sub_14025D080)
+	// the light's own cookie texture (light +816)
 	const auto texture = this->m_scene.getContext ().resolveTexture (
 	    light.cookie.empty () ? "cookie/flashlight1" : light.cookie, this->m_scene.getScene ().project
 	);

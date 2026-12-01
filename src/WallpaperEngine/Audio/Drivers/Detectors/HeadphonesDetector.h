@@ -6,7 +6,7 @@
 
 namespace WallpaperEngine::Audio::Drivers::Detectors {
 // whether the default output is headphones, what OpenAL Soft's WASAPI backend asks Windows (Headphones/Headset form
-// factor on stereo, sub_180186400); follows sink changes like WE's reloadaudio a server that goes away is waited for
+// factor on stereo); follows sink changes like WE's reloadaudio a server that goes away is waited for
 // with PA_CONTEXT_NOFAIL over D-Bus, without D-Bus or with PULSE_SERVER it retries every 2 s
 class HeadphonesDetector {
 public:

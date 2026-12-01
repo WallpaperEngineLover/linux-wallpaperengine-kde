@@ -49,9 +49,9 @@ public:
     [[nodiscard]] const Text& getText () const { return m_text; }
     [[nodiscard]] bool hitTest (const glm::vec2& ndc);
     [[nodiscard]] glm::vec2 cursorLocalPosition (const glm::vec2& ndc);
-    /** sub_140258900: the layout box, plus padding when buffered, 2 x 2 before layout */
+    /** the layout box, plus padding when buffered, 2 x 2 before layout */
     [[nodiscard]] glm::vec2 measuredSize () const;
-    /** WE's text world (vtable slot 16, sub_140256E10): the object's world moved by the alignment anchor */
+    /** WE's text world (vtable slot 16): the object's world moved by the alignment anchor */
     [[nodiscard]] glm::mat4 worldMatrix () const;
 
 private:

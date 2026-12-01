@@ -1882,7 +1882,7 @@ bool runSmokeCheck (EditorWindow& window) {
 		return false;
 	    }
 
-	    // W, A, S, D and the arrows pan the view while they are held (sub_1400A6670): a step is 900 * speed *
+	    // W, A, S, D and the arrows pan the view while they are held: a step is 900 * speed *
 	    // (picture height / 1080) / zoom pixels a second, 60 steps a second (measured on the real editor), Shift
 	    // twice and Ctrl 0.3 of that
 	    const auto key = [view] (QEvent::Type type, int code, Qt::KeyboardModifiers modifiers) {
@@ -4623,7 +4623,7 @@ bool runSmokeCheck (EditorWindow& window) {
 	    return false;
 	}
 
-	// the bones of the weights mode are coloured like the original's (`sub_1402FAF90`): hue index * 0.38196665
+	// the bones of the weights mode are coloured like the original's: hue index * 0.38196665
 	// turns, the saturation falls to 0.5 every other group of 7 and the value to 0.75 every other group of 14
 	{
 	    const QColor first = PuppetWarpDialog::boneColour (0);

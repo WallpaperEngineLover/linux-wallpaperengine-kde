@@ -14,7 +14,7 @@ enum BlendingMode {
     BlendingMode_Normal = 1,
     BlendingMode_Translucent = 2,
     BlendingMode_Additive = 3,
-    /** Drawn like normal; shadow casters test their albedo's alpha (sub_140224C70, sub_140155FC0) */
+    /** Drawn like normal; shadow casters test their albedo's alpha */
     BlendingMode_AlphaToCoverage = 4,
 };
 

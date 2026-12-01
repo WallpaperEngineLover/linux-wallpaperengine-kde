@@ -53,12 +53,12 @@ bool ProjectParser::isWebAddress (const std::string& file) {
     return file.starts_with ("http://") || file.starts_with ("https://") || file.starts_with ("www.");
 }
 
-// sub_14011D7D0 / sub_14011E520: Wallpaper Engine never reads the "type" key, it works the type out of the main file's
+// Wallpaper Engine never reads the "type" key, it works the type out of the main file's
 // extension (.json .pkg .gif scene, .html web, .exe application, .mp4 .wmv .avi .m4v .mov .webm .mkv video, .png .bmp
 // .jpeg .jpg .jfif still image) and writes that into the key. The declared type is only used here for a file it has no
 // rule for.
 std::optional<Project::Type> ProjectParser::typeOfFile (const std::string& file) {
-    // sub_140018980: a page address is a web wallpaper whatever it ends with (edge:// pages need WebView2, left out)
+    // a page address is a web wallpaper whatever it ends with (edge:// pages need WebView2, left out)
     if (isWebAddress (file)) {
 	return Project::Type_Web;
     }

@@ -29,8 +29,8 @@ public:
     [[nodiscard]] uint32_t getTextureHeight (uint32_t imageIndex) const override;
     [[nodiscard]] uint32_t getRealWidth () const override;
     [[nodiscard]] uint32_t getRealHeight () const override;
-    /** header image size over header texture size, what wallpaper64 puts at a layer quad's far corner
-     *  (sub_1402091E0); a gif or sprite sheet atlas can be much wider than the header's texture size says */
+    /** header image size over header texture size, what wallpaper64 puts at a layer quad's far corner; a gif or sprite
+     * sheet atlas can be much wider than the header's texture size says */
     [[nodiscard]] glm::vec2 getHeaderUvScale () const;
     [[nodiscard]] TextureFormat getFormat () const override;
     [[nodiscard]] uint32_t getFlags () const override;

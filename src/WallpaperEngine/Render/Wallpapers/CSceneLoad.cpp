@@ -44,7 +44,7 @@ using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Render::Wallpapers;
 
 namespace {
-// general properties go through sub_1401A4DB0 like object ones with the scene as owner, so they run scripts too
+// general properties go through WE like object ones with the scene as owner, so they run scripts too
 class SceneSettingsScripts final : public Scripting::ScriptableObject {
 public:
     SceneSettingsScripts (CScene& owner, const Object& object, const Scene& scene) :
@@ -419,7 +419,7 @@ CScene::firstImageCanvas (const Scene& scene, std::shared_ptr<const TextureProvi
 }
 
 void CScene::setupCamera (const Scene& scene) {
-    // general.resolution, decided once when the scene loads (sub_140186C90 end, sub_14017E6F0): the output's size
+    // general.resolution, decided once when the scene loads: the output's size
     // here is what WE has at renderer +116/+120, the fixed size is its +132/+136 (0 for "auto")
     this->m_reductionScale = reductionScale (
 	this->getContext ().getApp ().getContext ().settings.general.resolution,
@@ -434,8 +434,8 @@ void CScene::setupCamera (const Scene& scene) {
     auto height = static_cast<float> (scene.camera.projection.height);
 
     // "auto" matches the output resolution in 3D scenes; an orthographic one takes the size of its first image layer
-    // as the canvas and moves that layer to the canvas center (sub_14018B2C0, run from the scene update; its other
-    // writes are origin z and the cached transform flag sub_1401E0520 resets), the window then shows the canvas like
+    // as the canvas and moves that layer to the canvas center (run from the scene update; its other
+    // writes are origin z and the cached transform flag WE resets), the window then shows the canvas like
     // any fixed size one (1151182276: a 500x288 gif that fills the screen in WE)
     std::shared_ptr<const TextureProvider> canvasTexture;
 
@@ -471,18 +471,18 @@ void CScene::setupCamera (const Scene& scene) {
 }
 
 void CScene::setupHdrAndLighting (const Scene& scene) {
-    // HDR rendering needs WE's "ultra" post processing plus bloom and hdr in the scene (sub_14010DF40), then the
-    // scene and layer buffers are 16 bit float and bloom is the HDR mip chain (sub_140183610)
+    // HDR rendering needs WE's "ultra" post processing plus bloom and hdr in the scene, then the
+    // scene and layer buffers are 16 bit float and bloom is the HDR mip chain
     this->m_hdr = this->getContext ().getApp ().getContext ().settings.general.ultraPostProcessing
 	&& scene.camera.bloom.enabled->value->getBool () && scene.camera.bloom.hdr->value->getBool ();
-    // postprocessing "displayhdr" sets 0x6000 instead of 0x2000 (sub_14010DF40): the same HDR scene with the
+    // postprocessing "displayhdr" sets 0x6000 instead of 0x2000: the same HDR scene with the
     // combine_dhdr_upsample combine
     this->m_displayHDR = this->m_hdr && this->getContext ().getApp ().getContext ().settings.general.displayHDR;
-    // HDR combine writes WE's FP16 swapchain format (sub_14012AC60)
+    // HDR combine writes WE's FP16 swapchain format
     this->setScRGBInput (this->m_hdr);
     this->m_volumetrics = std::make_unique<Volumetrics> (*this);
 
-    // lightconfig as the scene constructor packs it (sub_140186C90): with WE's shadow setting off spotshadowcookie
+    // lightconfig as the scene constructor packs it: with WE's shadow setting off spotshadowcookie
     // folds into spotcookie and the other shadow counts are dropped. Passes read these when they're built
     const auto& lightConfig = this->getScene ().lightConfig;
     this->m_shadowQuality = this->getContext ().getApp ().getContext ().settings.general.shadowQuality;
@@ -513,13 +513,13 @@ void CScene::setupSceneTargets (const Scene& scene) {
 
     this->followOutputSize (this->find ("_rt_FullFrameBuffer"), 1);
 
-    // wallpaper64.exe 2.8.42 sub_14010DF40 flags a scene when an object has a "model", only then the device gets the
-    // msaa setting's sample count (sub_140110630, sub_14012AC60) and sub_140181AF0 makes the multisampled target
+    // WE flags a scene when an object has a "model", only then the device gets the
+    // msaa setting's sample count and WE makes the multisampled target
     if (hasModels) {
 	this->m_msaaSamples = this->getContext ().getApp ().getContext ().settings.general.msaaSamples;
     }
 
-    // WE creates it on the first frame with shadows at the size the tiles need (sub_140190C80), it only grows
+    // WE creates it on the first frame with shadows at the size the tiles need, it only grows
     this->_rt_shadowAtlas
 	= this->create ("_rt_shadowAtlas", TextureFormat_D32f, TextureFlags_ClampUVsBorder, 1.0, { 2, 2 }, { 2, 2 });
     this->alias ("_alias_lightCookie", "_rt_shadowAtlas");
@@ -649,7 +649,7 @@ void CScene::orderObjects (const Scene& scene) {
     }
 
     // WE draws objects in scene.json array order, by sortorder only when the scene sets customsortorder and not
-    // transparentsorting (sub_14018AAC0: flags & 0x3000 == 0x2000, a stable sort); parent/attachment links reorder
+    // transparentsorting; parent/attachment links reorder
     // nothing
     const bool customOrder = scene.customSortOrder->value->getBool () && !scene.transparentSorting->value->getBool ();
     std::vector<std::pair<const Object*, int>> objectsByPaintOrder;
@@ -665,7 +665,7 @@ void CScene::orderObjects (const Scene& scene) {
     }
 }
 
-// LDR bloom buffers, output sized (sub_14017F1B0); HDR scenes use the mip chain instead
+// LDR bloom buffers, output sized; HDR scenes use the mip chain instead
 void CScene::createBloomBuffers (uint32_t sceneWidth, uint32_t sceneHeight) {
     if (this->m_hdr) {
 	return;
@@ -693,7 +693,7 @@ CScene::CScene (
 
     this->m_scriptEngine = std::make_unique<Scripting::ScriptEngine> (*this, context.getMediaSource ());
     this->m_camera = std::make_unique<Camera> (*this, scene->camera);
-    // shaders get FOG_DIST/FOG_HEIGHT from the renderer flags set when the scene loads (sub_140186440, sub_1401A5C40)
+    // shaders get FOG_DIST/FOG_HEIGHT from the renderer flags set when the scene loads
     this->m_fogDistance = scene->fog.distanceEnabled->value->getBool ();
     this->m_fogHeight = scene->fog.heightEnabled->value->getBool ();
 

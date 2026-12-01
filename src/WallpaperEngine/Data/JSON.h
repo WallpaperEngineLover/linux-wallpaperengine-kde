@@ -161,7 +161,7 @@ public:
 	    return UserSettingBuilder::fromValue<T> (defaultValue);
 	}
 
-	// a vec2 descriptor filled by a JSON number takes it in both components (sub_1401A3FC0 in wallpaper64.exe), and
+	// a vec2 descriptor filled by a JSON number takes it in both components, and
 	// stays a vec2 for scripts
 	if constexpr (std::is_same_v<T, glm::vec2>) {
 	    const auto type = result->value->getType ();

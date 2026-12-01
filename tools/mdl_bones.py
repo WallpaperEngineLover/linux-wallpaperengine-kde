@@ -9,8 +9,8 @@ extra string (empty for most rigs, jiggle/physics JSON for some). The 16 floats 
 row-major matrix - reshaping them row-major (not glm's column-major convention) gives the actual authored matrix back, which is what this script does.
 
 With MDLS version 2+ and its flag byte set, a second matrix per bone follows: the rest pose the animation starts
-from (the records above are the bind pose the vertices and inverse bind matrices are in, wallpaper64.exe 2.8.42
-sub_1401FBAE0/sub_1401FDF90). Those are printed next to the record's translation. The MDLV header (version,
+from (the records above are the bind pose the vertices and inverse bind matrices are in, wallpaper64.exe 2.8.42).
+Those are printed next to the record's translation. The MDLV header (version,
 format, materials, vertex/index byte counts per mesh) is printed first.
 
 Usage:

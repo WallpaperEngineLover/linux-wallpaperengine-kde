@@ -156,7 +156,7 @@ template <> void WallpaperState::updateTextureUVs<WallpaperState::TextureUVsScal
 }
 
 template <> void WallpaperState::updateTextureUVs<WallpaperState::TextureUVsScaling::DefaultUVs> () {
-    // WE's default scaling (mode 0 in sub_140183A70) crops whichever axis overflows so the scene covers the output,
+    // WE's default scaling (mode 0) crops whichever axis overflows so the scene covers the output,
     // the same as fill: 2977423343's 5760x2610 scene showed clamped edges letterboxed into 16:9
     this->updateTextureUVs<TextureUVsScaling::ZoomFillUVs> ();
 }

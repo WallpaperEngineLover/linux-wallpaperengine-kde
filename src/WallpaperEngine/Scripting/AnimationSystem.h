@@ -75,7 +75,7 @@ private:
     // only ever flips for mirror mode
     float m_direction = 1.0f;
     bool m_playing = true;
-    /** a single animation reached its end (timeline flag 0x40000000, sub_1401A9F60) */
+    /** a single animation reached its end (timeline flag 0x40000000) */
     bool m_ended = false;
 };
 
@@ -103,7 +103,7 @@ public:
     std::vector<PendingEvent> takeEvents ();
     AnimationClock* clockOf (const DynamicValue& value);
     AnimationClock* clock (int id);
-    // getAnimation (name) like 2.8.42's engine slot 15 (sub_14018DB00): the first animated property, in load order,
+    // getAnimation (name) like 2.8.42's engine slot 15: the first animated property, in load order,
     // whose animation or property is name, in objectGroup ("obj<id>") or any object without one
     AnimationClock* findByName (const std::string& name, const std::optional<std::string>& objectGroup);
 

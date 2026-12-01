@@ -6,7 +6,7 @@
 
 namespace WallpaperEngine::Render {
 /**
- * What wallpaper64.exe 2.8.42 does for the LED plugin (sub_140110630): a single draw of
+ * What wallpaper64.exe 2.8.42 does for the LED plugin: a single draw of
  * materials/util/downsample_quarter from the source into an 80 x 10 target, read back one frame later. The shader takes
  * four taps around each output pixel's center, two source texels away on the diagonals
  */

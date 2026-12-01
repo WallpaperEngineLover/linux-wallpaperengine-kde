@@ -23,7 +23,7 @@ struct LedPixel {
 
 [[nodiscard]] std::vector<LedPixel> layoutDevice (const OpenRgb::Device& device);
 
-/** ledextensions64.dll's frame callback (sub_180012448): the boost and the brightness factor, rgb in and out */
+/** ledextensions64.dll's frame callback: the boost and the brightness factor, rgb in and out */
 void applyBrightness (std::span<const uint8_t> in, std::span<uint8_t> out, const Brightness& brightness);
 
 void sampleDevice (std::span<const uint8_t> frame, std::span<const LedPixel> layout, std::vector<uint8_t>& out);

@@ -147,13 +147,13 @@ ApplicationContext::PlaylistSettings ApplicationContext::parsePlaylistSettings (
     result.order = settingsJson ? settingsJson->optional<std::string> ("order", "sequential") : "sequential";
     result.updateOnPause = settingsJson ? settingsJson->optional<bool> ("updateonpause", false) : false;
     result.videoSequence = settingsJson ? settingsJson->optional<bool> ("videosequence", false) : false;
-    // wallpaper64 sub_140075A90 only reads beginfirst in timer mode and playintro with beginfirst on
+    // WE only reads beginfirst in timer mode and playintro with beginfirst on
     if (settingsJson && result.mode == "timer") {
 	result.beginFirst = settingsJson->optional<bool> ("beginfirst", false);
 	result.playIntro = result.beginFirst && settingsJson->optional<bool> ("playintro", false);
     }
 
-    // WE's transition ids and its pool of them (sub_140075790), drawn by Render/WeTransitions
+    // WE's transition ids and its pool of them, drawn by Render/WeTransitions
     if (const auto transition = settingsJson ? settingsJson->optional ("transition") : std::nullopt;
 	transition.has_value ()) {
 	result.transition = Render::WeTransition::parseChoice (transition, settingsJson->optional ("transitionpool"));
@@ -218,7 +218,7 @@ void ApplicationContext::collectPlaylistItems (
     }
 
     for (const auto& rawItem : *jsonItems) {
-	// an item is a path or, in daytime playlists, {"file", "daytimeend", "preset"} (sub_140075A90)
+	// an item is a path or, in daytime playlists, {"file", "daytimeend", "preset"}
 	const auto file = rawItem.is_object () ? rawItem.find ("file") : rawItem.end ();
 	const bool entry = rawItem.is_string () || (file != rawItem.end () && file->is_string ());
 
@@ -288,7 +288,7 @@ const JSON* findSavedPreset (const std::optional<JSON>& wpresets, const std::str
 	const auto savedName = saved.is_object () ? saved.find ("name") : saved.end ();
 
 	if (savedName != saved.end () && savedName->is_string () && savedName->get<std::string> () == name) {
-	    // the first entry with that name wins, its values are the "properties" object (sub_140063F00, values next
+	    // the first entry with that name wins, its values are the "properties" object (values next
 	    // to "name" are not read)
 	    const auto values = saved.find ("properties");
 
@@ -319,7 +319,7 @@ void ApplicationContext::loadPlaylistsFromConfig () {
 	sLog.exception ("Cannot find steamuser section in config.json");
     }
 
-    // general.wpresets.<file>.presets is a list of {"name": ..., "properties": {<property>: <value>}} (sub_140063F00)
+    // general.wpresets.<file>.presets is a list of {"name":..., "properties": {<property>: <value>}}
     const auto general = steamUser->optional ("general");
     const auto savedPresets = general ? general->optional ("wpresets") : std::nullopt;
 

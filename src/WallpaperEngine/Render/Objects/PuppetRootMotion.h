@@ -27,7 +27,7 @@ struct PuppetRootMotionStep {
     float yaw = 0.0f;
 };
 
-// one layer's root motion (2.8.42 sub_140225900, models only): the root's movement since last frame, against the clip's
+// one layer's root motion (2.8.42, models only): the root's movement since last frame, against the clip's
 // first frame, goes to the object and the root is pulled back; flags 0x800/0x1000/0x2000 move along x/y/z, 0x8000
 // turns; start is only read before state.started, rest is what the layers above leave
 [[nodiscard]] PuppetRootMotionStep stepPuppetRootMotion (
@@ -37,6 +37,6 @@ struct PuppetRootMotionStep {
 );
 
 // the object's angles turned by yaw about world y: added to y while x and z are about zero, else through the rotation
-// matrix (sub_140215020, sub_1401E2500, sub_1401E23D0)
+// matrix
 [[nodiscard]] glm::vec3 turnPuppetRootMotion (const glm::vec3& angles, float yaw);
 }

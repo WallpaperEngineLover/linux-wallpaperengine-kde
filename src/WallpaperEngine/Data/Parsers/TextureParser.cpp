@@ -12,7 +12,7 @@ using namespace WallpaperEngine::Data::Assets;
 using namespace WallpaperEngine::Data::Parsers;
 
 namespace {
-// sub_14015E580: after a skipped mip 0 the sprite frame rectangles (x, y, both widths and heights, not the number
+// after a skipped mip 0 the sprite frame rectangles (x, y, both widths and heights, not the number
 // or the time) are halved to match the half sized levels
 void halveFrames (Texture& texture) {
     for (const auto& frame : texture.frames) {
@@ -30,7 +30,7 @@ TextureUniquePtr TextureParser::parse (const BinaryReader& file, const bool skip
     auto result = std::make_unique<Texture> ();
     const std::string magic = file.nextNullTerminatedString ();
 
-    // sub_14015E580: TEXV0004 is an untagged v0 TEXI + v0 TEXB, TEXV0005 tagged sections whose last four
+    // TEXV0004 is an untagged v0 TEXI + v0 TEXB, TEXV0005 tagged sections whose last four
     // digits are the version, stopping at the first unknown tag
     if (magic == "TEXV0004") {
 	parseTextureHeader (*result, file, 0);
@@ -72,7 +72,7 @@ MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Text
     result->width = file.nextUInt32 ();
     result->height = file.nextUInt32 ();
 
-    // wallpaper64.exe sub_14015C8D0, volume textures (image filter LUTs)
+    // volume textures (image filter LUTs)
     if (header.flags & TextureFlags_Volume) {
 	result->depth = file.nextUInt32 ();
     }
@@ -230,10 +230,9 @@ TextureMap TextureParser::parseTextureMap (const JSON& it) {
     return result;
 }
 
-// unknown formats are RGBA8 at upload (sub_1400D2A20)
+// unknown formats are RGBA8 at upload
 TextureFormat TextureParser::parseTextureFormat (uint32_t value) { return static_cast<TextureFormat> (value); }
 
-// sub_14015C760
 void TextureParser::parseTextureHeader (Texture& header, const BinaryReader& file, const uint32_t version) {
     header.format = parseTextureFormat (file.nextUInt32 ());
     header.flags = parseTextureFlags (file.nextUInt32 ());
@@ -251,7 +250,7 @@ void TextureParser::parseTextureHeader (Texture& header, const BinaryReader& fil
     }
 }
 
-// sub_14015C8D0: v1 adds the image count, v2 per mip compression, v3 FreeImage format, v4 conditions
+// v1 adds the image count, v2 per mip compression, v3 FreeImage format, v4 conditions
 void TextureParser::parseContainer (
     Texture& header, const BinaryReader& file, const uint32_t version, const bool skipTopMip
 ) {
@@ -296,7 +295,7 @@ void TextureParser::parseContainer (
 	}
 
 	// the original's texture loader leaves the largest level out of every image that has more than one when the
-	// scene renders at half or quarter resolution (a7 & 2 in sub_14015C8D0). Conditional patches address the
+	// scene renders at half or quarter resolution (a7 & 2). Conditional patches address the
 	// full size level and encoded images are sized by it, those are read as they are
 	const bool skipFirst
 	    = skipTopMip && mipmapCount > 1 && conditionCount == 0 && header.freeImageFormat == FIF_UNKNOWN;
@@ -325,7 +324,7 @@ void TextureParser::parseContainer (
     }
 }
 
-// sub_14015E1D0: v1 has integer frame rects, v3+ stores the frame size after the count
+// v1 has integer frame rects, v3+ stores the frame size after the count
 void TextureParser::parseAnimations (Texture& header, const BinaryReader& file, const uint32_t version) {
     header.animatedVersion = version;
 

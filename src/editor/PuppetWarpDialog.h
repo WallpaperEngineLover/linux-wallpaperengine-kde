@@ -81,7 +81,7 @@ public:
 
     static Settings defaultSettings (int width, int height);
 
-    // the colour of bone `index` in the weights mode (`sub_1402FAF90`): hue index * 0.38196665 turns (the golden angle,
+    // the colour of bone `index` in the weights mode: hue index * 0.38196665 turns (the golden angle,
     // so neighbours differ), saturation down to 0.5 on every other group of 7 bones and value down to 0.75 on every
     // other group of 14; outside the weights mode the original's bones are white
     static QColor boneColour (int index);

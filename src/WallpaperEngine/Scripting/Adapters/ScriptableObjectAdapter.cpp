@@ -51,7 +51,7 @@ ScriptableObject* layerObject (v8::Isolate* isolate, v8::Local<v8::Value> data) 
     return layer == nullptr ? nullptr : layer->object;
 }
 
-// scenescript64's dispatcher (sub_1816214A0) only takes a number as an index (flag 8) when V8 sees an int32
+// scenescript64's dispatcher only takes a number as an index (flag 8) when V8 sees an int32
 std::optional<int32_t> int32Argument (v8::Local<v8::Value> value) {
     if (!value->IsNumber ()) {
 	return std::nullopt;
@@ -67,7 +67,7 @@ std::optional<int32_t> int32Argument (v8::Local<v8::Value> value) {
     return static_cast<int32_t> (number);
 }
 
-// WE's own Mat4 from baseclasses.js: m[i] is float i of the native matrix (scenescript64 sub_1816214A0)
+// WE's own Mat4 from baseclasses.js: m[i] is float i of the native matrix
 v8::Local<v8::Object> makeMat4 (const ScriptEngine& engine, const glm::mat4& matrix) {
     auto* isolate = engine.getIsolate ();
     const auto context = engine.getContext ();
@@ -105,7 +105,7 @@ v8::Local<v8::Object> makeMat3 (const ScriptEngine& engine, const std::array<flo
     return result;
 }
 
-// elements that aren't numbers keep the identity's value, like sub_1816214A0
+// elements that aren't numbers keep the identity's value
 glm::mat4 readMat4 (v8::Local<v8::Context> context, v8::Local<v8::Value> value) {
     glm::mat4 result (1.0f);
     float* floats = glm::value_ptr (result);
@@ -302,7 +302,7 @@ enum VideoTextureCall {
     VideoAddEndedCallback,
 };
 
-// IVideoTexture methods (wallpaper64 2.8.42 sub_140214050, bodies sub_1401FA510..sub_1401FA730)
+// IVideoTexture methods
 void videotexture_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* layer = layerFor (info.GetIsolate (), info.Data ());
     const auto context = info.GetIsolate ()->GetCurrentContext ();
@@ -389,7 +389,7 @@ CImage* imageOf (v8::Isolate* isolate, v8::Local<v8::Value> data) {
     return object != nullptr && object->is<CImage> () ? object->as<CImage> () : nullptr;
 }
 
-// ITextureAnimation methods (wallpaper64 2.8.42 sub_1402131A0, bodies sub_1401FA330..sub_1401FA490)
+// ITextureAnimation methods
 void textureanimation_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* image = imageOf (info.GetIsolate (), info.Data ());
 
@@ -484,7 +484,7 @@ void effect_get_material (const v8::FunctionCallbackInfo<v8::Value>& info, Image
     }
 }
 
-// setMaterialProperty writes every material with that constant; scenescript's dispatcher (sub_1816214A0): int32 is an
+// setMaterialProperty writes every material with that constant; scenescript's dispatcher: int32 is an
 // int, other numbers floats, objects a vec2 of x/y, so a Vec3 never changes a vec3 constant (live WE)
 void effect_set_material_property (const v8::FunctionCallbackInfo<v8::Value>& info, ImageEffect& effect, size_t count) {
     auto& engine = engineOf (info);
@@ -528,7 +528,7 @@ void effect_set_material_property (const v8::FunctionCallbackInfo<v8::Value>& in
     }
 }
 
-// IEffect (sub_1401EFCA0): one entry per pass
+// IEffect: one entry per pass
 void effect_method (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* effect = JS::unwrap<ImageEffect> (info.Data ());
     const size_t count = effect->effect != nullptr ? effect->effect->passes.size () : 0;
@@ -548,7 +548,7 @@ void effect_method (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
 
 enum BlendShapeCall { GetBlendShapeIndex, GetBlendShapeWeight, SetBlendShapeWeight };
 
-// sub_140210400 / sub_1402104B0 / sub_1402105C0, non-puppets read -1 / 0 and ignore writes
+// non-puppets read -1 / 0 and ignore writes
 void blend_shape_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* object = layerObject (info.GetIsolate (), info.Data ());
     auto* image = object != nullptr && object->is<CImage> () ? object->as<CImage> () : nullptr;
@@ -588,7 +588,7 @@ void material_get_animation (const v8::FunctionCallbackInfo<v8::Value>& info) {
     }
 }
 
-// sub_1401577E0, each a byte with its own name table
+// each a byte with its own name table
 struct MaterialEnum {
     const char* name;
     size_t byte;
@@ -603,7 +603,7 @@ const std::array<MaterialEnum, 5> MaterialEnums = { {
     { "blending", 0, { { "normal", 0 }, { "translucent", 1 }, { "additive", 2 }, { "alphatocoverage", 3 } } },
 } };
 
-// what the first pass sets on load (sub_140154480), missing keys stay 0
+// what the first pass sets on load, missing keys stay 0
 std::array<uint8_t, 5> materialState (const WallpaperEngine::Data::Model::MaterialPass& pass) {
     std::array<uint8_t, 5> state {};
 
@@ -659,7 +659,7 @@ AnimationClock* animationClock (v8::Local<v8::Context> context, v8::Local<v8::Va
     return system == nullptr ? nullptr : system->clock (clockId);
 }
 
-// IAnimation methods (wallpaper64 2.8.42 sub_140177F70, bodies sub_1401707F0..sub_1401708A0). Frames are the
+// IAnimation methods. Frames are the
 // timeline's time over its frame time, fractions included
 void animation_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* clock = animationClock (info.GetIsolate ()->GetCurrentContext (), info.Data ());
@@ -779,7 +779,7 @@ void animation_layer_flag (const v8::FunctionCallbackInfo<v8::Value>& info, int 
     }
 }
 
-// the methods are sub_14026C420..sub_14026C4F0, the read only numbers sub_14026C3E0/C400/C410 (fps, frameCount,
+// the methods are, the read only numbers WE (fps, frameCount,
 // duration)
 void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto& engine = engineOf (info);
@@ -842,7 +842,7 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 	    clock->flags |= LayerPaused;
 	    return;
 	case LayerStop:
-	    // sub_14026C460 leaves it paused at 0, the stopped and backwards bits cleared
+	    // WE leaves it paused at 0, the stopped and backwards bits cleared
 	    clock->time = 0.0f;
 	    clock->flags = (clock->flags | LayerPaused) & 0x3FFFFFFF;
 	    return;
@@ -878,7 +878,7 @@ void animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int 
 	    return;
     }
 }
-// getAnimation (sub_18162BBE0) on an animation layer's own properties, by animation or property name
+// getAnimation on an animation layer's own properties, by animation or property name
 void animation_layer_get_animation (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = engineOf (info);
     const auto [object, serial, clock] = animationLayerOf (info);
@@ -1007,8 +1007,7 @@ animationLayerArgument (v8::Isolate* isolate, v8::Local<v8::Value> value, bool p
     return JSON::parse (text, nullptr, false);
 }
 
-// IImageLayer animation layer calls, wallpaper64 2.8.42 sub_14020E910 (get), sub_14020E9F0 (count), sub_14020EA30
-// (create), sub_14020EF40 (playSingle = create + removed once it ends), sub_14020EF80 (destroy)
+// IImageLayer animation layer calls: get, count, create, playSingle (create + removed once it ends) and destroy
 void layer_animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto* isolate = info.GetIsolate ();
     auto& engine = engineOf (info);
@@ -1056,7 +1055,7 @@ void layer_animation_layer_call (const v8::FunctionCallbackInfo<v8::Value>& info
 		    animation, config, call == PlaySingleAnimation, object->getScene ().getScene ().project
 		);
 
-		// through the scene loader's property handler (sub_1401730D0), scripts included
+		// through the scene loader's property handler, scripts included
 		if (const auto* layer = serial.has_value () ? rig->findLayer (*serial) : nullptr; layer != nullptr) {
 		    object->registerAnimationLayerProperties (*serial, *layer->layer);
 		}
@@ -1123,7 +1122,7 @@ enum BoneCall {
     ResetBonePhysicsSimulation,
 };
 
-// getLocalBoneAngles (sub_14020FA10), on WE's row-major floats
+// getLocalBoneAngles, on WE's row-major floats
 glm::vec3 localBoneAngles (const glm::mat4& local) {
     const float* m = glm::value_ptr (local);
     const float z = std::atan2 (m[1], m[0]);
@@ -1135,7 +1134,7 @@ glm::vec3 localBoneAngles (const glm::mat4& local) {
     return { x, y, z };
 }
 
-// setLocalBoneAngles (sub_14020FCE0): the rotation rows are replaced, scale dropped, the origin kept
+// setLocalBoneAngles: the rotation rows are replaced, scale dropped, the origin kept
 void setLocalBoneAngles (glm::mat4& local, const glm::vec3& angles) {
     const float cx = std::cos (angles.x), sx = std::sin (angles.x);
     const float cy = std::cos (angles.y), sy = std::sin (angles.y);
@@ -1183,7 +1182,7 @@ void bone_unset (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     }
 }
 
-// the bone a call names, -1 for none: an empty name is the first bone here (sub_140210990, sub_140210E10), the other
+// the bone a call names, -1 for none: an empty name is the first bone here, the other
 // calls need a match
 int resolve_bone (CImage& image, int call, const std::optional<int>& index, const std::string& name) {
     if (index.has_value ()) {
@@ -1231,7 +1230,7 @@ void bone_pose_call (const v8::FunctionCallbackInfo<v8::Value>& info, CImage& im
 	    break;
 	case SetLocalBoneOrigin:
 	    {
-		// sub_140210250: floats 12..14, the rest stays
+		// floats 12..14, the rest stays
 		glm::mat4 local = image->getPuppetLocalBoneTransform (bone);
 		local[3] = glm::vec4 (readVec3 (context, value), local[3].w);
 		image->setPuppetLocalBoneTransform (bone, local);
@@ -1242,7 +1241,7 @@ void bone_pose_call (const v8::FunctionCallbackInfo<v8::Value>& info, CImage& im
     }
 }
 
-// thisLayer bone calls (wallpaper64 2.8.42 image methods, sub_140211070). A bone is an index or a name, see
+// thisLayer bone calls (wallpaper64 2.8.42 image methods). A bone is an index or a name, see
 // indexOrNameArgument
 void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto& engine = engineOf (info);
@@ -1282,7 +1281,7 @@ void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     }
 
     if (call == GetBoneParentIndex) {
-	// by name the first bone of that name that has a parent (sub_140210860)
+	// by name the first bone of that name that has a parent
 	for (int bone = 0; bone < count; bone++) {
 	    const bool matches = index.has_value () ? bone == *index : !name.empty () && bones[bone].name == name;
 
@@ -1321,7 +1320,7 @@ void bone_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     bone_pose_call (info, *image, bone, call);
 }
 
-// IObject.getAnimation (scenescript64 sub_18162BBE0): by name, or without a string the property whose script runs,
+// IObject.getAnimation: by name, or without a string the property whose script runs,
 // among this layer's animated properties (engine slot 15). undefined when there is none
 void get_animation_call (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = engineOf (info);
@@ -1394,7 +1393,7 @@ std::optional<glm::vec2> renderableSize (const ScriptableObject& object) {
 
     if (model.is<Image> ()) {
 
-	// the layer constructor starts the size at 1 x 1 (sub_1401E6980), a missing key leaves it there
+	// the layer constructor starts the size at 1 x 1, a missing key leaves it there
 	const glm::vec2 size = model.as<Image> ()->size;
 
 	return size == glm::vec2 (0.0f) ? glm::vec2 (1.0f) : size;
@@ -1424,7 +1423,7 @@ const WallpaperEngine::Render::Objects::PuppetRig* layerRig (const ScriptableObj
     return nullptr;
 }
 
-// the object's rotation matrix (+332) as sub_1401DD630 builds it from the angles, WE's rows in m[row * 3 + column]
+// the object's rotation matrix (+332) as WE builds it from the angles, WE's rows in m[row * 3 + column]
 std::array<float, 9> rotationRows (const glm::vec3& angles) {
     glm::mat4 rotation (1.0f);
     setLocalBoneAngles (rotation, angles);
@@ -1433,7 +1432,7 @@ std::array<float, 9> rotationRows (const glm::vec3& angles) {
     return { m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] };
 }
 
-// back to angles the way sub_1401DF620 / sub_1401DFC00 do it, the same atan2s as getLocalBoneAngles
+// back to angles the way WE do it, the same atan2s as getLocalBoneAngles
 glm::vec3 rowsToAngles (const std::array<float, 9>& m) {
     glm::mat4 rotation (1.0f);
     float* floats = glm::value_ptr (rotation);
@@ -1447,7 +1446,7 @@ glm::vec3 rowsToAngles (const std::array<float, 9>& m) {
     return localBoneAngles (rotation);
 }
 
-// lookAt/lookAtYaw (sub_1401DFC00/sub_1401DFE30): sub_14019D920 is a right handed view matrix, the angles are read
+// lookAt/lookAtYaw: WE is a right handed view matrix, the angles are read
 // off its transpose. Anything but a camera turns its back to the target, the eye is the object's origin
 std::optional<glm::vec3> lookAtAngles (
     const ScriptableObject& object, const glm::vec3& origin, const glm::vec3& direction, const glm::vec3& up
@@ -1462,7 +1461,7 @@ std::optional<glm::vec3> lookAtAngles (
     return localBoneAngles (glm::transpose (glm::lookAtRH (origin, target, up)));
 }
 
-// sub_140196AC0: a layer object, list index or name; an unknown name is read as an id
+// a layer object, list index or name; an unknown name is read as an id
 const CObject* layerArgument (ScriptEngine& engine, v8::Local<v8::Value> value) {
     auto& scene = engine.getScene ();
     const CObject* layer = engine.getAdapters ().object->getObject (value);
@@ -1522,7 +1521,7 @@ void set_parent_call (const v8::FunctionCallbackInfo<v8::Value>& info) {
     }
 }
 
-// thisLayer transform and attachment calls (wallpaper64 2.8.42 object methods, sub_1401E0530). Matrices follow
+// thisLayer transform and attachment calls (wallpaper64 2.8.42 object methods). Matrices follow
 // the bone calls: glm column-vector, the same 16 floats as WE's row-vector ones
 void transform_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) {
     auto& engine = engineOf (info);
@@ -1546,7 +1545,7 @@ void transform_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) 
 	    return;
 	case RotateObjectSpace:
 	    {
-		// sub_1401DF620: z, y, then x, each an axis-angle rotation in front of the rotation rows
+		// z, y, then x, each an axis-angle rotation in front of the rotation rows
 		const glm::vec3 rotation = readVec3 (context, info[0]);
 		auto m = rotationRows (angles != nullptr ? angles->getVec3 () : glm::vec3 (0.0f));
 
@@ -1609,7 +1608,7 @@ void transform_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) 
 	    break;
     }
 
-    // the attachment point (identity when there is none) in front of the world (sub_1401E01F0, E02C0, E0390)
+    // the attachment point (identity when there is none) in front of the world
     const auto [index, name] = indexOrNameArgument (info.GetIsolate (), info[0]);
     glm::mat4 attachment (1.0f);
 
@@ -1636,7 +1635,7 @@ void transform_call (const v8::FunctionCallbackInfo<v8::Value>& info, int call) 
     }
 }
 
-// in WE's y up world, with the perspective layer camera or camera parallax (sub_14018AAC0)
+// in WE's y up world, with the perspective layer camera or camera parallax
 glm::mat4 layerViewProjection (const ScriptableObject& object) {
     const auto& scene = object.getScene ();
     const auto& perspective = object.getObject ().perspective;
@@ -1650,7 +1649,7 @@ glm::mat4 layerViewProjection (const ScriptableObject& object) {
     return viewProjection;
 }
 
-// sub_1401ED0D0: the other layer's attachment point and a point 100 units along its x go to the screen and back onto
+// the other layer's attachment point and a point 100 units along its x go to the screen and back onto
 // this layer's plane. Returns a Mat3 of texture direction and position
 void transform_attachment_to_texture_call (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = engineOf (info);
@@ -1678,7 +1677,7 @@ void transform_attachment_to_texture_call (const v8::FunctionCallbackInfo<v8::Va
     const glm::mat4 toLocal = glm::inverse (layerWorld (*object));
     const glm::vec2 size = renderableSize (*object).value_or (glm::vec2 (0.0f));
 
-    // sub_1401E5DD0: barycentrics of the line against (0,0,0) (1,0,0) (0,1,0) are local x/y, then into texture space
+    // barycentrics of the line against (0,0,0) (1,0,0) (0,1,0) are local x/y, then into texture space
     const auto texturePoint = [&] (const glm::vec4& local) {
 	const glm::vec4 clip = toScreen * local;
 	const glm::vec2 ndc = glm::vec2 (clip) / clip.w;
@@ -1705,8 +1704,8 @@ void transform_attachment_to_texture_call (const v8::FunctionCallbackInfo<v8::Va
     info.GetReturnValue ().Set (makeMat3 (engine, result));
 }
 
-// the members WE's layer objects have, wallpaper64 2.8.42's static tables: object (sub_1401E0530) under renderable
-// (sub_1401EE520) under image (sub_140211070) / text (sub_140258CA0), particles, models, lights and cameras on object;
+// the members WE's layer objects have, wallpaper64 2.8.42's static tables: object under renderable
+//  under image / text, particles, models, lights and cameras on object;
 // Object.keys () order as live WE lists them (we_live/tests/keyorder): type, renderable and object properties, then the
 // object's, renderable's and type's methods and getAnimation. Models and cameras unprobed
 constexpr std::string_view ObjectProperties[] = {
@@ -1793,7 +1792,7 @@ constexpr std::string_view LightProperties[] = {
     "radius",           "lightsourcesize",     "density",    "intensity", "color",        "innercone",
 };
 constexpr std::string_view CameraProperties[] = { "visible", "fov", "zoom", "queuemode" };
-// sub_1401F7090, order and the missing "visible" as live WE lists them (tests/keyorder make_sound.py)
+// order and the missing "visible" as live WE lists them (tests/keyorder make_sound.py)
 constexpr std::string_view SoundProperties[] = {
     "spatialization", "mindistance", "maxtime",      "mintime", "muteineditor",
     "startsilent",    "attenuation", "playbackmode", "volume",
@@ -1917,7 +1916,7 @@ void layer_get (v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8:
     const std::string name = JS::toString (isolate, property);
 
     if (auto* value = object.tryGetProperty (name); value != nullptr) {
-	// vec2 descriptors filled by a JSON number (sub_1401E0530)
+	// vec2 descriptors filled by a JSON number
 	const bool scalar = value->getType () == DynamicValue::Float || value->getType () == DynamicValue::Int;
 
 	if (scalar
@@ -2047,7 +2046,7 @@ v8::Local<v8::Object> ScriptableObjectAdapter::instantiate (ScriptableObject& ob
 	    continue;
 	}
 
-	// read only in sub_14024CB00 (+96 = 2)
+	// read only in WE (+96 = 2)
 	const bool readOnly = particle && name == "instance";
 
 	result
@@ -2187,7 +2186,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::textureAnimation (Layer& layer) {
 		      animation->rate = static_cast<float> (value.As<v8::Number> ()->Value ());
 		  }
 
-		  // sub_1401FA4A0, the property's change callback
+		  // the property's change callback
 		  if (animation->rate != 1.0f && !animation->detached) {
 		      detachTextureAnimation (*current, *animation);
 		  }
@@ -2223,8 +2222,8 @@ v8::Local<v8::Value> ScriptableObjectAdapter::videoTexture (Layer& layer) {
     layer.videoTextureState = std::make_unique<VideoTexture> ();
 
     // the properties keep their own values like WE's typed members: a float only takes numbers, a bool only
-    // booleans (sub_1401A4B00, sub_1401A4A20), the change callback runs after every write either way
-    // (sub_1401FA6D0, sub_1401FA700). duration is read only (+96 = 2)
+    // booleans, the change callback runs after every write either way
+    // . duration is read only (+96 = 2)
     const auto owner = [this, handle = layer.handle] () { return this->layerAt (handle); };
     std::vector<NativeProperty> properties = {
 	{ .name = "rate",
@@ -2390,7 +2389,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::animation (int systemId, int clock
 	};
     };
 
-    // sub_1401A8C10: frame time 1 / fps and duration length / fps, as floats
+    // frame time 1 / fps and duration length / fps, as floats
     std::vector<NativeProperty> properties = {
 	{ .name = "name",
 	  .get = [isolate, clockOf] () -> v8::Local<v8::Value> {
@@ -2459,7 +2458,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::effect (ImageEffect& effect) {
 	return it->second.Get (isolate);
     }
 
-    // IEffect (sub_1401EFCA0) in live WE's order
+    // IEffect in live WE's order
     auto& engine = this->m_engine;
     std::vector<NativeProperty> properties = {
 	{ .name = "name",
@@ -2601,7 +2600,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::materialObject (
 		      = value->getType () == DynamicValue::Float || value->getType () == DynamicValue::Int;
 		  const glm::vec4 vector
 		      = scalar ? glm::vec4 (value->getFloat (), 0.0f, 0.0f, 0.0f) : value->getVec4 ();
-		  // flag 4 floats and vec3s in degrees (sub_1816208E0)
+		  // flag 4 floats and vec3s in degrees
 		  const float factor = current->isMaterialConstantInDegrees (name) ? Maths::RAD_TO_DEG : 1.0f;
 
 		  switch (size) {
@@ -2631,7 +2630,6 @@ v8::Local<v8::Value> ScriptableObjectAdapter::materialObject (
 
 		      engine.assignPropertyJsValue (value, *target, "");
 
-		      // sub_181620E10
 		      if (current->isMaterialConstantInDegrees (name)) {
 			  if (target->getType () == DynamicValue::Float) {
 			      target->update (
@@ -2650,7 +2648,6 @@ v8::Local<v8::Value> ScriptableObjectAdapter::materialObject (
     for (const auto& member : MaterialEnums) {
 	properties.push_back (
 	    { .name = member.name,
-	      // sub_140158490
 	      .get = [isolate, &state, &member] () -> v8::Local<v8::Value> {
 		  v8::Local<v8::Value> result = v8::Undefined (isolate);
 
@@ -2662,7 +2659,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::materialObject (
 
 		  return result;
 	      },
-	      // sub_1401583B0: unknown names are the first entry
+	      // unknown names are the first entry
 	      .set =
 		  [isolate, &state, &member, passOf] (v8::Local<v8::Value> value) {
 		      const std::string text = JS::toString (isolate, value);
@@ -2725,7 +2722,7 @@ v8::Local<v8::Value> ScriptableObjectAdapter::particleInstance (Layer& layer) {
 	);
     };
 
-    // every write only marks the struct dirty (sub_14022AB30), the particle reads it live. The order is live WE's
+    // every write only marks the struct dirty, the particle reads it live. The order is live WE's
     for (size_t i = 8; i-- > 0;) {
 	for (const bool angle : { true, false }) {
 	    properties.push_back (

@@ -328,7 +328,7 @@ void AudioStream::initialize () {
     this->m_channels = this->m_audioContext.getChannels ();
 
     // CalcNonAttnSourceParams/CalcAttnSourceParams: pitch 1 times buffer rate / device rate, rounded to the 12 bit
-    // fixed point step (fastf2u is cvtss2si in the DLL, sub_180190400 and sub_1801920C0), at most 10x
+    // fixed point step (fastf2u is cvtss2si in the DLL), at most 10x
     const float pitch = static_cast<float> (this->m_context->sample_rate)
 	/ static_cast<float> (this->m_audioContext.getSampleRate ());
 

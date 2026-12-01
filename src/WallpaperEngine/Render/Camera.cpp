@@ -11,7 +11,7 @@ using namespace WallpaperEngine::Render;
 
 Camera::Camera (Wallpapers::CScene& scene, const SceneData::Camera& camera) :
     m_width (0), m_height (0), m_eye (camera.configuration.eye), m_camera (camera), m_scene (scene) {
-    // WE builds this view matrix for orthographic cameras too (sub_140159080)
+    // WE builds this view matrix for orthographic cameras too
     this->m_lookat = glm::lookAt (this->getEye (), this->getCenter (), this->getUp ());
 }
 
@@ -69,7 +69,7 @@ void Camera::setOrthogonalProjection (
     this->m_canvasWidth = canvasWidth > 0.0f ? canvasWidth : width;
     this->m_canvasHeight = canvasHeight > 0.0f ? canvasHeight : height;
 
-    // WE's 2D projection keeps -2000..2000 in depth (sub_140183A70), rotated layers and particles poke out of z = 0
+    // WE's 2D projection keeps -2000..2000 in depth, rotated layers and particles poke out of z = 0
     this->m_fullscreen = DepthRange::toClip (
 	glm::ortho<float> (
 	    -this->m_canvasWidth / 2.0f, this->m_canvasWidth / 2.0f, -this->m_canvasHeight / 2.0f,
@@ -93,7 +93,7 @@ void Camera::setPerspectiveProjection (const float width, const float height) {
     this->m_view = this->m_lookat;
     this->m_lookat = glm::mat4 (1.0f);
 
-    // XMMatrixPerspectiveFovRH with the vertical fov in degrees and the render target's aspect (sub_140146660)
+    // XMMatrixPerspectiveFovRH with the vertical fov in degrees and the render target's aspect
     const float fov = glm::clamp (this->getFov (), 0.1f, 179.9f);
     this->m_perspective = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f))
 	* DepthRange::perspective (glm::radians (fov), width / height, this->getNearZ (), this->getFarZ ());
@@ -132,8 +132,8 @@ void Camera::setPerspectiveView (const glm::mat4& view, const float fov) {
     const float aspect = this->m_outputAspect > 0.0f ? this->m_outputAspect : this->m_width / this->m_height;
     this->m_perspective = kFlipY * DepthRange::perspective (radians, aspect, this->getNearZ (), this->getFarZ ());
 
-    // "perspective" layers in 3D scenes: sub_140183A70 sets the renderer fov to 2 atan (tan (fov / 2) / 2000), so
-    // sub_1401E5B60 always backs off to 2000, keeps the view's rotation and x/y (the visible region offsets are 0 in
+    // "perspective" layers in 3D scenes: WE sets the renderer fov to 2 atan (tan (fov / 2) / 2000), so
+    // WE always backs off to 2000, keeps the view's rotation and x/y (the visible region offsets are 0 in
     // 3D scenes) and projects with that narrow fov, near 5, far 15000
     glm::mat4 layerView = view;
     layerView[3][2] = -2000.0f;
@@ -176,7 +176,7 @@ void Camera::updatePerspectiveLayers () {
     const float centerX = width / 2.0f + (margins.x - margins.y) / 2.0f;
     const float centerY = height / 2.0f + (margins.z - margins.w) / 2.0f;
 
-    // sub_1401E5B60: the camera backs off until the visible height fills the fov, near 5, far max (15000, d + 1000)
+    // the camera backs off until the visible height fills the fov, near 5, far max (15000, d + 1000)
     const float fov = glm::radians (
 	glm::clamp (this->m_camera.projection.perspectiveOverrideFov->value->getFloat (), 0.1f, 179.9f)
     );

@@ -140,7 +140,7 @@ WaylandMouseInput::positionOn (const WallpaperEngine::Render::Drivers::Output::W
 	return { local.x * scale, (viewport.size.y - local.y) * scale };
     };
 
-    // WE maps GetCursorPos to each wallpaper window's client coords (sub_140110630), even off that output: a pointer
+    // WE maps GetCursorPos to each wallpaper window's client coords, even off that output: a pointer
     // on another monitor gives coordinates outside this one (live WE under Wine, tools/wecompare/wine/we_span.sh)
     if (const auto* gnomeShell = this->m_waylandDriver.getGnomeShell ()) {
 	for (const auto& [output, fraction] : gnomeShell->pointer ()) {

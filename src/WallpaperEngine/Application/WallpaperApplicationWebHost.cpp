@@ -21,7 +21,7 @@ using namespace WallpaperEngine::WebBrowser::IPC;
 using WallpaperEngine::Input::MouseClickStatus;
 
 namespace {
-// a project whose file is a page address opens that page (WE: sub_140018980), "www." gets the http:// CEF adds
+// a project whose file is a page address opens that page, "www." gets the http:// CEF adds
 std::string pageAddress (const Project& project, const Web& web) {
     // the "w" prefix + workshop id host must match what the scheme handler factory expects to resolve
     if (WallpaperEngine::Data::Parsers::ProjectParser::isWebAddress (web.filename)) {

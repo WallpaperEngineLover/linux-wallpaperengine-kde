@@ -3,7 +3,7 @@
 #include "TextureProvider.h"
 
 namespace WallpaperEngine::Render {
-/** WE's texture for anything it can't load (sub_1400EEF70): 6x6 yellow/black checker, point sampled */
+/** WE's texture for anything it can't load: 6x6 yellow/black checker, point sampled */
 class MissingTexture final : public TextureProvider {
 public:
     MissingTexture ();

@@ -24,10 +24,10 @@ public:
     void render () override;
 
     [[nodiscard]] const Mesh& getMesh () const;
-    /** Bytes per vertex of an MDL vertex format (sub_1401D9860) */
+    /** Bytes per vertex of an MDL vertex format */
     [[nodiscard]] static uint32_t vertexStride (uint32_t format);
     [[nodiscard]] static std::optional<uint32_t> vertexComponentOffset (uint32_t format, uint32_t bit);
-    /** The skeleton's pose for this frame (sub_14021C480), before cursor events and scripts like every object update */
+    /** The skeleton's pose for this frame, before cursor events and scripts like every object update */
     void updateAnimation ();
     [[nodiscard]] PuppetRig& getRig () { return this->m_rig; }
     [[nodiscard]] const PuppetRig& getRig () const { return this->m_rig; }
@@ -36,7 +36,7 @@ public:
     [[nodiscard]] int getBoneCount () const { return this->m_boneCount; }
     /** g_Bones: getBoneCount () float4x3 matrices, column major */
     [[nodiscard]] const std::vector<float>& getBones () const { return this->m_bones; }
-    // posed bone in model space times the MDAT point's matrix, what attached children multiply with (sub_140224970);
+    // posed bone in model space times the MDAT point's matrix, what attached children multiply with;
     // exact name match
     [[nodiscard]] std::optional<glm::mat4> getAttachmentMatrix (const std::string& name) const;
     [[nodiscard]] const glm::mat4& getModelMatrix () const;
@@ -48,13 +48,13 @@ public:
     /** Union of the MDLV 17+ mesh boxes, +-131072 when it has no width */
     [[nodiscard]] const glm::vec3& getBoundsMin () const { return this->m_boundsMin; }
     [[nodiscard]] const glm::vec3& getBoundsMax () const { return this->m_boundsMax; }
-    /** Cursor hit test (sub_140185520): the line through the cursor against the model's bounds in model space, a box
+    /** Cursor hit test: the line through the cursor against the model's bounds in model space, a box
      *  from 0 to the bounds' extent (WE doesn't offset it by the minimum). ndc is in the scene buffer's clip space */
     [[nodiscard]] bool hitTest (const glm::vec2& ndc) const;
     [[nodiscard]] glm::vec3 cursorLocalPosition (const glm::vec2& ndc) const;
-    /** hitBox: first bone box the cursor line enters (sub_140223810), local becomes the entry point in its space */
+    /** hitBox: first bone box the cursor line enters, local becomes the entry point in its space */
     [[nodiscard]] std::optional<std::string> cursorHitBox (const glm::vec2& ndc, glm::vec3& local) const;
-    // meshes blending "normal" or "alphatocoverage" into the bound shadow map (sub_1402222A0 mode 0);
+    // meshes blending "normal" or "alphatocoverage" into the bound shadow map;
     // cullViewProjection is the same viewport in WE's clip space for culling
     void renderShadowCaster (
 	GLuint program, GLint modelViewProjection, GLint alphaTest, const glm::mat4& viewProjection,
@@ -77,7 +77,7 @@ private:
     void buildModelDataParts ();
 
     [[nodiscard]] std::optional<glm::vec3> boxEntry (const glm::vec2& ndc) const;
-    /** sub_1402222A0, planes from sub_1401849E0 */
+    /** planes */
     [[nodiscard]] bool outsideFrustum (const glm::mat4& direct3D) const;
     void updateMatrices ();
     void updateBones ();
@@ -95,7 +95,7 @@ private:
     glm::vec3 m_eyePosition = glm::vec3 (0.0f);
     glm::vec3 m_boundsMin = glm::vec3 (0.0f);
     glm::vec3 m_boundsMax = glm::vec3 (0.0f);
-    /** model +760/+772 (sub_140226A10): visible animation layers' MDLA v5 boxes, else the .mdl bounds */
+    /** model +760/+772: visible animation layers' MDLA v5 boxes, else the.mdl bounds */
     glm::vec3 m_cullMin = glm::vec3 (0.0f);
     glm::vec3 m_cullMax = glm::vec3 (0.0f);
     std::shared_ptr<ModelData::Model> m_modelData = nullptr;

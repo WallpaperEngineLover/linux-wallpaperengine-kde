@@ -45,14 +45,14 @@ public:
     [[nodiscard]] float getFarZ () const;
 
     void setWorldView (const glm::mat4& view);
-    /** 2D scenes: general zoom times the camera object's zoom, scales around the scene center (sub_14017FA70) */
+    /** 2D scenes: general zoom times the camera object's zoom, scales around the scene center */
     void setZoom (float zoom);
     void setPerspectiveView (const glm::mat4& view, float fov);
     [[nodiscard]] const glm::mat4& getWorldView () const;
     [[nodiscard]] float getViewFov () const;
     // the canvas part the output shows as margins (left, right, bottom, top, y up, negative for letterboxing) and its
-    // aspect; 2D scenes project it onto the scene buffer (sub_140183A70), 3D ones use the aspect; also rebuilds
-    // "perspective" layers (sub_1401E5B60)
+    // aspect; 2D scenes project it onto the scene buffer, 3D ones use the aspect; also rebuilds
+    // "perspective" layers
     void setVisibleRegion (const glm::vec4& margins, float outputAspect);
     void updatePerspectiveLayers ();
     /** View projection of "perspective" layers, same space as getProjection () * getLookAt () in 2D scenes, WE's world

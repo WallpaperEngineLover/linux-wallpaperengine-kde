@@ -346,7 +346,7 @@ void CImage::updatePuppetDrawOrder () {
 	return;
     }
 
-    // MSVC's std::sort (sub_1402154D0) is an insertion sort up to 32 elements, which keeps equal keys in order
+    // MSVC's std::sort is an insertion sort up to 32 elements, which keeps equal keys in order
     std::ranges::stable_sort (this->m_puppetPartOrder, byKey);
 
     if (this->m_puppetClipping.has_value ()) {
@@ -386,7 +386,7 @@ void CImage::updatePuppetDrawOrder () {
 namespace {
 using MorphTargets = std::vector<std::pair<uint32_t, float>>;
 
-// sub_14020CFF0: up to 11 active targets, stable sorted by weight descending
+// up to 11 active targets, stable sorted by weight descending
 MorphTargets activeMorphTargets (const PuppetMorphWeights& state) {
     MorphTargets targets;
 
@@ -634,7 +634,7 @@ void CImage::updatePuppetSkinning () {
 }
 
 void CImage::updatePuppetVertexAlpha (const std::vector<float>& morphAlpha) {
-    // morph alpha * saturate (sum of bone alpha * weight), sub_140206430
+    // morph alpha * saturate (sum of bone alpha * weight)
     const size_t vertexCount = this->m_puppetRawPositions.size () / 3;
     const auto& boneAlpha = this->m_rig.boneAlpha;
     this->m_puppetVertexAlphaData.assign (vertexCount * 4, 0.0f);
@@ -671,7 +671,7 @@ ComboMap CImage::puppetVertexAlphaCombos () const {
 	return {};
     }
 
-    // sub_140209540; BONECOUNT at least 2 for the alpha trick below
+    // BONECOUNT at least 2 for the alpha trick below
     return {
 	{ "SKINNING", 1 },
 	{ "BONECOUNT", std::max<int> (2, static_cast<int> (this->m_rig.bones.size ())) },
@@ -688,8 +688,8 @@ glm::mat4 CImage::worldMatrix () const {
 	return world;
     }
 
-    // sub_1402066A0 takes half the object size (+752, truncated to int, 2x2 for fullscreen layers via
-    // sub_140209360), puppets included, in the layer's own scaled and rotated space
+    // WE takes half the object size (+752, truncated to int, 2x2 for fullscreen layers), puppets included, in the
+    // layer's own scaled and rotated space
     const glm::vec2 size = this->getImage ().model->fullscreen ? glm::vec2 (2.0f) : glm::trunc (this->m_displaySize);
     glm::vec3 offset (0.0f);
 
@@ -769,7 +769,7 @@ void CImage::updateTextureAnimation (float frametime) {
 	return;
     }
 
-    // sub_14015FDD0: forwards wraps to the first frame, backwards to the last, the time stays inside the frame
+    // forwards wraps to the first frame, backwards to the last, the time stays inside the frame
     auto& animation = *this->m_textureAnimation;
     const auto& frames = this->m_texture->getFrames ();
     const int count = static_cast<int> (frames.size ());
@@ -1065,8 +1065,8 @@ void CImage::setupDirectLitPass () {
     this->rebuildActivePasses ();
 }
 
-// sub_140209540: lit layers drawn again later get a PRELIGHTING/SKINNING/MORPHING draw into the layer buffer, placed by
-// a_PositionC1 (sub_140207B50); morphs on the CPU
+// lit layers drawn again later get a PRELIGHTING/SKINNING/MORPHING draw into the layer buffer, placed by
+// a_PositionC1; morphs on the CPU
 void CImage::setupPuppetPrelight () {
     this->m_puppetPrelight.pass = nullptr;
 
@@ -1217,7 +1217,7 @@ void CImage::uploadPuppetPrelightBuffers () {
     upload (prelight.blendWeights, weights.data (), weights.size () * sizeof (glm::vec4), GL_STATIC_DRAW);
 }
 
-// sub_140209540 / sub_140206AE0: a puppet with clipping records gets clippingmaskimage4 for its masks and its own
+// a puppet with clipping records gets clippingmaskimage4 for its masks and its own
 // material again with CLIPPINGUVS and CLIPPINGTARGET for what they clip
 void CImage::setupPuppetClipping () {
     if (!this->m_puppetClipping.has_value () || this->m_puppetMeshPass == nullptr) {
@@ -1229,7 +1229,7 @@ void CImage::setupPuppetClipping () {
     auto& overrides = this->m_materials.clippingOverrides;
     const auto fboProvider = std::make_shared<FBOProvider> (this);
 
-    // the mesh pass's combos, sub_140209540 adds the clipping ones
+    // the mesh pass's combos, WE adds the clipping ones
     overrides.push_back (
 	std::make_unique<ImageEffectPassOverride> (ImageEffectPassOverride {
 	    .id = -1,
@@ -1306,7 +1306,7 @@ void CImage::setupPuppetClipping () {
     static const glm::mat3 identityNormal (1.0f);
     compose->setLightingTransform (&this->m_puppetClipIdentity, &identityNormal, &this->m_puppetClipIdentity);
     compose->setEffectTextureProjectionMatrix (&this->m_puppetClipIdentity, &this->m_puppetClipIdentity);
-    // sub_14020D6A0 sets the renderer alpha to 1 for it
+    // WE sets the renderer alpha to 1 for it
     compose->addUniform ("g_Alpha", &this->m_puppetClipComposeAlpha);
     compose->setGeometryCallback (
 	[this, compose] () {
@@ -1316,7 +1316,7 @@ void CImage::setupPuppetClipping () {
 	    bindAttribute (glGetAttribLocation (program, "a_TexCoord"), this->m_puppetClipComposeTexCoord, 2);
 	},
 	[] () {
-	    // translucent with renderer flag 0x100 (sub_140099F60): the source color becomes DEST_COLOR, alpha ONE/ONE,
+	    // translucent with renderer flag 0x100: the source color becomes DEST_COLOR, alpha ONE/ONE,
 	    // rgb written only, so the intermediate multiplies into the mask
 	    GLboolean colorMask[4] = {};
 	    glGetBooleanv (GL_COLOR_WRITEMASK, colorMask);
@@ -1379,7 +1379,7 @@ void CImage::loadPuppetBlendMesh (const std::vector<char>& data) {
     this->m_blendMap.material = mesh->material;
 }
 
-// pass flags 0x10 LIGHTING / 0x8 REFLECTION (sub_140209540)
+// pass flags 0x10 LIGHTING / 0x8 REFLECTION
 bool CImage::hasLitMaterial () const {
     const auto& materialPasses = this->getImage ().model->material->passes;
 
@@ -1396,8 +1396,8 @@ bool CImage::hasLitMaterial () const {
     return enabled ("LIGHTING") || enabled ("REFLECTION");
 }
 
-// sub_140209540: lit materials draw texture + flag 2 mesh into _rt_imageLayerAlbedo_<id>, else an offscreen layer's
-// base draw (sub_140207B50) puts the mesh over the texture. Never for layers drawn straight to the scene
+// lit materials draw texture + flag 2 mesh into _rt_imageLayerAlbedo_<id>, else an offscreen layer's
+// base draw puts the mesh over the texture. Never for layers drawn straight to the scene
 void CImage::setBlendMapMatrices (Effects::CPass* pass, const glm::mat4* projection) {
     static const glm::mat3 identityNormal (1.0f);
     pass->setModelViewProjectionMatrix (projection);

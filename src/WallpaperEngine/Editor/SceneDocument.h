@@ -18,7 +18,7 @@ class SceneDocument {
 public:
     static constexpr int VERSION = 5;
 
-    // the project a "new 2D wallpaper" starts with (editor notes section 2: clear colour 0.7, ambient and skylight
+    // the project a "new 2D wallpaper" starts with (clear colour 0.7, ambient and skylight
     // 0.3, bloom 2.0 / 0.65, fov 90, the chosen resolution as orthogonal projection)
     static SceneDocument blank2D (int width, int height);
     // the "3D Scene" template (2.8.42 editor, Windows VM 2026-11-27: a fresh one is eight `general` keys, no objects,

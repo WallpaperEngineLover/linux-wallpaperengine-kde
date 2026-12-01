@@ -25,7 +25,7 @@ using namespace WallpaperEngine::Data::Parsers;
 extern float g_Time;
 
 namespace {
-// vertex attributes in the order they're packed, bit in the mesh's format and size in bytes (sub_1401D9860)
+// vertex attributes in the order they're packed, bit in the mesh's format and size in bytes
 struct VertexComponent {
     uint32_t bit;
     uint32_t size;
@@ -59,7 +59,7 @@ struct CMesh::MdlMesh {
     std::vector<std::string> materials;
     /** position in the file, what the morph targets and clips' morph tracks refer to */
     uint32_t index = 0;
-    /** MDMP: the deltas' scale (g_MorphWeights[0]) and the targets packed into a texture (sub_1401D7760) */
+    /** MDMP: the deltas' scale (g_MorphWeights[0]) and the targets packed into a texture */
     float morphScale = 0.0f;
     std::shared_ptr<const TextureProvider> morphTexture = nullptr;
     /** script model data can leave the index buffer out, the vertices are then drawn as a list */
@@ -145,7 +145,7 @@ private:
     size_t m_offset = 0;
 };
 
-// the morph texture WE creates per mesh (format 19 = DXGI R16G16B16A16_SNORM, sub_1400D2A20), read by the vertex shader
+// the morph texture WE creates per mesh (format 19 = DXGI R16G16B16A16_SNORM), read by the vertex shader
 // at texel centers
 class MorphTexture final : public TextureProvider {
 public:
@@ -189,7 +189,7 @@ private:
 // real models pack a few hundred thousand texels, 16M is a 4096 x 4096 texture
 constexpr size_t MAX_MORPH_TEXELS = 16 * 1024 * 1024;
 
-// bounds = union of the mesh boxes (sub_1402617C0), before v17 boxes are zero; no width gives +-131072
+// bounds = union of the mesh boxes, before v17 boxes are zero; no width gives +-131072
 std::vector<MdlMesh> readMdlMeshes (
     const std::vector<char>& data, glm::vec3& boundsMin, glm::vec3& boundsMax, size_t& end, uint32_t& meshCount,
     std::vector<uint32_t>& meshFlags
@@ -326,8 +326,8 @@ std::vector<uint16_t> packMorphHalfs (
     return halfs;
 }
 
-// MDMP (sub_140261880): per mesh a u16 target count, then scale, vertex count and per target a u64, name and snorm16
-// blobs (positions, normals with 0x400, more with 0x800/0x1000, four with 0x2000) sub_1401D7760 packs every target's
+// MDMP: per mesh a u16 target count, then scale, vertex count and per target a u64, name and snorm16
+// blobs (positions, normals with 0x400, more with 0x800/0x1000, four with 0x2000); WE packs every target's
 // deltas into a square texture, positions or positions+normals interleaved, empty with 0x800; scaled by
 // g_MorphWeights[0]
 void loadMorphTargets (
@@ -443,7 +443,7 @@ public:
 
 	this->m_fboProvider = std::make_shared<FBOProvider> (this);
 
-	// sub_140224C70: SKINNING when the model has bones and the mesh blend indices, BONECOUNT with it
+	// SKINNING when the model has bones and the mesh blend indices, BONECOUNT with it
 	this->m_skinned = this->m_owner.getBoneCount () > 0 && (this->m_mesh.format & FORMAT_BLENDINDICES) != 0;
 	this->m_skinning.combos = {
 	    { "SKINNING", this->m_skinned ? 1 : 0 },
@@ -575,7 +575,7 @@ public:
 	glUniform1i (at.skinning, this->m_skinned ? 1 : 0);
 	this->uploadBones ();
 
-	// the caster gets the pass's MORPHING combos and its morph texture too (sub_140155FC0)
+	// the caster gets the pass's MORPHING combos and its morph texture too
 	const bool morphing = this->m_mesh.morphTexture != nullptr && this->m_owner.getBoneCount () > 0;
 
 	glUniform1i (at.morphing, morphing ? 1 : 0);
@@ -728,7 +728,7 @@ private:
 	}
     }
 
-    // sub_1402222A0: the mesh's active targets in index order (at most 11), sorted by weight from the largest down
+    // the mesh's active targets in index order (at most 11), sorted by weight from the largest down
     // (stable), g_MorphOffsets = (count, vertex count * target, ...), g_MorphWeights = (the deltas' scale, weights...)
     void uploadMorphWeights (const CasterLocations& at) const {
 	std::vector<std::pair<uint32_t, float>> active;
@@ -877,7 +877,7 @@ CMesh::CMesh (Wallpapers::CScene& scene, const Mesh& mesh) :
     this->registerProperty ("rootmotion", *mesh.rootMotion->value);
     this->registerProperty ("perspective", *mesh.perspective->value);
 
-    // animation layer property scripts run with the layer as thisObject, like an image's (sub_1402230C0)
+    // animation layer property scripts run with the layer as thisObject, like an image's
     for (size_t layerIndex = 0; layerIndex < mesh.animationLayers.size (); layerIndex++) {
 	this->registerAnimationLayerProperties (layerIndex, *mesh.animationLayers[layerIndex]);
     }
@@ -911,7 +911,7 @@ std::shared_ptr<ParsedModel> CMesh::parseModel (const std::vector<char>& data) {
 }
 
 void CMesh::setup () {
-    // sub_14021AD10: a number is a script's model data, which the layer keeps a reference to
+    // a number is a script's model data, which the layer keeps a reference to
     if (this->m_mesh.modelData.has_value ()) {
 	this->m_modelData = this->getScene ().acquireModelData (*this->m_mesh.modelData);
 
@@ -951,7 +951,7 @@ void CMesh::setup () {
     this->m_cullMin = this->m_boundsMin;
     this->m_cullMax = this->m_boundsMax;
 
-    // v13+ have sections after the meshes, MDLS and clips load like a puppet's (sub_140261880)
+    // v13+ have sections after the meshes, MDLS and clips load like a puppet's
     if (findMdlSection (data, end, "MDLS").has_value ()) {
 	LWE_ZONE ("model rig");
 	try {
@@ -963,7 +963,7 @@ void CMesh::setup () {
 	}
     }
 
-    // sub_140224C70: BONECOUNT is the bone count rounded up to a power of two, at least 16 and at most 128. Morph
+    // BONECOUNT is the bone count rounded up to a power of two, at least 16 and at most 128. Morph
     // targets only take effect on models with bones, their offsets all use the vertex count of the last mesh with a
     // morph texture (model +736)
     if (!this->m_rig.bones.empty ()) {
@@ -1075,7 +1075,7 @@ void CMesh::updateAnimation () {
 	return;
     }
 
-    // sub_14021C480 leaves hidden models alone, their layer clocks don't run either
+    // WE leaves hidden models alone, their layer clocks don't run either
     if (!this->m_mesh.groupVisible->value->getBool () || this->getScene ().isHiddenByAncestor (*this)) {
 	this->m_rig.clockTime = g_Time;
 	return;
@@ -1108,7 +1108,7 @@ void CMesh::rootMotionTurn (const glm::vec3& angles) {
 }
 
 void CMesh::updateBones () {
-    // g_Bones is a float4x3 array (its own constant buffer in WE, sub_1402222A0): the first three columns of every skin
+    // g_Bones is a float4x3 array (its own constant buffer in WE): the first three columns of every skin
     // matrix, model space bone times inverse bind
     const auto skin = this->m_rig.skinMatrices ();
     const size_t count = std::min<size_t> (skin.size (), static_cast<size_t> (this->m_boneCount));
@@ -1129,14 +1129,14 @@ void CMesh::render () {
 	return;
     }
 
-    // replaceData changed the shapes (the model data's listeners, sub_1401D6400)
+    // replaceData changed the shapes (the model data's listeners)
     if (this->m_modelData != nullptr && this->m_modelData->structure != this->m_modelStructure) {
 	this->buildModelDataParts ();
     }
 
     this->updateMatrices ();
 
-    // renderer +284 bit 0, set for every scene (sub_140186C90)
+    // renderer +284 bit 0, set for every scene
     if (this->outsideFrustum (this->getScene ().getCullViewProjection ())) {
 	return;
     }
@@ -1179,7 +1179,7 @@ void CMesh::updateMatrices () {
 
     this->m_modelMatrix = model;
     // WE scales each axis of the model matrix to unit length with a fast inverse square root (uniform setter
-    // sub_1400D8300 case 0xE), so non-uniform scale doesn't stretch the normals and tangents (3734636606's floor)
+    // WE), so non-uniform scale doesn't stretch the normals and tangents (3734636606's floor)
     const auto inverseLength = [] (const float squared) {
 	const auto estimate = std::bit_cast<float> (0x5F375A86u - (std::bit_cast<uint32_t> (squared) >> 1));
 	return (1.5f - squared * 0.5f * estimate * estimate) * estimate;
@@ -1191,7 +1191,7 @@ void CMesh::updateMatrices () {
     }
     this->m_viewProjection = scene.getWorldViewProjection (this->m_mesh.perspective->value->getBool ());
 
-    // orthographic scenes with camera parallax translate the view of every object, models too (sub_14018AAC0),
+    // orthographic scenes with camera parallax translate the view of every object, models too,
     // by the same offset images get; it's in the y down space, the view here is WE's y up world
     if (!camera.isPerspective () && scene.getScene ().camera.parallax.enabled->value->getBool ()) {
 	const glm::vec2 offset = scene.getParallaxOffset (this->m_mesh);
@@ -1205,7 +1205,7 @@ void CMesh::updateMatrices () {
 	this->m_eyePosition = camera.getEye ();
     } else {
 	// the renderer eye like every pass gets it, in 2D scenes 2000 units out over the scene center plus the camera
-	// (end of sub_1401891A0)
+	// (end)
 	this->m_eyePosition = scene.getFog ().eyeWorld;
     }
 }
@@ -1216,7 +1216,7 @@ void CMesh::renderShadowCaster (
 ) {
     this->updateMatrices ();
 
-    // skip shadow viewports whose frustum has the bounding sphere fully outside a plane (sub_1402222A0)
+    // skip shadow viewports whose frustum has the bounding sphere fully outside a plane
     if (this->outsideFrustum (cullViewProjection)) {
 	return;
     }

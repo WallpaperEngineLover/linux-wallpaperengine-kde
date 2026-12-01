@@ -24,7 +24,7 @@ bool EffectConditions::holds (const ComboMap& combos) const {
     });
 }
 
-// sub_1401EA500 picks the size, sub_1400D2C60 divides it by the scale
+// WE picks the size and divides it by the scale
 glm::uvec2 FBO::bufferSize (const glm::vec2 objectSize) const {
     int bufferWidth
 	= this->width.has_value () ? static_cast<int> (*this->width) : std::max (static_cast<int> (objectSize.x), 4);

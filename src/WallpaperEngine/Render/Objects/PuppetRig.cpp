@@ -39,7 +39,7 @@ constexpr uint32_t PuppetClockPaused = 0x20000000;
 constexpr uint32_t PuppetClockStopped = 0x40000000;
 constexpr uint32_t PuppetClockBackwards = 0x80000000;
 
-// WE's timeline step (2.8.42 sub_1401A9F60, fmodf results taken from the asm): loops wrap, mirrors turn around at
+// WE's timeline step (2.8.42, fmodf results taken from the asm): loops wrap, mirrors turn around at
 // either end, single clips stop on their end
 void stepPuppetClock (
     PuppetActiveAnimation& clock, float duration, float delta, std::vector<std::string>* fired = nullptr
@@ -66,7 +66,7 @@ void stepPuppetClock (
 	}
     };
 
-    // events passed since the last time, including across a loop wrap (0x1401aa0b9)
+    // events passed since the last time, including across a loop wrap
     if (delta > 0.0f) {
 	fire ([&clock, time] (float at) { return at >= clock.time && time > at; });
     } else {
@@ -115,7 +115,7 @@ void stepPuppetClock (
     }
 }
 
-// sub_14026C8B0: blend, faded in over the first min(duration / 2, blendtime) seconds and out over the last ones. A
+// blend, faded in over the first min(duration / 2, blendtime) seconds and out over the last ones. A
 // clip that doesn't stop on its end drops the fade in once it is done
 float puppetLayerWeight (PuppetActiveAnimation& layer, float duration) {
     const float blendTime = layer.blendTime;
@@ -223,8 +223,8 @@ void readPuppetExtras (const BinaryReader& reader, uint16_t extraCount, PuppetBo
 }
 
 // a flag byte and then a matrix per bone and per extra record: the rest pose. The vertices and the inverse bind
-// matrices stay in the bone records' space (sub_1401FBAE0), the pose starts from these when they are there
-// (sub_1401FDF90), so a puppet whose parts sit apart in its texture's layout (3227072870) gets put together
+// matrices stay in the bone records' space, the pose starts from these when they are there, so a puppet whose parts sit
+// apart in its texture's layout (3227072870) gets put together
 void readPuppetRestPose (const BinaryReader& reader, PuppetBoneSet& result) {
     if (reader.next () == 0) {
 	return;
@@ -336,7 +336,7 @@ void readPuppetIKChains (const BinaryReader& reader, PuppetIKRig& ik) {
     }
 }
 
-// the two blocks sub_140261880 reads before the per bone collision capsules: bone lengths with their child
+// the two blocks WE reads before the per bone collision capsules: bone lengths with their child
 // directions, and the IK chains. Chains and extras are only linked to the bones when the reads were clean
 void readPuppetIK (const BinaryReader& reader, PuppetBoneSet& result) {
     auto& ik = result.ik;
@@ -375,7 +375,7 @@ void readPuppetIK (const BinaryReader& reader, PuppetBoneSet& result) {
     }
 }
 
-// flag byte + cursor box test order (sub_1401FD690), MDLS v3+ another flag byte + bone draw order
+// flag byte + cursor box test order, MDLS v3+ another flag byte + bone draw order
 void readPuppetOrders (const BinaryReader& reader, int version, size_t nextSectionOffset, PuppetBoneSet& result) {
     const auto atEnd = [&reader, nextSectionOffset] () {
 	return !reader.base ().good () || static_cast<size_t> (reader.base ().tellg ()) >= nextSectionOffset;
@@ -433,7 +433,7 @@ PuppetBoneSet parsePuppetBones (const BinaryReader& reader, size_t mdlsOffset) {
 	throw std::runtime_error ("the skeleton is cut short");
     }
 
-    // the rest of MDLS as 2.8.42 reads it (sub_140261880), only the two counts matter here
+    // the rest of MDLS as 2.8.42 reads it, only the two counts matter here
     const int version = static_cast<int> (std::strtol (header + 4, nullptr, 10));
 
     if (version < 2 || result.bones.size () != boneCount) {
@@ -541,7 +541,7 @@ struct PuppetAttachmentPointSet {
 };
 
 // Parses the optional MDAT section (named attachment points other objects can follow, e.g. scene.json's "attachment":
-// "orb"). 2.8.42 reads a u16 count, then per point a u16 bone, the name and a 64 byte matrix (sub_140261880). Keeps
+// "orb"). 2.8.42 reads a u16 count, then per point a u16 bone, the name and a 64 byte matrix. Keeps
 // the points parsed so far and stops at the first implausible entry
 PuppetAttachmentPointSet
 parsePuppetAttachmentPoints (const BinaryReader& reader, size_t mdatOffset, uint32_t boneCount) {
@@ -649,7 +649,7 @@ void readBoneTracks (
     clip.boneFlags.assign (boneCount, 0);
 
     for (uint32_t boneIndex = 0; boneIndex < boneCount && valid; boneIndex++) {
-	// bit 0 keeps the bone out of this clip, the blend masks it (2.8.42 sub_140261880)
+	// bit 0 keeps the bone out of this clip, the blend masks it (2.8.42)
 	clip.boneFlags[boneIndex] = reader.nextUInt32 ();
 	clip.boneAnimated[boneIndex] = (clip.boneFlags[boneIndex] & 1) == 0;
 
@@ -879,7 +879,7 @@ bool readClipBody (
 }
 
 // Parses every baked animation clip out of the MDLA section (see docs/rendering/MDL_FILES.md), laid out like
-// 2.8.42 reads it (sub_140261880). Only the bone tracks are used, everything after them is skipped by its size.
+// 2.8.42 reads it. Only the bone tracks are used, everything after them is skipped by its size.
 std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
     const BinaryReader& reader, size_t mdlaOffset, uint32_t expectedBoneCount, const PuppetBoneSet& rig,
     uint32_t meshCount
@@ -912,7 +912,7 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 	const uint32_t flags = reader.nextUInt32 ();
 	const uint32_t boneCount = reader.nextUInt32 ();
 
-	// the loader (sub_140261880) takes the clip's own bone count and compares it with nothing: a clip may name
+	// the loader takes the clip's own bone count and compares it with nothing: a clip may name
 	// fewer bones than the rig has (the last two clips of koopa_troopa name none), the bones past its tracks are
 	// left alone
 	constexpr uint32_t maxPlausibleFrameCount = 100000;
@@ -971,7 +971,7 @@ glm::mat4 WallpaperEngine::Render::Objects::samplePuppetBoneChain (
     const std::vector<PuppetBone>& bones, const PuppetAnimationClip& clip, int bone, uint32_t frame0, uint32_t frame1,
     float alpha
 ) {
-    // sub_140267F00 (sub_140267580 for one frame): the bone's local matrices up the parent chain, translate * rotate
+    // WE: the bone's local matrices up the parent chain, translate * rotate
     // without the scale, the rotation slerped
     glm::mat4 result (1.0f);
 
@@ -1046,7 +1046,7 @@ void PuppetRig::load (const std::vector<char>& data, size_t sections, uint32_t m
     this->hasRestPose
 	= std::ranges::any_of (this->bones, [] (const PuppetBone& bone) { return bone.restLocal != bone.bindLocal; });
 
-    // sub_140261880 walks the sections after the meshes in whatever order they come: every one is "TAGnnnn\0" and the
+    // WE walks the sections after the meshes in whatever order they come: every one is "TAGnnnn\0" and the
     // absolute offset of the next one, an empty tag or the end of the file ends it. MDAT holds attachment points, MDMP
     // morph targets (read by the model), MDLA the clips
     size_t offset = sections;
@@ -1100,8 +1100,8 @@ void PuppetRig::load (const std::vector<char>& data, size_t sections, uint32_t m
 }
 
 void PuppetRig::addSceneLayers (const std::vector<ImageAnimationLayerUniquePtr>& sceneLayers) {
-    // a layer plays the clip whose id is its "animation" value, layers without a match are dropped (2.8.42
-    // sub_1401FCC20); layer and clip names don't have to agree (3521337568's "j" plays "动画 1")
+    // a layer plays the clip whose id is its "animation" value, layers without a match are dropped (2.8.42); layer and
+    // clip names don't have to agree (3521337568's "j" plays "动画 1")
     for (size_t index = 0; index < sceneLayers.size (); index++) {
 	this->addLayer (*sceneLayers[index], nullptr, index, false);
     }
@@ -1156,7 +1156,7 @@ PuppetActiveAnimation* PuppetRig::findLayer (size_t serial) {
     return it == this->layers.end () ? nullptr : &*it;
 }
 
-// sub_1401FCC20: the layer plays the clip whose id is its "animation", without one it isn't created. autosort puts it
+// the layer plays the clip whose id is its "animation", without one it isn't created. autosort puts it
 // after the last non-additive layer, "index" at that position (never past the last one), otherwise it goes last
 bool PuppetRig::addLayer (
     const ImageAnimationLayer& layer, ImageAnimationLayerUniquePtr owned, size_t serial, bool autoRemove
@@ -1172,7 +1172,7 @@ bool PuppetRig::addLayer (
 	return false;
     }
 
-    // sub_1401A8C10: "mirror" sets flag 1, "single" flag 2, anything else loops; starts at 0, playing
+    // "mirror" sets flag 1, "single" flag 2, anything else loops; starts at 0, playing
     uint32_t flags = 0;
     if (strcasecmp (match->mode.c_str (), "mirror") == 0) {
 	flags |= PuppetClockMirror;
@@ -1221,7 +1221,7 @@ std::optional<size_t> PuppetRig::getLayerAt (int64_t index) const {
 }
 
 std::optional<size_t> PuppetRig::findLayerByName (const std::string& name) const {
-    // sub_14020E910 keeps the last layer with that name
+    // WE keeps the last layer with that name
     std::optional<size_t> result = std::nullopt;
 
     if (name.empty ()) {
@@ -1237,7 +1237,7 @@ std::optional<size_t> PuppetRig::findLayerByName (const std::string& name) const
     return result;
 }
 
-// sub_14020EA30: a config without blendin/blendout fades both ways. A clip name looks the clip up by name and puts its
+// a config without blendin/blendout fades both ways. A clip name looks the clip up by name and puts its
 // id into the config, an object is the layer JSON itself with the config's keys written over it
 std::optional<size_t> PuppetRig::createLayer (
     const Data::JSON::JSON& animation, const Data::JSON::JSON& config, bool autoRemove, const Project& project
@@ -1283,7 +1283,7 @@ std::optional<size_t> PuppetRig::createLayer (
 
     const size_t serial = this->nextLayerSerial++;
 
-    // sub_1401A38F0 hands out a fresh id when the config has none
+    // WE hands out a fresh id when the config has none
     if (!layerJson.contains ("id") || !layerJson["id"].is_number ()) {
 	layerJson["id"] = static_cast<int> (serial);
     }
@@ -1318,7 +1318,7 @@ bool PuppetRig::destroyLayer (size_t serial) {
     return this->removeLayers ([serial] (const PuppetActiveAnimation& layer) { return layer.serial == serial; }) > 0;
 }
 
-// sub_1401FDF90, after the pose: a layer that ended runs its ended callbacks, a playSingleAnimation() one is removed
+// after the pose: a layer that ended runs its ended callbacks, a playSingleAnimation one is removed
 std::vector<std::string> PuppetRig::takeFiredEvents () { return std::exchange (this->firedEvents, {}); }
 
 void PuppetRig::finishEndedLayers (const std::function<void (size_t)>& dispatch) {
@@ -1372,7 +1372,7 @@ std::vector<glm::mat4> PuppetRig::layerImageBindModel () const {
 std::vector<PuppetActiveAnimation> PuppetRig::takeRemovedLayers () { return std::exchange (this->removedLayers, {}); }
 
 void PuppetRig::updateMorphWeights (const std::vector<PuppetLayerSample>& samples) {
-    // sub_14021C480: every mesh's weights start at zero each frame, then the layers apply theirs in order. A layer at
+    // every mesh's weights start at zero each frame, then the layers apply theirs in order. A layer at
     // full weight sets them (a weight of about 0 switches the target off), additive ones add theirs kept between
     // the two values, the others blend towards theirs and clamp to 0..1. Layers at zero weight are skipped
     for (auto& mesh : this->morphWeights) {
@@ -1482,7 +1482,7 @@ struct PuppetRig::PoseChannel {
 	}
     }
 
-    // one layer's clip samples: blended towards (sub_1401F9020) or added as the difference from rest (sub_1401F9820)
+    // one layer's clip samples: blended towards or added as the difference from rest
     template <typename Items, typename Tracks, typename Animated>
     void blend (const PuppetLayerSample& sample, const Items& items, const Tracks& tracks, const Animated& animated) {
 	for (size_t i = 0; i < items.size (); i++) {
@@ -1558,7 +1558,6 @@ std::vector<PuppetLayerSample> PuppetRig::blendLayers (
 
 	const float time = candidate.time;
 
-	// sub_140170580
 	const int lastFrame = static_cast<int> (clip.frameCount) - 1;
 	const int frame0 = std::clamp (static_cast<int> (time / frameTime), 0, lastFrame);
 	PuppetLayerSample sample { .clip = &clip,
@@ -1568,7 +1567,7 @@ std::vector<PuppetLayerSample> PuppetRig::blendLayers (
 				   .weight = puppetLayerWeight (candidate, duration),
 				   .additive = candidate.additive };
 
-	// models only (sub_14021C480): a clip with flags & 1 and without 0x400 plays the frames of the clip its record
+	// models only: a clip with flags & 1 and without 0x400 plays the frames of the clip its record
 	// names, from frameStart on
 	if (host != nullptr && (clip.flags & 0x401) == 1 && clip.rootMotion.has_value ()
 	    && clip.rootMotion->clip < this->clips.size ()) {
@@ -1622,9 +1621,9 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 	return;
     }
 
-    // WE's layer blend (2.8.42 sub_1401FDF90, models sub_14021C480): bones start at the MDLS rest pose, each visible
-    // layer steps its clock (dt * rate) and blends towards its clip's sample (sub_1401F9020) or adds its difference
-    // from rest when additive (sub_1401F9820); bones flagged off in a clip keep what they have
+    // WE's layer blend (2.8.42, models): bones start at the MDLS rest pose, each visible
+    // layer steps its clock (dt * rate) and blends towards its clip's sample or adds its difference
+    // from rest when additive; bones flagged off in a clip keep what they have
     const float dt = this->clockTime < 0.0f ? 0.0f : std::max (g_Time - this->clockTime, 0.0f);
     this->clockTime = g_Time;
 
@@ -1639,7 +1638,7 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
     this->poseAnimated
 	= !samples.empty () || this->hasPhysics || this->poseScripted || this->hasRestPose || this->hasIK;
 
-    // no scale (~0x1402012a0)
+    // no scale
     for (size_t i = 0; i < extraCount; i++) {
 	this->extraModel[i] = glm::translate (glm::mat4 (1.0f), extraChannel.positions[i])
 	    * glm::mat4_cast (extraChannel.orientations[i]);
@@ -1672,7 +1671,6 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
 
 void PuppetRig::updateConstraintWeights (const std::vector<PuppetLayerSample>& samples) {
     // puppet +592 persists across frames, zeroed only by a first layer that isn't a full weight set
-    // (0x1401fee2e..0x1401fee87)
     for (size_t layer = 0; layer < samples.size (); layer++) {
 	const auto& sample = samples[layer];
 	const auto& tracks = sample.clip->constraintTracks;
@@ -1703,7 +1701,7 @@ void PuppetRig::updateConstraintWeights (const std::vector<PuppetLayerSample>& s
 }
 
 void PuppetRig::updateBlendMap (const std::vector<PuppetLayerSample>& samples) {
-    // instance +848 persists across frames: set, lerp or add per layer (0x1401ff041..0x1401ffa18)
+    // instance +848 persists across frames: set, lerp or add per layer
     for (const auto& sample : samples) {
 	const auto& tracks = sample.clip->blendTracks;
 	const bool direct = WallpaperEngine::Data::Utils::sameFloat (sample.weight, 1.0f) && !sample.additive;
@@ -1858,7 +1856,7 @@ void PuppetRig::composePose (
     const size_t count = parents.size ();
     const float dt = std::max (g_Time - g_TimeLast, 0.0f);
 
-    // sub_1401FDF90 swaps the current and previous scene matrices first, so whatever a script wrote into the current
+    // WE swaps the current and previous scene matrices first, so whatever a script wrote into the current
     // ones last frame is what the physics compares against
     const bool hasPrevious = this->boneScene.size () == count;
     if (hasPrevious) {
@@ -1898,7 +1896,7 @@ void PuppetRig::composePose (
 	    self (self, static_cast<size_t> (parent));
 	}
 
-	// posed by the solver (~0x140201300)
+	// posed by the solver
 	if ((this->bones[index].type & 2) && this->bones[index].chain < 0) {
 	    scene[index] = object * model[index];
 	    local[index] = parented ? glm::inverse (model[parent]) * model[index] : model[index];
@@ -1938,7 +1936,6 @@ void PuppetRig::composePose (
 		});
 	    });
 
-	    // sub_14026F4C0
 	    applyPuppetChainConstraints (this->ik, solved, this->constraintWeights, model, this->extraModel);
 
 	    if (rope) {
@@ -2001,7 +1998,7 @@ std::optional<glm::mat4> PuppetRig::attachmentMatrix (int index) const {
 const glm::mat4& PuppetRig::getBoneTransform (int bone) const { return this->boneScene[bone]; }
 
 namespace {
-// sub_1401853C0, no t >= 0 check
+// no t >= 0 check
 bool lineHitsBox (const glm::vec3& origin, const glm::vec3& direction, const glm::vec3& extents, float& enter) {
     float leave = std::numeric_limits<float>::max ();
     enter = std::numeric_limits<float>::lowest ();
@@ -2068,7 +2065,7 @@ std::optional<std::string> PuppetRig::modelHitBox (
 }
 
 void PuppetRig::setBoneTransform (int bone, const glm::mat4& transform, const glm::mat4& objectWorld) {
-    // sub_14020F350: only this bone, its children keep their matrices until the next update
+    // only this bone, its children keep their matrices until the next update
     this->boneScene[bone] = transform;
     this->boneModel[bone] = glm::inverse (objectWorld) * transform;
     this->poseScripted = true;
@@ -2080,7 +2077,7 @@ const glm::mat4& PuppetRig::getLocalBoneTransform (int bone) const { return this
 void PuppetRig::setLocalBoneTransform (int bone, const glm::mat4& transform, const glm::mat4& objectWorld) {
     this->boneLocal[bone] = transform;
 
-    // sub_14020DB40: the bone and every later bone whose parent was touched, in index order
+    // the bone and every later bone whose parent was touched, in index order
     const glm::mat4& object = objectWorld;
     std::set<int> touched;
 
@@ -2110,7 +2107,7 @@ void PuppetRig::applyBonePhysicsImpulse (int bone, const glm::vec3& directional,
 }
 
 void PuppetRig::resetBonePhysics (int bone) {
-    // sub_140210E10, rope joints included
+    // rope joints included
     if (bone >= 0 && static_cast<size_t> (bone) < this->physicsState.size ()) {
 	this->physicsState[bone] = {};
     }

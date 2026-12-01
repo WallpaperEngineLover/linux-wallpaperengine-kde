@@ -13,7 +13,7 @@ namespace WallpaperEngine::Scripting {
 /**
  * Script localStorage files in wallpaper64.exe 2.8.42's format: "LSBK0001", u32 count, then per entry sha1 hex key
  * (40 bytes), u32 size, value ("LSKV0001" + JSON). Global store = sha1hex(path), screen store = sha1hex(path + screen).
- * Written when the last user lets go (sub_140186340) or at exit.
+ * Written when the last user lets go or at exit.
  */
 class LocalStorage {
 public:

@@ -77,7 +77,7 @@ nlohmann::json
 changeLightType (const nlohmann::json& object, const std::string& type, int sceneWidth, bool perspective);
 
 // Fills `iksets` and `controllers` of a puppet object from the IK settings of its bones' `constraints`, the way the
-// original's editor does when it saves (wallpaperui sub_1402FE830): every bone with `ik` ends a chain of `ikd`
+// original's editor does when it saves: every bone with `ik` ends a chain of `ikd`
 // parents (the preset ik2limbs has 2, ikrope4 4); the marked bones of a tree become one set, cut into subbases and
 // chains at the branches; a chain of three or more joints whose end bone asks for the orientation controller
 // (`ikg`) gets a pole controller, every end bone a target controller. Checked against the real editor's saves (tbr,

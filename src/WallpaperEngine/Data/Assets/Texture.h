@@ -68,7 +68,7 @@ enum TextureFormat {
     TextureFormat_RGBa1010102 = 13,
     TextureFormat_RGBA16161616f = 14,
     TextureFormat_RGB161616f = 15,
-    /** The rest only have an FBO format name (sub_1401E53A0) */
+    /** The rest only have an FBO format name */
     TextureFormat_R32f = 16,
     TextureFormat_RGBA16161616 = 17,
     TextureFormat_RGB161616 = 18,
@@ -90,14 +90,14 @@ enum TextureFlags {
     TextureFlags_Volume = 64,
     TextureFlags_AlphaChannelPriority = 524288, // Indicates RG88/R8 format where alpha is in G/R channel
     /** PBR masks: bit 0x100000 << i marks the sampler's i-th "components" entry as painted (metallic, roughness,
-     *  reflection, emissive for generic shaders), which turns its combo on (wallpaper64.exe 2.8.42 sub_14016C800) */
+     *  reflection, emissive for generic shaders), which turns its combo on */
     TextureFlags_MaskComponents = 0xF00000,
     TextureFlags_All = TextureFlags_NoInterpolation | TextureFlags_ClampUVs | TextureFlags_IsGif
 	| TextureFlags_ClampUVsBorder | TextureFlags_Video | TextureFlags_Volume | TextureFlags_AlphaChannelPriority
 	| TextureFlags_MaskComponents,
 };
 
-// part of a mipmap swapped in while a user property condition holds (TEXB0004, sub_14015C8D0)
+// part of a mipmap swapped in while a user property condition holds (TEXB0004)
 struct MipmapPatch {
     uint32_t key = 0;
     uint32_t x = 0;
@@ -145,7 +145,7 @@ struct Frame {
 };
 
 struct Texture {
-    /** The number after TEXB / TEXS (sub_14015E580) */
+    /** The number after TEXB / TEXS */
     uint32_t containerVersion = 0;
     uint32_t animatedVersion = 0;
     uint32_t flags = TextureFlags_NoFlags;
@@ -161,7 +161,7 @@ struct Texture {
     FIF freeImageFormat = FIF_UNKNOWN;
     bool isVideoMp4 = false;
     bool isAnimatedGif = false;
-    /** The largest mip of every image was left out when the file was read (render scale 2, sub_14015C8D0) */
+    /** The largest mip of every image was left out when the file was read (render scale 2) */
     bool topMipSkipped = false;
     uint32_t imageCount = 0;
     std::vector<TextureCondition> conditions {};

@@ -244,7 +244,7 @@ json TimelineDialog::animation () const {
 
 	    last = frame;
 
-	    // a key from the file keeps its handles, a new one gets the editor's default (sub_1402C7F00)
+	    // a key from the file keeps its handles, a new one gets the editor's default
 	    json key = { { "back", { { "enabled", true }, { "x", -1 }, { "y", 0 } } },
 			 { "front", { { "enabled", true }, { "x", 1 }, { "y", 0 } } },
 			 { "lockangle", true },

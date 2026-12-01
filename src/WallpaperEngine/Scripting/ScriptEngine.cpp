@@ -69,7 +69,7 @@ v8::MaybeLocal<v8::Module> resolveModule (
 }
 
 // scenescript64's lookup: the lowercased name under scripts/jsmodules/ plus ".js" ('WEMath' -> wemath.js), one module
-// per name like its resolver (sub_1816469C0)
+// per name like its resolver
 v8::MaybeLocal<v8::Module> ScriptEngine::importModule (const std::string& specifier) {
     const std::string name = Data::Utils::lowerCase (specifier);
 
@@ -169,7 +169,7 @@ static void setVector (DynamicValue& source, const glm::vec4& components) {
     }
 }
 
-// a vector property (scenescript64 sub_181620E10 cases 1-3): a number goes to every component, an object needs a
+// a vector property: a number goes to every component, an object needs a
 // number for each component of the property's own type, anything else leaves the property as it was
 static bool assignVector (v8::Isolate* isolate, v8::Local<v8::Value> val, DynamicValue& source) {
     const auto context = isolate->GetCurrentContext ();
@@ -240,7 +240,7 @@ bool WallpaperEngine::Scripting::jsToDynamicValue (
     if (val->IsInt32 ()) {
 	const int32_t number = val.As<v8::Int32> ()->Value ();
 
-	// the property keeps its own type (scenescript64 sub_181620E10), "alpha = 1" leaves alpha a float
+	// the property keeps its own type, "alpha = 1" leaves alpha a float
 	if (source.getType () == DynamicValue::Float) {
 	    source.update (static_cast<float> (number), DynamicValue::UpdateSource::Script);
 	} else {
@@ -331,8 +331,8 @@ struct PropertyTraits {
     std::span<const std::string_view> enumNames;
     std::string_view enumFallback;
     // objects keep "angles" in radians, scripts get degrees: scenescript64 2.8.42 converts every property whose
-    // descriptor has flag 4 on the way in (sub_1816208E0, * 57.29578) and out (sub_181620E10, * 0.017453292), and
-    // wallpaper64 only sets that flag on the object "angles" property (sub_1401E0530)
+    // descriptor has flag 4 on the way in and out, and
+    // wallpaper64 only sets that flag on the object "angles" property
     bool degrees = false;
     // an object's colour is held as a Vec4 here and is a Vec3 for scripts in WE (checked in live WE with
     // tools/wecompare/probes/script_types.py: `'w' in value` is false)
@@ -418,7 +418,7 @@ v8::Local<v8::Value> ScriptEngine::propertyToJs (DynamicValue& value, std::strin
     return this->dynamicToJs (degrees);
 }
 
-// scenescript64 (sub_181620E10, used for property scripts and layer setters) converts by the property's type and
+// scenescript64 converts by the property's type and
 // drops a value of the wrong kind: bool properties only take IsBoolean, int/float ones only IsNumber.
 // 3509578940's battery fill returns a number from its visible script and stays visible in WE
 static bool matchesPropertyType (v8::Local<v8::Value> val, const DynamicValue& target) {
@@ -469,7 +469,7 @@ void ScriptEngine::assignPropertyJsValue (
 	return;
     }
 
-    // scenescript64 (sub_181620E10, string descriptors) stores ToString of whatever the script assigns, only
+    // scenescript64 stores ToString of whatever the script assigns, only
     // undefined/null are ignored: 3577513994 sets a text layer to getDate()'s number
     if (target.getType () == DynamicValue::String && !val->IsString () && !val->IsNullOrUndefined ()) {
 	v8::TryCatch tryCatch (this->m_isolate);
@@ -639,7 +639,7 @@ ScriptEngine::Scope::Scope (const ScriptEngine& engine) :
     m_isolateScope (engine.m_isolate), m_handleScope (engine.m_isolate),
     m_contextScope (engine.m_context.Get (engine.m_isolate)) { }
 
-// one isolate and context per scene, like scenescript64's engine (sub_181647AA0)
+// one isolate and context per scene, like scenescript64's engine
 ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& mediaSource) :
     m_scene (scene), m_mediaSource (mediaSource) {
     this->m_unregisterMediaUpdateCallback
@@ -1306,7 +1306,7 @@ void ScriptEngine::queueScript (
 	return;
     }
 
-    // WE evaluates and then checks the module's status (sub_18164BFA0): with top level await V8 returns a promise
+    // WE evaluates and then checks the module's status: with top level await V8 returns a promise
     // and keeps a throw in the module instead of raising it
     const bool wasEvaluatingModuleBody = this->m_evaluatingModuleBody;
     this->m_evaluatingModuleBody = true;
@@ -1368,7 +1368,7 @@ void ScriptEngine::bindThisLayer (ScriptableObject& object, LoadedModule* module
 
     JS::set (context, global, "thisLayer", layer);
 
-    // thisObject is the module's owner (scenescript64 sub_18164E4D0 pushes the object given when the script was
+    // thisObject is the module's owner (WE pushes the object given when the script was
     // created, thisLayer the layer of the call): live WE has thisObject === thisLayer for layer properties
     if (module == nullptr || !module->thisObjectFactory) {
 	JS::set (context, global, "thisObject", layer);
@@ -1485,9 +1485,9 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
     this->notifyMediaUpdate (this->m_mediaSource.getMediaInfo (), MediaChange::Metadata, &module);
 }
 
-// the project's properties plus WE's own: sub_14010A520 drops the project's alignment/volume/rate/cameraparallax,
-// sub_140104B60 adds its defaults for the scene's flags (0xD0 plus volume/alignment/cameraparallax, sub_14010DF40)
-// and removes the disabled ones, sub_14010C650 a grey schemecolor. Sorted by name like WE's JSON object
+// the project's properties plus WE's own: WE drops the project's alignment/volume/rate/cameraparallax,
+// WE adds its defaults for the scene's flags (0xD0 plus volume/alignment/cameraparallax)
+// and removes the disabled ones, WE a grey schemecolor. Sorted by name like WE's JSON object
 v8::Local<v8::Object> ScriptEngine::initialUserProperties () {
     auto* isolate = this->m_isolate;
     const auto context = this->getContext ();
@@ -2081,7 +2081,7 @@ void ScriptEngine::notifyMediaUpdate (
 	return this->m_adapters.vec3->instantiate (dynamic);
     };
 
-    // sub_18164E4D0 cases 14 to 18
+    // WE cases 14 to 18
     const v8::Local<v8::Object> statusEvent = v8::Object::New (isolate);
 
     JS::set (context, statusEvent, "enabled", v8::Boolean::New (isolate, true));
@@ -2118,7 +2118,7 @@ void ScriptEngine::notifyMediaUpdate (
     std::vector<std::pair<const char*, v8::Local<v8::Value>>> events;
 
     if (only != nullptr) {
-	// on load (sub_140172830): status, then playback state, properties, thumbnail and timeline
+	// on load: status, then playback state, properties, thumbnail and timeline
 	events.emplace_back ("mediaStatusChanged", statusEvent);
 
 	if (media.available && media.playbackState != Media::MediaSource::Stopped) {

@@ -68,7 +68,7 @@ namespace {
 	}
 
 	// a straight walk from a vertex in a direction: the direction has to point into the mesh at every vertex on the
-	// way (sub_140322B80), and ends when the segment `seg` of the bone lies behind the vertex reached
+	// way, and ends when the segment `seg` of the bone lies behind the vertex reached
 	[[nodiscard]] bool visible (Vec dir, Vec seg, int start, Vec bone) const {
 	    int current = start;
 
@@ -130,7 +130,7 @@ namespace {
 	}
     };
 
-    // sub_14031F2C0: the three edge functions have the same sign (zero counts as positive), in single precision
+    // the three edge functions have the same sign (zero counts as positive), in single precision
     bool insideTriangle (Vec point, Vec a, Vec b, Vec c) {
 	const auto px = static_cast<float> (point.x);
 	const auto py = static_cast<float> (point.y);

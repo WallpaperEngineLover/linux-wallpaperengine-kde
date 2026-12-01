@@ -217,7 +217,7 @@ void CTexture::uploadImages (const UploadFormat& upload) const {
 
     glGetIntegerv (GL_MAX_TEXTURE_SIZE, &maxTextureSize);
 
-    // tightly packed rows like WE's D3D pitch (sub_1400EC220)
+    // tightly packed rows like WE's D3D pitch
     glGetIntegerv (GL_UNPACK_ALIGNMENT, &previousAlignment);
     glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
 
@@ -354,7 +354,7 @@ void CTexture::setupResolution () {
     }
 }
 
-// WE uploads the raw mips as their DXGI format (sub_1400D2A20, sub_1400EB090): RGB888/RGB565 are RGBA8, RGB161616f
+// WE uploads the raw mips as their DXGI format: RGB888/RGB565 are RGBA8, RGB161616f
 // RGBA16F, unknown RGBA8
 CTexture::UploadFormat CTexture::uploadFormat () const {
     if (this->m_header->freeImageFormat != FIF_UNKNOWN) {
@@ -433,7 +433,7 @@ void CTexture::setupOpenGLParameters (const uint32_t textureID) const {
 }
 
 GLuint CTexture::getTextureID (const uint32_t imageIndex) const {
-    // only asked for to bind it, WE transfers the video frame on every bind (sub_14015F0D0)
+    // only asked for to bind it, WE transfers the video frame on every bind
     if (this->m_player) {
 	this->m_player->markUsed ();
     }
@@ -511,7 +511,7 @@ void CTexture::update () const {
 	this->m_player->render ();
     }
 
-    // wallpaper64.exe 2.8.42 sub_1400EE9E0: once per frame AdvanceGIF with the frame's duration, a new frame is
+    // once per frame AdvanceGIF with the frame's duration, a new frame is
     // copied over the whole texture
     if (this->m_gif && !WallpaperEngine::Data::Utils::sameFloat (this->m_gifTime, g_Time)) {
 	this->m_gifTime = g_Time;

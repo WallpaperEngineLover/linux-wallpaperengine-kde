@@ -49,8 +49,8 @@ namespace {
 
     // The iteration order of the compiler's std::unordered_map<std::string, ...> (MSVC's list based hash container,
     // FNV-1a, 8 buckets growing by 8 until 512, a new element in front of its bucket's elements or at the end of the
-    // list for an empty bucket, a rehash moving every element in front of its new bucket's elements), as sub_1400A8530
-    // / sub_1400AA070 / sub_1400AB860 / sub_1400A5930 do it
+    // list for an empty bucket, a rehash moving every element in front of its new bucket's elements)
+    // / WE do it
     class MsvcOrder {
     public:
 	MsvcOrder () {
@@ -316,7 +316,7 @@ namespace {
 	std::vector<float> boneWeights;
     };
 
-    // sub_1400A6310: a key's quaternion as nine floats, then the transposition of sub_14009C020; the result is a
+    // a key's quaternion as nine floats, then the transposition; the result is a
     // glm::mat3's memory
     std::array<float, 9> rotationOf (const Assimp::Quat& q) {
 	const float x = q.x, y = q.y, z = q.z, w = q.w;
@@ -354,7 +354,7 @@ namespace {
 	return { t3, t2, t1 };
     }
 
-    // sub_140025730: the Euler angles of a bone's matrix, for the frames of a bone no channel animates
+    // the Euler angles of a bone's matrix, for the frames of a bone no channel animates
     std::array<float, 3> eulerOfMatrix (const mat4& m) {
 	std::array<float, 9> mat3 {};
 
@@ -369,7 +369,7 @@ namespace {
 
     using Quat = std::array<float, 4>;
 
-    // glm::quat (vec3 euler angles): the half angles' cosines and sines (sub_1400288B0 gets w, x, y, z)
+    // glm::quat (vec3 euler angles): the half angles' cosines and sines
     Quat quatOfAngles (const std::array<float, 3>& angles) {
 	const float h0 = angles[0] * 0.5f, h1 = angles[1] * 0.5f, h2 = angles[2] * 0.5f;
 	const float c0 = Ucrt::cosf (h0), s0 = Ucrt::sinf (h0);
@@ -380,7 +380,7 @@ namespace {
 		 (c0 * c1) * s2 - (s0 * s1) * c2 };
     }
 
-    // sub_1400A5B90: a * b
+    // a * b
     Quat quatMultiply (const Quat& a, const Quat& b) {
 	const float v3 = b[1], v5 = b[0], v6 = a[1], v7 = b[2], v8 = a[3], v9 = a[0], v10 = b[3], v11 = a[2];
 	const float v12 = (v3 * a[0]) + (v6 * b[0]);
@@ -425,7 +425,7 @@ namespace {
 	return out;
     }
 
-    // sub_1400A5730: the quaternion as a glm::mat3's memory (column major)
+    // the quaternion as a glm::mat3's memory (column major)
     std::array<float, 9> matrixOfQuat (const Quat& q) {
 	const float v3 = q[3], v4 = q[1], v5 = q[2];
 	const float v6 = v5 * v5, v7 = v5 * v3, v8 = v4 * v4, v9 = v4 * q[0], v10 = v4 * v5, v11 = v5 * q[0];
@@ -755,7 +755,7 @@ namespace {
 	return scale;
     }
 
-    // sub_1400A3470 and sub_1400A4D90: a mesh with blend shapes. The vertices a shape moves by more than 0.1 (squared
+    // a mesh with blend shapes. The vertices a shape moves by more than 0.1 (squared
     // 0.01) are the moved set A; the vertices of faces that have some of A are the boundary B, those of faces with none
     // the rest C; A takes B, and when C has less than 100 vertices A takes every vertex. The faces with all three
     // vertices in A make the morph mesh (vertices in the order the faces first use them), and when A is not everything
@@ -2026,7 +2026,7 @@ namespace {
 	    }
 	}
 
-	// the json `constraints`: the text of a bone's physics settings, then (sub_1400B0270) the defaults every bone
+	// the json `constraints`: the text of a bone's physics settings, then the defaults every bone
 	// with settings gets, `tp` from the direction to its farthest child in the bone's own frame
 	void applyConstraints () {
 	    for (const auto& [name, config] : options.constraints) {

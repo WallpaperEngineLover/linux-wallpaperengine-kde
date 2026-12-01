@@ -11,7 +11,6 @@ CLight::CLight (Wallpapers::CScene& scene, const Light& light, int slot) :
     this->registerProperty ("radius", *light.radius->value);
     this->registerProperty ("visible", *light.visible->value);
 
-    // sub_14025DA80
     const std::pair<const char*, const UserSettingUniquePtr&> properties[] = {
 	{ "light", light.typeName },
 	{ "castvolumetrics", light.castVolumetrics },

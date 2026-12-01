@@ -19,7 +19,7 @@ class CScene;
 namespace WallpaperEngine::Render::Objects {
 using namespace WallpaperEngine::Data::Model;
 
-// WE's sound object (2.8.42, off_140490AE8): one voice per file, play() stops all and starts a random one; loop moves
+// WE's sound object (2.8.42): one voice per file, play stops all and starts a random one; loop moves
 // on to another random file when one ends, random waits mintime..maxtime between files, single plays once. OpenAL
 // Soft 1.21.1 panning and attenuation reproduced for mono files
 class CSound final : public Scripting::ScriptableObject {
@@ -27,7 +27,7 @@ public:
     CSound (Wallpapers::CScene& scene, const Sound& sound);
     ~CSound () override;
 
-    /** Timers, volume changes and the spatial position, every frame for visible and hidden sounds (sub_1401F4F50) */
+    /** Timers, volume changes and the spatial position, every frame for visible and hidden sounds */
     void update (float dt);
 
     /** Overrides the volume (0-128) this sound's streams mix at instead of the global volume; nullopt = global */
@@ -81,7 +81,7 @@ private:
     [[nodiscard]] float masterVolume () const;
     /** AL_GAIN WE gives every voice: volume squared times the master volume */
     [[nodiscard]] float sourceGain () const;
-    /** Where WE puts the sound in OpenAL's listener space (sub_1401F5460) */
+    /** Where WE puts the sound in OpenAL's listener space */
     [[nodiscard]] glm::vec3 spatialPosition () const;
     [[nodiscard]] SourceParams sourceParams (const Voice& voice) const;
     [[nodiscard]] glm::vec2 outputGains (const Voice& voice) const;
@@ -106,7 +106,7 @@ private:
 
     float m_lastVolume = 0.0f;
     float m_lastMaster = 0.0f;
-    /** startsilent changes rewrite the flag even after play () cleared it (sub_14019B6B0) */
+    /** startsilent changes rewrite the flag even after play  cleared it */
     bool m_lastStartSilent = false;
     glm::vec3 m_position = glm::vec3 (0.0f);
     float m_reference = 1.0f;

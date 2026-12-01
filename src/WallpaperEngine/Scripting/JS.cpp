@@ -67,7 +67,7 @@ namespace {
 
 v8::Platform& platform () {
     // V8 initializes once per process and can't come back after V8::Dispose (), so it stays up until exit; every
-    // scene's isolate shares it like WE's scenescript64 (sub_180030400 under a once guard)
+    // scene's isolate shares it like WE's scenescript64
     static v8::Platform* instance = [] {
 	v8::Platform* created = v8::platform::NewDefaultPlatform ().release ();
 

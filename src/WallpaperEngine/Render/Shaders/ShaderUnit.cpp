@@ -644,8 +644,8 @@ std::vector<std::vector<std::string>> conditionalBranch (const std::string& sour
     return levels;
 }
 
-// WE resolves a shader's #if chain itself with its own expression evaluator before anything compiles it
-// (sub_14016B0E0, predefining SHADERVERSION 69), glslang's preprocessor would read some expressions differently
+// WE resolves a shader's #if chain itself with its own expression evaluator before anything compiles it, glslang's
+// preprocessor would read some expressions differently
 std::string resolveConditionals (std::string prefix, const std::string& body) {
     MacroTable macros = { { "SHADERVERSION", "69" } };
     prefix += body;
@@ -1200,8 +1200,8 @@ void ShaderUnit::preprocessVariables () {
 }
 
 void ShaderUnit::preprocessIncludes () {
-    // sub_140162100: #include lines are replaced by shaders/<name> in place, each file once per unit, else an empty
-    // line; WE's translator (sub_1400F5CB0) then hoists every attribute/varying/uniform so included code sees later
+    // #include lines are replaced by shaders/<name> in place, each file once per unit, else an empty
+    // line; WE's translator then hoists every attribute/varying/uniform so included code sees later
     // declarations. Here unconditional declarations move to where the first include starts
     std::set<std::string> included;
     std::string out;
@@ -1505,7 +1505,7 @@ void addDirectionalLights (std::string& out, const LightCounts& lights) {
 }
 
 std::string ShaderUnit::generateLightingV1 () const {
-    // wallpaper64.exe 2.8.42 sub_140169140, from the pass's LIGHTS_* defines (sub_1401A5C40). WE emits nothing when the
+    // from the pass's LIGHTS_* defines. WE emits nothing when the
     // pass's LIGHTING combo is 0; its default is only parsed after the requires, so the preprocessor decides that here
     const auto count = [this] (const std::string& name) {
 	for (const ComboMap* combos : { &this->m_overrideCombos, &this->m_combos }) {
@@ -3198,13 +3198,13 @@ std::string ShaderUnit::applyGeometryDialect (std::string source) const {
 }
 
 void ShaderUnit::parseComboConfiguration (const std::string& content, const int defaultValue) {
-    // require/requireany only decide whether the editor shows a combo, wallpaper64.exe (sub_140133B60) takes the
+    // require/requireany only decide whether the editor shows a combo, wallpaper64.exe takes the
     // default
     JSON data;
     try {
 	data = JSON::parseAsset (content);
     } catch (const std::exception& e) {
-	// WE skips a combo line that is not valid JSON without a word (sub_14016CE60), procedural_noise has a missing
+	// WE skips a combo line that is not valid JSON without a word, procedural_noise has a missing
 	// quote
 	sLog.out ("Ignoring combo metadata that is not valid JSON in shader ", this->m_file, ": ", e.what ());
 	return;
@@ -3290,7 +3290,7 @@ std::string dropNumberLeadingZeros (const std::string& content) {
 
 namespace {
 // WE only takes the comment as metadata when it parses to a JSON object and skips the uniform silently
-// otherwise (sub_14016CE60), a plain "// note" behind a uniform is common
+// otherwise, a plain "// note" behind a uniform is common
 std::optional<JSON> parseParameterMetadata (const std::string& content) {
     JSON data;
 

@@ -7,7 +7,7 @@
 #include "kiss_fft.h"
 
 namespace WallpaperEngine::Audio {
-// 64 band left/right spectrum like wallpaper64.exe's capture thread (sub_1400B2850): blocks of 2/3 the FFT size, no
+// 64 band left/right spectrum like wallpaper64.exe's capture thread: blocks of 2/3 the FFT size, no
 // overlap, bins folded on a pow(x, 0.25) curve, linear magnitude
 class SpectrumAnalyzer {
 public:

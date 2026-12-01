@@ -93,7 +93,7 @@ TEST_CASE ("An empty orthographic scene loads with its general settings") {
     REQUIRE (project->wallpaper != nullptr);
 }
 
-// sub_140186C90 starts the scene flags at 38 (bloom 2, camerafade 4, clearenabled 0x20) and only the keys a scene has
+// WE starts the scene flags at 38 (bloom 2, camerafade 4, clearenabled 0x20) and only the keys a scene has
 // change them; live WE on the Windows VM blooms a scene that has no "bloom" key
 TEST_CASE ("A scene without bloom or camerafade keys has both on") {
     ProjectDir dir;

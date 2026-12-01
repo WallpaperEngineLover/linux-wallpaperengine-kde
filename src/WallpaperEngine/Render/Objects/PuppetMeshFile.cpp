@@ -298,7 +298,7 @@ PuppetMeshHeader readPuppetMeshHeader (const std::vector<char>& data) {
     return header;
 }
 
-// sub_140261880 layout, falls back to the heuristic when UVs aren't last
+// WE layout, falls back to the heuristic when UVs aren't last
 std::optional<PuppetVertexLayout> readPuppetVertexLayout (const std::vector<char>& data, size_t meshHeaderSize) {
     const auto header = readPuppetMeshHeader (data);
     const uint32_t stride = CMesh::vertexStride (header.format);
@@ -475,7 +475,7 @@ std::optional<PuppetMeshFile> WallpaperEngine::Render::Objects::readPuppetMeshFi
 	file.sections = file.skeleton;
     }
 
-    // tag, flags, a second field, mesh count (sub_140261880)
+    // tag, flags, a second field, mesh count
     if (data.size () >= 21) {
 	std::memcpy (&file.meshCount, data.data () + 17, sizeof (file.meshCount));
     }

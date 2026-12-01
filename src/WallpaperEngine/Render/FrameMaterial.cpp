@@ -36,7 +36,7 @@ FrameMaterial::FrameMaterial (
 	this->m_combos.insert_or_assign (name, value);
     }
 
-    // scene wide defines (sub_1401A5C40)
+    // scene wide defines
     if (const auto* scene = owner.is<Wallpapers::CScene> () ? owner.as<Wallpapers::CScene> () : nullptr) {
 	if (scene->getCamera ().isOrthogonal ()) {
 	    this->m_combos.insert_or_assign ("SCENE_ORTHO", 1);

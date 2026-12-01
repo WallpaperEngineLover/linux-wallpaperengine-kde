@@ -27,13 +27,12 @@ void CParticle::setupPassCombos () {
     m_passOverride->combos["THICKFORMAT"] = 1;
     if (m_useRopeRenderer) {
 	m_passOverride->shaderOverride = "genericropeparticle";
-	// WE's renderer always defines GS_ENABLED (sub_140110630 sets renderer flag 8, sub_140162AC0 adds the define):
+	// WE's renderer always defines GS_ENABLED:
 	// each segment is one point the geometry shader turns into a strip, curved with TRAILSUBDIVISION midpoints
-	// (sub_1401D2340 cases 3 and 4)
 	m_passOverride->combos["GS_ENABLED"] = 1;
 	m_passOverride->combos["TRAILSUBDIVISION"] = m_ropeSubdivision;
 	// the renderer's orientation (0 screen, 1 upright, 2 fixed) picks the shader's facing; the geometry shader
-	// uses the eye direction only for 0 and g_OrientationForward otherwise (sub_1401D2340, both rope cases)
+	// uses the eye direction only for 0 and g_OrientationForward otherwise
 	m_passOverride->combos["ORIENTATION"] = m_particle.renderers.empty () ? 0 : m_particle.renderers[0].orientation;
     }
     if (m_spritesheetFrames > 0) {
@@ -48,7 +47,7 @@ void CParticle::setupPassCombos () {
 	m_passOverride->combos["TRAILRENDERER"] = 1;
     }
     if (m_useRopeRenderer && m_useTrailRenderer) {
-	// sub_1401D2340 case 4. WE leaves THICKFORMAT off here and packs a single size and color per point, the
+	// WE. WE leaves THICKFORMAT off here and packs a single size and color per point, the
 	// THICKFORMAT layout below repeats them as the end values, which the shader treats the same way
 	if (m_ropeUVScrolling) {
 	    m_passOverride->combos["TRAILSCROLLALPHA"] = 1;
@@ -231,7 +230,7 @@ void CParticle::setupGeometryCallbacks () {
 	[this] () {
 	    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &m_prevVAO);
 	    glBindVertexArray (m_vao);
-	    // WE has one rasterizer state for all objects (sub_140099050)
+	    // WE has one rasterizer state for all objects
 	    glFrontFace (GL_CW);
 	},
 	[this] () {
@@ -276,8 +275,8 @@ void CParticle::updateMatrices () {
 
     this->updateOrientation ();
 
-    // g_ViewRight / g_ViewUp (uniforms 0x1B / 0x1C, sub_1400D8300) are renderer +364 / +376: rows 0 and 1 of the view,
-    // the camera's right and up in the world (sub_14017FA70 0x1401801a0)
+    // g_ViewRight / g_ViewUp (uniforms 0x1B / 0x1C) are renderer +364 / +376: rows 0 and 1 of the view,
+    // the camera's right and up in the world
     m_viewRight = glm::vec3 (1.0f, 0.0f, 0.0f);
     m_viewUp = glm::vec3 (0.0f, 1.0f, 0.0f);
 
@@ -291,7 +290,7 @@ void CParticle::updateMatrices () {
 }
 
 void CParticle::updateOrientation () {
-    // sub_1402298B0: the camera's forward and up (renderer +352 / +376, -row 2 and row 1 of the view), the
+    // the camera's forward and up (renderer +352 / +376, -row 2 and row 1 of the view), the
     // system's world matrix as WE has it (local axes in its rows, so "v * M" is W * v here and "M * v" is
     // transpose (W) * v), forward and up worked out in the world and taken into the system's own frame
     const auto& camera = getScene ().getCamera ();
@@ -347,13 +346,13 @@ void CParticle::updateParticleViewProjection () {
 	m_viewProjectionMatrix = camera.getPerspective () * camera.getView ();
 	m_eyePosition = camera.getEye ();
     } else {
-	// particle file flags 4 (sub_1402366F0) and the object's "perspective" (sub_1402222A0) both switch to the
-	// perspective layer camera (sub_1401E5B60)
+	// particle file flags 4 and the object's "perspective" both switch to the
+	// perspective layer camera
 	const bool perspective = (m_particle.flags & 4) != 0 || m_particle.perspective->value->getBool ();
 	m_viewProjectionMatrix
 	    = perspective ? camera.getPerspectiveLayerViewProjection () : camera.getProjection () * camera.getLookAt ();
 	// g_EyePosition is the renderer eye like for every other pass, in 2D scenes 2000 units out over the scene
-	// center plus the camera (end of sub_1401891A0). The trail shader's ComputeParticleTrailTangents crosses the
+	// center plus the camera (end). The trail shader's ComputeParticleTrailTangents crosses the
 	// eye direction with the velocity, LIGHTING takes it as the sprite's normal
 	m_eyePosition = getScene ().getFog ().eyeWorld;
     }
@@ -361,7 +360,7 @@ void CParticle::updateParticleViewProjection () {
 
 void CParticle::updateParticleRenderVars () {
     if (m_useRopeRenderer && m_useTrailRenderer) {
-	// sub_1402366F0 renderer type 4: z is how far the history timer got, w the segment count the UVs span
+	// WE renderer type 4: z is how far the history timer got, w the segment count the UVs span
 	const auto segments = static_cast<float> (m_ropeSegments);
 	const float timeOffset = 1.0f - std::max (m_trailTimer, 0.0f) / m_trailInterval;
 	m_renderVar0 = m_ropeUVScrolling
@@ -518,8 +517,8 @@ void CParticle::copyRefractSource () const {
 	return;
     }
 
-    // WE resolves the bound target into _rt_FullFrameBuffer (sub_1402366F0 -> sub_1400D3310); under a passthrough layer
-    // that's its buffer, which only copies at the window's size (same color format, sub_1400D2A20), otherwise the
+    // WE resolves the bound target into _rt_FullFrameBuffer; under a passthrough layer
+    // that's its buffer, which only copies at the window's size (same color format), otherwise the
     // texture keeps the scene from before the layer, our scene buffer
     std::shared_ptr<const CFBO> source = getScene ().getFBO ();
 
@@ -549,7 +548,7 @@ void CParticle::copyRefractSource () const {
 }
 
 void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
-    // sub_1402308A0, the ropetrail vertex build without a geometry shader: every particle gets one strip through
+    // the ropetrail vertex build without a geometry shader: every particle gets one strip through
     // its position and its history, a quad per segment whether that history is filled yet or not
     const int segments = m_ropeSegments;
     const float uvScaleInverse = 1.0f / this->ropeUVScale ();
@@ -571,7 +570,7 @@ void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
 	    const float lengthSlot = m_ropeUVScrolling ? static_cast<float> (k) : trailLength;
 	    const float position = m_ropeUVScrolling ? static_cast<float> (k) - scroll : static_cast<float> (k);
 
-	    // sub_1402308A0 with a geometry shader: the same record once per segment, without the corner
+	    // WE with a geometry shader: the same record once per segment, without the corner
 	    if (m_geometryStage) {
 		float* v = &m_vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
 		const float values[ROPE_FLOATS_PER_VERTEX] = {
@@ -603,7 +602,7 @@ void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
 }
 
 void CParticle::buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset) {
-    // sub_1402308A0: a record per neighbouring pair with their neighbours as control points, UV length count / uvscale.
+    // a record per neighbouring pair with their neighbours as control points, UV length count / uvscale.
     // 2.8.42 zeroes the uvscrolling/uvsmoothing rate, scrolling gives -1 / uvscale shifted by dead particles
     const uint32_t count = m_particleCount;
     const float lengthSlot = (m_ropeUVScrolling ? -1.0f : static_cast<float> (count)) / this->ropeUVScale ();

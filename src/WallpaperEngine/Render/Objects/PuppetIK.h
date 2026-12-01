@@ -8,7 +8,7 @@
 #include <glm/glm.hpp>
 
 namespace WallpaperEngine::Render::Objects {
-/** A bone's IK JSON settings (2.8.42 sub_140265C30) */
+/** A bone's IK JSON settings (2.8.42) */
 struct PuppetBoneIK {
     enum Flags : uint32_t {
 	Gravity = 0x4,
@@ -31,7 +31,7 @@ struct PuppetBoneIK {
     static PuppetBoneIK parse (const std::string& text);
 };
 
-/** Scene gravity and wind (sub_1401988E0, sub_140198910) */
+/** Scene gravity and wind */
 struct PuppetRopeEnvironment {
     glm::vec3 gravity = glm::vec3 (0.0f, -1.0f, 0.0f);
     bool wind = false;
@@ -94,25 +94,24 @@ struct PuppetIKRig {
 
 glm::mat4 blendPuppetTransform (const glm::mat4& from, const glm::mat4& to, float weight);
 
-/** sub_14026F4C0 */
 void applyPuppetChainConstraints (
     const PuppetIKRig& rig, const PuppetIKChain& chain, const std::vector<float>& weights,
     std::vector<glm::mat4>& model, std::vector<glm::mat4>& extras
 );
 
-/** sub_14026DF30: clamps an "ikce" joint's x/y direction to its limits */
+/** clamps an "ikce" joint's x/y direction to its limits */
 void limitPuppetJointDirection (
     const PuppetBoneIK& settings, const glm::vec3& joint, const glm::vec3& parent, glm::vec3& direction
 );
 
-/** sub_14026EB60: Verlet rope step in world space, end pinned unless "ikfe" */
+/** Verlet rope step in world space, end pinned unless "ikfe" */
 void stepPuppetRopeChain (
     const PuppetIKRig& rig, const PuppetIKChain& chain, const std::vector<PuppetBoneIK>& ik,
     std::vector<glm::mat4>& model, const std::vector<glm::mat4>& extras, const glm::mat4& world,
     std::vector<PuppetRopeJoint>& joints, const PuppetRopeEnvironment& environment, float dt
 );
 
-/** sub_140271910: up to 10 FABRIK passes, then joints rotate from bind pose onto the solved directions */
+/** up to 10 FABRIK passes, then joints rotate from bind pose onto the solved directions */
 void solvePuppetIKChain (
     const PuppetIKRig& rig, const PuppetIKChain& chain, const std::vector<int>& parents,
     const std::vector<PuppetBoneIK>& ik, std::vector<glm::mat4>& model, const std::vector<glm::mat4>& extras,

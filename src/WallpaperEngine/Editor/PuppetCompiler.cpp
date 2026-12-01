@@ -157,7 +157,7 @@ namespace {
     }
 
     std::array<std::array<float, 3>, 3> rotationOf (const Vec3& angles) {
-	// the closed form of sub_140025860 (rows for row vectors), kept here as the column vector rotation
+	// the closed form of WE (rows for row vectors), kept here as the column vector rotation
 	const float cz = std::cos (angles.z), sz = std::sin (angles.z);
 	const float cy = std::cos (angles.y), sy = std::sin (angles.y);
 	const float cx = std::cos (angles.x), sx = std::sin (angles.x);
@@ -181,8 +181,8 @@ namespace {
 
     Vec3 scale (const Vec3& a, float f) { return { a.x * f, a.y * f, a.z * f }; }
 
-    // the face normals of the compiler's `sub_14000D290` and the tangents of `sub_14000D800` (accumulated from the uv
-    // derivatives, orthogonalised, handedness in w); the order of the float operations follows the decompile
+    // the face normals and the tangents (accumulated from the uv
+    // derivatives, orthogonalised, handedness in w); the order of the float operations follows the original compiler
     void normalsAndTangents (
 	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, std::vector<Vec3>& normals,
 	std::vector<std::array<float, 4>>& tangents
@@ -286,7 +286,7 @@ namespace {
 	}
     }
 
-    // the compiler's reading of a bone's blendrules (0x14000E2C0 line 4403): an object needs a string `target` (read
+    // the compiler's reading of a bone's blendrules: an object needs a string `target` (read
     // like atoi, a bone id), `mode` "origin" or "axis" (axis takes numeric amin / amax and a true chainalignaxis), a
     // string element is a target alone
     std::vector<BlendRule> readBlendRules (const json& list) {
@@ -512,7 +512,7 @@ namespace {
     }
 
     // the value between two keys: a cubic Bezier through their handles, its x solved against the frame by the
-    // compiler's bisection (sub_14000C9D0): the step starts at 0.999 and halves, the loop ends within 0.01 of the
+    // compiler's bisection: the step starts at 0.999 and halves, the loop ends within 0.01 of the
     // frame, so the curve is only reproduced to about 1e-3, as in the original
     float between (const Key& a, const Key& b, int frame) {
 	const float half = static_cast<float> (b.frame - a.frame) * 0.5f;
@@ -608,12 +608,12 @@ namespace {
 	return out;
     }
 
-    // sub_140025EF0: matrix times vector, the four column terms added in pairs
+    // matrix times vector, the four column terms added in pairs
     glm::vec4 transformPoint (const glm::mat4& m, const glm::vec4& v) {
 	return (m[0] * v.x + m[1] * v.y) + (m[2] * v.z + m[3] * v.w);
     }
 
-    // sub_140025BB0: matrix times matrix, every column summed from the left
+    // matrix times matrix, every column summed from the left
     glm::mat4 multiplyMatrices (const glm::mat4& a, const glm::mat4& b) {
 	glm::mat4 out;
 
@@ -626,7 +626,7 @@ namespace {
 	return out;
     }
 
-    // sub_140039AD0: the compiler's 4 x 4 inverse (cofactors, the operations in this order; glm's column major element
+    // the compiler's 4 x 4 inverse (cofactors, the operations in this order; glm's column major element
     // order)
     glm::mat4 compilerInverse (const glm::mat4& matrix) {
 	const float* a2 = &matrix[0][0];
@@ -714,7 +714,7 @@ namespace {
 	return json (std::strtod (std::string (text, end).c_str (), nullptr));
     }
 
-    // sub_1400AFD50: a bone with `ikce` true and a child gets ikrminl / ikrmaxl, the limits turned around the direction
+    // a bone with `ikce` true and a child gets ikrminl / ikrmaxl, the limits turned around the direction
     // the parent points at it: `ikrmin` / `ikrmax` are replaced by an explicit ikrminl / ikrmaxl when those are
     // numbers, 0 when none is (a string is no number); with the child on the positive side of the parent's z axis they
     // become pi - max and pi - min, else min - pi and max - pi. The compiler stops on such a bone without a parent, so
@@ -784,8 +784,7 @@ namespace {
 
     float thirdWord (const std::string& text) { return wordsOf (text)[2]; }
 
-    // glm::rotation ((1, 0, 0), to) as the compiler builds it (sub_1400B1950, w first) turned into a matrix
-    // (sub_1400B17D0), the columns of a column major 3x3
+    // glm::rotation ((1, 0, 0), to) as the compiler builds it turned into a matrix, the columns of a column major 3x3
     std::array<std::array<float, 3>, 3> rotationFromX (const std::array<float, 3>& to) {
 	float w, x, y, z;
 	const float cosine = (1.0f * to[0] + 0.0f * to[1]) + 0.0f * to[2];
@@ -930,7 +929,7 @@ namespace {
 	return fixed (carry[0] * scale) + " " + fixed (carry[1] * scale) + " " + fixed (carry[2] * scale);
     }
 
-    // the rest of the compiler's per bone constraint text (sub_1400B0270, shared by puppets and models): the nulls for
+    // the rest of the compiler's per bone constraint text: the nulls for
     // the keys it reads, the limit angles moved into the enabled axes, `tm`, `beforeTail` (what only puppets do) and
     // `tp`
     std::string physicsTail (
@@ -959,7 +958,7 @@ namespace {
 	const bool ikse = boolField (given, "ikse");
 	const bool rope = !ikse && hasString (given, "ikm") && given["ikm"].get<std::string> () == "rope";
 
-	// ikm is never kept, ikfe only for a rope bone (parser at 0x14000E2C0 line 4347)
+	// ikm is never kept, ikfe only for a rope bone (parser at WE line 4347)
 	for (const auto& [key, value] : given.items ()) {
 	    if (key != "preset" && key != "presetresponsiveness" && key != "layout" && key != "tp" && key != "ikm"
 		&& (key != "ikfe" || rope)) {
@@ -1668,7 +1667,7 @@ namespace {
 	put<uint16_t> (out, static_cast<uint16_t> (rig.controllers.size ()));
 
 	for (const auto& controller : rig.controllers) {
-	    // sub_140025860: the compiler's closed form Euler matrix (z, y, x), rows for row vectors, then the
+	    // the compiler's closed form Euler matrix (z, y, x), rows for row vectors, then the
 	    // translation row
 	    const float cz = std::cos (controller.angles.z), sz = std::sin (controller.angles.z);
 	    const float cy = std::cos (controller.angles.y), sy = std::sin (controller.angles.y);
@@ -2358,7 +2357,7 @@ namespace {
     }
 
     // `extrusion` with `depth.values` ("x y depth" in the mesh's centred space): the vertex depth of the real compiler
-    // (editor notes 37): an exact sample, else the three nearest by its slot rule weighted by distance
+    // an exact sample, else the three nearest by its slot rule weighted by distance
     void applyExtrusion (const json& puppet, std::vector<Vertex>& vertices) {
 	if (!extrusionOn (puppet)) {
 	    return;
@@ -2384,7 +2383,7 @@ namespace {
     }
 
     // `weights` samples {indices, localpos, weights}: every vertex takes the nearest sample's bone ids (mapped to bone
-    // positions) and weights as they are (editor notes 40)
+    // positions) and weights as they are
     bool applyWeights (
 	const json& puppet, std::vector<Vertex>& vertices, const std::map<int, uint32_t>& positionOfId,
 	std::vector<bool>& skinned
@@ -2538,8 +2537,7 @@ namespace {
     // `puppet.referencepose`: {id, alpha, transform} per bone that is not at rest, `transform` the 16 numbers of the
     // matrix as the file stores it (row by row for row vectors). The bone's matrix in the file becomes its local one
     // times the pose, the vertices follow the posed bones, and the file keeps the bind pose in an MDLE section. `alpha`
-    // is not in the file. Returns whether an entry named a bone (an unknown id leaves the file as it was, editor notes
-    // 86)
+    // is not in the file. Returns whether an entry named a bone (an unknown id leaves the file as it was)
     bool applyReferencePose (const json& puppet, std::vector<Bone>& bones) {
 	if (!puppet.contains ("referencepose") || !puppet["referencepose"].is_array ()
 	    || puppet["referencepose"].empty ()) {
@@ -2652,7 +2650,7 @@ namespace {
 	}
     }
 
-    // a skinned vertex goes through each bone it has weight on (sub_14000E2C0 around 7150): the inverse of the
+    // a skinned vertex goes through each bone it has weight on: the inverse of the
     // bone's world matrix, the inverse times the world again without its translation, the world matrix, weighted
     // and added; not the identity in float, a bone turned about more than z shows it in the last bits of the
     // position (the tangents see the original one)
@@ -2838,7 +2836,7 @@ namespace {
 	return piece;
     }
 
-    // the compiler's point in triangle test (`sub_1400270C0`, xy plane, float arithmetic as it writes it: a corner of
+    // the compiler's point in triangle test (xy plane, float arithmetic as it writes it: a corner of
     // the triangle that is its first vertex can fall outside, which is why a joint exactly on such a vertex does not
     // count)
     bool pointInTriangle (const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c) {
@@ -2854,7 +2852,7 @@ namespace {
 	return v9 == 0.0f || (v9 < 0.0f) == ((v8 + v7) <= 0.0f);
     }
 
-    // The bone each face leans on, like the compiler's part splitter (`sub_1400087A0`, editor notes 89): the bone with
+    // The bone each face leans on, like the compiler's part splitter: the bone with
     // the most weight over its three vertices (the lower bone on a tie), raised to the first bone whose joint (the
     // bone's `origin` as written, in the plane of the vertices) lies in a triangle of the face's connected piece when
     // there is one. Faces are ordered by that bone, priority, then depth (sum of z), each stable; each run of one bone
@@ -3156,7 +3154,7 @@ namespace {
 	return meshFlags;
     }
 
-    // one clipping record of the file (editor notes 88)
+    // one clipping record of the file
     struct ClipRecord {
 	uint64_t id = 0;
 	std::string texture;
@@ -3415,7 +3413,7 @@ namespace {
 	return channels;
     }
 
-    // the mesh the compiler appends for texture channels (editor notes 88): per element four vertices
+    // the mesh the compiler appends for texture channels: per element four vertices
     // (x, y, 0) with, after the blend index when the puppet is skinned (format bit 0x800000, the channel's counter in
     // the first slot), four floats (u, 1 - v, x / width, 1 - y / height) of the corners (u0, v0) (u1, v0) (u1, v1)
     // (u0, v1), transposed for a flipped element, and the triangles (0 1 2) (0 2 3); mesh flag 2 and the number of

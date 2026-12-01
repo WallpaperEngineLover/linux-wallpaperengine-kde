@@ -62,9 +62,9 @@ struct TextFontSource {
     std::string path;
 };
 
-// 2.8.42 text layout (sub_1401B0410): HarfBuzz runs per font, wrapping, row limit with ellipsis, justification, an R8
+// 2.8.42 text layout: HarfBuzz runs per font, wrapping, row limit with ellipsis, justification, an R8
 // coverage or RGBA MSDF atlas (32 px per em + 12 px range); colour glyphs go to a second RGBA atlas, distance fields
-// plus a colour texture in MSDF mode (sub_1401AE080). Raster pixels, before the object's scale
+// plus a colour texture in MSDF mode. Raster pixels, before the object's scale
 class TextLayout {
 public:
     TextLayout ();

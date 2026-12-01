@@ -12,7 +12,7 @@ is on top), with customsortorder (by sortorder, the first layer on top) and with
 global scope: top level code cannot read engine.frametime, input.cursorLeftDown or call isPortrait or the layer list functions, registerAsset
 works only there, update() can read all of them (shown as colours).
 layers: a script destroys a layer and in the same update reads getLayerCount and enumerateLayers, both must already
-leave the queued layer out (sub_14018B570), shown as the colour of the probe layer.
+leave the queued layer out, shown as the colour of the probe layer.
 Exit code 0 when everything matches. Needs the assets folder of Wallpaper Engine (LWE_ASSETS_DIR or the second
 argument) and the headless render's requirements.
 """
@@ -77,7 +77,7 @@ export function update(value) {
 """
 
 
-# top level code may not read the live values (scenescript64 sub_181657AC0 and its siblings), update() may
+# top level code may not read the live values, update may
 GLOBAL_A = """'use strict';
 let top = [0.2, 0.2, 0.2];
 try { engine.frametime; } catch (e) { top[0] = 0.8; }

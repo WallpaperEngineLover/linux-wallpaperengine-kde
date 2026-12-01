@@ -14,7 +14,7 @@ using namespace WallpaperEngine::Data::Model;
 MaterialUniquePtr MaterialParser::load (const Project& project, const std::string& filename) {
     JSON materialJson;
 
-    // WE (sub_1401515B0) logs a material it can't open or parse and builds it from an empty object instead, which
+    // WE logs a material it can't open or parse and builds it from an empty object instead, which
     // ends up as one pass with its "error" shader, a plain copy of g_Texture0: the effect using it changes nothing
     try {
 	materialJson = JSON::parseAsset (project.assetLocator->readString (filename));
@@ -69,7 +69,7 @@ MaterialUniquePtr MaterialParser::parse (const JSON& it, const std::string& file
 }
 
 namespace {
-// sub_1401587D0 and its siblings (blending, alphawriting, depthtest, depthwrite, cullmode): a member that is there is
+// WE and its siblings (blending, alphawriting, depthtest, depthwrite, cullmode): a member that is there is
 // looked up by its text in that property's table, and anything that isn't text (a number, null) or isn't in the table
 // takes the table's first entry. Only a member that is missing leaves the material's own default.
 std::optional<std::string> modeName (const JSON& pass, const char* key) {
@@ -90,7 +90,7 @@ std::optional<std::string> modeName (const JSON& pass, const char* key) {
 }
 
 namespace {
-// sub_140154480: every member of "usershadervalues" is { user property : constant name } and turns that constant of
+// every member of "usershadervalues" is { user property: constant name } and turns that constant of
 // "constantshadervalues" into { "user": property, "value": the constant it had (its own "value" when it is an object)
 // }, so the constant follows the property (904493969's dome: { "schemecolor": "tint" })
 JSON withUserShaderValues (const JSON& pass, const std::optional<JSON>& constants) {
@@ -139,7 +139,7 @@ MaterialPassUniquePtr MaterialParser::parsePass (const JSON& it, const Project& 
 	.cullmode = cullmode.has_value () ? parseCullMode (*cullmode) : CullingMode_Unknown,
 	.depthtest = depthtest.has_value () ? parseDepthtestMode (*depthtest) : DepthtestMode_Unknown,
 	.depthwrite = depthwrite.has_value () ? parseDepthwriteMode (*depthwrite) : DepthwriteMode_Unknown,
-	// no shader falls back to WE's "error" shader too (sub_140154480)
+	// no shader falls back to WE's "error" shader too
 	.shader = it.optional<std::string> ("shader", "error"),
 	.textures = textures.has_value () ? TextureParser::parseTextureMap (*textures) : TextureMap {},
 	.usertextures = usertextures.has_value () ? TextureParser::parseTextureMap (*usertextures) : TextureMap {},

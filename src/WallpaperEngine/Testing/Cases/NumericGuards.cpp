@@ -64,7 +64,7 @@ TEST_CASE ("A scene is orthographic only with a usable projection, like in WE") 
     CHECK (automatic->as<Data::Model::Scene> ()->camera.projection.isAuto);
     CHECK_FALSE (automatic->as<Data::Model::Scene> ()->camera.projection.isPerspective);
 
-    // sub_140186C90 sets the orthographic flag for nothing else: a canvas of no size, a size that isn't a pair of
+    // WE sets the orthographic flag for nothing else: a canvas of no size, a size that isn't a pair of
     // numbers, "auto" that isn't a real true, and a member that isn't an object all leave a perspective scene that
     // loads
     for (const std::string projection :

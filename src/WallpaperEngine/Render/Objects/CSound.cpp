@@ -20,10 +20,10 @@ std::mt19937& generator () {
     return engine;
 }
 
-/** 0..32767 like the CRT rand () WE picks the file with (sub_1402C97A0) */
+/** 0..32767 like the CRT rand  WE picks the file with */
 int crtRand () { return static_cast<int> (generator () () >> 17); }
 
-/** [0, 1) from a Mersenne twister draw, sub_1401F4BC0 with the renderer's range 0..1 */
+/** [0, 1) from a Mersenne twister draw, WE with the renderer's range 0..1 */
 float uniform01 () { return static_cast<float> (generator () () >> 8) * 5.9604645e-8f; }
 
 /** OpenAL Soft 1.21.1 alu.cpp: pulls azimuths in front towards the sides */
@@ -62,7 +62,7 @@ glm::vec2 stereoPan (const glm::vec3& direction, float distance) {
 CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
     CObject (scene, sound), ScriptableObject (scene, sound), m_sound (sound),
     m_startSilent (sound.startsilent->value->getBool ()) {
-    // sub_1401F7090, playbackmode has no value to bind (layer_get reads it)
+    // playbackmode has no value to bind (layer_get reads it)
     const std::pair<const char*, const UserSettingUniquePtr&> properties[] = {
 	{ "volume", sound.volume },           { "mintime", sound.mintime },
 	{ "maxtime", sound.maxtime },         { "attenuation", sound.attenuation },
@@ -80,7 +80,7 @@ CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
     this->m_lastMaster = this->masterVolume ();
 
     try {
-	// sub_1401F4F20, when the object is added to the scene
+	// when the object is added to the scene
 	if (!this->m_startSilent) {
 	    this->play ();
 	}
@@ -112,7 +112,7 @@ void CSound::loadVoices () {
 	return;
     }
 
-    // WE loads every file the first time it plays and drops the ones that fail (sub_1401F5980)
+    // WE loads every file the first time it plays and drops the ones that fail
     for (const auto& file : this->m_sound.sounds) {
 	try {
 	    const Audio::AudioStream probe (this->getScene ().getAudioContext (), this->getAssetLocator ().read (file));
@@ -174,7 +174,6 @@ void CSound::stopVoice (Voice& voice) {
 }
 
 void CSound::stopAllVoices () {
-    // sub_1401F58E0
     this->m_paused = false;
     this->m_stopped = true;
     this->m_timer = 0.0f;
@@ -198,7 +197,6 @@ bool CSound::hasActiveVoice () const {
 }
 
 void CSound::play () {
-    // sub_1401F5980
     if (this->sourceGain () <= 0.0f) {
 	this->m_paused = false;
 	this->m_stopped = false;
@@ -282,13 +280,9 @@ void CSound::play () {
     this->m_startSilent = false;
 }
 
-void CSound::stop () {
-    // sub_1401F6E60
-    this->stopAllVoices ();
-}
+void CSound::stop () { this->stopAllVoices (); }
 
 void CSound::pause () {
-    // sub_1401F6F00
     if (this->m_paused || this->m_stopped) {
 	return;
     }
@@ -303,7 +297,6 @@ void CSound::pause () {
 }
 
 bool CSound::isPlaying () const {
-    // sub_1401F6FB0
     if (this->m_sound.playbackmode == PlaybackMode_Single && this->m_remaining <= 0.0f) {
 	return false;
     }
@@ -330,7 +323,7 @@ void CSound::applyPlayback (Playback playback) {
 }
 
 void CSound::volumeChanged () {
-    // sub_1401F4C20, also what a master volume change does to every sound (sub_1401816D0)
+    // also what a master volume change does to every sound
     const auto mode = this->m_sound.playbackmode;
 
     if (mode != PlaybackMode_Single) {
@@ -379,7 +372,7 @@ void CSound::update (float dt) {
 	this->volumeChanged ();
     }
 
-    // sub_1401F4F50, dt / renderer +340, which stays 1
+    // dt / renderer +340, which stays 1
     if (!this->m_paused && !this->m_stopped) {
 	if (this->sourceGain () > 0.0f && this->m_timer > 0.0f) {
 	    this->m_timer -= dt;
@@ -444,7 +437,7 @@ glm::vec3 CSound::spatialPosition () const {
     const auto& camera = scene.getCamera ();
     const glm::vec3 origin (scene.objectWorldMatrix (this->m_sound)[3]);
     const glm::mat4& view = camera.isPerspective () ? camera.getView () : camera.getWorldView ();
-    // renderer +364 / +376 / +352: rows 0 and 1 of the view and minus row 2 (sub_14017FA70), the eye is +104
+    // renderer +364 / +376 / +352: rows 0 and 1 of the view and minus row 2, the eye is +104
     const glm::vec3 right (glm::row (view, 0));
     const glm::vec3 up (glm::row (view, 1));
     const glm::vec3 forward = -glm::vec3 (glm::row (view, 2));
@@ -512,7 +505,7 @@ glm::vec2 CSound::outputGains (const Voice& voice) const {
 }
 
 Audio::Drivers::StreamHrtf CSound::hrtfOutput (const Voice& voice, const Audio::Hrtf::Store& hrtf) const {
-    // alu.cpp CalcPanningAndFilters, RenderMode::Hrtf (sub_180192310 in mediaextensions64.dll)
+    // alu.cpp CalcPanningAndFilters, RenderMode::Hrtf
     const SourceParams source = this->sourceParams (voice);
     Audio::Drivers::StreamHrtf output;
 

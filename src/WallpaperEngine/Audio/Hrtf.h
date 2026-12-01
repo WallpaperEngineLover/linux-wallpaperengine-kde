@@ -7,7 +7,7 @@
 
 // OpenAL Soft 1.21.1's HRTF renderer as linked into WE's mediaextensions64.dll (alc/hrtf.cpp, hrtfbase.h, voice.cpp
 // DoHrtfMix, polyphase_resampler.cpp; LGPL, Chris Robinson) OpenAL turns it on by itself for stereo headphones/headset
-// endpoints (sub_1801990F0, sub_180186400): full mode, built-in KEMAR set resampled to the device rate
+// endpoints: full mode, built-in KEMAR set resampled to the device rate
 namespace WallpaperEngine::Audio::Hrtf {
 constexpr unsigned HistoryLength = 64;
 constexpr unsigned HrirLength = 128;

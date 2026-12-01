@@ -30,7 +30,7 @@ public:
     ~Video () override = default;
 };
 
-/** A project whose main file is a picture (sub_14011E520 type 5: .png .bmp .jpeg .jpg .jfif) */
+/** A project whose main file is a picture */
 class StillImage final : public Wallpaper {
 public:
     explicit StillImage (WallpaperData data) noexcept : Wallpaper (std::move (data)) { }
@@ -79,7 +79,7 @@ struct SceneData {
 	UserSettingUniquePtr heightEndDensity;
     } fog;
     /**
-     * "lightconfig": how many LightingV1 lights of each kind lit materials take (scene constructor sub_140186C90 packs
+     * "lightconfig": how many LightingV1 lights of each kind lit materials take (scene constructor WE packs
      * them into the renderer's +4636 bitfield, 4 bits per light type, 2 per shadow/cookie count)
      */
     struct {
@@ -147,7 +147,7 @@ struct SceneData {
     } camera;
     /** 3D scenes: particles, text, lights and blended images draw after the rest, back to front */
     UserSettingUniquePtr transparentSorting;
-    /** objects draw by their "sortorder" instead of scene.json order, only without transparentSorting (sub_14018AAC0:
+    /** objects draw by their "sortorder" instead of scene.json order, only without transparentSorting (
      * flags & 0x3000 == 0x2000) */
     UserSettingUniquePtr customSortOrder;
     bool spriteSheetRefreshSync;
@@ -159,7 +159,7 @@ struct SceneData {
 	UserSettingUniquePtr windDirection;
 	UserSettingUniquePtr windStrength;
     } physics;
-    /** Which of WE's own user properties scripts get with the project's (flags sub_14010DF40 hands sub_140104B60) */
+    /** Which of WE's own user properties scripts get with the project's (flags WE hands) */
     struct EngineProperties {
 	/** "volume": an object has a "sound" and no "model" */
 	bool volume;

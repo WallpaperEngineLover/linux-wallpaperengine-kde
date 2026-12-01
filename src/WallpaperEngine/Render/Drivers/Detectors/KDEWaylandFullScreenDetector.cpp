@@ -78,7 +78,7 @@ bool KDEWaylandFullScreenDetector::initializeDBus () {
     return dbus_connection_register_object_path (this->m_connection, kObjectPath, &vtable, this);
 }
 
-// WE 2.8 rules (sub_14003D050 / sub_14003BBA0), same as the GNOME extension: visible, unminimized windows on the
+// WE 2.8 rules, same as the GNOME extension: visible, unminimized windows on the
 // current desktop; maximized marks its output, the active root window marks focused, and fullscreen if not
 // maximized and at least the output's size. Show desktop and other activities hide windows. KWin 5: UNSUPPORTED
 std::string KDEWaylandFullScreenDetector::scriptSource () const {

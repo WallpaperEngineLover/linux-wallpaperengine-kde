@@ -16,7 +16,7 @@ namespace WallpaperEngine::Editor {
 // Assimp::postProcess give): MDLV0023 (with `skinning`: the 80 byte vertex of format 0x180000f, four bone indices and
 // weights; without it the 48 byte vertex of format 0xf), MDLS0004 with the skeleton (the skinned bones and all their
 // ancestors, breadth first from the root node) and MDLA0006 with one clip per animation, every bone baked to `length +
-// 1` frames of origin, angles and scale (sub_14009C500 and the writer of sub_140020260)
+// 1` frames of origin, angles and scale
 struct SkeletalModel {
     std::vector<uint8_t> mdl;
     std::vector<std::string> materials;

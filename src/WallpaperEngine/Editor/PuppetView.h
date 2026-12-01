@@ -19,16 +19,16 @@ struct Mat4 {
 
 Mat4 operator* (const Mat4& left, const Mat4& right);
 Mat4 inverse (const Mat4& matrix);
-// glm::rotate (wallpaperui sub_1401F3310): the matrix times a rotation of `angle` radians about the normalised axis
+// glm::rotate: the matrix times a rotation of `angle` radians about the normalised axis
 Mat4 rotate (const Mat4& matrix, float angle, const Vec3& axis);
 Vec3 transformPoint (const Mat4& matrix, const Vec3& point);
 
 /**
- * The 3D view of the puppet editor's displacement paint (wallpaperui.exe 2.8.42, editor notes section 92): the original
+ * The 3D view of the puppet editor's displacement paint (wallpaperui.exe 2.8.42): the original
  * does not move a camera, it turns the layer's model. `view` is the 4x4 at the puppet model's +2220, identity whenever
  * an edit mode is entered and for Reset Camera (`resetPuppetWarpPivot`); the model matrix of the mesh is the layer's
  * matrix times it
- * (`sub_1402D30A0`).
+ * .
  */
 struct PuppetView {
     Mat4 view;
@@ -42,10 +42,10 @@ struct PuppetView {
     void reset () { view = Mat4 (); }
     [[nodiscard]] bool turned () const;
 
-    // Alt + left or middle drag (`sub_1402F06B0`): `dx`, `dy` are the pointer's move as a fraction of the viewport
+    // Alt + left or middle drag: `dx`, `dy` are the pointer's move as a fraction of the viewport
     // times two (the original sends (now - before) / size * 2), in radians
     void orbit (float dx, float dy, const Mat4& model);
-    // Alt + right drag (`sub_1402F0CD0`): the model slides in the plane across the camera
+    // Alt + right drag: the model slides in the plane across the camera
     void pan (float dx, float dy, const Mat4& model);
 };
 
@@ -64,7 +64,6 @@ std::vector<Vec3> vertexNormals (
 float shadingGrey (const Vec3& viewNormal);
 
 // the nearest triangle (smallest z toward the camera at +z) a ray straight down -z at (x, y) hits, and the hit point
-// (wallpaperui `sub_1402F7AE0` with `sub_1402C2360`; the orthographic case of the scene camera)
 std::optional<Vec3>
 pickMesh (const std::vector<Vec3>& world, const std::vector<std::array<uint32_t, 3>>& faces, float x, float y);
 }

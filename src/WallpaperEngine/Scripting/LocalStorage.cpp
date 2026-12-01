@@ -167,7 +167,7 @@ std::vector<std::pair<std::string, std::string>> LocalStorage::readFile (const s
     std::ifstream in (file, std::ios::binary);
     std::error_code error;
 
-    // sub_140185960: header and count only = empty
+    // header and count only = empty
     if (!in || std::filesystem::file_size (file, error) <= 12 || error) {
 	return entries;
     }
@@ -213,7 +213,6 @@ bool LocalStorage::writeFile (
     std::string data (FILE_MAGIC, 8);
     appendU32 (data, static_cast<uint32_t> (entries.size ()));
 
-    // sub_1401E2BC0
     for (const auto& [key, value] : entries) {
 	std::string paddedKey = key.substr (0, KEY_LENGTH);
 	paddedKey.resize (KEY_LENGTH, '\0');
@@ -248,7 +247,6 @@ std::optional<std::string> LocalStorage::Store::get (const std::string& key) con
 }
 
 bool LocalStorage::Store::set (const std::string& key, std::string value) {
-    // sub_14018E3A0
     if (storedBytes (this->m_entries, key) + value.size () > MAX_STORE_BYTES) {
 	return false;
     }

@@ -75,13 +75,13 @@ public:
     void resetView ();
     [[nodiscard]] double zoom () const { return m_zoom; }
 
-    // the keys that move the view while they are held, like the original's `sceneKey` (sub_1400A6670, step
-    // sub_14019AF80), speeds measured on the real editor (Windows VM, 2026-11-26): W / Up, S / Down, A / Left and D /
-    // Right; Shift is 2.0 times the speed and Ctrl 0.3 times. 2D: 900 scene units a second at the fit zoom of a 1080
-    // unit tall scene, in general 900 * speed * (scene height / 1080) / zoom^2 (a hold of 2 s moved the view 1798
-    // units, 669 with the wheel 5 notches in), which is 900 * speed * (picture height in pixels / 1080) / zoom pixels a
-    // second on the screen, 60 steps a second. 3D (a perspective scene, `setFlyMode`): 3 * speed units a second along
-    // the view (W / S), to its right (D / A, forward x up) and along its up axis (Q up, E down), eye and centre alike
+    // the keys that move the view while they are held, like the original's `sceneKey`, speeds measured on the real
+    // editor (Windows VM, 2026-11-26): W / Up, S / Down, A / Left and D / Right; Shift is 2.0 times the speed and Ctrl
+    // 0.3 times. 2D: 900 scene units a second at the fit zoom of a 1080 unit tall scene, in general 900 * speed *
+    // (scene height / 1080) / zoom^2 (a hold of 2 s moved the view 1798 units, 669 with the wheel 5 notches in), which
+    // is 900 * speed * (picture height in pixels / 1080) / zoom pixels a second on the screen, 60 steps a second. 3D (a
+    // perspective scene, `setFlyMode`): 3 * speed units a second along the view (W / S), to its right (D / A, forward x
+    // up) and along its up axis (Q up, E down), eye and centre alike
     static bool isMovementKey (int key);
     static double keySpeed (Qt::KeyboardModifiers modifiers);
     static QPointF keyDirection (const std::set<int>& keys);
@@ -94,7 +94,7 @@ public:
     // how far the 2D view keys moved the view, in scene units with y up: where the original puts a new light or camera
     [[nodiscard]] QPointF eye () const { return m_eye; }
 
-    // the gizmo's handle states like `sub_140364170`: hovered (1, 1, 0), active while dragged (0.77, 0.5, 0.06), else
+    // the gizmo's handle states: hovered (1, 1, 0), active while dragged (0.77, 0.5, 0.06), else
     // grey 0.37
     enum class HandleState { Resting, Hovered, Active };
     static QColor handleColour (HandleState state);

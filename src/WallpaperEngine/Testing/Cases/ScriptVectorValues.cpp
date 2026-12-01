@@ -32,7 +32,7 @@ bool returns (BareIsolate& isolate, DynamicValue& property, const std::string& e
 }
 }
 
-// WE 2.8.42 (scenescript64 sub_181620E10, checked in live WE: tools/wecompare/probes/vector_string.py)
+// WE 2.8.42
 TEST_CASE ("A script's number goes to every component of a vector property") {
     BareIsolate isolate;
     DynamicValue vec2 (glm::vec2 (1.0f, 2.0f));

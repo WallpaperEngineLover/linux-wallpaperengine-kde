@@ -13,7 +13,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <ranges>
 
-// wallpaper64.exe 2.8.42 sub_140271910. glm columns hold WE's rows
+// wallpaper64.exe 2.8.42. glm columns hold WE's rows
 
 namespace WallpaperEngine::Render::Objects {
 namespace {
@@ -21,7 +21,7 @@ namespace {
 
     void setPosition (glm::mat4& m, const glm::vec3& p) { m[3] = glm::vec4 (p, m[3].w); }
 
-    // sub_140214EB0, fast inverse sqrt
+    // fast inverse sqrt
     glm::vec4 fastNormalize (const glm::vec4& row) {
 	const float squared = row.w * row.w + row.z * row.z + (row.y * row.y + row.x * row.x);
 	const auto guess = std::bit_cast<float> (0x5F375A86u - (std::bit_cast<uint32_t> (squared) >> 1));
@@ -85,7 +85,7 @@ namespace {
 	return bone < ik.size () ? ik[bone] : none;
     }
 
-    // sub_14026E340: one length constraint sweep over a rope; "ikse" stretches every bone alike
+    // one length constraint sweep over a rope; "ikse" stretches every bone alike
     void constrainRope (
 	const PuppetIKRig& rig, const PuppetIKEntry& entry, const PuppetBoneIK& end, const glm::mat4& world,
 	const glm::mat4& inverse, std::vector<PuppetRopeJoint>& joints, bool forward
@@ -143,7 +143,6 @@ namespace {
 	float a, b, c;
     };
 
-    // sub_1401E23D0
     Euler eulerOf (const glm::mat4& matrix) {
 	const float* m = glm::value_ptr (matrix);
 	const float a = std::atan2 (m[1], m[0]);
@@ -153,7 +152,7 @@ namespace {
 	return { a, b, std::atan2 (s * m[8] - c * m[9], c * m[5] - s * m[4]) };
     }
 
-    // sub_140215020, rows only
+    // rows only
     glm::mat4 rotationOf (const Euler& e) {
 	const float ca = std::cos (e.a), sa = std::sin (e.a);
 	const float cb = std::cos (e.b), sb = std::sin (e.b);
@@ -173,7 +172,6 @@ namespace {
 	return out;
     }
 
-    // sub_1401E24B0
     float rowLength (const glm::vec4& r) { return std::sqrt ((r.w * r.w + r.z * r.z) + (r.y * r.y + r.x * r.x)); }
 
     glm::mat4 withPosition (glm::mat4 m, const glm::vec3& p) {
@@ -181,7 +179,7 @@ namespace {
 	return m;
     }
 
-    // sub_14026DCE0, false when parallel
+    // false when parallel
     bool closestPoints (
 	const glm::vec3& p1, const glm::vec3& d1, const glm::vec3& p2, const glm::vec3& d2, glm::vec3& onSecond
     ) {
@@ -387,7 +385,7 @@ bool PuppetRopeEnvironment::windAt (const glm::vec3& position, glm::vec3& force)
 	return false;
     }
 
-    // zero width: every simplex corner fails in WE (sub_140198910)
+    // zero width: every simplex corner fails in WE
     float noise = 0.0f;
 
     if (this->width > 0.0f) {
@@ -791,7 +789,6 @@ namespace {
 		    glm::vec3 direction = toNext * (1.0f / std::sqrt (glm::dot (toNext, toNext)));
 		    const int bone = entry.bones[i];
 
-		    // sub_14026DF30
 		    if (i > 0 && static_cast<size_t> (bone) < ik.size () && (ik[bone].flags & PuppetBoneIK::Constrained)
 			&& valid (parents[bone])) {
 			limitPuppetJointDirection (ik[bone], base, position (model[parents[bone]]), direction);

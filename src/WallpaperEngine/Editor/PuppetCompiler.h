@@ -77,7 +77,7 @@ nlohmann::json clippingMaskedSource (
 
 size_t vertexIslandCount (const nlohmann::json& locked);
 
-// "Unlock Geometry" (genericSceneAction unlockPuppetWarpGeometry, `sub_1401D1790`): the puppet's `vertices`, `faces`,
+// "Unlock Geometry" (genericSceneAction unlockPuppetWarpGeometry): the puppet's `vertices`, `faces`,
 // `blendshapes`, `expressions` and `vertexislands` are dropped so the mesh is generated again; everything else stays
 nlohmann::json unlockedPuppetSource (nlohmann::json source);
 

@@ -107,7 +107,7 @@ private:
     // a_Position of WE's quads points up, ours down (the matrices make up for it): a vertex shader that moves the
     // vertex before the matrix multiplication gets WE's direction on the way in and ours on the way out
     [[nodiscard]] std::string applyVertexPositionFlipCompatibility (std::string source) const;
-    // the translator names the SV_POSITION input of the pixel shader gl_Position (sub_1400F52E0), same data as
+    // the translator names the SV_POSITION input of the pixel shader gl_Position, same data as
     // gl_FragCoord
     [[nodiscard]] std::string applyFragmentPositionCompatibility (std::string source) const;
     [[nodiscard]] std::string applyConstFunctionReturnCompatibility (std::string source) const;

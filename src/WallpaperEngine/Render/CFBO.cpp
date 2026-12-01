@@ -152,7 +152,7 @@ CFBO::CFBO (
 }
 
 void CFBO::setupDepthOnly (const uint32_t width, const uint32_t height) {
-    // what WE's comparison sampler for the atlas does (sub_140099980, texture flags 0x8000008): linear filtered
+    // what WE's comparison sampler for the atlas does: linear filtered
     // compare, GREATER (reversed depth), border address with a zero border, so outside the atlas counts as lit
     constexpr GLfloat border[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 

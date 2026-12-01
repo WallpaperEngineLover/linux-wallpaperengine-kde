@@ -16,7 +16,7 @@ struct AutoMeshOptions {
 using AutoMeshTriangle = std::array<float, 6>;
 
 /**
- * The automatic puppet mesh of resourcecompiler64.exe 2.8.42 (sub_140009F90): triangles that cover the pixels of an
+ * The automatic puppet mesh of resourcecompiler64.exe 2.8.42: triangles that cover the pixels of an
  * alpha plane whose alpha is above 8. `alpha` is width * height bytes, top row first. The compiler works on the
  * vertically flipped plane, so the coordinates come out in that frame (y counted from the bottom row of the picture);
  * the points and their order are what the real compiler writes (checked against it with OpenCV 4.4.0 on a set of

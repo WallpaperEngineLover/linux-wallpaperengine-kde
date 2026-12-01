@@ -52,7 +52,7 @@ void GifAnimation::skip (const int count) {
     m_cursor = count < 0 ? m_data.size () : std::min (m_data.size (), m_cursor + count);
 }
 
-// resourceutil64 sub_180006D90
+// resourceutil64
 bool GifAnimation::readHeader () {
     if (get8 () != 'G' || get8 () != 'I' || get8 () != 'F' || get8 () != '8') {
 	return false;
@@ -97,7 +97,7 @@ bool GifAnimation::readHeader () {
     return true;
 }
 
-// sub_180006C40, entries are stored BGRA
+// entries are stored BGRA
 void GifAnimation::readColorTable (uint8_t (*palette)[4], const int count, const int transparent) {
     for (int i = 0; i < count; i++) {
 	palette[i][2] = get8 ();
@@ -107,7 +107,6 @@ void GifAnimation::readColorTable (uint8_t (*palette)[4], const int count, const
     }
 }
 
-// sub_180007230
 void GifAnimation::outputCode (const uint16_t code) {
     if (m_codes[code].prefix >= 0) {
 	outputCode (m_codes[code].prefix);
@@ -381,7 +380,7 @@ GifAnimation::Result GifAnimation::readImage (const bool firstFrame) {
     return Result::Frame;
 }
 
-// sub_180007800, stbi__gif_load_next with a restart flag
+// stbi__gif_load_next with a restart flag
 GifAnimation::Result GifAnimation::loadNext (const uint8_t* twoBack, const bool restart) {
     bool firstFrame = false;
 

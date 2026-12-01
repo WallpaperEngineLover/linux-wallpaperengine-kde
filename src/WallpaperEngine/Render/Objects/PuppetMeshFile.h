@@ -76,7 +76,7 @@ struct PuppetVertexLayout {
     size_t uvOffset = 0;
 };
 
-/** First mesh of a puppet .mdl, read like sub_140261880 where the header holds up */
+/** First mesh of a puppet.mdl, read like WE where the header holds up */
 struct PuppetMeshFile {
     int version = 0;
     std::string tag;
@@ -102,7 +102,7 @@ struct PuppetMeshFile {
     std::vector<std::string> warnings;
 };
 
-/** One MDLV mesh as sub_140261880 reads it */
+/** One MDLV mesh as WE reads it */
 struct MdlvMeshRecord {
     std::vector<std::string> materials;
     uint32_t flags = 0;

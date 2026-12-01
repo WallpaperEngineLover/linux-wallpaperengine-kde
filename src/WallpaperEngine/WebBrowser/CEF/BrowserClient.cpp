@@ -120,7 +120,7 @@ bool BrowserClient::OnConsoleMessage (
 }
 
 namespace {
-// the 5 s countdown of WE's frame loop (sub_14001F810), as a task
+// the 5 s countdown of WE's frame loop, as a task
 class RetryLoad : public CefTask {
 public:
     RetryLoad (CefRefPtr<CefBrowser> browser, std::string url) :

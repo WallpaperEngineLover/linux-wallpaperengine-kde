@@ -86,7 +86,7 @@ void trimTrailingSpaces (std::u32string& line) {
     }
 }
 
-// sub_1401B0360: what the last line kept by the row limit gets
+// what the last line kept by the row limit gets
 void finishLastRow (std::u32string& line, bool ellipsis) {
     trimTrailingSpaces (line);
 
@@ -189,7 +189,7 @@ int outlineCubicTo (const FT_Vector* control1, const FT_Vector* control2, const 
 
 constexpr float kDistanceInfinity = 1e20f;
 
-// sub_1401AC130: Felzenszwalb's 1D squared distance transform of f in place (float, like WE's)
+// Felzenszwalb's 1D squared distance transform of f in place (float, like WE's)
 void distanceTransform1D (std::vector<float>& f, std::vector<float>& d, std::vector<int>& v, std::vector<float>& z) {
     const int n = static_cast<int> (f.size ());
 
@@ -232,7 +232,7 @@ void distanceTransform1D (std::vector<float>& f, std::vector<float>& d, std::vec
     f = d;
 }
 
-// sub_1401AC3B0: squared distances to the nearest 0 cell, columns first, then rows
+// squared distances to the nearest 0 cell, columns first, then rows
 void distanceTransform2D (std::vector<float>& grid, int width, int height) {
     const int longest = std::max (width, height);
     std::vector<float> line;
@@ -265,7 +265,7 @@ void distanceTransform2D (std::vector<float>& grid, int width, int height) {
     }
 }
 
-// sub_1401AC4E0: bilinear sample of a BGRA bitmap at pixel coordinates, RGBA out, transparent outside it
+// bilinear sample of a BGRA bitmap at pixel coordinates, RGBA out, transparent outside it
 void sampleBitmapBGRA (const FT_Bitmap& bitmap, float x, float y, uint8_t* out) {
     const int maxX = static_cast<int> (bitmap.width) - 1;
     const int maxY = static_cast<int> (bitmap.rows) - 1;
@@ -419,7 +419,7 @@ int TextLayout::faceFor (char32_t codepoint) {
 	return -1;
     }
 
-    // WE's fixed fallback list (sub_1401AD670) comes right after the primary font, fontconfig's picks after that
+    // WE's fixed fallback list comes right after the primary font, fontconfig's picks after that
     if (!m_fallbacksLoaded) {
 	m_fallbacksLoaded = true;
 
@@ -455,7 +455,7 @@ int TextLayout::faceFor (char32_t codepoint) {
     return static_cast<int> (m_faces.size () - 1);
 }
 
-// sub_1401AD670: one run per stretch of text a single face covers, zero width joiners and whitespace stay in the
+// one run per stretch of text a single face covers, zero width joiners and whitespace stay in the
 // current run
 std::vector<TextLayout::Run> TextLayout::itemize (const std::u32string& line) {
     std::vector<Run> runs;
@@ -514,7 +514,7 @@ std::vector<TextLayout::ShapedGlyph> TextLayout::shape (const std::u32string& li
 		continue;
 	    }
 
-	    // the quad comes from the outline box (sub_1401ADDB0); Twemoji has no outlines under its colour layers
+	    // the quad comes from the outline box; Twemoji has no outlines under its colour layers
 	    // (Segoe UI Emoji does), so its bitmap box stands in
 	    const GlyphBox* box = this->glyphBox (run.face, glyph);
 	    GlyphBox bounds = box != nullptr ? *box : GlyphBox {};
@@ -578,7 +578,7 @@ float TextLayout::measureRight (const std::u32string& line) {
     return right;
 }
 
-// sub_1401ADDB0: the outline's pixel grid fitted control box, loaded without bitmaps
+// the outline's pixel grid fitted control box, loaded without bitmaps
 const TextLayout::GlyphBox* TextLayout::glyphBox (size_t face, uint32_t glyph) {
     const uint64_t key = glyphKey (face, glyph);
 
@@ -616,7 +616,7 @@ TextLayout::AtlasGlyph* TextLayout::atlasGlyph (size_t face, uint32_t glyph) {
     AtlasGlyph entry;
     const Face& source = *m_faces[face];
 
-    // sub_1401AE080: plain glyphs are rendered with FT_LOAD_RENDER | FT_LOAD_COLOR, in MSDF mode fonts with colour
+    // plain glyphs are rendered with FT_LOAD_RENDER | FT_LOAD_COLOR, in MSDF mode fonts with colour
     // glyphs are too (their BGRA bitmaps become distance fields), the rest are outlines
     bool rendered;
 
@@ -687,7 +687,7 @@ bool TextLayout::renderPlainGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out
     return true;
 }
 
-// sub_1401AE080 for a colour glyph in MSDF mode: the bitmap's alpha (inside from 128 on) becomes a signed distance
+// WE for a colour glyph in MSDF mode: the bitmap's alpha (inside from 128 on) becomes a signed distance
 // field laid out like the MSDF glyphs (32 px per em, 12 px of range around it), stored in all four channels, and the
 // colours are resampled at the colour atlas' scale into its colour texture
 bool TextLayout::renderColorMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out) {
@@ -720,7 +720,7 @@ bool TextLayout::renderColorMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph&
     out.color = true;
     out.bitmapBox = { boxX0, boxY0, boxX0 + boxWidth, boxY0 + boxHeight };
 
-    // sub_1401ADF30: the first colour glyph picks the colour texture's scale for the whole font set
+    // the first colour glyph picks the colour texture's scale for the whole font set
     if (m_colorAtlas.colorScale == 0) {
 	m_colorAtlas.colorScale = std::max (1, (std::max (boxWidth, boxHeight) + 31) / 32);
 	m_colorAtlas.colorPixels.assign (
@@ -749,7 +749,7 @@ bool TextLayout::renderColorMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph&
     const auto translateX = static_cast<double> (12.0f / scale - static_cast<float> (boxX0));
     const auto translateY = static_cast<double> (12.0f / scale - static_cast<float> (boxY0));
 
-    // sub_1401AB9C0: squared distances to the nearest inside and outside texels, signed distance at texel centers
+    // squared distances to the nearest inside and outside texels, signed distance at texel centers
     std::vector<float> toInside (static_cast<size_t> (bitmapWidth) * bitmapHeight);
     std::vector<float> toOutside (toInside.size ());
 
@@ -834,7 +834,7 @@ bool TextLayout::renderColorMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph&
     return true;
 }
 
-// sub_1401AE080: an MSDF of the glyph at 32 pixels per em with 12 pixels of distance range around it
+// an MSDF of the glyph at 32 pixels per em with 12 pixels of distance range around it
 bool TextLayout::renderMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out) {
     FT_Glyph ftGlyph = nullptr;
 
@@ -1194,7 +1194,7 @@ void TextLayout::placeQuads (
 
 	    if (it != m_glyphs.end () && it->second.x >= 0) {
 		const AtlasGlyph& entry = it->second;
-		// sub_1401B0410 puts colour glyphs into a vertex buffer of their own
+		// WE puts colour glyphs into a vertex buffer of their own
 		const auto atlasSize = static_cast<float> (entry.color ? m_colorAtlas.size : m_atlas.size);
 
 		(entry.color ? result.colorQuads : result.quads)

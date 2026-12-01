@@ -12,7 +12,7 @@ class ApplicationContext;
 }
 
 namespace WallpaperEngine::Desktop {
-/** A window reported by the GNOME extension or KWin script, filtered by WE 2.8's rules (sub_14003D050) */
+/** A window reported by the GNOME extension or KWin script, filtered by WE 2.8's rules */
 struct WindowState {
     enum Flags : uint32_t {
 	Focused = 1,

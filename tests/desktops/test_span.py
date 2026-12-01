@@ -1,5 +1,5 @@
 """--screen-span on two outputs: WE makes a stretch group one monitor with the bounding box of its monitors
-(wallpaper64.exe 2.8.42 sub_140061B50), so the cursor is in that box's pixels wherever it is (sub_140110630)."""
+(wallpaper64.exe 2.8.42), so the cursor is in that box's pixels wherever it is."""
 import json
 import os
 import signal

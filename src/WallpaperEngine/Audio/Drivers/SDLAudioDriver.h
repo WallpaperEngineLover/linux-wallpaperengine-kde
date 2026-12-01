@@ -95,7 +95,7 @@ private:
     void mixHrtf (const std::vector<SDLAudioBuffer*>& voices, float* out, int frames);
 
     // frames WE's OpenAL Soft mixes per update: its 20 ms default (882 at 44.1 kHz) as a multiple of the WASAPI period
-    // at the device rate (sub_180186400)
+    // at the device rate
     int m_updateFrames = 960;
     std::vector<float> m_pending;
     /** audio callback only */

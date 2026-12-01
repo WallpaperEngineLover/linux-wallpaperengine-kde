@@ -56,11 +56,11 @@ public:
     void requestRedraw () const { this->m_needsRedraw = true; }
     /** several outputs drive this player: a call that finds no new frame must not draw again, nor wait for one */
     void setRenderOnlyNew (bool value) { this->m_renderOnlyNew = value; }
-    /** The texture was bound for a draw this frame, keeps playback running (WE's transfer on bind, sub_14015F0D0) */
+    /** The texture was bound for a draw this frame, keeps playback running (WE's transfer on bind) */
     void markUsed () const;
     /**
-     * Once per scene frame, like the counter wallpaper64.exe 2.8.42 sub_14017FA70 bumps. A video whose texture went
-     * unused for 30 of them is paused until it's drawn again (sub_1400F3930)
+     * Once per scene frame, like the counter WE bumps. A video whose texture went
+     * unused for 30 of them is paused until it's drawn again
      */
     static void advanceFrame ();
     static void setGlobalPause (bool paused);

@@ -31,7 +31,7 @@ bool isNumericVector (const std::string& str) {
     return count >= 2;
 }
 
-// sub_1401A4DB0: a "relative" animation becomes absolute at load by adding the property's value to c0..c2, only for a
+// a "relative" animation becomes absolute at load by adding the property's value to c0..c2, only for a
 // three part string value
 std::optional<glm::vec3> relativeAnimationBase (const json& value) {
     if (!value.is_string ()) {
@@ -355,7 +355,7 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
     if (data.is_object ()) {
 	const auto user = data.optional ("user");
 	const auto script = data.optional ("script");
-	// WE reads "value" as an optional member (sub_14019B4E0 and siblings): a binding without one keeps the
+	// WE reads "value" as an optional member: a binding without one keeps the
 	// field's default and takes the property's value through the user binding
 	valueIt = data.optional ("value").value_or (json (nullptr));
 

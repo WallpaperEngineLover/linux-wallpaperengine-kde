@@ -29,7 +29,7 @@ void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, C
 	"IsolateOrigins,HardwareMediaKeyHandling,WebContentsOcclusion,RendererCodeIntegrityEnabled,site-per-process,"
 	"Autofill,PrivacySandboxAdsAPIs"
     );
-    // the rest of webwallpaper64.exe's own list (sub_14000DE50)
+    // the rest of webwallpaper64.exe's own list
     command_line->AppendSwitch ("--disable-extensions");
     command_line->AppendSwitch ("--disable-pdf-extension");
     command_line->AppendSwitch ("--disable-plugins-discovery");

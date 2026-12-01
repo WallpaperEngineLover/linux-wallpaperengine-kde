@@ -89,8 +89,8 @@ InitializerFunc CParticle::createColorRandomInitializer (const ColorRandomInitia
     DynamicValue* maxValue = init.max->value.get ();
     DynamicValue* exponentValue = init.exponent->value.get ();
 
-    // wallpaper64.exe sub_14023B340 case 3, one random for all three channels. An active override color moves
-    // both ends in HSV first (sub_1401D15A0 case 0xB)
+    // one random for all three channels. An active override color moves
+    // both ends in HSV first
     return [this, minValue, maxValue, exponentValue] (ParticleInstance& p) {
 	glm::vec3 min = minValue->getVec3 () / 255.0f;
 	glm::vec3 max = maxValue->getVec3 () / 255.0f;
@@ -118,7 +118,7 @@ InitializerFunc CParticle::createSizeRandomInitializer (const SizeRandomInitiali
     return [this, minValue, maxValue, exponentValue, sizeOverride] (ParticleInstance& p) {
 	float t = WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f);
 	float exponent = exponentValue->getFloat ();
-	// sub_1401B9E70: 5 to 50 in an orthographic scene, 0.001 to 1 in a 3D one
+	// 5 to 50 in an orthographic scene, 0.001 to 1 in a 3D one
 	const bool flat = !getScene ().getCamera ().isPerspective ();
 	float min = minValue != nullptr ? minValue->getFloat () : (flat ? 5.0f : 0.001f);
 	float max = maxValue != nullptr ? maxValue->getFloat () : (flat ? 50.0f : 1.0f);
@@ -135,7 +135,7 @@ InitializerFunc CParticle::createAlphaRandomInitializer (const AlphaRandomInitia
     DynamicValue* exponentValue = init.exponent->value.get ();
     DynamicValue* alphaOverride = m_particle.instanceOverride.alpha->value.get ();
 
-    // sub_14023B340 case 6: (random ^ exponent * (max - min) + min), the plain random for an exponent of 1
+    // (random ^ exponent * (max - min) + min), the plain random for an exponent of 1
     return [this, minValue, maxValue, exponentValue, alphaOverride] (ParticleInstance& p) {
 	const float min = minValue->getFloat ();
 	float t = WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f);
@@ -153,7 +153,7 @@ InitializerFunc CParticle::createLifetimeRandomInitializer (const LifetimeRandom
     DynamicValue* exponentValue = init.exponent->value.get ();
     DynamicValue* lifetimeOverride = m_particle.instanceOverride.lifetime->value.get ();
 
-    // sub_14023B340 case 1: min + random ^ exponent * (max - min), at least 0.001
+    // min + random ^ exponent * (max - min), at least 0.001
     return [this, minValue, maxValue, exponentValue, lifetimeOverride] (ParticleInstance& p) {
 	float t = WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f);
 	if (const float exponent = exponentValue->getFloat (); exponent != 1.0f) {
@@ -187,7 +187,7 @@ InitializerFunc CParticle::createVelocityRandomInitializer (const VelocityRandom
     DynamicValue* speedOverride
 	= (m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr;
 
-    // sub_14023B340 case 7: z is drawn first, then y and x
+    // z is drawn first, then y and x
     return [this, minValue, maxValue, exponentValue, speedOverride] (ParticleInstance& p) {
 	const bool flat = !getScene ().getCamera ().isPerspective ();
 	const glm::vec3 min = minValue != nullptr ? minValue->getVec3 ()
@@ -258,7 +258,7 @@ InitializerFunc CParticle::createTurbulentVelocityRandomInitializer (const Turbu
     DynamicValue* audioStartValue = init.audioProcessingFrequencyStart->value.get ();
     DynamicValue* audioEndValue = init.audioProcessingFrequencyEnd->value.get ();
 
-    // same formula as wallpaper64.exe (sub_1401C8AF0)
+    // same formula as wallpaper64.exe
     return [this, speedMin, speedMax, offsetVal, scaleVal, forwardVal, timeScaleVal, phaseMinVal, phaseMaxVal, rightVal,
 	    speedOverride, audioModeValue, audioBoundsValue, audioExponentValue, audioStartValue,
 	    audioEndValue] (ParticleInstance& p) {
@@ -268,14 +268,14 @@ InitializerFunc CParticle::createTurbulentVelocityRandomInitializer (const Turbu
 	);
 	const float phaseMin = phaseMinVal->getFloat ();
 	const float phaseRange = (phaseMaxVal->getFloat () - phaseMin) * audio;
-	// sub_14023B340 case 9: the renderer's scene clock is added to the phase
+	// the renderer's scene clock is added to the phase
 	const float phase = WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * phaseRange + phaseMin
 	    + getScene ().getSceneClock ();
 	const float timeScale = timeScaleVal->getFloat () * m_particle.instanceOverride.rate->value->getFloat ();
 
 	const float angle
 	    = simplexNoise1D (phase * timeScale) * glm::pi<float> () * scaleVal->getFloat () + offsetVal->getFloat ();
-	// sub_1401BB030: 100 to 250 in an orthographic scene, 0.5 to 1 in a 3D one
+	// 100 to 250 in an orthographic scene, 0.5 to 1 in a 3D one
 	const bool flat = !getScene ().getCamera ().isPerspective ();
 	const float speed = WallpaperEngine::Maths::randomFloat (
 	    m_rng, speedMin != nullptr ? speedMin->getFloat () : (flat ? 100.0f : 0.5f),
@@ -296,7 +296,7 @@ InitializerFunc CParticle::createTurbulentVelocityRandomInitializer (const Turbu
 
 InitializerFunc
 CParticle::createMapSequenceAroundControlPointInitializer (const MapSequenceAroundControlPointInitializer& init) {
-    // the loader's basis (sub_1401C19E0): the axis normalized, (0, 0, 1) when zero, and two directions around it
+    // the loader's basis: the axis normalized, (0, 0, 1) when zero, and two directions around it
     glm::vec3 axis = init.axis == glm::vec3 (0.0f) ? glm::vec3 (0.0f, 0.0f, 1.0f) : glm::normalize (init.axis);
     glm::vec3 across (1.0f, 0.0f, 0.0f);
     glm::vec3 up (0.0f, 1.0f, 0.0f);
@@ -318,7 +318,7 @@ CParticle::createMapSequenceAroundControlPointInitializer (const MapSequenceArou
 	SequenceCounter { .step = 1.0f / (init.count <= 0.000099999997f ? 0.000099999997f : init.count) }
     );
 
-    // sub_14023B340 case 13: the particle is turned around the control point's axis to the sequence's angle, keeping
+    // the particle is turned around the control point's axis to the sequence's angle, keeping
     // its distance from the axis and its height along it, then gets a random speed in that frame
     return [this, axis, across, up, controlPoint, mirror, boundsMin, boundsRange, speedMin, speedRange, speedOverride,
 	    &counter] (ParticleInstance& p) {
@@ -423,7 +423,7 @@ InitializerFunc
 CParticle::createInheritInitialValueFromEventInitializer (const InheritInitialValueFromEventInitializer& init) {
     const ParticleEventInput input = init.input;
 
-    // wallpaper64.exe sub_14023B340 case 16: the event's particle as it was, a dead one included
+    // the event's particle as it was, a dead one included
     return [this, input] (ParticleInstance& p) {
 	if (m_hasEventParticle) {
 	    applyEventInput (p, m_eventParticle, input, true);
@@ -437,7 +437,7 @@ CParticle::createInheritControlPointVelocityInitializer (const InheritControlPoi
     DynamicValue* minValue = init.min->value.get ();
     DynamicValue* maxValue = init.max->value.get ();
 
-    // sub_14023B340 case 8: a random share of how fast the control point moved over the last frame
+    // a random share of how fast the control point moved over the last frame
     return [this, controlPoint, minValue, maxValue] (ParticleInstance& p) {
 	if (controlPoint < 0 || controlPoint >= static_cast<int> (m_controlPoints.size ())) {
 	    return;
@@ -457,13 +457,13 @@ CParticle::createInheritControlPointVelocityInitializer (const InheritControlPoi
 OperatorFunc CParticle::createInheritValueFromEventOperator (const InheritValueFromEventOperator& op) {
     const ParticleEventInput input = op.input;
 
-    // same clamps as sub_1401C2A40 so the blend windows never have zero length
+    // same clamps as WE so the blend windows never have zero length
     const float inStart = std::min (op.blend.x, op.blend.y - 0.0001f);
     const float inEnd = op.blend.y;
     const float outStart = op.blend.z;
     const float outEnd = std::max (op.blend.w, op.blend.z + 0.0001f);
 
-    // sub_14023FBC0 case 20: every frame while the event's particle lives, nothing for eventdeath children
+    // every frame while the event's particle lives, nothing for eventdeath children
     return
 	[this, input, inStart, inEnd, outStart, outEnd] (
 	    std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&, float, float
@@ -566,7 +566,7 @@ OperatorFunc CParticle::createMovementOperator (const MovementOperator& op) {
     DynamicValue* speedOverride
 	= (m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr;
 
-    // sub_14023FBC0 case 1: velocity first, then position with the new velocity, then drag over the frame scaled dt.
+    // velocity first, then position with the new velocity, then drag over the frame scaled dt.
     // It runs over every pool slot, dead ones included
     const bool turnGravity = (op.flags & 1) != 0;
 
@@ -575,7 +575,7 @@ OperatorFunc CParticle::createMovementOperator (const MovementOperator& op) {
 	       float dt
 	   ) {
 	glm::vec3 gravity = gravityValue->getVec3 () * (speedOverride != nullptr ? speedOverride->getFloat () : 1.0f);
-	// sub_1401F87E0 multiplies the gravity by the frame's 3x3 from the other side (its transpose), so drawn
+	// WE multiplies the gravity by the frame's 3x3 from the other side (its transpose), so drawn
 	// through the frame a rotation cancels out and the scale applies twice
 	if (turnGravity && !m_worldSpace) {
 	    gravity = glm::transpose (glm::mat3 (m_frame)) * gravity;
@@ -608,7 +608,7 @@ OperatorFunc CParticle::createAngularMovementOperator (const AngularMovementOper
     DynamicValue* speedOverride
 	= (m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr;
 
-    // sub_14023FBC0 case 2, like movement: the speed override only scales the force (a loader binding)
+    // like movement: the speed override only scales the force (a loader binding)
     return [this, dragValue, forceValue, speedOverride] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&, float,
 	       float dt
@@ -637,7 +637,7 @@ OperatorFunc CParticle::createAlphaFadeOperator (const AlphaFadeOperator& op) {
     DynamicValue* fadeInTimeValue = op.fadeInTime->value.get ();
     DynamicValue* fadeOutTimeValue = op.fadeOutTime->value.get ();
 
-    // the loader sets system flag 0x10 for alphafade, alphachange and oscillatealpha: sub_14023FBC0 starts every
+    // the loader sets system flag 0x10 for alphafade, alphachange and oscillatealpha: WE starts every
     // pass from the spawn alpha and they multiply it
     m_resetAlphaFromBase = true;
 
@@ -671,7 +671,7 @@ OperatorFunc CParticle::createSizeChangeOperator (const SizeChangeOperator& op) 
     DynamicValue* startValueValue = op.startValue->value.get ();
     DynamicValue* endValueValue = op.endValue->value.get ();
 
-    // wallpaper64.exe binds the instanceoverride size to both values (sub_1401C5490, sub_1401D15A0 case 7), on top of
+    // wallpaper64.exe binds the instanceoverride size to both values, on top of
     // sizerandom's own binding. Particle flag 0x80 turns the size bindings off
     DynamicValue* sizeOverride
 	= (m_particle.flags & 0x80) == 0 ? m_particle.instanceOverride.size->value.get () : nullptr;
@@ -746,7 +746,7 @@ OperatorFunc CParticle::createColorChangeOperator (const ColorChangeOperator& op
 	    float endTime = endTimeValue->getFloat ();
 	    glm::vec3 startValue = startValueValue->getVec3 ();
 	    glm::vec3 endValue = endValueValue->getVec3 ();
-	    // sub_1401D15A0 case 0xC, same shift as colorrandom
+	    // same shift as colorrandom
 	    if (m_colorOverride.active) {
 		startValue = shiftColor (startValue, m_colorOverride.shift);
 		endValue = shiftColor (endValue, m_colorOverride.shift);
@@ -790,7 +790,7 @@ OperatorFunc CParticle::createTurbulenceOperator (const TurbulenceOperator& op) 
 
     this->m_usesParticleSeed = true;
 
-    // sub_14023FBC0 case 14, defaults from sub_1401BEB80. phasemin is loaded but never read
+    // defaults. phasemin is loaded but never read
     return [this, scaleValue, speedMinValue, speedMaxValue, timeScaleValue, maskValue, phaseMinValue, phaseMaxValue,
 	    speedOverride, rateOverride, audioModeValue, audioBoundsValue, audioExponentValue, audioStartValue,
 	    audioEndValue] (
@@ -1025,8 +1025,7 @@ OperatorFunc CParticle::createVortexOperator (const VortexOperator& op) {
 	(m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr,
     };
 
-    // sub_14023FBC0 cases 15/16 (vortex) and 37 (vortex_v2), loaders sub_1401C5490, defaults sub_1401BEF00 /
-    // sub_1401BF2D0
+    // WE's operator types 15/16 (vortex) and 37 (vortex_v2), with their loaders and defaults
     return [this, values] (
 	       std::vector<ParticleInstance>& particles, uint32_t count,
 	       const std::vector<ControlPointData>& controlPoints, float, float dt
@@ -1069,7 +1068,7 @@ OperatorFunc CParticle::createControlPointAttractOperator (const ControlPointAtt
 	m_tracksPreviousPosition = true;
     }
 
-    // sub_14023FBC0 case 10, defaults from sub_1401BDEE0
+    // defaults
     return [this, controlPoint, deleteNear, clampToPoint, scaleValue, thresholdValue, deleteThresholdValue,
 	    speedOverride] (
 	       std::vector<ParticleInstance>& particles, uint32_t count,
@@ -1110,7 +1109,7 @@ OperatorFunc CParticle::createControlPointAttractOperator (const ControlPointAtt
 	    return;
 	}
 
-	// sub_14022A150: a particle whose step since the operators started came within deletethreshold dies
+	// a particle whose step since the operators started came within deletethreshold dies
 	const float deleteThreshold
 	    = deleteThresholdValue != nullptr ? deleteThresholdValue->getFloat () : (flat ? 15.0f : 0.5f);
 	for (uint32_t i = 0; i < count; i++) {
@@ -1155,7 +1154,7 @@ template <typename T> OscillationRanges oscillationRanges (const T& op) {
     };
 }
 
-/** sub_14023FBC0 cases 8/9, from the particle's spawn random */
+/** WE, from the particle's spawn random */
 float oscillateFactor (const ParticleInstance& p, const OscillationRanges& ranges) {
     const float frequency = p.seed * ranges.frequencyRange + ranges.frequencyMin;
     const float phase = p.seed * ranges.phaseRange + ranges.phaseMin;
@@ -1336,7 +1335,7 @@ glm::vec3 remapComponents (
     return current;
 }
 
-/** The transform functions of sub_14023FBC0 case 19, seed is the particle's random as integer bits */
+/** The transform functions, seed is the particle's random as integer bits */
 float remapTransformOperator (
     ParticleRemapTransform transform, float value, float scale, int octaves, float fbmAmplitude, int32_t seed
 ) {
@@ -1367,7 +1366,7 @@ float remapTransformOperator (
     }
 }
 
-/** The transform functions of sub_14023B340 case 15: floor instead of trunc, 1D noise without a seed */
+/** The transform functions: floor instead of trunc, 1D noise without a seed */
 float remapTransformInitial (ParticleRemapTransform transform, float value, float scale, int octaves) {
     switch (transform) {
 	case ParticleRemapTransform::Sine:
@@ -1408,7 +1407,7 @@ glm::mat4 CParticle::localControlPointMatrix (size_t index) const {
     const auto& cp = m_controlPoints[index];
     glm::mat4 local = glm::translate (glm::mat4 (1.0f), cp.offset);
 
-    // sub_14022BD40, skipped for points with flags 0x10005 like WE
+    // skipped for points with flags 0x10005 like WE
     if (cp.followParent || index >= m_particle.instanceOverride.controlPoints.size ()) {
 	return local;
     }
@@ -1480,7 +1479,7 @@ void CParticle::setInstanceControlPoint (size_t index, bool angle, const glm::ve
 	return;
     }
 
-    // sub_14022BD40 skips a point whose x is FLT_MAX
+    // WE skips a point whose x is FLT_MAX
     if (value.x == std::numeric_limits<float>::max ()) {
 	script[index].reset ();
     } else {
@@ -1519,7 +1518,7 @@ InitializerFunc CParticle::createHsvColorRandomInitializer (const HsvColorRandom
     DynamicValue* valueMaxValue = init.valueMax->value.get ();
     const int steps = init.hueSteps;
 
-    // wallpaper64.exe sub_14023B340 case 4, the hue step from sub_1401C5490
+    // the hue step
     return [this, hueMinValue, hueMaxValue, saturationMinValue, saturationMaxValue, valueMinValue, valueMaxValue,
 	    steps] (ParticleInstance& p) {
 	float hueMin = hueMinValue->getFloat ();
@@ -1541,7 +1540,7 @@ InitializerFunc CParticle::createHsvColorRandomInitializer (const HsvColorRandom
 	float valueMin = valueMinValue->getFloat ();
 	float valueSpan = valueMaxValue->getFloat () - valueMin;
 
-	// sub_1401D15A0 case 0xD: the ranges get centered on the override color
+	// the ranges get centered on the override color
 	if (m_colorOverride.active) {
 	    const glm::vec3& target = m_colorOverride.hsv;
 	    const auto center = [] (float goal, float& min, float& span) {
@@ -1571,7 +1570,7 @@ InitializerFunc CParticle::createHsvColorRandomInitializer (const HsvColorRandom
 }
 
 InitializerFunc CParticle::createColorListInitializer (const ColorListInitializer& init) {
-    // sub_1401C5490 keeps the colors as HSV, an empty list is one pure red
+    // WE keeps the colors as HSV, an empty list is one pure red
     std::vector<glm::vec3> colors;
     colors.reserve (init.colors.size ());
     for (const auto& color : init.colors) {
@@ -1585,14 +1584,14 @@ InitializerFunc CParticle::createColorListInitializer (const ColorListInitialize
     DynamicValue* saturationNoiseValue = init.saturationNoise->value.get ();
     DynamicValue* valueNoiseValue = init.valueNoise->value.get ();
 
-    // sub_14023B340 case 5: a random entry, each channel randomized within its noise
+    // a random entry, each channel randomized within its noise
     return [this, colors, hueNoiseValue, saturationNoiseValue, valueNoiseValue] (ParticleInstance& p) {
 	const auto& picked = colors[std::uniform_int_distribution<size_t> (0, colors.size () - 1) (m_rng)];
 	const glm::vec3 noise (
 	    hueNoiseValue->getFloat (), saturationNoiseValue->getFloat (), valueNoiseValue->getFloat ()
 	);
 
-	// sub_1401D15A0 case 0xE: an active override color moves every entry by its distance to the first one
+	// an active override color moves every entry by its distance to the first one
 	const glm::vec3 offset = m_colorOverride.active ? m_colorOverride.hsv - colors.front () : glm::vec3 (0.0f);
 
 	glm::vec3 hsv;
@@ -1618,7 +1617,7 @@ InitializerFunc CParticle::createPositionOffsetRandomInitializer (const Position
     DynamicValue* timeScaleValue = init.timeScale->value.get ();
     const int octaves = init.octaves;
 
-    // sub_14023B340 case 11, defaults from sub_1401BB660
+    // defaults
     return
 	[this, directionsValue, signValue, scaleValue, distanceValue, timeScaleValue, octaves] (ParticleInstance& p) {
 	    const bool flat = !getScene ().getCamera ().isPerspective ();
@@ -1673,7 +1672,7 @@ CParticle::createMapSequenceBetweenControlPointsInitializer (const MapSequenceBe
     DynamicValue* arcDirectionValue = init.arcDirection->value.get ();
     DynamicValue* sizeReductionValue = init.sizeReductionAmount->value.get ();
 
-    // sub_1401C5490, with flag 0x10 the instance override's count takes part (sub_1401D15A0 case 4)
+    // with flag 0x10 the instance override's count takes part
     float step;
     if ((flags & 0x10) != 0 && (m_particle.flags & 0x20) == 0) {
 	const float countOverride = m_particle.instanceOverride.count->value->getFloat ();
@@ -1684,7 +1683,7 @@ CParticle::createMapSequenceBetweenControlPointsInitializer (const MapSequenceBe
     SequenceCounter& counter
 	= m_sequences.emplace_back (SequenceCounter { .step = step, .periodReset = (flags & 0x20) != 0 });
 
-    // sub_14023B340 case 14: spread along the line between two control points, one step per particle
+    // spread along the line between two control points, one step per particle
     return [this, start, end, flags, mirror, boundsMin, boundsRange, arcAmountValue, arcDirectionValue,
 	    sizeReductionValue, &counter] (ParticleInstance& p) {
 	float& sequence = counter.sequence;
@@ -1737,7 +1736,7 @@ CParticle::createMapSequenceBetweenControlPointsInitializer (const MapSequenceBe
 }
 
 glm::vec3 CParticle::remapInitialInput (const ParticleRemap& remap, ParticleInstance& p) {
-    // sub_14023B340 case 15: scalars fill every component, the base values are read where the engine keeps them
+    // scalars fill every component, the base values are read where the engine keeps them
     switch (remap.input) {
 	case ParticleRemapValue::LifetimeFraction:
 	    return glm::vec3 (m_randomFrame ? p.seed : 0.0f);
@@ -1953,7 +1952,7 @@ InitializerFunc CParticle::createRemapInitialValueInitializer (const RemapInitia
 }
 
 glm::vec3 CParticle::remapOperatorInput (const ParticleRemap& remap, const ParticleInstance& p) const {
-    // sub_14023FBC0 case 19, scalars in x
+    // scalars in x
     switch (remap.input) {
 	case ParticleRemapValue::LifetimeFraction:
 	    return { p.age / p.lifetime, 0.0f, 0.0f };
@@ -2154,7 +2153,7 @@ OperatorFunc CParticle::createRemapValueOperator (const RemapValueOperator& op) 
     const glm::vec3 outputRange = remap.outputRangeMax - remap.outputRangeMin;
     const float fbmAmplitude = hashedNoiseFbmNormalizer (remap.transformOctaves);
 
-    // sub_14023FBC0 restores alpha or color when a remap writes them (system flags 0x10/8)
+    // WE restores alpha or color when a remap writes them (system flags 0x10/8)
     if (remap.output == ParticleRemapValue::Opacity) {
 	m_resetAlphaFromBase = true;
     } else if (remap.output == ParticleRemapValue::Color) {
@@ -2165,7 +2164,7 @@ OperatorFunc CParticle::createRemapValueOperator (const RemapValueOperator& op) 
 	m_usesParticleSeed = true;
     }
 
-    // sub_14023FBC0 case 19 and its blended variant 39, which moves every value only part of the way
+    // WE's operator type 19 and its blended variant 39, which moves every value only part of the way
     return
 	[this, remap, blend, inputRange, outputRange, fbmAmplitude] (
 	    std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&, float, float
@@ -2194,7 +2193,7 @@ OperatorFunc CParticle::createCapVelocityOperator (const CapVelocityOperator& op
     DynamicValue* maxSpeedValue = op.maxSpeed ? op.maxSpeed->value.get () : nullptr;
     const BlendWindow blend = makeBlendWindow (op.blend);
 
-    // sub_14023FBC0 case 18 and its blended variant 38, maxspeed defaults from sub_1401BFAB0
+    // WE's operator type 18 and its blended variant 38, maxspeed defaults
     return [this, maxSpeedValue, blend] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&, float,
 	       float
@@ -2296,7 +2295,7 @@ OperatorFunc CParticle::createBoidsOperator (const BoidsOperator& op) {
     DynamicValue* cohesionFactorValue = op.cohesionFactor->value.get ();
     const uint32_t flags = op.flags;
 
-    // sub_14023FBC0 case 17, defaults from sub_1401BF700. The engine walks its pool four slots at a time and only
+    // defaults. The engine walks its pool four slots at a time and only
     // every stride-th block of them (and of their neighbors) per frame, rotating with the frame count, the forces
     // grow by the stride to make up for it
     return [this, separationThresholdValue, neighborThresholdValue, maxSpeedValue, separationFactorValue,
@@ -2363,7 +2362,7 @@ CParticle::createMaintainDistanceToControlPointOperator (const MaintainDistanceT
     DynamicValue* strengthValue = op.variableStrength->value.get ();
     const BlendWindow blend = makeBlendWindow (op.blend);
 
-    // sub_14023FBC0 case 11 and its blended variant 33, distance defaults from sub_1401BE2A0
+    // WE's operator type 11 and its blended variant 33, distance defaults
     return [this, controlPoint, distanceValue, strengthValue, blend] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>& points,
 	       float, float dt
@@ -2399,7 +2398,7 @@ CParticle::createMaintainDistanceBetweenControlPointsOperator (const MaintainDis
     const int end = op.controlPointEnd;
     const BlendWindow blend = makeBlendWindow (op.blend);
 
-    // sub_14023FBC0 case 12 and its blended variant 34: whatever lay along the line between the two control points
+    // WE's operator type 12 and its blended variant 34: whatever lay along the line between the two control points
     // last frame is moved to the same share of the line now
     return [start, end, blend] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>& points,
@@ -2444,7 +2443,7 @@ CParticle::createReduceMovementNearControlPointOperator (const ReduceMovementNea
     DynamicValue* reductionOuterValue = op.reductionOuter->value.get ();
     const BlendWindow blend = makeBlendWindow (op.blend);
 
-    // sub_14023FBC0 case 13 and its blended variant 35, distance defaults from sub_1401BE810
+    // WE's operator type 13 and its blended variant 35, distance defaults
     return [this, controlPoint, innerValue, outerValue, reductionInnerValue, reductionOuterValue, blend] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>& points,
 	       float, float dt
@@ -2472,7 +2471,7 @@ CParticle::createReduceMovementNearControlPointOperator (const ReduceMovementNea
 }
 
 namespace {
-/** sub_1401D5880: a capsule along the largest extent, as thick as the second largest */
+/** a capsule along the largest extent, as thick as the second largest */
 void capsuleShape (const glm::vec3& extents, glm::vec3& axis, float& halfLength, glm::vec3& radius) {
     if (glm::dot (extents, extents) < 0.0099999998f) {
 	axis = glm::vec3 (0.0f, 1.0f, 0.0f);
@@ -2525,7 +2524,7 @@ void capsuleShape (const glm::vec3& extents, glm::vec3& axis, float& halfLength,
 glm::mat4 CParticle::worldToParticles () const { return m_worldSpace ? glm::mat4 (1.0f) : glm::inverse (m_frame); }
 
 const CObject* CParticle::componentDependency (const char* type, int index) const {
-    // sub_14022AF30: the record naming the index-th component of that type
+    // the record naming the index-th component of that type
     for (const auto& cur : m_particle.componentDependencies) {
 	if (cur.type == type && cur.index == index) {
 	    return getScene ().getObject (cur.id);
@@ -2548,7 +2547,6 @@ float CParticle::dayFraction () const {
 }
 
 std::vector<CParticle::CollisionCapsule> CParticle::collisionCapsules (int index) const {
-    // sub_1401D4580
     const CObject* target = this->componentDependency ("collisionmodel", index);
     if (target == nullptr) {
 	return {};
@@ -2615,9 +2613,8 @@ OperatorFunc CParticle::createCollisionModelOperator (const CollisionOperator& o
     const ParticleCollisionBehavior behavior = op.behavior;
     DynamicValue* bounceValue = op.bounceFactor->value.get ();
 
-    // sub_14023FBC0 case 26 with sub_1402508C0 (bounce), sub_140250E00 (slide), sub_140251320 (stop) and
-    // sub_1402517D0 (delete): of the capsules a particle is inside the last one counts, it is pushed out along the
-    // line from the capsule's segment. Unlike the other shapes flag 2 doesn't stop the spin
+    // bounce, slide, stop and delete behaviors: of the capsules a particle is inside the last one counts, it is pushed
+    // out along the line from the capsule's segment. Unlike the other shapes flag 2 doesn't stop the spin
     return
 	[this, index, behavior, bounceValue] (
 	    std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&, float, float
@@ -2830,7 +2827,7 @@ OperatorFunc CParticle::createCollisionOperator (const CollisionOperator& op) {
     if (op.shape == ParticleCollisionShape::Model) {
 	return this->createCollisionModelOperator (op);
     }
-    // sub_14023FBC0 case 23 does nothing, collisionbox only exists in the file format
+    // WE does nothing, collisionbox only exists in the file format
     if (op.shape == ParticleCollisionShape::Box) {
 	return nullptr;
     }
@@ -2852,8 +2849,7 @@ OperatorFunc CParticle::createCollisionOperator (const CollisionOperator& op) {
 	.size = op.size ? op.size->value.get () : nullptr,
     };
 
-    // sub_14023FBC0 cases 21, 22, 24 and 25 with the per behavior workers (sub_14024F5E0 and siblings), defaults
-    // from sub_1401C00A0, sub_1401C0540, sub_1401C0740 and sub_1401C0870
+    // WE, 24 and 25 with the per behavior workers, defaults
     return [this, shape, behavior, flags, controlPoint, bounceValue, values] (
 	       std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>& points,
 	       float, float

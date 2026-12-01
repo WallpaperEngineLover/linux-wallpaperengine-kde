@@ -153,7 +153,7 @@ void PageBridge::update () {
     }
 }
 
-// webwallpaper64 sub_14001FDA0 message 3: a changed pause state calls the page's setPaused(state) unless a pause locked
+// WE message 3: a changed pause state calls the page's setPaused(state) unless a pause locked
 // it, and
 // ___wpxPause/___wpxUnpause stop and start the page's timers, animations and media (the page shim does it in
 // __lwePause)
@@ -171,7 +171,7 @@ void PageBridge::forwardPause (const CefRefPtr<CefFrame>& frame) {
 }
 
 // message 6: the general settings go to window.wallpaperPropertyListener.applyGeneralProperties, with the language
-// replaced by one of WE's language codes (sub_14001FDA0). The shim keeps them until the page has a listener. The host
+// replaced by one of WE's language codes. The shim keeps them until the page has a listener. The host
 // of WE calls applyGeneralProperties for every message 6 and only reads the fps key afterwards, so an fps of 0 still
 // delivers the language
 void PageBridge::forwardGeneral (const CefRefPtr<CefFrame>& frame) {
@@ -189,7 +189,7 @@ void PageBridge::forwardGeneral (const CefRefPtr<CefFrame>& frame) {
     );
 }
 
-// WE sends the latest 128 bands unprocessed every 33 ms (sub_14011AF50, webwallpaper64 sub_14000F090)
+// WE sends the latest 128 bands unprocessed every 33 ms
 void PageBridge::forwardAudio (const CefRefPtr<CefFrame>& frame) {
     const auto now = std::chrono::steady_clock::now ();
 

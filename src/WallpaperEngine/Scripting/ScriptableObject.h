@@ -32,13 +32,13 @@ public:
     virtual void applyPlayback (Playback playback) { this->m_playback = playback; }
     [[nodiscard]] Playback getPlayback () const { return this->m_playback; }
 
-    /** layer.size = Vec2 writes the object's size field (offset 752, no change callback, sub_1401A4200); what a script
+    /** layer.size = Vec2 writes the object's size field (offset 752, no change callback); what a script
      * last wrote is what it reads back */
     void setScriptSize (const glm::vec2& size) { this->m_scriptSize = size; }
     [[nodiscard]] const std::optional<glm::vec2>& getScriptSize () const { return this->m_scriptSize; }
     [[nodiscard]] virtual bool isPlaying () const { return this->m_playback == Playback::Playing; }
 
-    /** thisObject is the IAnimationLayer (sub_1401730D0, sub_14026C980) */
+    /** thisObject is the IAnimationLayer */
     void registerAnimationLayerProperties (size_t serial, const ImageAnimationLayer& layer);
     void unregisterAnimationLayerProperties (size_t serial);
     void unregisterProperty (const std::string& name);

@@ -237,7 +237,7 @@ namespace {
 	    drawn[at] = true;
 	}
 
-	// the scanline fill of wallpaperui sub_14022B330: the edge from the top to the bottom corner against the two
+	// the scanline fill: the edge from the top to the bottom corner against the two
 	// others, a row at a time, the position along each edge accumulating 1 / its height; the corners are sorted by
 	// y
 	void fillTriangle (const GreyCorner (&c)[3]) {

@@ -35,7 +35,7 @@ public:
     v8::Local<v8::Object> registerAudioBuffers (int resolution);
 
 protected:
-    // scenescript64 2.8.42 (sub_181655E10 / sub_1816562D0, run by sub_18164F800): seconds counted down by the
+    // scenescript64 2.8.42: seconds counted down by the
     // frame time, an interval goes back to its full duration after each call
     struct Timer {
 	uint64_t id;

@@ -32,7 +32,6 @@ namespace {
 
     glm::vec3 mulRow (const glm::vec3& v, const Rows& m) { return v.x * m.r[0] + v.y * m.r[1] + v.z * m.r[2]; }
 
-    // sub_140215380
     Quat multiply (const Quat& a, const Quat& b) {
 	return {
 	    b.x * a.x - b.y * a.y - b.z * a.z - b.w * a.w,
@@ -42,7 +41,6 @@ namespace {
 	};
     }
 
-    // sub_140216070
     Quat slerp (const Quat& a, Quat b, float t) {
 	float cosine = glm::dot (a, b);
 
@@ -61,13 +59,12 @@ namespace {
 	return (a * std::sin ((1.0f - t) * angle) + b * std::sin (angle * t)) / sine;
     }
 
-    // sub_140217AC0
     Quat normalize (const Quat& q) {
 	const float length = std::sqrt (glm::dot (q, q));
 	return length > 0.0f ? q * (1.0f / length) : kIdentity;
     }
 
-    // sub_1402167C0, the shortest rotation taking direction `from` onto `to`
+    // the shortest rotation taking direction `from` onto `to`
     Quat rotationArc (const glm::vec3& from, const glm::vec3& to) {
 	const float cosine = glm::dot (from, to);
 
@@ -92,7 +89,7 @@ namespace {
 	return { s * 0.5f, axis.x, axis.y, axis.z };
     }
 
-    // quaternion of the Euler angles, as built inline all over sub_1401FDF90
+    // quaternion of the Euler angles, as built inline all over
     Quat fromEuler (const glm::vec3& angles) {
 	const glm::vec3 half = angles * 0.5f;
 	const float c1 = std::cos (half.x), s1 = std::sin (half.x);
@@ -119,7 +116,6 @@ namespace {
 	} };
     }
 
-    // sub_140216280
     Rows quatRows (const Quat& q) {
 	const float w = q.x, x = q.y, y = q.z, z = q.w;
 
@@ -388,7 +384,7 @@ glm::mat4 stepPuppetBonePhysics (
     const float distance = std::min (glm::length (predicted - previousTarget), dt * 900.0f);
     const Quat arc = rotationArc (glm::normalize (predicted), previousDirection);
 
-    // rigid "re" bones (0x140201a24): no stiffness, no angle wrapping, axis locks after the angle limits
+    // rigid "re" bones: no stiffness, no angle wrapping, axis locks after the angle limits
     const bool rigid = flags & PuppetBonePhysics::SimulateRigid;
 
     if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))

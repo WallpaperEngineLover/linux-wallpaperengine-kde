@@ -92,7 +92,7 @@ void CScene::updateLights () {
 }
 
 std::vector<const Light*> CScene::sortedLightingV1Lights () const {
-    // sub_140186990 orders the visible lights by type, then shadow/cookie flags (set ones first), then by their own
+    // WE orders the visible lights by type, then shadow/cookie flags (set ones first), then by their own
     // origin along the camera's forward axis
     const auto& camera = this->getCamera ();
     const glm::vec3 forward = camera.isOrthogonal ()
@@ -153,7 +153,7 @@ std::vector<const Light*> CScene::sortedLightingV1Lights () const {
 
 namespace {
 // point light cube faces as assets/shaders/common_pbr_2.h picks them (CalculateProjectedCoordsPoint), the same
-// matrices sub_140190C80 renders the six viewports with: +x, -x, +y, -y, +z, -z
+// matrices WE renders the six viewports with: +x, -x, +y, -y, +z, -z
 glm::mat4 pointFaceView (const int face, const glm::vec3& o) {
     switch (face) {
 	case 0:
@@ -171,7 +171,7 @@ glm::mat4 pointFaceView (const int face, const glm::vec3& o) {
     }
 }
 
-// WE's device projections have 1 at the near plane (sub_14009A360); Volumetrics::spotViewProjection keeps the usual
+// WE's device projections have 1 at the near plane; Volumetrics::spotViewProjection keeps the usual
 // 0 there, this turns one into the other (depth' = 1 - depth)
 glm::mat4 reverseDepth (const glm::mat4& projection) {
     glm::mat4 reverse (1.0f);
@@ -207,7 +207,7 @@ void CScene::placePointLight (const LightInput& input, LightingSlots& slots, con
 	return;
     }
 
-    // sub_14025D420: a fov a bit over 90 degrees per quality, aspect 1, near the light source size (1
+    // a fov a bit over 90 degrees per quality, aspect 1, near the light source size (1
     // in orthographic scenes), far the radius
     slots.pointShadowsLeft--;
 
@@ -335,9 +335,9 @@ void CScene::placeDirectionalLight (const LightInput& input, LightingSlots& slot
 
     slots.featuresLeft--;
 
-    // sub_14025D370 / sub_140190C80: each cascade is a square of its distance, centered half of it
+    // each cascade is a square of its distance, centered half of it
     // ahead of the eye (forward along the light half counted, z 0 in 2D), snapped to texels on the
-    // light's y/z; view down the light's x axis like a spot, ortho box (sub_14009A630) of +-distance/2
+    // light's y/z; view down the light's x axis like a spot, ortho box of +-distance/2
     // and depth +-range/2
     const float cascade0 = light.cascadeDistance[0]->value->getFloat ();
     const float cascade1 = light.cascadeDistance[1]->value->getFloat ();
@@ -425,7 +425,7 @@ void CScene::updateLightingV1 () {
     const std::vector<const Light*> lights = this->sortedLightingV1Lights ();
     const bool shadows = this->m_shadowQuality > 0;
     const int tile = ShadowMapping::tileSize (this->m_shadowQuality);
-    // renderer +104 (eye) and +352 (camera forward) as sub_14017FA70 leaves them
+    // renderer +104 (eye) and +352 (camera forward) as WE leaves them
     const glm::vec3 eye = this->m_fog.eyeWorld;
     const glm::vec3 forward = orthographic
 	? glm::vec3 (0.0f, 0.0f, -1.0f)
@@ -434,7 +434,7 @@ void CScene::updateLightingV1 () {
     const int sc = lighting.spotCookies;
     const int ss = lighting.spotShadows;
 
-    // next slot per light class (sub_140190C80): shadowed points first, spots shadow+cookie / cookie / shadow / plain
+    // next slot per light class: shadowed points first, spots shadow+cookie / cookie / shadow / plain
     // by castshadow | usecookie << 1, shadowed directionals first; ShadowProjection follows the spot classes, cascades
     // after them, a directional light takes one feature for its three cascades
     LightingSlots slots {

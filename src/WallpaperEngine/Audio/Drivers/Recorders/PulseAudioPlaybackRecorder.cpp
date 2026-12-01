@@ -545,7 +545,7 @@ void PulseAudioPlaybackRecorder::consumeSamples (const float* samples, std::size
 	this->m_stats.count += static_cast<double> (frames * CAPTURE_CHANNELS);
     }
 
-    // audioinputthreshold: a packet whose loudest left sample (never below 0) stays under it is silence (sub_1400D02B0)
+    // audioinputthreshold: a packet whose loudest left sample (never below 0) stays under it is silence
     const float threshold = this->m_threshold.load (std::memory_order_relaxed) * 0.001f;
     bool belowThreshold = false;
 

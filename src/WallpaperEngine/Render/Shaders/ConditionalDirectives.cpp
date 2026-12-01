@@ -50,7 +50,6 @@ namespace {
     int32_t wrap (const uint32_t value) { return static_cast<int32_t> (value); }
     uint32_t bits (const int32_t value) { return static_cast<uint32_t> (value); }
 
-    /** sub_140166A90 */
     class Lexer {
     public:
 	Lexer (const std::string_view text, const MacroTable& macros) : m_text (text), m_macros (macros) {
@@ -294,7 +293,6 @@ namespace {
     };
 
     // NOLINTBEGIN (misc-no-recursion)
-    /** sub_140167C00 and the levels over it, sub_140167B80 up to sub_1401670D0 */
     class Parser {
     public:
 	Parser (const std::string_view expression, const MacroTable& macros) :

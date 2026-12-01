@@ -15,7 +15,7 @@ using namespace WallpaperEngine::Render;
 
 namespace {
 // assets/shaders/shadowcaster.vert/.frag: WE gives the caster the mesh pass's
-// SKINNING/MORPHING/MORPHING_NORMALS/BONECOUNT and binds "morph" to g_Texture1 (sub_140155FC0); one program switches
+// SKINNING/MORPHING/MORPHING_NORMALS/BONECOUNT and binds "morph" to g_Texture1; one program switches
 // them with u_Skinning/u_Morphing/u_MorphingNormals (g_Bones for BONECOUNT 128), ALPHATOCOVERAGE discards below 0.5
 const char* kCasterVertex = R"(#version 330
 uniform mat4 u_ModelViewProjection;
@@ -219,7 +219,7 @@ int ShadowMapping::tileSize (const int quality) {
 }
 
 glm::mat4 ShadowMapping::perspective (const float fovRadians, const float aspect, const float near, const float far) {
-    // sub_14009A360 is XMMatrixPerspectiveFovRH with near and far swapped: 1 at the near plane, 0 at the far one
+    // WE is XMMatrixPerspectiveFovRH with near and far swapped: 1 at the near plane, 0 at the far one
     const float height = 1.0f / std::tan (fovRadians * 0.5f);
     glm::mat4 projection (0.0f);
 
@@ -243,7 +243,7 @@ void ShadowMapping::setup () {
 }
 
 glm::ivec2 ShadowMapping::pack (std::vector<Entry>& entries) {
-    // sub_140190C80 0x1401936f8: rows of free space (x from, x to, y top, y bottom), the first one 8192 wide. A tile
+    // WE: rows of free space (x from, x to, y top, y bottom), the first one 8192 wide. A tile
     // goes into the first row with room for it, which then also leaves a column below it as a row of its own. Every
     // row it passes without room makes a new full width row below that one
     struct Row {
@@ -316,7 +316,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
     glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &previousVAO);
     glGetIntegerv (GL_VIEWPORT, previousViewport);
 
-    // sub_140196530: clear to reversed far depth, draw GREATER with sub_140099050's shadow raster state: slope bias -4,
+    // clear to reversed far depth, draw GREATER with WE's shadow raster state: slope bias -4,
     // no culling (RenderDoc of live WE: NoCull, slope -4, D32)
     GLdouble previousClearDepth = 1.0;
     glGetDoublev (GL_DEPTH_CLEAR_VALUE, &previousClearDepth);
@@ -342,7 +342,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
 
 	if (entry.point) {
 	    // six faces two across, three down, each half and a third of the tile (integer sizes like WE). The cube
-	    // faces' projection gets [3][2] - 0.00333 (0x140193b4c), pulling the depth away from the light
+	    // faces' projection gets [3][2] - 0.00333, pulling the depth away from the light
 	    const int faceWidth = entry.size >> 1;
 	    const int faceHeight = entry.size / 3;
 
@@ -358,7 +358,7 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
 	    continue;
 	}
 
-	// every other shadow gets its depth pulled 0.0005 away from the light in clip space (0x14019632a: the
+	// every other shadow gets its depth pulled 0.0005 away from the light in clip space (the
 	// viewport matrix's [3][2] - 0.0005), the lit materials compare against the matrix without it
 	glm::mat4 biased = entry.viewProjection[0];
 	biased[3][2] -= 0.0005f;
@@ -378,8 +378,8 @@ void ShadowMapping::render (std::vector<Entry>& entries) {
 }
 
 void ShadowMapping::drawCasters (const glm::mat4& viewProjection, const glm::mat4& direct3D) const {
-    // sub_14018AAC0 mode 2: the scene's render list, objects with flags 0xC00 (models with a normal or
-    // alphatocoverage material, sub_140224C70), visible and not drawn by a passthrough layer
+    // WE mode 2: the scene's render list, objects with flags 0xC00 (models with a normal or
+    // alphatocoverage material), visible and not drawn by a passthrough layer
     for (auto* object : this->m_scene.getLayers ()) {
 	if (!object->is<Objects::CMesh> () || !this->m_scene.isShadowCasterVisible (*object)) {
 	    continue;

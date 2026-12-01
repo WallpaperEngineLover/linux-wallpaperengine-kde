@@ -432,7 +432,7 @@ void RenderContext::drawHeldFrame (const std::string& display, const glm::ivec4&
 	    }
 	}
 
-	// WE's own timing is 0.1 s of lead in, then linear (sub_140058770)
+	// WE's own timing is 0.1 s of lead in, then linear
 	const int duration = std::max (transitionMs, TRANSITION_MIN_MS);
 	const double total = weEffect.has_value () ? WeTransition::totalSeconds (duration) : duration / 1000.0;
 	const double elapsed = g_RealTime - held->second.transitionStart;
@@ -474,7 +474,7 @@ void RenderContext::drawHeldFrame (const std::string& display, const glm::ivec4&
 	DrawStats::blit (
 	    0, 0, held->second.viewport.z, held->second.viewport.w, 0, 0, rect.z, rect.w, GL_COLOR_BUFFER_BIT, GL_LINEAR
 	);
-	// the transition's random values and shard mesh stay, WE rolls them once per transition (sub_14005DEB0)
+	// the transition's random values and shard mesh stay, WE rolls them once per transition
 	glDeleteFramebuffers (1, &held->second.framebuffer);
 	glDeleteTextures (1, &held->second.texture);
 	held = this->m_heldFrames.insert_or_assign (display, resized).first;

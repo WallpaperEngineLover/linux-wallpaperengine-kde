@@ -41,7 +41,7 @@ EffectUniquePtr EffectParser::parse (const JSON& it, const Project& project) {
     return result;
 }
 
-// wallpaper64.exe 2.8.42 sub_1401E7170: an object member per function, only "action": "clear" with an "fbos" array
+// an object member per function, only "action": "clear" with an "fbos" array
 // is kept, and only when one of its names is one of the effect's buffers
 std::vector<EffectFunction> EffectParser::parseFunctions (const JSON& it, const std::vector<FBOUniquePtr>& fbos) {
     std::vector<EffectFunction> result = {};
@@ -88,7 +88,7 @@ std::vector<EffectFunction> EffectParser::parseFunctions (const JSON& it, const 
 }
 
 namespace {
-// WE's int check (sub_1400886E0): fits an int32 without a fraction
+// WE's int check: fits an int32 without a fraction
 std::optional<int> jsonInt (const JSON& value) {
     if (value.is_number_unsigned ()) {
 	const auto number = value.get<uint64_t> ();
@@ -111,7 +111,7 @@ std::optional<int> jsonInt (const JSON& value) {
     return std::nullopt;
 }
 
-// WE's asInt (sub_140085EE0)
+// WE's asInt
 int jsonAsInt (const JSON& value) {
     if (value.is_number_integer ()) {
 	return static_cast<int> (value.get<int64_t> ());
@@ -124,7 +124,7 @@ int jsonAsInt (const JSON& value) {
     return 0;
 }
 
-// 16 bit, only used up to 4096 (sub_1401EA500)
+// 16 bit, only used up to 4096
 std::optional<uint32_t> fboSize (const JSON& it, const char* key) {
     const auto found = it.find (key);
 
@@ -142,7 +142,7 @@ std::optional<uint32_t> fboSize (const JSON& it, const char* key) {
 }
 }
 
-// sub_1401E63B0: each member names a combo, a number must equal it, an object compares "value" by "op"
+// each member names a combo, a number must equal it, an object compares "value" by "op"
 EffectConditions EffectParser::parseConditions (const JSON& it) {
     EffectConditions result;
 
@@ -317,7 +317,7 @@ std::vector<FBOUniquePtr> EffectParser::parseFBOs (const JSON& it) {
 	    .conditions = conditions != cur.end () ? parseConditions (*conditions) : EffectConditions {},
 	});
 
-	// sub_1401E7170 reads "clear" with atof, one number per run of spaces; an empty string or all four numbers
+	// WE reads "clear" with atof, one number per run of spaces; an empty string or all four numbers
 	// also clear the buffer when it is made
 	if (const auto clear = cur.find ("clear"); clear != cur.end () && clear->is_string ()) {
 	    const auto text = clear->get<std::string> ();

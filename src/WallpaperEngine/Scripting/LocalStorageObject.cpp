@@ -139,7 +139,7 @@ LocalStorage::Store& LocalStorageObject::getStore (const bool global) {
     auto& store = global ? this->m_globalStore : this->m_screenStore;
 
     if (!store) {
-	// sub_140113C80: sha1 of the scene path, plus the screen string for the screen store
+	// sha1 of the scene path, plus the screen string for the screen store
 	const std::string identity = this->m_host.identity ();
 	store = LocalStorage::open (LocalStorage::sha1Hex (global ? identity : identity + this->m_host.screen ()));
     }

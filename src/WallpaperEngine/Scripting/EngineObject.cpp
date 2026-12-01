@@ -43,7 +43,7 @@ void engine_get_user_properties (const v8::FunctionCallbackInfo<v8::Value>& info
     info.GetReturnValue ().Set (result);
 }
 
-// engine.openUserShortcut (name), scenescript64 sub_181656B70: only inside cursorDown, cursorUp or cursorClick, one
+// engine.openUserShortcut (name): only inside cursorDown, cursorUp or cursorClick, one
 // command per call of those; the property must hold a usershortcut, the answer is whether it was started
 void engine_open_user_shortcut (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
@@ -183,7 +183,6 @@ void engine_get_daytime (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 // the stop function setTimeout/setInterval return, also engine.clearTimeout without a timer bound to it
-// (scenescript64 sub_181656780)
 void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
 
@@ -196,7 +195,7 @@ void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
     );
 }
 
-// engine.setTimeout (callback, delay) / setInterval (callback, delay), sub_181655E10 / sub_1816562D0: delays are
+// engine.setTimeout (callback, delay) / setInterval (callback, delay): delays are
 // milliseconds, a timeout's is optional, an interval needs one above 0
 void engine_add_timer (const v8::FunctionCallbackInfo<v8::Value>& info, int interval) {
     if (JS::rejectInModuleBody (info, interval ? "setInterval" : "setTimeout", "called")) {
@@ -225,7 +224,7 @@ void engine_add_timer (const v8::FunctionCallbackInfo<v8::Value>& info, int inte
     info.GetReturnValue ().Set (engineOf (info).addTimer (info[0].As<v8::Function> (), seconds, interval != 0));
 }
 
-// engine.registerAudioBuffers(resolution), scenescript64 2.8.42 sub_181655170: only from a module's top level
+// engine.registerAudioBuffers(resolution): only from a module's top level
 // code, no number argument means 16, anything but 16/32/64 throws. Both errors are SyntaxErrors in live WE.
 void engine_register_audio_buffers (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
@@ -350,7 +349,7 @@ v8::Local<v8::Value> EngineObject::addTimer (v8::Local<v8::Function> callback, f
     return JS::function (this->m_engine.getContext (), engine_clear_timeout, stopData, 0);
 }
 
-// sub_181656780 disarms the function and then removes the first timer of the script that started this one, not
+// WE disarms the function and then removes the first timer of the script that started this one, not
 // necessarily this one (a script stopping its second timer stops its first), which is kept as is
 bool EngineObject::stopTimer (v8::Local<v8::Array> data) {
     auto* isolate = this->m_engine.getIsolate ();
@@ -380,7 +379,7 @@ void EngineObject::tick () {
     auto* isolate = this->m_engine.getIsolate ();
     const auto context = this->m_engine.getContext ();
 
-    // scenescript64 sub_18164F800 copies [left | right | average] into the registered buffers before any
+    // WE copies [left | right | average] into the registered buffers before any
     // callback runs, so what scripts write there lasts until the next frame
     if (this->m_audioBuffers[0] != nullptr) {
 	const auto& recorder = this->m_scene.getAudioContext ().getDriver ().getRecorder ();

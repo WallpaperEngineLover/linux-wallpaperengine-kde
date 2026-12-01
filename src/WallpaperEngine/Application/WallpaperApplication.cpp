@@ -328,7 +328,7 @@ std::optional<bool> presetBool (const WallpaperEngine::Data::JSON::JSON& preset,
     return std::nullopt;
 }
 
-/** Wallpaper Engine's own settings a preset can carry, see wallpaper64.exe sub_140181F30 */
+/** Wallpaper Engine's own settings a preset can carry */
 ImageAdjustments parseImageAdjustments (const WallpaperEngine::Data::JSON::JSON& preset) {
     ImageAdjustments result {
 	.colorEnabled = presetBool (preset, "wec_e"),
@@ -881,7 +881,7 @@ void WallpaperApplication::updatePlaylists () {
 	    continue;
 	}
 
-	// videosequence (sub_140076BE0, sub_140067720): a video of a timer playlist plays once and the playlist moves
+	// videosequence: a video of a timer playlist plays once and the playlist moves
 	// on when it ends, the timer never takes it away. The playintro item is treated the same while it is the first
 	// one shown
 	if ((playlist.definition.settings.videoSequence || playlist.introPlaying) && this->m_renderContext) {
@@ -1771,7 +1771,7 @@ WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
 
     g_TimeLast = g_Time;
     if (!this->m_context.settings.render.freezeAnimations) {
-	// WE clamps a frame's step to [1e-4, 0.25] (2.8.42 sub_140110630), a stall doesn't make scripts catch up at
+	// WE clamps a frame's step to [1e-4, 0.25] (2.8.42), a stall doesn't make scripts catch up at
 	// once
 	g_Time
 	    += std::clamp (std::min (rawDelta, 0.25f) * this->m_context.settings.render.playbackSpeed, 0.0001f, 0.25f);
@@ -1822,7 +1822,7 @@ bool WallpaperApplication::advanceFrame () {
     return !this->enterPauseIfNeeded ();
 }
 
-// spritesheetrefreshsync: sleep until the first image's next sprite frame (sub_140110630)
+// spritesheetrefreshsync: sleep until the first image's next sprite frame
 void WallpaperApplication::waitForSpriteSheets () {
     std::optional<float> syncDelay;
 

@@ -11,7 +11,7 @@ struct PackedFile {
     std::vector<uint8_t> data;
 };
 
-// A .pkg as the editor writes it (sub_140209BA0): `u32 length + "PKGV0024"`, `u32 count`, per file `u32 name length +
+// A.pkg as the editor writes it: `u32 length + "PKGV0024"`, `u32 count`, per file `u32 name length +
 // name, u32 offset, u32 size`, then the data of every file in that order. Backslashes in names become slashes, repeated
 // slashes collapse and a repeated name is dropped (first wins; dropRepeats = false keeps them, three library packages
 // were written that way). Repacking the entries of any installed package gives the same bytes

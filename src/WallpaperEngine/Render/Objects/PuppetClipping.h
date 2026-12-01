@@ -6,8 +6,8 @@
 #include <vector>
 
 namespace WallpaperEngine::Render::Objects {
-// puppet mesh clipping masks (MDLV 23+) like 2.8.42: part ranges and records from sub_140261880, split into draws and a
-// command list by sub_14020AE00/sub_14020B720, walked by sub_140208670/sub_140208C80
+// puppet mesh clipping masks (MDLV 23+) like 2.8.42: part ranges and records, split into draws and a
+// command list, walked
 struct PuppetClipping {
     enum RecordFlags : uint32_t {
 	/** the targets are drawn additively instead of translucent */

@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace WallpaperEngine::Led {
-/** What wallpaper64.exe 2.8.42 does for the LED plugin while a video plays (timers 0x66 and 0x67, sub_140101C50):
+/** What wallpaper64.exe 2.8.42 does for the LED plugin while a video plays (timers 0x66 and 0x67):
  * every 750 ms the current frame is cut to an 80 x 10 grid (nearest), every 100 ms the grid crossfades to the newest
  * in steps of 2/15; the plugin gets the blend each time and the raw grid once per capture */
 class VideoFeed {
@@ -21,7 +21,7 @@ public:
 
     static std::vector<int> sampledRows (int width, int height);
 
-    /** frame rgba (row 0 is the bottom of the picture) to the grid rows from the top, sub_140101C50 case 'f' */
+    /** frame rgba (row 0 is the bottom of the picture) to the grid rows from the top, WE case 'f' */
     static void sample (std::span<const uint8_t> rgba, int width, int height, std::span<uint8_t> out);
 
     const std::vector<int>& rows (int width, int height);

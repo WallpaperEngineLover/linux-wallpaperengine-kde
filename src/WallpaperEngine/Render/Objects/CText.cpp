@@ -81,7 +81,7 @@ const std::vector<std::vector<std::string>> kFallbackAfter = {
     { "Malgun Gothic", "Noto Sans CJK KR", "Source Han Sans KR" },
 };
 
-// WE's fallback fonts (off_140484C40, per character by sub_1401AD670): Windows fonts and the assets' Twemoji;
+// WE's fallback fonts: Windows fonts and the assets' Twemoji;
 // Windows fonts count when installed under their family (arial.ttf also via metric clones), CJK through the usual Linux
 // CJK families
 std::shared_ptr<const std::vector<uint8_t>>
@@ -230,7 +230,7 @@ const Material& compositeMaterial () {
 }
 
 // the property setter looks the string up in a table that starts with "left" and takes that first entry when nothing
-// matches (sub_14025A880, live WE: "Center", "" and "middle" all align left)
+// matches
 TextAlign parseAlign (const std::string& align) {
     if (align == "center") {
 	return TextAlign::Center;
@@ -281,7 +281,7 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
     this->registerProperty ("font", m_font);
     this->registerProperty ("parallaxDepth", *text.parallaxDepth->value);
 
-    // the text object's property table in wallpaper64.exe 2.8.42 (sub_140258CA0), same names as ITextLayer
+    // the text object's property table in wallpaper64.exe 2.8.42, same names as ITextLayer
     const std::pair<const char*, const UserSettingUniquePtr&> properties[] = {
 	{ "pointsize", text.pointSize },
 	{ "padding", text.padding },
@@ -356,7 +356,7 @@ void CText::setup () {
 	return;
     }
 
-    // sub_140186C90 flags a text (object type 4) that another object lists in its dependencies once every object
+    // WE flags a text (object type 4) that another object lists in its dependencies once every object
     // exists, before the first frame
     m_isDependency = std::ranges::any_of (this->getScene ().getScene ().objects, [this] (const auto& object) {
 	return object->id != m_text.id
@@ -500,7 +500,7 @@ void CText::initScriptLayer () {
 }
 
 TextLayoutParams CText::currentParams () const {
-    // sub_140256F20: any of the glyph effects switches the whole text to MSDF glyphs
+    // any of the glyph effects switches the whole text to MSDF glyphs
     const bool msdf = m_msdfAssets
 	&& (m_text.msdf->value->getBool () || m_text.outline->value->getBool () || m_text.blur->value->getBool ()
 	    || m_text.dropShadow->value->getBool ());
@@ -531,7 +531,7 @@ glm::vec2 CText::currentPadding () const {
     return { std::min (padding.x, 512.0f), std::min (padding.y, 512.0f) };
 }
 
-// sub_1402585C0 with the margins sub_140183A70 computes: how much of the scene the output crops off each edge (negative
+// the margins WE computes: how much of the scene the output crops off each edge (negative
 // when it letterboxes), so a text anchored to an edge or corner keeps its distance to what is actually visible there
 glm::vec2 CText::screenAnchorOffset () const {
     const std::string& name = m_text.anchor->value->getString ();
@@ -582,17 +582,17 @@ CText::PassLayout CText::currentPassLayout () const {
 	.blendMode = m_text.colorBlendMode->value->getInt (),
     };
 
-    // sub_1401E6F50: a blend mode other than 0 and 31 composites through effectpassthrough like effects do, and so does
-    // fog (sub_140186440); image flag 0x100 is never set in 2.8.42, dependency texts get 0x1010 (sub_140186C90)
+    // a blend mode other than 0 and 31 composites through effectpassthrough like effects do, and so does
+    // fog; image flag 0x100 is never set in 2.8.42, dependency texts get 0x1010
     const bool fog = this->getScene ().hasDistanceFog () || this->getScene ().hasHeightFog ();
     layout.passthrough = (layout.blendMode != 0 && layout.blendMode != 31) || fog || m_isDependency;
-    // sub_140258900: buffered for visible effects or flag 0x10
+    // buffered for visible effects or flag 0x10
     layout.buffered
 	= (std::ranges::any_of (m_text.effects, [] (const auto& effect) { return effect->visible->value->getBool (); })
 	   || layout.passthrough)
 	&& !debug.baseOnly;
 
-    // sub_140258900: text with effects renders into a buffer of its box plus padding on every side
+    // text with effects renders into a buffer of its box plus padding on every side
     if (layout.buffered && m_result.valid) {
 	const glm::vec2 padding = this->currentPadding ();
 	layout.bufferSize = {
@@ -665,7 +665,7 @@ void CText::uploadGeometry () {
     m_glyphVertexCount = upload (m_result.quads, m_glyphPositions, m_glyphTexcoords);
     m_colorGlyphVertexCount = upload (m_result.colorQuads, m_colorGlyphPositions, m_colorGlyphTexcoords);
 
-    // the opaque background covers the text box plus padding (sub_140258050)
+    // the opaque background covers the text box plus padding
     const glm::vec2 padding = this->currentPadding ();
     const float bx0 = m_result.minX - padding.x;
     const float by0 = m_result.bottom - padding.y;
@@ -677,7 +677,7 @@ void CText::uploadGeometry () {
     glBindBuffer (GL_ARRAY_BUFFER, m_backgroundPositions);
     glBufferData (GL_ARRAY_BUFFER, sizeof (background), background, GL_DYNAMIC_DRAW);
 
-    // composite quad: centered, the buffer's truncated size (sub_140258900)
+    // composite quad: centered, the buffer's truncated size
     const float hx = std::max (1.0f, static_cast<float> (m_passLayout.bufferSize.x)) * 0.5f;
     const float hy = std::max (1.0f, static_cast<float> (m_passLayout.bufferSize.y)) * 0.5f;
     const GLfloat composite[]
@@ -686,7 +686,7 @@ void CText::uploadGeometry () {
     glBindBuffer (GL_ARRAY_BUFFER, m_compositePosition);
     glBufferData (GL_ARRAY_BUFFER, sizeof (composite), composite, GL_DYNAMIC_DRAW);
 
-    // 0.15 texel in from every edge (sub_1401EA310)
+    // 0.15 texel in from every edge
     const glm::vec2 inset = 0.15000001f / glm::max (glm::vec2 (m_passLayout.bufferSize), glm::vec2 (1.0f));
     const GLfloat finalTexcoords[]
 	= { inset.x,        inset.y, inset.x, 1.0f - inset.y, 1.0f - inset.x, inset.y,
@@ -696,7 +696,7 @@ void CText::uploadGeometry () {
     glBufferData (GL_ARRAY_BUFFER, sizeof (finalTexcoords), finalTexcoords, GL_DYNAMIC_DRAW);
 }
 
-// sub_1401B3B60: g_RenderVar0..3 of materials/fonts/font.frag in atlas pixels (32 per em), clamped like WE
+// g_RenderVar0..3 of materials/fonts/font.frag in atlas pixels (32 per em), clamped like WE
 void CText::updateRenderVars () {
     const bool outline = m_text.outline->value->getBool ();
     const bool blur = m_text.blur->value->getBool ();
@@ -740,7 +740,7 @@ CPass* CText::createFontPass (const std::shared_ptr<const CFBO>& destination, co
     pass->setModelViewProjectionMatrixInverse (mvp);
 
     if (color) {
-	// sub_1401B3430: the MSDF colour material samples the colours from g_Texture1 (the atlas' +48 texture)
+	// the MSDF colour material samples the colours from g_Texture1 (the atlas' +48 texture)
 	if (m_passLayout.msdf) {
 	    pass->setTexture (1, m_colorTexture);
 	}
@@ -761,8 +761,8 @@ CPass* CText::createFontPass (const std::shared_ptr<const CFBO>& destination, co
     return pass;
 }
 
-// sub_1401B3430 picks the material by atlas kind and the depth flag (params +25), colour glyphs get the rgba
-// variants; the effect combos come from sub_1401B3B60. False when a material can't be loaded
+// WE picks the material by atlas kind and the depth flag (params +25), colour glyphs get the rgba
+// variants. False when a material can't be loaded
 bool CText::loadFontMaterials () {
     const auto& project = this->getScene ().getScene ().project;
     const PassLayout& layout = m_passLayout;
@@ -781,7 +781,7 @@ bool CText::loadFontMaterials () {
 	m_clearAlphaMaterial = layout.buffered && !layout.background
 	    ? MaterialParser::load (project, "materials/util/composelayer_clearalpha.json")
 	    : nullptr;
-	// genericimage4 for scene version 3+ (sub_140257840)
+	// genericimage4 for scene version 3+
 	m_passthroughMaterial
 	    = layout.buffered && layout.passthrough ? MaterialParser::loadPassthrough (project) : nullptr;
     } catch (const std::exception& e) {
@@ -789,7 +789,7 @@ bool CText::loadFontMaterials () {
 	return false;
     }
 
-    // sub_140257840: in 3D scenes the composite's material gets depthtest "enabled" unless the text disables it
+    // in 3D scenes the composite's material gets depthtest "enabled" unless the text disables it
     if (m_passthroughMaterial != nullptr && layout.depth) {
 	for (const auto& pass : m_passthroughMaterial->passes) {
 	    pass->depthtest = DepthtestMode_Enabled;
@@ -799,7 +799,7 @@ bool CText::loadFontMaterials () {
     return true;
 }
 
-// no effects: background and glyphs go straight into the scene like sub_140258050
+// no effects: background and glyphs go straight into the scene
 void CText::buildDirectPasses () {
     const PassLayout& layout = m_passLayout;
 
@@ -821,7 +821,7 @@ void CText::buildDirectPasses () {
 	background->addUniform ("g_Alpha", &m_backgroundAlpha);
 	background->addUniform ("g_Color4", &m_backgroundColor4);
 
-	// colorBlendMode 31 draws the text and its background additively (sub_140258050)
+	// colorBlendMode 31 draws the text and its background additively
 	if (layout.blendMode == 31) {
 	    background->setBlendingMode (BlendingMode_Additive);
 	}
@@ -837,7 +837,7 @@ void CText::buildDirectPasses () {
 
     m_passes.push_back (glyphs);
 
-    // sub_1401B3430 draws the colour glyphs' buffer after the others
+    // WE draws the colour glyphs' buffer after the others
     if (layout.color) {
 	auto* colorGlyphs = this->createFontPass (this->getScene ().getFBO (), &m_glyphSceneMatrix, true);
 
@@ -852,7 +852,7 @@ void CText::buildDirectPasses () {
 void CText::buildBufferedBase (const glm::vec2& fboSize) {
     const PassLayout& layout = m_passLayout;
 
-    // same buffers as image layers (shared vtable slot 23, sub_1401EA500): _rt_imageLayerComposite_<id>_a/_b, RGBA16F
+    // same buffers as image layers (shared vtable slot 23): _rt_imageLayerComposite_<id>_a/_b, RGBA16F
     // in HDR, stable across box resizes
     const TextureFormat format = this->getScene ().isHDR () ? TextureFormat_RGBA16161616f : TextureFormat_ARGB8888;
     const auto sceneBuffer = [this, format, fboSize] (const std::string& suffix) {
@@ -870,7 +870,7 @@ void CText::buildBufferedBase (const glm::vec2& fboSize) {
     this->m_currentMainFBO = sceneBuffer ("_a");
     this->m_currentSubFBO = sceneBuffer ("_b");
 
-    // sub_140257C30: the buffer starts out as the opaque background, or as the scene behind the text with alpha 0
+    // the buffer starts out as the opaque background, or as the scene behind the text with alpha 0
     // (composelayer_clearalpha), so the glyphs' translucent edges blend towards what they will be drawn over
     auto* base = this->createFontPass (m_currentMainFBO, &m_glyphBufferMatrix, false);
 
@@ -1001,7 +1001,7 @@ void CText::buildEffectPasses (
     }
 }
 
-// without flag 0x10 the last effect pass draws onto the scene (sub_1401EBF60), depth tested only for 3D text
+// without flag 0x10 the last effect pass draws onto the scene, depth tested only for 3D text
 void CText::redirectLastEffectPass (Effects::CPass* lastEffectPass) {
     lastEffectPass->setDestination (this->getScene ().getFBO ());
     lastEffectPass->setPosition (m_compositePosition);
@@ -1017,7 +1017,7 @@ void CText::redirectLastEffectPass (Effects::CPass* lastEffectPass) {
     m_compositePassCount = 1;
 }
 
-// flag 0x10: effectpassthrough with BLENDMODE (sub_140257840) in white, translucent or additive for mode 31
+// flag 0x10: effectpassthrough with BLENDMODE in white, translucent or additive for mode 31
 void CText::addCompositePasses (const std::shared_ptr<const TextureProvider>& asInput) {
     const PassLayout& layout = m_passLayout;
 
@@ -1189,7 +1189,7 @@ void CText::render () {
     const size_t passCount
 	= visible ? m_passes.size () : m_passes.size () - std::min (m_passes.size (), m_compositePassCount);
 
-    // no alpha writes into the scene target (sub_1401E8AA0)
+    // no alpha writes into the scene target
     for (size_t i = 0; i < passCount; i++) {
 	glColorMask (true, true, true, m_passes[i]->getDestination () != this->getScene ().getFBO ());
 	m_passes[i]->render ();
@@ -1203,7 +1203,7 @@ void CText::render () {
 }
 
 glm::vec2 CText::alignmentAnchor () const {
-    // sub_140256F20: the box is centered on the object, then moved by an anchor offset from the alignment
+    // the box is centered on the object, then moved by an anchor offset from the alignment
     // (y up): left/right put that edge on the origin, top puts the first line's ascender there, bottom the last
     // line's descender, center the middle between the first ascender and the last baseline
     const float boxWidth = m_result.maxX - m_result.minX;
@@ -1238,21 +1238,21 @@ glm::mat4 CText::worldMatrix () const {
 void CText::updateTransform () {
     const glm::vec3 scale = m_text.scale->value->getVec3 ();
 
-    // sub_140256E10: the text's world matrix is the object's full one (parents, all three angles) moved by the
-    // alignment anchor in its own scaled and rotated space. The screen anchor goes on the matrix stack in front of it
-    // (sub_1401E8AA0), in scene units
+    // the text's world matrix is the object's full one (parents, all three angles) moved by the
+    // alignment anchor in its own scaled and rotated space. The screen anchor goes on the matrix stack in front of it,
+    // in scene units
     const glm::vec2 screenAnchor = this->screenAnchorOffset ();
     const glm::mat4 world = glm::translate (glm::mat4 (1.0f), glm::vec3 (screenAnchor, 0.0f)) * this->worldMatrix ();
     const float boxWidth = m_result.maxX - m_result.minX;
     const float boxHeight = m_result.top - m_result.bottom;
 
     const auto& camera = getScene ().getCamera ();
-    // layout space is y up, first baseline at 0; sub_140258050 centers the box: x - w/2 - min(minX, 0), y + h/2 - top
+    // layout space is y up, first baseline at 0; WE centers the box: x - w/2 - min(minX, 0), y + h/2 - top
     const glm::vec3 center
 	= { -boxWidth * 0.5f - std::min (m_result.minX, 0.0f), boxHeight * 0.5f - m_result.top, 0.0f };
     const glm::mat4 flipY = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
 
-    // 3D scenes: the world matrix goes through the scene camera like models and image layers (sub_1401E8AA0),
+    // 3D scenes: the world matrix goes through the scene camera like models and image layers,
     // "perspective" texts through the perspective layer camera. WE's camera parallax only exists in orthographic scenes
     if (camera.isPerspective ()) {
 	const glm::mat4 viewProjection = m_text.perspective->value->getBool ()
@@ -1297,7 +1297,7 @@ void CText::updateTransform () {
 	model = glm::translate (glm::mat4 (1.0f), glm::vec3 (parallaxOffset, 0.0f)) * model;
     }
 
-    // "perspective" text gets the perspective layer camera (sub_14025FAF0 -> sub_1401E5B60)
+    // "perspective" text gets the perspective layer camera
     const glm::mat4 viewProjection = m_text.perspective->value->getBool ()
 	? camera.getPerspectiveLayerViewProjection ()
 	: camera.getProjection () * camera.getLookAt ();
@@ -1312,7 +1312,7 @@ void CText::updateTransform () {
 
 void CText::updateBufferMatrix () {
     if (m_passLayout.buffered) {
-	// sub_140257D70: inside the buffer the box starts at the padding, its top on the buffer's first row like any
+	// inside the buffer the box starts at the padding, its top on the buffer's first row like any
 	// layer buffer (what dependent layers and orientation dependent effects sample)
 	const glm::vec2 padding = this->currentPadding ();
 	const glm::vec2 size = m_passLayout.bufferSize;
@@ -1331,7 +1331,7 @@ bool CText::hitTest (const glm::vec2& ndc) {
 
     this->updateTransform ();
 
-    // sub_14019DBB0 over the text's world matrix, size +752 (sub_140258900): the layout box, plus the padding on every
+    // WE over the text's world matrix, size +752: the layout box, plus the padding on every
     // side when the text goes through its buffer
     glm::vec2 half = { (m_result.maxX - m_result.minX) * 0.5f, (m_result.top - m_result.bottom) * 0.5f };
 

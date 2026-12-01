@@ -5,7 +5,7 @@
 
 namespace WallpaperEngine::Application {
 /**
- * The engine's g_Daytime as wallpaper64's frame step fills it (sub_140110630): local time as a fraction of the day,
+ * The engine's g_Daytime as wallpaper64's frame step fills it: local time as a fraction of the day,
  * hour / 24 + minute / 1440 + second / 86400 + millisecond / 86400000. engine.timeOfDay and the g_Daytime uniform
  * move continuously, live WE gives Math.round (engine.timeOfDay * 86400) = the seconds of the day
  */

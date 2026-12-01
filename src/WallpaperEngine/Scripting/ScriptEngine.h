@@ -188,7 +188,7 @@ public:
     void noteButtonStateRead () { this->m_buttonStateRead = true; }
     /**
      * Calls handler (cursorEnter/Leave/Move/Down/Up/Click) on the object's scripts with button (always 0),
-     * worldPosition, localPosition and hitBox (sub_18164E4D0)
+     * worldPosition, localPosition and hitBox
      */
     void dispatchCursorEvent (
 	const char* handler, ScriptableObject& object, const glm::vec2& worldPosition, const glm::vec3& localPosition,
@@ -196,9 +196,9 @@ public:
     );
 
     void addAnimationLayerEndedCallback (const ScriptableObject& owner, size_t serial, v8::Local<v8::Value> callback);
-    /** Runs the ended callbacks of that animation layer, from the puppet update like WE (sub_1401FDF90) */
+    /** Runs the ended callbacks of that animation layer, from the puppet update like WE */
     void dispatchAnimationLayerEnded (const ScriptableObject& owner, size_t serial);
-    /** Puppet clip event -> animationEvent (sub_140177AD0) with the payload JSON parsed, null if invalid */
+    /** Puppet clip event -> animationEvent with the payload JSON parsed, null if invalid */
     void dispatchClipEvent (const ScriptableObject& owner, const std::string& payload);
     void dispatchRigEvents (Render::Objects::PuppetRig& rig, ScriptableObject& owner);
     /** Marks a queued property script as possibly one on a rad2deg effect constant (it reads and writes degrees);
@@ -214,16 +214,16 @@ public:
     [[nodiscard]] const JSObjectAdapters& getAdapters () const { return m_adapters; }
     [[nodiscard]] const Render::Wallpapers::CScene& getScene () const { return m_scene; }
     Render::Wallpapers::CScene& getScene () { return m_scene; }
-    /** export 2 with the new render size (sub_14017F1B0) */
+    /** export 2 with the new render size */
     void notifyResizeScreen (const glm::vec2& size);
-    /** export 4 with the changed properties (sub_1401731D0) */
+    /** export 4 with the changed properties */
     void notifyUserPropertiesChanged (const std::vector<std::string>& names);
     [[nodiscard]] std::optional<std::string> readScriptAsset (const std::string& path) const;
 
     v8::MaybeLocal<v8::Value> callAsModule (const std::string& key, v8::Local<v8::Function> callback);
 
     /** The module an import names, compiled, instantiated and evaluated once per engine like scenescript64's
-     *  resolver (sub_1816469C0) */
+     *  resolver */
     v8::MaybeLocal<v8::Module> importModule (const std::string& specifier);
 
 private:

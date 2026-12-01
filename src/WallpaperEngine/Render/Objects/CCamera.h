@@ -11,8 +11,8 @@
 namespace WallpaperEngine::Render::Objects {
 using namespace WallpaperEngine::Data::Model;
 
-// draws nothing, the last visible one sets the view: eye at its position, looking down its -z with y up
-// (sub_1401891A0); with a "path" file it plays those timelines in turn (sub_1401F2AD0)
+// draws nothing, the last visible one sets the view: eye at its position, looking down its -z with y up; with a "path"
+// file it plays those timelines in turn
 class CCamera final : public Scripting::ScriptableObject {
 public:
     struct Pose {

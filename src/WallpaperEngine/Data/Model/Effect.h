@@ -11,7 +11,7 @@
 namespace WallpaperEngine::Data::Model {
 enum PassCommandType { Command_Copy = 0, Command_Swap = 1 };
 
-/** effect.json "conditions" entry (sub_1401E63B0): a combo against a number or {"value", "op"} */
+/** effect.json "conditions" entry: a combo against a number or {"value", "op"} */
 struct EffectCondition {
     enum Operator { Equal, GreaterEqual, Greater, LessEqual, Less };
 
@@ -32,9 +32,9 @@ struct FBO {
     float scale = 1.0f;
     bool unique = false;
     glm::vec4 clearColor = {};
-    /** "clear" was empty or had all four numbers (wallpaper64.exe 2.8.42 sub_1401E7170, FBO flag 2) */
+    /** "clear" was empty or had all four numbers */
     bool clearOnCreate = false;
-    /** width/height replace the object's size, fit shrinks the longer side to it (sub_1401EA500) */
+    /** width/height replace the object's size, fit shrinks the longer side to it */
     std::optional<uint32_t> width = std::nullopt;
     std::optional<uint32_t> height = std::nullopt;
     std::optional<uint32_t> fit = std::nullopt;
@@ -64,7 +64,7 @@ struct EffectPass {
     std::optional<PassCommandType> command;
     std::optional<std::string> source;
     std::optional<std::string> target;
-    /** counted into the layer's buffer passes (sub_1401E7170) */
+    /** counted into the layer's buffer passes */
     bool compose = false;
 
     [[nodiscard]] TextureMap activeBinds (const ComboMap& combos) const {

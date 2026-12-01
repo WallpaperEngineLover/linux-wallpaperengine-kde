@@ -17,10 +17,10 @@ namespace WallpaperEngine::Render {
 class CFBO;
 class CWallpaper;
 
-/** A util material drawn over a whole target (bloom, combine; sub_14017FA70, sub_140183610), first pass only */
+/** A util material drawn over a whole target (bloom, combine), first pass only */
 class FrameMaterial {
 public:
-    /** on top of the material's own (sub_140150110) */
+    /** on top of the material's own */
     FrameMaterial (
 	const CWallpaper& owner, const Data::Model::Project& project, const std::string& file,
 	const Data::Model::ComboMap& combos = {}
@@ -32,7 +32,7 @@ public:
 
     /** material +208/+216 overrides */
     void setTexture (int index, GLuint texture, GLenum target = GL_TEXTURE_2D);
-    /** by material name (sub_14017E920) */
+    /** by material name */
     void setConstant (const std::string& name, float value);
     void setConstant (const std::string& name, const glm::vec3& value);
     void setConstant (const std::string& name, const glm::vec4& value);

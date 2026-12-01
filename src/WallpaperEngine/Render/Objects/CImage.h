@@ -50,7 +50,7 @@ struct DynamicBuffer {
 
 struct PuppetMeshFile;
 
-/** Morph texture of the first mesh (sub_1401FBAE0) */
+/** Morph texture of the first mesh */
 struct PuppetMorphTargets {
     float scale = 0.0f;
     uint32_t vertexCount = 0;
@@ -78,13 +78,13 @@ public:
     void render () override;
 
     void updateTextures () const;
-    /** Cursor hit test (sub_14019DBB0): the layer's quad as it is drawn, rotation and parallax included, ndc in the
+    /** Cursor hit test: the layer's quad as it is drawn, rotation and parallax included, ndc in the
      *  scene buffer's clip space. Fullscreen layers are always hit */
     [[nodiscard]] bool hitTest (const glm::vec2& ndc);
     /** A cursor event's localPosition: (u * width, (1 - v) * height) of the unscaled layer, from its top left, where
-     *  the cursor meets the quad's plane (sub_14019DBB0), off the quad too. Zero when it doesn't meet the plane */
+     *  the cursor meets the quad's plane, off the quad too. Zero when it doesn't meet the plane */
     [[nodiscard]] glm::vec2 cursorLocalPosition (const glm::vec2& ndc);
-    /** hitBox: puppet bone box under the cursor (sub_1401FD690) */
+    /** hitBox: puppet bone box under the cursor */
     [[nodiscard]] std::optional<std::string> cursorHitBox (const glm::vec2& ndc) const;
     void renderPassthroughChildren (const std::shared_ptr<const CFBO>& buffer);
     /**
@@ -95,11 +95,11 @@ public:
      * to be drawn the usual way.
      */
     bool renderBounded (Effects::CPass* pass, bool buffersEqual);
-    /** sub_1401EA500: only layers with renderable flag 0x10 get a named _a buffer, the rest and every _b are pooled */
+    /** only layers with renderable flag 0x10 get a named _a buffer, the rest and every _b are pooled */
     [[nodiscard]] bool usesPooledBuffer () const;
-    /** renderable +800 (sub_1401E7170): 1 per visible effect (0 for shapes) plus its compose passes */
+    /** renderable +800: 1 per visible effect (0 for shapes) plus its compose passes */
     [[nodiscard]] int effectBufferPasses () const;
-    /** sub_1401EA500's buffer name for index, empty when WE has no such buffer */
+    /** WE's buffer name for index, empty when WE has no such buffer */
     [[nodiscard]] std::string layerBufferName (int index) const;
     [[nodiscard]] const Image& getImage () const;
     [[nodiscard]] Effects::CPass* getOwnMaterialPass (size_t index) const;
@@ -127,26 +127,26 @@ public:
 
     void pinpongFramebuffer (std::shared_ptr<const CFBO>* drawTo, std::shared_ptr<const TextureProvider>* asInput);
 
-    /** Bone matrix times the attachment point's matrix in puppet space (sub_1401FD5C0) */
+    /** Bone matrix times the attachment point's matrix in puppet space */
     [[nodiscard]] std::optional<glm::mat4> getAttachmentMatrix (const std::string& name) const;
 
-    /** Per frame puppet update (WE's image update, sub_1401FDF90): animation, physics and the bone matrices, before
+    /** Per frame puppet update (WE's image update): animation, physics and the bone matrices, before
      *  the scripts run so they read and change this frame's pose */
     void updatePuppetPose ();
 
-    // IImageLayer bone access (2.8.42 sub_140211070): glm column-vector matrices, same memory as WE's; scene = object
+    // IImageLayer bone access (2.8.42): glm column-vector matrices, same memory as WE's; scene = object
     // world * bone, local = relative to the parent bone. Valid while hasPuppetPose()
     [[nodiscard]] bool hasPuppetPose () const;
-    /** sub_140210400: first target of that name, -1 for none */
+    /** first target of that name, -1 for none */
     [[nodiscard]] int getBlendShapeIndex (const std::string& name) const;
-    /** sub_1402104B0: 0 out of range */
+    /** 0 out of range */
     [[nodiscard]] float getBlendShapeWeight (int target) const;
-    /** sub_1402105C0: holds until the next update resets the weights (sub_14021C480) */
+    /** holds until the next update resets the weights */
     void setBlendShapeWeight (int target, float weight);
     [[nodiscard]] const std::vector<PuppetBone>& getPuppetBones () const { return this->m_rig.bones; }
     [[nodiscard]] PuppetRig& getRig () { return this->m_rig; }
     [[nodiscard]] const PuppetRig& getRig () const { return this->m_rig; }
-    /** WE's image world (vtable slot 16, sub_1401FD3F0): the object's world moved by the alignment offset */
+    /** WE's image world (vtable slot 16): the object's world moved by the alignment offset */
     [[nodiscard]] glm::mat4 worldMatrix () const;
     [[nodiscard]] int findPuppetBone (const std::string& name) const;
     [[nodiscard]] const glm::mat4& getPuppetBoneTransform (int bone) const;
@@ -156,7 +156,7 @@ public:
     void applyPuppetBonePhysicsImpulse (int bone, const glm::vec3& directional, const glm::vec3& angularDegrees);
     void resetPuppetBonePhysics (int bone);
 
-    // ITextureAnimation (2.8.42 sub_14020E670): a layer's own clock for its animated texture; pause, stop, setFrame and
+    // ITextureAnimation (2.8.42): a layer's own clock for its animated texture; pause, stop, setFrame and
     // rate != 1 detach it from the shared clock, join reattaches
     struct TextureAnimation {
 	/** +72 */
@@ -174,7 +174,7 @@ public:
     [[nodiscard]] std::pair<int, float> sharedTextureFrame () const;
     [[nodiscard]] int getTextureFrameCount () const;
     [[nodiscard]] float getTextureDuration () const;
-    /** sub_1401FDF90's tail: a detached, playing animation moves by frametime * rate, before scripts run */
+    /** WE's tail: a detached, playing animation moves by frametime * rate, before scripts run */
     void updateTextureAnimation (float frametime);
     [[nodiscard]] std::optional<int> getTextureFrameOverride () const override;
 
@@ -183,7 +183,7 @@ protected:
     void rebuildActivePasses ();
     /** Fullscreen layers over the scene buffer keep their buffers at the output's size */
     [[nodiscard]] bool followsOutputSize () const;
-    /** general.resolution: the size of the layer's buffers when the scene halves them (sub_1402091E0) */
+    /** general.resolution: the size of the layer's buffers when the scene halves them */
     [[nodiscard]] glm::vec2 reducedBufferSize (glm::vec2 size) const;
     void addEffectPasses (const ImageEffect& effect);
     [[nodiscard]] bool effectVisibilityChanged () const;
@@ -227,15 +227,15 @@ private:
     void setupPuppetPrelight ();
     void uploadPuppetPrelightBuffers ();
     void setupPuppetClipping ();
-    /** sub_1401FDF90 end: sorts the parts by order + their bone's animated draw order, rebuilds the indices */
+    /** At the end of WE's update: sorts the parts by order + their bone's animated draw order, rebuilds the indices */
     void updatePuppetDrawOrder ();
-    /** The mesh pass's draw split up like WE's command list (sub_140208670) */
+    /** The mesh pass's draw split up like WE's command list */
     void renderPuppetClipped (Effects::CPass* meshPass);
-    /** sub_14020D6A0: one record's mask into _rt_FullAlphaMask, or multiplied into it through the intermediate */
+    /** one record's mask into _rt_FullAlphaMask, or multiplied into it through the intermediate */
     void renderPuppetClipMask (const Effects::CPass& meshPass, int record, int draw, bool intermediate);
     void selectPuppetDraw (int draw);
     void loadPuppetBlendMesh (const std::vector<char>& data);
-    /** sub_140209540 albedo buffer */
+    /** WE albedo buffer */
     void setupPuppetBlendMap (bool offscreen);
     void setBlendMapMatrices (Effects::CPass* pass, const glm::mat4* projection);
     void createBlendMapCopyPass (
@@ -311,7 +311,7 @@ private:
 	Effects::CPass* copyPass = nullptr;
 	Effects::CPass* pass = nullptr;
     } m_blendMap;
-    /** WE's prelighting draw (sub_140209540) for lit puppets whose mesh a later pass draws */
+    /** WE's prelighting draw for lit puppets whose mesh a later pass draws */
     struct {
 	Effects::CPass* pass = nullptr;
 	GLuint bindPositions = GL_NONE;
@@ -330,7 +330,7 @@ private:
 	glm::mat3 normal { 1.0f };
 	glm::mat4 projection { 1.0f };
     } m_puppetPrelight;
-    /** WE's model material draw for lit layers that need no buffer (sub_140209540), nullptr otherwise */
+    /** WE's model material draw for lit layers that need no buffer, nullptr otherwise */
     Effects::CPass* m_directLitPass = nullptr;
     mutable bool m_puppetDrawDiagnosticLogged = false;
     mutable bool m_puppetDrawErrorChecked = false;
@@ -383,7 +383,7 @@ private:
 	TextureFormat format = TextureFormat_ARGB8888;
 	uint32_t flags = 0;
     } m_layerBufferConfig;
-    /** like sub_1401EA500, redone on every pass rebuild */
+    /** redone on every pass rebuild */
     void assignLayerBuffers ();
     std::shared_ptr<const CFBO> m_currentMainFBO = nullptr;
     std::shared_ptr<const CFBO> m_currentSubFBO = nullptr;
@@ -398,7 +398,7 @@ private:
 	std::shared_ptr<const FBOProvider> provider;
 	std::string first;
 	std::string second;
-	// the effect's visible value while it can change, the effect's records only run while it is on (sub_1401E8AA0)
+	// the effect's visible value while it can change, the effect's records only run while it is on
 	const DynamicValue* visible = nullptr;
 	// the two buffers as `find` gave them when FBOProvider::generation () was `found`
 	std::shared_ptr<CFBO> firstFbo;

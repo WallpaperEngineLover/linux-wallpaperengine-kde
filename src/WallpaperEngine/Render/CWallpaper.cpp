@@ -124,7 +124,7 @@ void CWallpaper::prepareBackBuffer (const glm::ivec2& size, const GLenum format)
 }
 
 void CWallpaper::renderImageAdjustments (const glm::ivec2& size, const GLenum format) {
-    // sub_140181F30: COL when the color options moved, LUT for a filter above 0, otherwise no material
+    // COL when the color options moved, LUT for a filter above 0, otherwise no material
     const bool color = this->m_colorEnabled;
     const bool lut = this->m_lutTexture != GL_NONE && this->m_lutStrength > 0.0f;
 
@@ -158,7 +158,7 @@ void CWallpaper::renderImageAdjustments (const glm::ivec2& size, const GLenum fo
 	material.setConstant ("lutparams", this->m_lutStrength);
     }
 
-    // sub_14017FA70 copies the back buffer into _rt_FullFrameBuffer first
+    // WE copies the back buffer into _rt_FullFrameBuffer first
     this->prepareBackBuffer (size, format);
 
     if (this->m_presentBackBuffer) {
@@ -432,7 +432,7 @@ void CWallpaper::updateSpanCursor (
 	return;
     }
 
-    // ScreenToClient on the group's window (sub_140110630), in its pixels with y up like MouseInput
+    // ScreenToClient on the group's window, in its pixels with y up like MouseInput
     this->m_spanCursor = glm::dvec2 (
 	(desktop->x - span.totalBounds.x) * span.scale,
 	(span.totalBounds.y + span.totalBounds.w - desktop->y) * span.scale
@@ -526,7 +526,7 @@ void CWallpaper::render (
     const bool needsSceneRender = (currentFrame != this->m_lastRenderedFrame);
     glm::ivec4 sceneViewport = viewport;
 
-    // WE makes a stretch group one more monitor whose rect is the bounding box of its monitors (sub_140061B50),
+    // WE makes a stretch group one more monitor whose rect is the bounding box of its monitors,
     // drawn into one window over that rect: the scene, its cursor and the flip cover the whole group
     if (this->m_spanInfo.has_value ()) {
 	if (needsSceneRender) {
@@ -788,7 +788,7 @@ void CWallpaper::setCornerColor (const glm::vec4& color) { this->m_cornerColor =
 
 void CWallpaper::setImageAdjustments (const ImageAdjustments& adjustments) {
     this->m_imageAdjustments = adjustments;
-    // wallpaper64.exe sub_140181F30: sliders are 0-100 around 50, contrast and saturation go through a square
+    // sliders are 0-100 around 50, contrast and saturation go through a square
     // root and brightness through a square before reaching ccsimple
     const float brightness = adjustments.brightness.value_or (50.0f) / 50.0f;
     const float contrast = adjustments.contrast.value_or (50.0f) / 50.0f;

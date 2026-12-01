@@ -42,7 +42,7 @@ std::optional<TextureCondition> parseTextureCondition (const std::string& json) 
     return std::nullopt;
 }
 
-// sub_140174A60: a plain name needs a true bool property, the object form a string property equal to it
+// a plain name needs a true bool property, the object form a string property equal to it
 bool conditionHolds (const std::string& json, const Project& project) {
     const auto condition = parseTextureCondition (json);
 
@@ -113,7 +113,6 @@ patchWriteEnd (const uint32_t format, const uint32_t flags, const MipmapPatch& p
     }
 }
 
-// wallpaper64.exe 2.8.42 sub_14015C480
 void blit (
     const uint32_t format, const uint32_t flags, const MipmapPatch& patch, const unsigned char* source,
     unsigned char* target, const uint32_t targetWidth
@@ -308,8 +307,8 @@ void paintPatches (
     }
 }
 
-// TEXB0004 conditional patches: the parser (sub_14015C8D0) picks the patches of the conditions that hold, the texture
-// job (sub_1400CE760) paints them over the decoded mipmap
+// TEXB0004 conditional patches: the parser picks the patches of the conditions that hold, the texture
+// job paints them over the decoded mipmap
 void apply (Texture& texture, const Project& project) {
     if (texture.conditions.empty ()) {
 	return;

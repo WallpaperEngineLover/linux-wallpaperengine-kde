@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Counts what every installed .mdl carries, read the way wallpaper64.exe 2.8.42 reads it (sub_140261880).
+"""Counts what every installed .mdl carries, read the way wallpaper64.exe 2.8.42 reads it.
 
 Usage:
     mdl_scan.py [workshop dir]

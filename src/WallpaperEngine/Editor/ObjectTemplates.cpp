@@ -759,7 +759,7 @@ namespace {
 
     // the marked bones form trees, every tree is walked breadth first and cut into chains at its branches (an `ikce`
     // limit on a bone outside every chain stays on in the saved file: the real editor keeps it after four visits of the
-    // puppet window, whatever sub_140328340 does to its in-memory copy)
+    // puppet window, whatever WE does to its in-memory copy)
     std::vector<IkSet> buildIkSets (const std::vector<int>& parent, const std::vector<bool>& marked) {
 	const int count = static_cast<int> (parent.size ());
 	std::vector<IkSet> sets;
@@ -802,7 +802,7 @@ namespace {
 	return sets;
     }
 
-    // sub_1402CAA30: the middle of the chain's reach pushed out by half of it towards the side the second last joint
+    // the middle of the chain's reach pushed out by half of it towards the side the second last joint
     // bends to
     IkController poleController (const json& bones, const IkSubbase& base, const IkChain& chain) {
 	const auto start = boneOrigin (bones[static_cast<size_t> (base.bone)]);
@@ -840,7 +840,7 @@ namespace {
     }
 
     // a pole controller for a chain of three or more joints: an end bone with `ikg` asks for one, a chain that ends at
-    // a branch gets one as soon as any chain's end bone asks (sub_1402FE830 after the walk); then one controller for
+    // a branch gets one as soon as any chain's end bone asks; then one controller for
     // the end bone of each `ik` bone
     std::vector<IkController>
     ikControllers (const json& bones, const std::vector<IkSet>& sets, const std::vector<bool>& ends) {
@@ -928,7 +928,7 @@ namespace {
     }
 }
 
-// the editor's chain builder (wallpaperui sub_1402FE830): a bone with `ik` ends a chain `ikd` bones up its parents
+// the editor's chain builder: a bone with `ik` ends a chain `ikd` bones up its parents
 void addIkData (json& puppet) {
     if (!puppet.contains ("bones") || !puppet["bones"].is_array ()) {
 	return;

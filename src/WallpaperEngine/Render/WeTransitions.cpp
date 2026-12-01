@@ -335,7 +335,7 @@ std::vector<float> glassShatterMesh (const float aspect, const std::function<int
 }
 
 std::array<float, 16> glassShatterViewProjection (const float aspect) {
-    // sub_140058770: a perspective camera of 90 degrees (near 0.1, far 100) two units in front of the plane of the
+    // a perspective camera of 90 degrees (near 0.1, far 100) two units in front of the plane of the
     // picture, with a view that doubles x and y, so that the shards at z = 0 land exactly where the old frame was
     constexpr float nearPlane = 0.1f;
     constexpr float farPlane = 100.0f;

@@ -46,7 +46,7 @@ struct NativeProperty {
     std::function<void (v8::Local<v8::Value>)> set = nullptr;
 };
 
-/** IVideoTexture state, wallpaper64 2.8.42 sub_14020E7B0 (+232..+264 of the object it keeps at layer +1216) */
+/** IVideoTexture state, WE (+232..+264 of the object it keeps at layer +1216) */
 struct VideoTexture {
     float rate = 1.0f;
     bool loop = true;
@@ -58,7 +58,7 @@ struct VideoTexture {
 struct Layer {
     ScriptableObject* object = nullptr;
     void* handle = nullptr;
-    // one JS object per layer like scenescript64 (getLayer sub_181632350 -> sub_181652380), scripts compare
+    // one JS object per layer like scenescript64 (getLayer WE ->), scripts compare
     // layers, key maps by them and tag them (3378399626's widget, 3577513994's icon.clicked)
     v8::Global<v8::Object> instance;
     v8::Global<v8::Object> textureAnimation;
@@ -69,10 +69,10 @@ struct Layer {
     std::vector<void*> nativeHandles;
 };
 
-/** IAnimationLayer (wallpaper64 2.8.42 sub_14026C980) for the puppet animation layer with that serial */
+/** IAnimationLayer for the puppet animation layer with that serial */
 v8::Local<v8::Value> makeAnimationLayerHandle (ScriptEngine& engine, ScriptableObject& object, size_t serial);
 
-/** Animation group of an animation layer's own properties, which WE keys by the layer's own id (sub_14018DB00) */
+/** Animation group of an animation layer's own properties, which WE keys by the layer's own id */
 std::string animationLayerGroup (int objectId, size_t serial);
 
 class ScriptableObjectAdapter {
@@ -91,7 +91,7 @@ public:
     v8::Local<v8::Value> textureAnimation (Layer& layer);
     v8::Local<v8::Value> particleInstance (Layer& layer);
     v8::Local<v8::Value> videoTexture (Layer& layer);
-    /** Steps every IVideoTexture's ended state for this frame, returns the callbacks due now (sub_1401FDF90) */
+    /** Steps every IVideoTexture's ended state for this frame, returns the callbacks due now */
     std::vector<v8::Local<v8::Function>> takeDueVideoEndedCallbacks ();
     /** Forgets an ended callback that ran away, so it does not stop the frame at every loop */
     void dropVideoEndedCallback (v8::Local<v8::Function> callback);
@@ -101,7 +101,7 @@ public:
     v8::Local<v8::Value> effect (Data::Model::ImageEffect& effect);
     v8::Local<v8::Value> material (Data::Model::ImageEffect& effect, size_t passIndex);
     v8::Local<v8::Value> ownMaterial (int objectId, size_t passIndex);
-    /** IAnimation of an animated property's timeline, one JS object per timeline (sub_14018DB00 keeps it at +248) */
+    /** IAnimation of an animated property's timeline, one JS object per timeline */
     v8::Local<v8::Value> animation (int systemId, int clockId);
     // a script object like scenescript64 builds WE's natives: own enumerable data properties with live values,
     // properties before methods, read only writes throw

@@ -56,7 +56,7 @@ inline float simplexNoise1D (float x) {
     return 0.395f * (n0 + n1);
 }
 
-// 3D simplex of WE's noise object (off_140488440 slot 2, sub_1400FD010) for turbulence, about -1..1; Gustavson's but
+// 3D simplex of WE's noise object for turbulence, about -1..1; Gustavson's but
 // the far corner hashes perm[j + 1 + perm[k]], not perm[k + 1]
 inline float simplexNoise3D (float x, float y, float z) {
     static constexpr float gradients[12][3] = {
@@ -122,7 +122,7 @@ inline float simplexNoise3D (float x, float y, float z) {
 }
 
 /**
- * wallpaper64.exe's 2D noise object (vtable off_140488440 slot 1, sub_1400FBE90, four lanes at once there): a hashed
+ * wallpaper64.exe's 2D noise object (vtable WE slot 1, four lanes at once there): a hashed
  * simplex with the integer seed mixed into every corner hash, roughly -1..1. Same operations in the same order
  */
 inline float hashedNoise2D (int32_t seed, float x, float y) {
@@ -186,7 +186,7 @@ inline float hashedNoise2D (int32_t seed, float x, float y) {
 	* 38.283688f;
 }
 
-/** 1 / (1 + 0.5 + 0.25 ...) over the octaves, what wallpaper64.exe scales its fbm by (off_140488440 slot 3) */
+/** 1 / (1 + 0.5 + 0.25...) over the octaves, what wallpaper64.exe scales its fbm by */
 inline float hashedNoiseFbmNormalizer (int octaves) {
     float total = 1.0f;
     float amplitude = 0.5f;
@@ -197,7 +197,7 @@ inline float hashedNoiseFbmNormalizer (int octaves) {
     return 1.0f / total;
 }
 
-/** off_140488440 slot 4 (sub_1400FBC70): octaves of hashedNoise2D, frequency x2, seed +1 and amplitude x0.5 each */
+/** WE slot 4: octaves of hashedNoise2D, frequency x2, seed +1 and amplitude x0.5 each */
 inline float hashedNoiseFbm (int octaves, float amplitude, int32_t seed, float x, float y) {
     float sum = hashedNoise2D (seed, x, y) * amplitude;
     for (int octave = 1; octave < octaves; octave++) {
@@ -210,7 +210,7 @@ inline float hashedNoiseFbm (int octaves, float amplitude, int32_t seed, float x
     return sum;
 }
 
-/** wallpaper64.exe sub_14027B170: 2D simplex over the permutation table, roughly -1..1 */
+/** 2D simplex over the permutation table, roughly -1..1 */
 inline float simplexNoise2D (float x, float y) {
     constexpr float F2 = 0.36602540f;
     constexpr float G2 = 0.21132487f;
@@ -254,7 +254,7 @@ inline float simplexNoise2D (float x, float y) {
     return ((n1 + n0) + n2) * 45.230652f;
 }
 
-/** wallpaper64.exe sub_14027B4B0: octaves of simplexNoise1D, frequency x2 and amplitude x0.5 each, averaged */
+/** octaves of simplexNoise1D, frequency x2 and amplitude x0.5 each, averaged */
 inline float simplexFbm1D (float x, float frequency, int octaves) {
     float sum = 0.0f;
     float total = 0.0f;

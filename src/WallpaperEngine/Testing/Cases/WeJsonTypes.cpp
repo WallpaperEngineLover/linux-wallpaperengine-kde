@@ -30,7 +30,7 @@ Data::Model::MaterialPassUniquePtr passWith (const std::string& members) {
 }
 }
 
-// sub_1401587D0 and siblings (the property tables behind blending, alphawriting, depthtest, depthwrite and cullmode)
+// WE and siblings (the property tables behind blending, alphawriting, depthtest, depthwrite and cullmode)
 TEST_CASE ("A render state that is there but not usable takes the first entry of WE's table") {
     const auto missing = passWith ("");
 
@@ -61,7 +61,7 @@ TEST_CASE ("A render state that is there but not usable takes the first entry of
     CHECK (plain->depthwrite == DepthwriteMode::DepthwriteMode_Disabled);
 }
 
-// sub_140154480: a material pass's combos go through asInt with no type test
+// a material pass's combos go through asInt with no type test
 TEST_CASE ("Pass combos read like asInt, a bool is 0 or 1") {
     const auto combos = MaterialParser::parseCombos (
 	JSON::parse (R"({ "A": true, "B": false, "C": null, "D": 2.7, "E": 3, "F": "x", "G": [], "H": -2 })")
@@ -88,7 +88,7 @@ TEST_CASE ("A shader that isn't text becomes WE's error shader") {
     CHECK (MaterialParser::parsePass (JSON::parse (R"({})"), project)->shader == "error");
 }
 
-// sub_14011D7D0 / sub_14011E520: the type comes from the main file's extension and the "type" key is not read
+// the type comes from the main file's extension and the "type" key is not read
 TEST_CASE ("The project type comes from the main file like in WE") {
     CHECK (ProjectParser::typeOfFile ("scene.json") == Project::Type_Scene);
     CHECK (ProjectParser::typeOfFile ("scene.pkg") == Project::Type_Scene);
@@ -156,7 +156,7 @@ TEST_CASE ("A project whose main file is a picture is a still image wallpaper") 
     CHECK (typeOf (R"({ "type": "image", "file": "scene.dat" })") == Project::Type_StillImage);
 }
 
-// sub_140154480: "usershadervalues" { property : constant } makes the constant follow the property
+// "usershadervalues" { property: constant } makes the constant follow the property
 TEST_CASE ("usershadervalues bind a pass constant to a user property") {
     Project project {};
     project.properties.emplace (

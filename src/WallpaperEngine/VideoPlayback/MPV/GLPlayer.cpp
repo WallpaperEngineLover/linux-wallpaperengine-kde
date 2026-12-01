@@ -25,7 +25,7 @@ double GLPlayer::s_statsMillis = 0.0;
 uint64_t GLPlayer::s_frame = 0;
 bool GLPlayer::s_globalPause = false;
 
-// wallpaper64.exe 2.8.42 sub_1400F3930: the media engine plays while (+96 + 30) >= frame counter, +96 being the
+// the media engine plays while (+96 + 30) >= frame counter, +96 being the
 // counter at the last transfer
 static constexpr uint64_t UNUSED_FRAMES_BEFORE_PAUSE = 30;
 
@@ -392,7 +392,7 @@ void GLPlayer::applyDisplaySize () const {
     glBindTexture (GL_TEXTURE_2D, this->m_outputTexture);
     this->allocateOutputTexture ();
 
-    // stays empty like WE's zero filled one (sub_1400EB570) until a frame is drawn below, a paused texture gets
+    // stays empty like WE's zero filled one until a frame is drawn below, a paused texture gets
     // none
     if (this->m_doWeOwnFramebuffer) {
 	this->clearTexture ();
@@ -487,7 +487,7 @@ bool GLPlayer::pumpEvents (double timeout) const {
 
 bool GLPlayer::frameWanted (uint64_t updateFlags) const {
     if (this->m_doWeOwnFramebuffer) {
-	// WE's pause stops the thread that copies frames into the texture (sub_1400F3030), so a seek or stop while
+	// WE's pause stops the thread that copies frames into the texture, so a seek or stop while
 	// paused keeps showing the last frame until play
 	if (this->m_paused) {
 	    return false;
@@ -498,7 +498,7 @@ bool GLPlayer::frameWanted (uint64_t updateFlags) const {
 	}
 
 	// before the first decoded frame mpv only queues redraws of nothing, which it draws black. WE's texture
-	// keeps its zeros until the first TransferVideoFrame (sub_1400F3480). They still have to be consumed, or
+	// keeps its zeros until the first TransferVideoFrame. They still have to be consumed, or
 	// mpv's VO waits 200 ms for each one
 	if (!this->m_hasFrame) {
 	    mpv_render_frame_info info {};
@@ -874,7 +874,7 @@ void GLPlayer::play () {
 	sLog.exception ("Cannot play a GLPlayer without a source");
     }
 
-    // sub_1400F2510 counts the texture as used when it's handed to the player
+    // WE counts the texture as used when it's handed to the player
     this->m_lastUsedFrame = s_frame;
     this->init ();
 

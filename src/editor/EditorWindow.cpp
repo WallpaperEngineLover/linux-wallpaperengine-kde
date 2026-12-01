@@ -1593,7 +1593,7 @@ void EditorWindow::buildToolbar () {
     auto* lowFps = button ("gauge-circle-minus", "Low FPS Simulation");
 
     // only while the live preview runs, like the original's (it is enabled while scripts run): the engine is held to
-    // 22 frames a second (the original sets its preview frame limit to 22 for previewfpslock, `sub_140088970`)
+    // 22 frames a second (the original sets its preview frame limit to 22 for previewfpslock)
     lowFps->setEnabled (false);
     m_lowFpsAction = lowFps;
     connect (lowFps, &QAction::toggled, this, [this] (bool on) {
@@ -4431,7 +4431,7 @@ int EditorWindow::addComposition (const QString& kind) {
 // Edit > Add Camera: a camera layer like the original's (a path file of its own, none in it yet). Its origin is read as
 // an offset from the middle of the scene by live WE and by this engine alike (`probes/camera_origin.py`: a camera at 0
 // 0 shows the scene as it is, one at the middle moves it to a corner). The 2.8.42 editor writes the middle of the scene
-// at z 500 for a new camera (captured on the Windows VM 2026-11-26: 256 256 500 in a 512 x 512 scene, `sub_1400A3D20`
+// at z 500 for a new camera (captured on the Windows VM 2026-11-26: 256 256 500 in a 512 x 512 scene
 // adds the editor view's offset to the middle like it does for lights), which therefore displaces the view of a fresh
 // camera in the running wallpaper. This one starts at 0 0 500, the neutral position, on purpose
 int EditorWindow::addCamera () {
@@ -4522,7 +4522,7 @@ namespace {
     }
 }
 
-// the 3D view keys: right, up and forward distances along the camera as it is now (the original's `sub_14019AF80`:
+// the 3D view keys: right, up and forward distances along the camera as it is now (the original's:
 // forward is centre - eye, right is forward x up, up is right x forward), added to eye and centre
 void EditorWindow::flyView (QVector3D distance) {
     QVector3D eye;
@@ -5205,7 +5205,7 @@ int EditorWindow::pasteLayer () {
     return addObject (withoutIds (m_copiedLayer));
 }
 
-// the original's `centerRenderable` (`sub_1400B5E10`): the origin goes to the middle of the scene plus an offset (a
+// the original's `centerRenderable`: the origin goes to the middle of the scene plus an offset (a
 // layer with a parent goes to its parent's origin), the scale back to 1; Align with Background gives the offset of a
 // cropped picture
 bool EditorWindow::centerSelectedAt (double offsetX, double offsetY) {

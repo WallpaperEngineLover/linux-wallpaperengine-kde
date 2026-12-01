@@ -72,7 +72,7 @@ public:
     [[nodiscard]] int64_t getQueueDuration () const;
     [[nodiscard]] AVRational getTimeBase () const;
 
-    // plays at the driver's rate like an OpenAL Soft 1.21.1 source (WE hands files to OpenAL as is, sub_18000D530):
+    // plays at the driver's rate like an OpenAL Soft 1.21.1 source (WE hands files to OpenAL as is):
     // linear interpolation, 12 bit fixed point step, last frame held past the end returns frames written, 0 if nothing
     // is decoded yet, < 0 once the voice is over
     int read (float* out, int frames);

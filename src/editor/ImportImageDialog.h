@@ -49,11 +49,11 @@ public:
     ask (QWidget* parent, const QString& file, const QImage& picture, Lookup lookup = {});
 
     static int defaultPadding (const QSize& size);
-    // the opaque bounds grown by the padding and cut to the picture (`sub_140258BD0`)
+    // the opaque bounds grown by the padding and cut to the picture
     static QRect paddedBounds (const QRect& bounds, int padding, const QSize& size);
     static bool cropChanged (const std::optional<Previous>& previous, const QRect& fresh, int padding);
 
-    // the original's `checkBadGIF` (`sub_1400CCF50`): a GIF whose frames take more than 256 MiB as RGBA (4 * frames *
+    // the original's `checkBadGIF`: a GIF whose frames take more than 256 MiB as RGBA (4 * frames *
     // width * height, counted as a 32 bit number like the original does, so a huge one wraps) is warned about before it
     // is imported
     static bool gifTooLarge (int frames, int width, int height);

@@ -167,7 +167,7 @@ namespace {
 	}
     }
 
-    // sub_140133600: the two endpoints (bytes as floats) for the values in 0 .. 1
+    // the two endpoints (bytes as floats) for the values in 0.. 1
     std::array<float, 2> findEndpoints (const float* data, const int levels, const bool extremes) {
 	constexpr float SCALE = 256.0f;
 	const DistinctValues values = distinctValues (data, extremes);
@@ -199,7 +199,7 @@ namespace {
 	return ends;
     }
 
-    // sub_140137F50 and sub_1401323E0: the values the endpoints make, and the index of the nearest for each pixel
+    // the values the endpoints make, and the index of the nearest for each pixel
     float pickIndices (
 	const float* data, std::array<float, 2>& endpoints, const int levels, const bool extremes,
 	std::array<uint8_t, 16>& indices

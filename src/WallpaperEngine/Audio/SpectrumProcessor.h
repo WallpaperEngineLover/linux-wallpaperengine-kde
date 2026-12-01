@@ -1,7 +1,7 @@
 #pragma once
 
 namespace WallpaperEngine::Audio {
-// per-frame half of WE's audio pipeline (sub_1400E7240): per-group level tracking, smoothing and rate limits, then the
+// per-frame half of WE's audio pipeline: per-group level tracking, smoothing and rate limits, then the
 // [left | right | average] 64/32/16 band buffers
 class SpectrumProcessor {
 public:

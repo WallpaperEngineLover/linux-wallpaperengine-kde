@@ -75,7 +75,7 @@ TEST_CASE ("Materials load from asset JSON, a broken one becomes WE's error pass
     CHECK (material->passes[0]->shader == "genericimage2");
     CHECK (material->passes[0]->combos.at ("TEST") == 2);
 
-    // sub_1401515B0: an unparsable material becomes one "error" shader pass
+    // an unparsable material becomes one "error" shader pass
     const auto broken = projectWith ("materials/broken.json", "{\n  \"passes\": [1,,]\n}");
     const auto fallback = MaterialParser::load (broken, "materials/broken.json");
 

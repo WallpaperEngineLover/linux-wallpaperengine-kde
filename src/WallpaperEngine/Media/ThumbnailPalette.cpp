@@ -20,7 +20,7 @@ using namespace WallpaperEngine::Media;
 namespace {
 constexpr int HUES = 360;
 
-// winrtutil64.exe sub_14002DB80: WCAG contrast of two colors (float math in the order the exe does it)
+// winrtutil64.exe: WCAG contrast of two colors (float math in the order the exe does it)
 float luminance (const glm::vec3& color) {
     float linear[3];
 
@@ -53,7 +53,7 @@ struct Pick {
     float value = 0.0f;
 };
 
-// sub_140063CC0, packed like the exe does it (red in the lowest byte, 0 to 255 truncated)
+// packed like the exe does it (red in the lowest byte, 0 to 255 truncated)
 glm::vec3 pickedColor (const Pick& pick) {
     const auto rgb = WallpaperEngine::Maths::hsvToRgb (
 	{ static_cast<float> (static_cast<double> (pick.bin) / 360.0), pick.saturation, pick.value }
@@ -118,10 +118,9 @@ PixelBin binOf (const uint8_t* pixel) {
 }
 }
 
-// winrtutil64.exe sub_140065590, the colors of a media cover: opaque enough pixels (16 of 255) go into 360 hue bins
+// winrtutil64.exe, the colors of a media cover: opaque enough pixels (16 of 255) go into 360 hue bins
 // that add saturation, value and a score (value * saturation * 100, truncated); primary, secondary and tertiary are the
 // best scoring hues weighted by their distance to the ones before; text and high contrast follow from them
-// (sub_140046C20)
 ThumbnailPalette
 WallpaperEngine::Media::computeThumbnailPalette (const uint8_t* rgba, size_t width, size_t height, size_t workers) {
     ThumbnailPalette palette;

@@ -1800,7 +1800,7 @@ TEST_CASE ("a reference pose compiles to what the real compiler writes", "[edito
     }
 }
 
-// texture channels (editor notes 88): the channel mesh of flag 2 (28 byte vertices, 44 with skinning where the
+// texture channels: the channel mesh of flag 2 (28 byte vertices, 44 with skinning where the
 // channel's counter is the blend index) and the counted float tracks of a clip; CRC32 of what resourcecompiler64.exe
 // wrote for a 100 x 90 picture (tools/wecompare/probes/compare_channels.py: 10 variants byte identical, two of them
 // pinned here)
@@ -1829,7 +1829,7 @@ TEST_CASE ("texture channels compile to what the real compiler writes", "[editor
     CHECK_THROWS (compilePuppet (json::parse (cases[0].source)));
 }
 
-// clipping masks (editor notes 88): the parts are split by the vertex islands and tested against the mask picture, the
+// clipping masks: the parts are split by the vertex islands and tested against the mask picture, the
 // records name the parts that hold island triangles and the parts the mask touches; CRC32 of what
 // resourcecompiler64.exe wrote for a two bone fan (tools/wecompare/probes/compare_clipping.py: 27 variants byte
 // identical, three pinned here)

@@ -18,7 +18,7 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
     this->registerProperty ("visible", *object.groupVisible->value);
     this->registerProperty ("solid", *object.solid->value);
     this->registerProperty ("disablepropagation", *object.disablePropagation->value);
-    // sub_1401E0530, typed objects register their own parallaxDepth
+    // typed objects register their own parallaxDepth
     this->registerProperty ("parallaxDepth", *object.groupParallaxDepth->value);
     this->registerProperty ("sortorder", *object.sortOrderValue->value);
 }
@@ -26,7 +26,6 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
 void ScriptableObject::registerRenderableProperties (
     const RenderableSettings& renderable, const UserSetting& colorBlendMode, const UserSetting& brightness
 ) {
-    // sub_1401EE520
     this->registerProperty ("colorBlendMode", *colorBlendMode.value);
     this->registerProperty ("brightness", *brightness.value);
     this->registerProperty ("perspective", *this->getObject ().perspective->value);

@@ -43,7 +43,7 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
     this->registerProperty ("visible", *particle.visible->value);
     this->registerProperty ("parallaxDepth", *particle.parallaxDepth->value);
 
-    // scripts on the instance override keys run like on any other property (property table sub_14024D940), the
+    // scripts on the instance override keys run like on any other property (property table), the
     // particle reads the values live
     for (const auto& [name, value] : instanceOverrideProperties (particle.instanceOverride)) {
 	this->registerProperty (name, *value);
@@ -77,7 +77,6 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
     m_extraTrailMinLength = plan.extraTrailMinLength;
 
     // the pool is maxcount big whatever the count override says, that one only binds emitter rates
-    // (wallpaper64.exe sub_1401D3780 copies maxcount unscaled, sub_1402378A0 emits while alive < maxcount)
     const uint32_t requestedParticles = particle.maxCount > 0 ? particle.maxCount : DEFAULT_MAX_PARTICLES;
     const size_t floatsPerParticle = m_useRopeRenderer && m_useTrailRenderer
 	? static_cast<size_t> (m_ropeSegments) * 4 * ROPE_FLOATS_PER_VERTEX
@@ -211,7 +210,7 @@ void CParticle::setup () {
 	    point.followParent = (cp.flags & 4) != 0;
 	    point.copyUntransformed = (cp.flags & 8) != 0;
 	    point.parentIndex = cp.parentControlPoint;
-	    // sub_14022C3C0 starts every control point as a plain translation to its offset
+	    // WE starts every control point as a plain translation to its offset
 	    point.position = point.offset;
 
 	    if (point.linkMouse) {
@@ -244,7 +243,7 @@ void CParticle::simulate () {
     }
 
     if (!this->isShown ()) {
-	// sub_140230650 starts the layer's time over while it is hidden
+	// WE starts the layer's time over while it is hidden
 	m_layerTime = 0.0f;
 	return;
     }
@@ -293,7 +292,7 @@ void CParticle::copyRefractSources () const {
 }
 
 void CParticle::draw (const glm::mat4& base) {
-    // sub_140236600 / sub_1402366F0: world space systems draw with the stack's base, everything else multiplies
+    // world space systems draw with the stack's base, everything else multiplies
     // its +928 matrix onto what the parent left
     const glm::mat4 placement = m_parent == nullptr ? this->objectMatrix () : m_placement;
     const glm::mat4 top = m_worldSpace ? base : base * placement;
@@ -331,7 +330,7 @@ void CParticle::prewarm (double now) {
     }
     m_prewarmed = true;
 
-    // wallpaper64.exe sub_14022EBE0: whole fixed steps, coarser ones for big systems, and no child events meanwhile
+    // whole fixed steps, coarser ones for big systems, and no child events meanwhile
     const float step = m_particle.maxCount < 500 ? 0.05f : 0.2f;
     // the longest one installed is 1000 s; a file asking for more (4294967296 never got past 2^25 in the float count)
     // would freeze the wallpaper at load
@@ -353,12 +352,12 @@ void CParticle::prewarm (double now) {
 }
 
 bool CParticle::isPlaying () const {
-    // sub_14024CA10: never while paused, otherwise while anything still emits or lives, children included
+    // never while paused, otherwise while anything still emits or lives, children included
     return this->getPlayback () != Playback::Paused && !this->isFinished ();
 }
 
 void CParticle::applyPlayback (Playback playback) {
-    // wallpaper64.exe 2.8.42 IParticleSystem: pause only holds back the emitters (+1719 bit 1, read by sub_1402378A0),
+    // wallpaper64.exe 2.8.42 IParticleSystem: pause only holds back the emitters (+1719 bit 1, read),
     // stop leaves the pause alone
     if (playback == Playback::Paused) {
 	this->setPlayback (Playback::Paused);
@@ -366,7 +365,7 @@ void CParticle::applyPlayback (Playback playback) {
     }
 
     if (playback == Playback::Playing) {
-	// sub_14024C5B0: a system with nothing left lets its emitters go again (sub_14022F5B0), their timers stay
+	// a system with nothing left lets its emitters go again, their timers stay
 	this->setPlayback (Playback::Playing);
 
 	if (this->isFinished ()) {
@@ -375,7 +374,7 @@ void CParticle::applyPlayback (Playback playback) {
 	return;
     }
 
-    // sub_14024C680: every particle and child gone, the emitters back at their start but finished
+    // every particle and child gone, the emitters back at their start but finished
     this->restart ();
     this->finishEmitters ();
 }
@@ -410,7 +409,7 @@ void CParticle::resumeEmitters () {
 }
 
 void CParticle::emitParticles (int count) {
-    // sub_14024CAC0: nothing for a negative count. sub_1402378A0 with dt 0 then adds it to every emitter's spawn
+    // nothing for a negative count. WE with dt 0 then adds it to every emitter's spawn
     // count, paused or not, as long as the pool has room
     if (count < 0) {
 	return;
@@ -432,7 +431,7 @@ void CParticle::registerNewParticles (uint32_t firstNew) {
 	auto& p = m_particles[i];
 	p.id = m_nextParticleId++;
 
-	// sub_1402378A0 puts a new particle in the lowest free pool slot
+	// WE puts a new particle in the lowest free pool slot
 	const auto freeSlot = std::find (m_slotUsed.begin (), m_slotUsed.end (), 0);
 	p.slot = static_cast<uint32_t> (freeSlot - m_slotUsed.begin ());
 	if (freeSlot != m_slotUsed.end ()) {
@@ -443,7 +442,7 @@ void CParticle::registerNewParticles (uint32_t firstNew) {
 	    m_ghostUsed[p.slot] = 0;
 	}
 
-	// sub_14023B340 end: a new particle's whole trail history starts where it spawned
+	// at the end of WE's step: a new particle's whole trail history starts where it spawned
 	if (!m_trailHistory.empty ()) {
 	    std::fill_n (
 		m_trailHistory.begin () + static_cast<std::ptrdiff_t> (i) * m_ropeSegments, m_ropeSegments, p.position
@@ -461,7 +460,7 @@ void CParticle::registerNewParticles (uint32_t firstNew) {
 void CParticle::update (float dt) {
     const float childDt = dt;
 
-    // instanceoverride "rate" scales the whole simulation's time, not only emission (wallpaper64.exe sub_1401B7FF0)
+    // instanceoverride "rate" scales the whole simulation's time, not only emission
     dt *= std::max (0.01f, m_particle.instanceOverride.rate->value->getFloat ());
 
     // prewarming runs the simulation directly, the layer and system clocks only move in real updates
@@ -475,7 +474,7 @@ void CParticle::update (float dt) {
 
     this->refreshColorOverride ();
 
-    // sub_140236CD0: ages first, so a new particle is drawn at age 0 on its first frame, then control points,
+    // ages first, so a new particle is drawn at age 0 on its first frame, then control points,
     // emission and operators
     this->ageAndCompactParticles (dt);
     this->updateFrame ();
@@ -555,7 +554,7 @@ void CParticle::moveControlPoints (float dt) {
     }
 }
 
-// sub_14023FBC0 starts from the spawn values of what a remapvalue writes, and remembers where particles are for
+// WE starts from the spawn values of what a remapvalue writes, and remembers where particles are for
 // collisionquad
 void CParticle::resetFromSpawnValues () {
     if (!(m_resetSizeFromBase || m_resetAlphaFromBase || m_resetColorFromBase || m_tracksPreviousPosition)) {
@@ -587,7 +586,7 @@ void CParticle::updateSpriteFrames () {
     for (uint32_t i = 0; i < m_particleCount; i++) {
 	auto& p = m_particles[i];
 
-	// sub_140236CD0: frame = age / lifetime * sequencemultiplier, the shader takes frac() of it. WE's loader only
+	// frame = age / lifetime * sequencemultiplier, the shader takes frac of it. WE's loader only
 	// knows "randomframe", every other mode is this one, and the texture's own frame times are not used
 	if (m_randomFrame) {
 	    if (p.frame < 0.0f) {
@@ -601,7 +600,7 @@ void CParticle::updateSpriteFrames () {
     }
 }
 
-// sub_1402308A0: every interval each particle pushes its position to the front of its history. It runs with the
+// every interval each particle pushes its position to the front of its history. It runs with the
 // vertex build, which prewarming skips
 void CParticle::pushTrailHistory (float dt) {
     if (m_trailHistory.empty () || m_prewarming) {
@@ -633,7 +632,7 @@ void CParticle::refreshColorOverride () {
 	&& (distance.x >= 0.0035294117f || distance.y >= 0.0035294117f || distance.z >= 0.0035294117f)
 	&& (m_parent == nullptr || m_parent->m_colorOverride.active);
 
-    // sub_1401D15A0: the spawn color starts at the brightness override (HDR scene rendering only, not with particle
+    // the spawn color starts at the brightness override (HDR scene rendering only, not with particle
     // flag 8). A file without a color initializer, or any scene before version 5, also multiplies by the color
     const float brightness
 	= getScene ().isHDR () && (m_particle.flags & 8) == 0 ? instanceOverride.brightness->value->getFloat () : 1.0f;
@@ -694,7 +693,7 @@ glm::mat4 CParticle::objectMatrix () const {
     // WE's world matrix, parent chain included: particles parented to a layer or group move and scale with it
     glm::mat4 matrix = getScene ().objectWorldMatrix (m_particle);
 
-    // ortho scenes only (sub_14018AAC0), disableparallax is already folded in
+    // ortho scenes only, disableparallax is already folded in
     if (getScene ().getScene ().camera.parallax.enabled->value->getBool ()
 	&& !getScene ().getCamera ().isPerspective ()) {
 	const glm::vec2 offset = getScene ().getParallaxOffset (m_particle);
@@ -724,10 +723,10 @@ void CParticle::updateFrame () {
 	m_placement = this->objectMatrix ();
 	m_frame = m_placement;
     } else if (m_worldSpace && m_childDefinition->type != ParticleChildType::Static) {
-	// sub_140229760 replaces the stack top for world space systems
+	// WE replaces the stack top for world space systems
 	m_frame = m_placement;
     } else {
-	// static children go through sub_140229810, which always multiplies
+	// static children go through, which always multiplies
 	m_frame = m_parent->m_frame * m_placement;
     }
 }
@@ -775,12 +774,12 @@ void CParticle::updateControlPoints () {
 	    continue;
 	}
 
-	// the parent's particles own these (sub_14022A580)
+	// the parent's particles own these
 	if (!cp.followParent && takesParentParticles && static_cast<int> (i) >= firstParticlePoint) {
 	    continue;
 	}
 
-	// sub_14022A070: the point's local matrix (its offset, or what the instance override made of it) is local
+	// the point's local matrix (its offset, or what the instance override made of it) is local
 	// unless flag 2 says world, and the point lives in the system's space. Control point 0 of a world space system
 	// always counts as local
 	const glm::mat4 local = localControlPointMatrix (i);
@@ -833,7 +832,7 @@ void CParticle::spawnEventChildren (ParticleChildType type, const ParticleInstan
 }
 
 void CParticle::passControlPoints (CParticle& child, const ParticleChild& definition) const {
-    // sub_14022A580: child flags bit 0 hands the parent's particles to the control points from the start index on,
+    // child flags bit 0 hands the parent's particles to the control points from the start index on,
     // one each in order. WE never gets past a control point that follows the cursor or the parent or that a remap
     // component owns (flags & 0x10005)
     if ((definition.flags & 1) == 0) {
@@ -884,7 +883,7 @@ void CParticle::updateChildren (float dt) {
 	return;
     }
 
-    // wallpaper64.exe sub_140236CD0 (deaths) and the end of sub_1402378A0 (births)
+    // WE's death step, then the end of its birth step
     for (const auto& particle : m_deaths) {
 	this->spawnEventChildren (ParticleChildType::EventDeath, particle, false);
     }
@@ -899,7 +898,7 @@ void CParticle::updateChildren (float dt) {
     }
     m_births.clear ();
 
-    // sub_1402308A0: followers move with their particle, once it dies they stop emitting and fade out,
+    // followers move with their particle, once it dies they stop emitting and fade out,
     // and finished instances go back to the pool
     for (auto& slot : m_eventChildren) {
 	for (auto it = slot.active.begin (); it != slot.active.end ();) {
@@ -1023,7 +1022,7 @@ bool CParticle::isFinished () const {
 }
 
 DynamicValue* CParticle::emitterCountOverride () const {
-    // wallpaper64.exe sub_1401C5490 binds the instanceoverride count to every emitter's rate, speed to its
+    // WE binds the instanceoverride count to every emitter's rate, speed to its
     // speedmin/speedmax, unless particle flag 0x20 / 0x10
     return (m_particle.flags & 0x20) == 0 ? m_particle.instanceOverride.count->value.get () : nullptr;
 }
@@ -1086,7 +1085,7 @@ void CParticle::setupEmitters () {
 }
 
 void CParticle::advanceEmitterPeriod (EmitterClock& clock, const ParticleEmitter& emitter, float dt, float& emitRate) {
-    // the loader clamps both minimums to their maximum (sub_1401C1C70)
+    // the loader clamps both minimums to their maximum
     if (clock.period <= 0.0f) {
 	clock.period += dt;
 	if (clock.period < 0.0f) {
@@ -1160,8 +1159,7 @@ void CParticle::advanceEmitterLifetime (EmitterClock& clock, const ParticleEmitt
 }
 
 uint32_t CParticle::emitCount (EmitterClock& clock, const ParticleEmitter& emitter, float dt) {
-    // wallpaper64.exe sub_1402378A0. The count override is bound to rate and maxtoemitperperiod at load
-    // (sub_1401C5490, type 2 float and type 1 int bindings), not with particle flag 0x20
+    // The count override is bound to rate and maxtoemitperperiod at load, not with particle flag 0x20
     DynamicValue* countOverride = this->emitterCountOverride ();
     const float count = countOverride != nullptr ? countOverride->getFloat () : 1.0f;
     const float rate = emitter.rate * count;
@@ -1249,7 +1247,7 @@ void CParticle::startSpawn (ParticleInstance& p, const glm::vec3& color, float l
 
     p.color = color;
     p.alpha = 1.0f * m_particle.instanceOverride.alpha->value->getFloat ();
-    // sub_14023B340: new slots start at size 0.5, lifetime 1; instanceoverride only scales the randoms
+    // new slots start at size 0.5, lifetime 1; instanceoverride only scales the randoms
     p.size = 0.5f;
     p.lifetime = lifetime;
     p.age = 0.0f;
@@ -1262,7 +1260,7 @@ void CParticle::startSpawn (ParticleInstance& p, const glm::vec3& color, float l
     p.initial.size = p.size;
     p.initial.lifetime = p.lifetime;
 
-    // sub_14023B340 starts the step collisionquad looks at where the emitter put the particle
+    // WE starts the step collisionquad looks at where the emitter put the particle
     p.previousPosition = p.position;
 }
 
@@ -1280,7 +1278,7 @@ EmitterFunc CParticle::createBoxEmitter (const ParticleEmitter& emitter) {
 
 	    const ControlPointData* cp = this->controlPointAt (controlPointIndex);
 
-	    // sub_1402378A0 box emitter: u = (2 rand - 1) * directions per axis, then
+	    // WE box emitter: u = (2 rand - 1) * directions per axis, then
 	    // pos = sign (u) * (|u| * (distancemax - distancemin) + distancemin)
 	    glm::vec3 randomPos;
 	    for (int axis = 0; axis < 3; axis++) {
@@ -1365,7 +1363,7 @@ struct ReadbackTexture {
 }
 
 void CParticle::downsampleLayerBuffer (ImageEmitter& state, const CFBO& buffer) {
-    // sub_1401D3AE0: quarter size (max 3840x2160) downsample_quarter with WRITEALPHA/OPACITYMASK, read back next frame,
+    // quarter size (max 3840x2160) downsample_quarter with WRITEALPHA/OPACITYMASK, read back next frame,
     // pixels at least half opaque relative to the buffer's center
     state.staged.clear ();
 
@@ -1439,7 +1437,7 @@ void CParticle::downsampleLayerBuffer (ImageEmitter& state, const CFBO& buffer) 
 }
 
 bool CParticle::readImagePixels (ImageEmitter& state, const CObject& layer) {
-    // sub_1401D3AE0: the first call only sets the layer's flags 0x1010, ours draw into _a from the start
+    // the first call only sets the layer's flags 0x1010, ours draw into _a from the start
     if (!state.flagged) {
 	state.flagged = true;
 	return false;
@@ -1599,7 +1597,7 @@ template <class Pixels> void resolveOverlappedPixels (Pixels& pixels, const std:
 }
 
 void CParticle::assignImagePixelBones (ImageEmitter& state, const PuppetRig& rig) {
-    // sub_1401D6D30: a pixel follows the bone whose capsule rectangle holds it, else the nearest one past the edges;
+    // a pixel follows the bone whose capsule rectangle holds it, else the nearest one past the edges;
     // pixels in several take the bone of the nearest pixel in only one
     const std::vector<glm::mat4> bind = rig.layerImageBindModel ();
     state.boneInverseBind.resize (bind.size ());
@@ -1626,7 +1624,7 @@ void CParticle::assignImagePixelBones (ImageEmitter& state, const PuppetRig& rig
 }
 
 void CParticle::tickImageRefresh (ImageEmitter& state, const ParticleEmitter& emitter, float dt) {
-    // old pixels stay until the new ones are in (sub_1401D42B0)
+    // old pixels stay until the new ones are in
     if ((emitter.flags & 0x20000) != 0) {
 	state.refreshTimer += dt;
 	if (state.refreshTimer > 1.0f) {
@@ -1642,7 +1640,6 @@ void CParticle::emitImagePixels (
     ImageEmitter& state, const ParticleEmitter& emitter, uint32_t toEmit, const CImage* image,
     std::vector<ParticleInstance>& particles, uint32_t& count
 ) {
-    // sub_1401D42E0
     const PuppetRig* rig = image == nullptr || image->getRig ().bones.empty () ? nullptr : &image->getRig ();
 
     const glm::mat4 toParticles = this->worldToParticles ();
@@ -1654,7 +1651,7 @@ void CParticle::emitImagePixels (
     const glm::vec3 offsetRange
 	= emitter.offsetMax.value_or (flat ? glm::vec3 (5.0f, 5.0f, 0.0f) : glm::vec3 (0.0f)) - offsetMin;
 
-    // per bone: toParticles * world * model * bind^-1, plus last frame's (sub_1401D4400, sub_1402378A0)
+    // per bone: toParticles * world * model * bind^-1, plus last frame's
     struct BoneFrames {
 	bool current = false;
 	bool previous = false;
@@ -1733,7 +1730,7 @@ EmitterFunc CParticle::createImageEmitter (const ParticleEmitter& emitter) {
     m_imageEmitters.push_back ({ .index = static_cast<int> (m_imageEmitters.size ()) });
     const size_t stateIndex = m_imageEmitters.size () - 1;
 
-    // looked up without loading at setup (sub_14022CFA0), only an already loaded texture masks
+    // looked up without loading at setup, only an already loaded texture masks
     const auto record = std::ranges::find_if (m_particle.componentDependencies, [stateIndex] (const auto& cur) {
 	return cur.type == "emitterimage" && cur.index == static_cast<int> (stateIndex);
     });
@@ -1741,7 +1738,7 @@ EmitterFunc CParticle::createImageEmitter (const ParticleEmitter& emitter) {
 	m_imageEmitters.back ().mask = getContext ().findLoadedTexture (record->mask, getScene ().getScene ().project);
     }
 
-    // sub_1402378A0 emitter type 3 (layerimage) with the defaults of sub_1401B9930
+    // WE emitter type 3 (layerimage) with the defaults
     return
 	[this, emitter, clockIndex, stateIndex] (std::vector<ParticleInstance>& particles, uint32_t& count, float dt) {
 	    ImageEmitter& state = m_imageEmitters[stateIndex];
@@ -1767,7 +1764,7 @@ EmitterFunc CParticle::createImageEmitter (const ParticleEmitter& emitter) {
 EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
     DynamicValue* speedOverride
 	= (m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr;
-    // sub_14023B340: lifetime 1 unless lifetimerandom sets it
+    // lifetime 1 unless lifetimerandom sets it
     const float lifetime = 1.0f;
 
     const int controlPointIndex = this->emitterControlPoint (emitter);
@@ -1783,7 +1780,7 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 
 	    const ControlPointData* cp = this->controlPointAt (controlPointIndex);
 
-	    // sub_1402378A0 sphererandom: a point in the unit ball (cone around x) scaled by
+	    // WE sphererandom: a point in the unit ball (cone around x) scaled by
 	    // directions, whose length also picks the distance between distancemin and distancemax
 	    const float phi = glm::two_pi<float> () * WallpaperEngine::Maths::randomFloat (m_rng, 0.00001f, 1.0f);
 	    const float coneMin = -std::cos (emitter.cone * glm::pi<float> ());
@@ -1844,7 +1841,7 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 void CParticle::placeSpawn (
     ParticleInstance& p, const ControlPointData* cp, int controlPointIndex, const glm::vec3& origin, glm::vec3& offset
 ) {
-    // sub_1402378A0 box/sphere emitters: the shape turns with the control point's matrix unless it is control
+    // WE box/sphere emitters: the shape turns with the control point's matrix unless it is control
     // point 0 of a local system, the emitter origin is added untransformed, and the velocity initializers get
     // the control point's rotation and scale either way
     if (cp != nullptr && (controlPointIndex != 0 || m_worldSpace)) {

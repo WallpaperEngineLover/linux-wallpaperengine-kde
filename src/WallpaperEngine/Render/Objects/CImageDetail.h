@@ -138,7 +138,7 @@ inline void packPuppetBones (const std::vector<glm::mat4>& skin, std::vector<GLf
     }
 }
 
-// first mesh with flag 2 (sub_1401FBAE0, puppet +912), BLENDROWCOUNT = the u32 after its flags (sub_140209540)
+// first mesh with flag 2, BLENDROWCOUNT = the u32 after its flags
 inline std::optional<PuppetBlendMesh> readPuppetBlendMesh (const std::vector<char>& data) {
     PuppetFileReader reader (data, 0);
     reader.string ();
@@ -209,7 +209,7 @@ inline std::optional<PuppetBlendMesh> readPuppetBlendMesh (const std::vector<cha
     return std::nullopt;
 }
 
-// MDMP per mesh (sub_140261880): u16 targets, scale, vertex count, then per target u64, name and 16 bit blobs:
+// MDMP per mesh: u16 targets, scale, vertex count, then per target u64, name and 16 bit blobs:
 // positions, normals (0x400), 3 more (0x800), alpha (0x1000), bone rule (0x2000, u32 u32 f32 f32)
 inline std::optional<PuppetMorphTargets>
 readPuppetMorphTargets (const std::vector<char>& data, size_t section, uint32_t flags) {

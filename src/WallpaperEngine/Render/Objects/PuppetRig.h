@@ -54,7 +54,7 @@ struct PuppetKeyframe {
     glm::quat orientation { 1.0f, 0.0f, 0.0f, 0.0f };
 };
 
-/** MDLA clip event, time in seconds (sub_1401A9F60) */
+/** MDLA clip event, time in seconds */
 struct PuppetClipEvent {
     float time = 0.0f;
     std::string payload;
@@ -103,7 +103,7 @@ struct PuppetAnimationClip {
      *  root motion along x/y/z, 0x8000 root rotation (0x1F800 any root motion) */
     uint32_t flags = 0;
 
-    /** flags & 1 (MDLA, sub_140261880): models play another clip's frames from frameStart on (sub_14021C480), and
+    /** flags & 1 (MDLA): models play another clip's frames from frameStart on, and
      *  root motion measures the root bone against two of its frames */
     struct RootMotion {
 	uint16_t clip = 0;
@@ -129,7 +129,7 @@ struct PuppetAttachmentPoint {
     glm::mat4 localTransform { 1.0f };
 };
 
-/** The clip clock's frame time and duration like sub_1401A8C10: 1 / fps and frameCount / fps (330 frames at 30 fps are
+/** The clip clock's frame time and duration: 1 / fps and frameCount / fps (330 frames at 30 fps are
  * 11 s exactly) */
 [[nodiscard]] inline float puppetFrameTime (const PuppetAnimationClip& clip) {
     return static_cast<float> (1.0 / static_cast<double> (clip.fps));
@@ -140,7 +140,7 @@ struct PuppetAttachmentPoint {
 }
 
 /** One of an object's animationlayers[] entries, paired with the baked clip it plays and its own clock (WE's layer
- *  timeline, sub_1401A8C10 / sub_1401A9F60) */
+ *  timeline) */
 struct PuppetActiveAnimation {
     PuppetAnimationClip clip;
     const WallpaperEngine::Data::Model::ImageAnimationLayer* layer = nullptr;
@@ -164,7 +164,7 @@ struct PuppetActiveAnimation {
     PuppetRootMotionState rootMotion;
 };
 
-/** What root motion moves: a model object (sub_140225900 writes its origin +296 and angles +320) */
+/** What root motion moves: a model object */
 class PuppetRootMotionHost {
 public:
     virtual ~PuppetRootMotionHost () = default;
@@ -185,22 +185,22 @@ struct PuppetLayerSample {
     bool additive;
 };
 
-/** A bone in model space at a point of a clip, how WE's clip sampling builds it (sub_140267F00) */
+/** A bone in model space at a point of a clip, how WE's clip sampling builds it */
 [[nodiscard]] glm::mat4 samplePuppetBoneChain (
     const std::vector<PuppetBone>& bones, const PuppetAnimationClip& clip, int bone, uint32_t frame0, uint32_t frame1,
     float alpha
 );
 
 // skeleton, animation layers and bone physics of a puppet or 3D model, the same pose update in 2.8.42 (images
-// sub_1401FDF90, models sub_14021C480): rest pose, layer blends, physics on scene transforms
+// models): rest pose, layer blends, physics on scene transforms
 class PuppetRig {
 public:
-    /** Reads MDLS at mdlsOffset and the MDAT/MDLA sections it leads to (sub_140261880). Throws on a broken file */
+    /** Reads MDLS at mdlsOffset and the MDAT/MDLA sections it leads to. Throws on a broken file */
     void load (const std::vector<char>& data, size_t sections, uint32_t meshCount, const std::string& name);
     void clear ();
 
     [[nodiscard]] PuppetActiveAnimation* findLayer (size_t serial);
-    /** sub_1401FCC20: plays the clip whose id is the layer's "animation", false without one */
+    /** plays the clip whose id is the layer's "animation", false without one */
     bool addLayer (
 	const Data::Model::ImageAnimationLayer& layer, Data::Model::ImageAnimationLayerUniquePtr owned, size_t serial,
 	bool autoRemove
@@ -224,15 +224,14 @@ public:
     [[nodiscard]] std::vector<PuppetLayerSample>
     blendLayers (float dt, PoseChannel& boneChannel, PoseChannel& extraChannel, PuppetRootMotionHost* host);
     void updateMorphWeights (const std::vector<PuppetLayerSample>& samples);
-    /** sub_1401FDF90 for meshes with flag 8: every bone's draw order from MDLS, moved by the layers' v6 tracks */
+    /** WE for meshes with flag 8: every bone's draw order from MDLS, moved by the layers' v6 tracks */
     void updateDrawOrder (const std::vector<PuppetLayerSample>& samples);
-    /** sub_1401FDF90, mesh flag 4 */
+    /** mesh flag 4 */
     void updateBoneAlpha (const std::vector<PuppetLayerSample>& samples);
-    /** sub_1401FDF90, mesh flag 2 */
+    /** mesh flag 2 */
     void updateBlendMap (const std::vector<PuppetLayerSample>& samples);
-    /** sub_1401FDF90 */
     void updateConstraintWeights (const std::vector<PuppetLayerSample>& samples);
-    /** sub_140225900 for one model layer after its blend, rest is what the layers above leave of it */
+    /** WE for one model layer after its blend, rest is what the layers above leave of it */
     void applyRootMotion (
 	PuppetActiveAnimation& layer, const PuppetLayerSample& sample, std::vector<glm::vec3>& positions,
 	std::vector<glm::quat>& orientations, float rest, PuppetRootMotionHost& host
@@ -242,15 +241,15 @@ public:
 
     [[nodiscard]] bool hasPose () const;
     [[nodiscard]] int findBone (const std::string& name) const;
-    /** First attachment point of that name, -1 without one (image/model vtable slot 14, sub_1401FD510/sub_1402248C0) */
+    /** First attachment point of that name, -1 without one (image/model vtable slot 14) */
     [[nodiscard]] int findAttachment (const std::string& name) const;
-    /** An attachment point in model space, its bone's model matrix times the point (slot 15, sub_1401FD5C0/
-     *  sub_140224970); nothing for an index out of range or before the bones exist */
+    /** An attachment point in model space, its bone's model matrix times the point (slot 15); nothing for an index out
+     * of range or before the bones exist */
     [[nodiscard]] std::optional<glm::mat4> attachmentMatrix (int index) const;
     [[nodiscard]] const glm::mat4& getBoneTransform (int bone) const;
-    /** sub_1401FD690: first bone box in reverse hit order, name or index */
+    /** first bone box in reverse hit order, name or index */
     [[nodiscard]] std::optional<std::string> imageHitBox (const glm::vec3& origin, const glm::vec3& direction) const;
-    /** sub_140223810: the box the line enters first, local gets the entry point in its space */
+    /** the box the line enters first, local gets the entry point in its space */
     [[nodiscard]] std::optional<std::string> modelHitBox (
 	const glm::vec3& origin, const glm::vec3& direction, const glm::mat4& objectWorld, glm::vec3& local
     ) const;
@@ -261,7 +260,7 @@ public:
     void applyBonePhysicsImpulse (int bone, const glm::vec3& directional, const glm::vec3& angularDegrees);
     void resetBonePhysics (int bone);
     [[nodiscard]] std::vector<glm::mat4> skinMatrices () const;
-    /** sub_140226A10: union of the visible layers' MDLA v5 boxes, false when none has one */
+    /** union of the visible layers' MDLA v5 boxes, false when none has one */
     [[nodiscard]] bool clipBounds (glm::vec3& min, glm::vec3& max) const;
     [[nodiscard]] size_t getMorphSection () const { return this->morphSection; }
 
@@ -269,7 +268,7 @@ public:
     std::vector<PuppetAnimationClip> clips = {};
     std::vector<PuppetAttachmentPoint> attachmentPoints = {};
     std::vector<PuppetActiveAnimation> layers = {};
-    /** per mesh, rebuilt by every updatePose () (sub_14021C480) */
+    /** per mesh, rebuilt by every updatePose */
     std::vector<PuppetMorphWeights> morphWeights = {};
     /** models clamp blended layer weights to 0..1, images don't */
     bool morphBlendClamped = true;
@@ -293,7 +292,7 @@ public:
     /** bind pose in model space (P+808) */
     std::vector<glm::mat4> bindModel = {};
     std::vector<glm::mat4> layerImageBindLocal = {};
-    /** sub_1401D6D30: MDLE0002 locals if any, else MDLS's */
+    /** MDLE0002 locals if any, else MDLS's */
     [[nodiscard]] std::vector<glm::mat4> layerImageBindModel () const;
     /** P+736 */
     std::vector<glm::mat4> extraModel = {};

@@ -54,7 +54,7 @@ public:
     void setEffectModelViewProjectionMatrix (const glm::mat4* projection);
     void setModelViewProjectionMatrixInverse (const glm::mat4* projection);
     void setModelMatrix (const glm::mat4* model);
-    /** g_LayerModelMatrix, the layer's world matrix (WE fills it for every pass of an image, sub_1401EBF60) */
+    /** g_LayerModelMatrix, the layer's world matrix (WE fills it for every pass of an image) */
     void setLayerModelMatrix (const glm::mat4* model);
     /** The pass draws in WE's world space (the fog composite of image layers), fog measures from WE's own eye then */
     void setFogWorld (bool world);
@@ -66,7 +66,7 @@ public:
     void setClearColor (const glm::vec4* color);
     void setKeepDestination (bool keep);
     /** Take the matrices of a passthrough layer drawing its children while drawing into a private destination, for
-     *  passes that sample the scene at their on-screen position (text's clearalpha fill, sub_140257C30) */
+     *  passes that sample the scene at their on-screen position (text's clearalpha fill) */
     void setFollowLayerTarget (bool follow);
     /** g_Color4 stays opaque white, for composites of a buffer that already carries the object's color and alpha */
     void setNeutralColor (bool neutral);
@@ -85,11 +85,11 @@ public:
     [[nodiscard]] ScriptState getScriptState () const;
     void restoreScriptState (const ScriptState& state);
 
-    /** Uniforms with a "material" name (sub_140154480), last to first like WE lists them */
+    /** Uniforms with a "material" name, last to first like WE lists them */
     [[nodiscard]] std::vector<std::string> getMaterialConstantNames () const;
     [[nodiscard]] const DynamicValue* getMaterialConstant (const std::string& name) const;
     [[nodiscard]] int getMaterialConstantSize (const std::string& name) const;
-    /** rad2deg: scripts use degrees (sub_140154480) */
+    /** rad2deg: scripts use degrees */
     [[nodiscard]] bool isMaterialConstantInDegrees (const std::string& name) const;
     [[nodiscard]] int getInstanceCount () const;
     [[nodiscard]] int getComboValue (const std::string& name) const;
@@ -248,7 +248,7 @@ private:
     void setupShaderVariables ();
     [[nodiscard]] bool objectAlphaIsMaterialConstant () const;
     [[nodiscard]] GLenum getDeclaredUniformType (const std::string& name) const;
-    /** A parameter's declaration from a stage that actually uses it, like WE's reflection check (sub_1400DAB40) */
+    /** A parameter's declaration from a stage that actually uses it, like WE's reflection check */
     [[nodiscard]] ShaderVariable* findActiveParameter (const std::string& name) const;
     /** Uploads a constant, a lone number fills only the first component like WE */
     void addConstantUniform (ShaderVariable* var, const UserSetting& setting);

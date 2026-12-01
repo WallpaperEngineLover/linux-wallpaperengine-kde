@@ -141,7 +141,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     this->m_texelSize = 1.0f / glm::max (glm::vec2 (this->m_outputSize), glm::vec2 (2.0f));
     this->m_texelSizeHalf = 0.5f * this->m_texelSize;
     this->resizeOutputBuffers (this->m_outputSize);
-    // wallpaper64.exe sub_14017FA70 counts every frame (scene render object +340, zeroed by sub_14017C6D0) before
+    // WE counts every frame (scene render object +340, zeroed) before
     // anything is simulated, boids pick their sample block with it
     this->m_realClock.update (g_RealTime, 0.25f);
 
@@ -149,11 +149,11 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     VideoPlayback::MPV::GLPlayer::advanceFrame ();
     timeStep ("updateMouse", [&] { this->updateMouse (this->cursorViewport ()); });
 
-    // WE: init () while loading, then the static camera (sub_140186C90), then the first update
+    // WE: init  while loading, then the static camera, then the first update
     this->getScriptEngine ().initializePending ();
     this->loadStaticCamera ();
 
-    // WE updates every object before cursor events and scripts (sub_1401891A0 from sub_14017FA70), so scripts read
+    // WE updates every object before cursor events and scripts, so scripts read
     // and change this frame's puppet bones and the render draws what they left
     for (const auto& cur : this->m_objectsByRenderOrder) {
 	if (cur->is<Objects::CImage> ()) {
@@ -202,7 +202,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     this->updateCamera ();
     this->updateParallax ();
     timeStep ("cursor events", [&] { this->dispatchCursorEvents (); });
-    // sub_14018B390: layers the scripts destroyed go before drawing
+    // layers the scripts destroyed go before drawing
     this->destroyPendingLayers ();
     this->updateLights ();
     this->updateLightingV1 ();
@@ -236,7 +236,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 	static_cast<GLsizei> (this->m_sceneFBO->getRealHeight ())
     );
 
-    // sub_140183550: the objects draw into _rt_FullFrameBufferMultiSampled, which resolves into the scene buffer
+    // the objects draw into _rt_FullFrameBufferMultiSampled, which resolves into the scene buffer
     // once they are done
     this->m_msaaActive = this->m_msaaSamples > 1 && this->prepareMultisample ();
 
@@ -253,7 +253,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     this->paintLetterbox ();
 
-    // transparentsorting only does something in 3D scenes (render flags & 0x1008 == 0x1000, sub_14018AAC0): the rest
+    // transparentsorting only does something in 3D scenes (render flags & 0x1008 == 0x1000): the rest
     // goes first in list order, then the transparent objects back to front
     if (this->getCamera ().isPerspective () && this->getScene ().transparentSorting->value->getBool ()) {
 	std::vector<CObject*> transparent;
@@ -285,7 +285,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 
     this->updateMipMappedFrameBuffer ();
 
-    // after every object (sub_14017FA70)
+    // after every object
     timeStep ("post processing", [&] { this->renderPostProcessing (); });
     this->feedLeds ();
 }
@@ -338,7 +338,7 @@ void CScene::feedLeds () {
 }
 
 void CScene::paintLetterbox () const {
-    // the bars a fit/center/free alignment leaves are part of WE's scene buffer (sub_140183A70 widens the projection
+    // the bars a fit/center/free alignment leaves are part of WE's scene buffer (WE widens the projection
     // over them) and only get the clear color, whatever is drawn there shows (text screen anchors move into them).
     // --corner-color (with the border clamp) takes the clear color's place there, right after the clear
     if (this->getState ().getClampingMode () != TextureFlags_ClampUVsBorder || this->m_camera->isPerspective ()) {
@@ -437,7 +437,7 @@ void CScene::renderSceneObject (CObject* cur) {
 	return;
     }
 
-    // a passthrough layer above it draws it into its own buffer (object flag 2, skipped by sub_14018AAC0)
+    // a passthrough layer above it draws it into its own buffer (object flag 2, skipped)
     if (this->isDrawnByPassthroughLayer (*cur)) {
 	return;
     }
@@ -454,7 +454,7 @@ void CScene::renderSceneObject (CObject* cur) {
 }
 
 namespace {
-// sub_1400D2C60 with flag 0x10: max (1, min (log2 (np2 (w) / 2), log2 (np2 (h) / 2)) - 2) levels, np2 = the next power
+// WE with flag 0x10: max (1, min (log2 (np2 (w) / 2), log2 (np2 (h) / 2)) - 2) levels, np2 = the next power
 // of two, 8 for a 1920x1058 buffer
 uint32_t mipMappedLevels (const uint32_t width, const uint32_t height) {
     const auto halfPowerOfTwo
@@ -548,7 +548,7 @@ std::shared_ptr<const CFBO> CScene::requireReflectionFrameBuffer () {
 	return this->_rt_Reflection;
     }
 
-    // output size, format 1 (8 bit even in HDR scenes), a depth buffer, no mips (sub_140181AF0)
+    // output size, format 1 (8 bit even in HDR scenes), a depth buffer, no mips
     const uint32_t width = this->m_sceneFBO->getRealWidth ();
     const uint32_t height = this->m_sceneFBO->getRealHeight ();
 
@@ -568,7 +568,7 @@ std::shared_ptr<const CFBO> CScene::requireAlphaMaskFrameBuffer (const bool inte
 	return buffer;
     }
 
-    // sub_1401AADB0 with divisor 2, no depth
+    // WE with divisor 2, no depth
     const uint32_t width = std::max (this->m_sceneFBO->getRealWidth () / 2, 2u);
     const uint32_t height = std::max (this->m_sceneFBO->getRealHeight () / 2, 2u);
 
@@ -584,7 +584,7 @@ std::shared_ptr<const CFBO> CScene::requireAlphaMaskFrameBuffer (const bool inte
 void CScene::addReflectionReceiver (const int id) { this->m_reflectionReceivers.insert (id); }
 
 void CScene::renderReflection () {
-    // sub_14017FA70: with _rt_Reflection sampled and the reflection setting on, the scene is drawn again first,
+    // with _rt_Reflection sampled and the reflection setting on, the scene is drawn again first,
     // mirrored on world y = 0 (view * diag (1, -1, 1, 1)); WE's extra projection y flip only offsets Direct3D's row
     // order, here the mirror alone flips the winding, so culling is inverted
     if (this->m_reflectionReceivers.empty () || this->_rt_Reflection == nullptr) {
@@ -625,7 +625,7 @@ void CScene::renderReflection () {
     );
     this->m_renderingReflection = true;
 
-    // scene +456 (sub_14018FF60): images, models, text and particles in creation order, minus the ones that sample the
+    // scene +456: images, models, text and particles in creation order, minus the ones that sample the
     // reflection themselves and the ones with "reflected" false; no lights, sounds, cameras or groups
     for (auto* cur : this->m_objectsByRenderOrder) {
 	if (cur->is<Objects::CLight> () || cur->is<Objects::CSound> () || cur->is<Objects::CCamera> ()) {
@@ -685,14 +685,14 @@ bool CScene::prepareMultisample () {
     this->releaseMultisample ();
     this->m_msaaSize = size;
 
-    // same color format as the scene buffer (sub_140181AF0: RGBA8, RGBA16F in HDR), a resolve needs it
+    // same color format as the scene buffer, a resolve needs it
     GLint colorFormat = GL_RGBA8;
     GLint maxSamples = 0;
     glBindTexture (GL_TEXTURE_2D, this->m_sceneFBO->getTextureID (0));
     glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &colorFormat);
     glGetIntegerv (GL_MAX_SAMPLES, &maxSamples);
 
-    // the device check (CheckMultisampleQualityLevels in sub_14012AC60) falls back to one sample, no MSAA
+    // the device check (CheckMultisampleQualityLevels) falls back to one sample, no MSAA
     if (this->m_msaaSamples > maxSamples) {
 	sLog.error (
 	    "MSAA x", this->m_msaaSamples, " is not supported here (at most ", maxSamples, "), drawing without"
@@ -807,7 +807,7 @@ glm::mat4 CScene::getWorldViewProjection (const bool perspectiveLayer) const {
     const glm::vec3 center (
 	static_cast<float> (this->getWidth ()) * 0.5f, static_cast<float> (this->getHeight ()) * 0.5f, 0.0f
     );
-    // "perspective" objects get the perspective layer camera (sub_1401E5B60), models too (sub_1402222A0)
+    // "perspective" objects get the perspective layer camera, models too
     const glm::mat4 viewProjection = perspectiveLayer ? camera.getPerspectiveLayerViewProjection ()
 						      : camera.getProjection () * camera.getLookAt ();
 
@@ -916,7 +916,7 @@ glm::ivec2 CScene::backBufferSize () const {
 }
 
 void CScene::renderCameraFade () {
-    // sub_14017FA70: fade alpha goes to g_Alpha, fade.json blends over the back buffer
+    // fade alpha goes to g_Alpha, fade.json blends over the back buffer
     if (this->m_cameraFade <= 0.0f) {
 	return;
     }
@@ -927,7 +927,7 @@ void CScene::renderCameraFade () {
 	materials.fade = std::make_unique<FrameMaterial> (*this, this->getScene ().project, "materials/util/fade.json");
     }
 
-    // project schemecolor -> "tint" (sub_140154480)
+    // project schemecolor -> "tint"
     const auto& properties = this->getUserProperties ();
 
     if (const auto scheme = properties.find ("schemecolor"); scheme != properties.end () && scheme->second != nullptr) {
@@ -954,12 +954,11 @@ void CScene::renderBloom () {
     const auto& materials = *this->m_frameMaterials;
     const auto& settings = this->getScene ().camera.bloom;
 
-    // sub_140184020 / sub_14017F1B0
     materials.downsampleQuarterBloom->setConstant ("bloomstrength", settings.strength->value->getFloat ());
     materials.downsampleQuarterBloom->setConstant ("bloomthreshold", settings.threshold->value->getFloat ());
     materials.downsampleQuarterBloom->setConstant ("bloomtint", settings.tint->value->getVec3 ());
 
-    // sub_140183610: _rt_FullFrameBuffer -> _rt_4FrameBuffer -> _rt_8FrameBuffer -> _rt_Bloom
+    // _rt_FullFrameBuffer -> _rt_4FrameBuffer -> _rt_8FrameBuffer -> _rt_Bloom
     for (const auto& [material, target] :
 	 { std::pair<FrameMaterial*, const char*> { materials.downsampleQuarterBloom.get (), "_rt_4FrameBuffer" },
 	   { materials.downsampleEighthBlurV.get (), "_rt_8FrameBuffer" },
@@ -973,7 +972,7 @@ void CScene::renderHDRBloom () {
     const auto& materials = *this->m_frameMaterials;
     const auto& settings = this->getScene ().camera.bloom;
 
-    // sub_14017F1B0: a level per halving of the smaller side, 8 at most
+    // a level per halving of the smaller side, 8 at most
     const glm::ivec2 client = glm::max (this->m_outputSize, glm::ivec2 (2));
     int available = 0;
 
@@ -996,7 +995,6 @@ void CScene::renderHDRBloom () {
 	return;
     }
 
-    // sub_140184020
     const int levels = std::max (std::min (available, settings.hdrIterations->value->getInt ()), 1);
     const float scatter = settings.hdrScatter->value->getFloat ();
     const float threshold = settings.hdrThreshold->value->getFloat ();
@@ -1014,7 +1012,7 @@ void CScene::renderHDRBloom () {
     materials.hdrUpsample->setConstant ("scatter", scatter);
     materials.hdrUpsampleCubic->setConstant ("scatter", scatter);
 
-    // sub_140183610: g_RenderVar0 = (1, 1, -1, -1) / client size * step
+    // g_RenderVar0 = (1, 1, -1, -1) / client size * step
     const glm::vec2 texel = 1.0f / glm::vec2 (client);
     const auto draw = [&] (FrameMaterial& material, const GLuint source, const CFBO& target, const float step) {
 	material.setTexture (0, source);
@@ -1042,7 +1040,7 @@ void CScene::renderHDRBloom () {
 }
 
 glm::vec2 CScene::combineRenderVar () const {
-    // (white, peak - white) / 80 in WE's scRGB (sub_14012AC60), relative to the output's reference white here
+    // (white, peak - white) / 80 in WE's scRGB, relative to the output's reference white here
     const glm::vec2& luminance = this->getOutputLuminance ();
 
     if (!this->isOutputHDR () || luminance.x <= 0.0f) {
@@ -1072,7 +1070,7 @@ void CScene::updateParallax () {
 	    this->m_parallaxBias = positionBias * amount * influence;
 
 	    // WE's easing: no delay snaps to the mouse, else a fast exponential follow. A camera object's eye moves it
-	    // too, before the smoothing (sub_1401891A0); y up, the cursor is flipped, the eye isn't
+	    // too, before the smoothing; y up, the cursor is flipped, the eye isn't
 	    const glm::vec2 eye = { this->m_cameraEye.x / static_cast<float> (this->getWidth ()),
 				    this->m_cameraEye.y / static_cast<float> (this->getHeight ()) };
 	    const glm::vec2 cursor
@@ -1114,7 +1112,7 @@ glm::mat4 CScene::objectLocalMatrix (const Object& object) {
 }
 
 namespace {
-// sub_1401DD630, without the scale
+// without the scale
 glm::mat4 objectFrameLocal (const Object& object) {
     const glm::vec3 angles = object.is<Image> () ? object.as<Image> ()->angles->value->getVec3 ()
 	: object.is<Particle> ()                 ? object.as<Particle> ()->angles->value->getVec3 ()
@@ -1142,7 +1140,7 @@ glm::mat4 CScene::parentChainMatrix (const Object& object, bool scaled) const {
 	    break;
 	}
 
-	// sub_1401850A0: onto the parent's attachment point first
+	// onto the parent's attachment point first
 	if (current->attachment.has_value ()) {
 	    std::optional<glm::mat4> attachment;
 
@@ -1248,7 +1246,7 @@ void CScene::releaseLayerModel (int id) {
 void CScene::destroyPendingLayers () {
     this->releaseDestroyedLayers ();
 
-    // sub_1401909C0: children keep their transforms but lose the parent, scripts get destroy (). A scene's own layer
+    // children keep their transforms but lose the parent, scripts get destroy . A scene's own layer
     // stays allocated until the scene goes, others may hold its buffers
     const auto pending = std::exchange (this->m_pendingDestroy, {});
 
@@ -1439,7 +1437,7 @@ void CScene::keepWorldPlace (
 }
 
 void CScene::updateCameraPath (const float dt, glm::vec3& eye, glm::vec3& center, glm::vec3& up, float& zoom) {
-    // sub_1401891A0: the keys of one path at a time, cubic Hermite between two keys with tangents of half their
+    // the keys of one path at a time, cubic Hermite between two keys with tangents of half their
     // difference, then the next path once the last key is done
     const auto& paths = this->getScene ().camera.paths;
     this->m_pathIndex %= static_cast<int> (paths.size ());
@@ -1499,7 +1497,7 @@ void CScene::updateCameraPath (const float dt, glm::vec3& eye, glm::vec3& center
 	}
     }
 
-    // camerafade darkens the first and last half second of every path (sub_14017FA70)
+    // camerafade darkens the first and last half second of every path
     if (this->getScene ().camera.fade->value->getBool ()) {
 	const auto& current = paths[this->m_pathIndex];
 	const float left = current.duration - this->m_pathTime;
@@ -1540,7 +1538,7 @@ void CScene::updateFog (const glm::vec3& eye) {
 	this->m_fog.viewRight = glm::vec3 (1.0f, 0.0f, 0.0f);
 	this->m_fog.viewUp = glm::vec3 (0.0f, 1.0f, 0.0f);
 
-	// 2D scenes: WE's eye sits 2000 units out over the scene center plus the camera (end of sub_1401891A0), and
+	// 2D scenes: WE's eye sits 2000 units out over the scene center plus the camera (end), and
 	// a height of y here is H/2 - y there
 	const auto height = static_cast<float> (this->getHeight ());
 	this->m_fog.eyeWorld
@@ -1581,7 +1579,7 @@ void CScene::updateCamera () {
 	zoom = active->getCamera ().zoom->value->getFloat ();
 	fov = active->getCamera ().fov->value->getFloat ();
 
-	// a camera path file drives the camera's transform, zoom and fov (sub_1401F2AD0)
+	// a camera path file drives the camera's transform, zoom and fov
 	const auto& data = active->getObject ();
 	const CObject* parent = data.parent.has_value () ? this->getObject (data.parent.value ()) : nullptr;
 	const glm::mat4 parentWorld
@@ -1602,7 +1600,7 @@ void CScene::updateCamera () {
     }
 
     if (this->getScene ().camera.shake.enabled->value->getBool ()) {
-	// sub_140199580: speed and roughness shape a cos/sin wobble on the scene clock, it moves eye and center alike
+	// speed and roughness shape a cos/sin wobble on the scene clock, it moves eye and center alike
 	const auto& shake = this->getScene ().camera.shake;
 	const float roughness = std::pow (shake.roughness->value->getFloat (), 3.0f);
 	const float speed = shake.speed->value->getFloat ();
@@ -1648,7 +1646,7 @@ struct CursorTarget {
     Scripting::ScriptableObject* scriptable = nullptr;
     bool hit = false;
     bool visible = false;
-    // the event's localPosition is whatever the object's hit test left behind (sub_14019DBB0 / sub_140185520), quads
+    // the event's localPosition is whatever the object's hit test left behind, quads
     // fill it in off the quad too
     glm::vec3 local {};
     std::optional<std::string> hitBox;
@@ -1664,7 +1662,7 @@ cursorTargetOf (CObject& cur, const glm::vec2& ndc, bool wantsHitBox, const glm:
 	target.scriptable = image;
 	target.hit = image->hitTest (ndc);
 	// fullscreen layers get the cursor in window pixels: WE stores ScreenToClient / client size and multiplies it
-	// back by the client size (sub_140110630, sub_14017F1B0)
+	// back by the client size
 	target.local = image->getImage ().model->fullscreen ? glm::vec3 (mousePositionViewport, 0.0f)
 							    : glm::vec3 (image->cursorLocalPosition (ndc), 0.0f);
 	target.visible = image->getImage ().visible->value->getBool ();
@@ -1714,10 +1712,10 @@ void CScene::dispatchCursorEvents () {
     auto& engine = this->getScriptEngine ();
     const auto withHandlers = engine.cursorHandlerObjects ();
     // handlers are free to create layers, which would move things around under a live iteration. 3D scenes walk a
-    // copy sorted by depth like the transparent pass (sub_1401865C0), 2D ones the creation order
+    // copy sorted by depth like the transparent pass, 2D ones the creation order
     const auto objects = this->getCamera ().isPerspective () ? this->sortedByDepth (this->m_objectsByRenderOrder)
 							     : this->m_objectsByRenderOrder;
-    // WE (sub_140189E10) checks for a drag before the pass: while the button is held on something pressed,
+    // WE checks for a drag before the pass: while the button is held on something pressed,
     // only the pressed objects hear about it, and only through cursorMove
     const bool dragging = down && !this->m_cursorPressed.empty ();
     const bool wantsHitBox = !this->m_cursorPressed.empty () || pressed || released;
@@ -1816,9 +1814,9 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
     this->m_pointerPositionLast = this->m_pointerPosition;
     this->m_mousePositionViewport = glm::vec2 (position.x - viewport.x, position.y - viewport.y);
 
-    // not clamped: WE stores ScreenToClient over the client size as is (sub_140110630, renderer +140/+144), so a
+    // not clamped: WE stores ScreenToClient over the client size as is, so a
     // pointer off the window or on another monitor reaches scripts, events and g_PointerPosition outside 0..1; only
-    // the parallax clamps it (sub_1401891A0)
+    // the parallax clamps it
     double mouseX = (position.x - viewport.x) / viewport.z;
 
     // WE flips by mirroring its projection, so the cursor lands on what is shown under it
@@ -1839,13 +1837,13 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
     // WE's renderer +140/+144: client coords, y from the top
     this->m_mousePosition.x = this->m_cursorScreen.x;
     this->m_mousePosition.y = static_cast<float> (1.0 - normalizedMouseY);
-    // g_PointerPosition is ScreenToClient over the client size, never mirrored by alignmentfliph (sub_140110630,
-    // uniform 105 reads renderer +140 in sub_1400D8300)
+    // g_PointerPosition is ScreenToClient over the client size, never mirrored by alignmentfliph (
+    // uniform 105 reads renderer +140)
     const float pointerX = this->isFlippedHorizontally () ? 1.0f - this->m_mousePosition.x : this->m_mousePosition.x;
     this->m_pointerPosition = { pointerX, this->m_mousePosition.y };
 
-    // WE keeps the button in bit 0 and "was down at the end of the last frame" in bit 1 of renderer +164
-    // (sub_14010DAB0, sub_14017FA70); the uniform is 1 in z only on the frame the press lands
+    // WE keeps the button in bit 0 and "was down at the end of the last frame" in bit 1 of renderer +164; the uniform
+    // is 1 in z only on the frame the press lands
     const bool down = this->cursorLeftClick () == Input::MouseClickStatus::Clicked;
     const float button = down ? 1.0f : 0.0f;
 
@@ -1968,13 +1966,13 @@ Objects::PuppetRopeEnvironment CScene::getRopeEnvironment () const {
 	.windDirection = physics.windDirection->value->getVec3 (),
 	.windStrength = physics.windStrength->value->getFloat (),
 	.clock = this->getSceneClock (),
-	// 0 for perspective scenes (sub_140186C90)
+	// 0 for perspective scenes
 	.width = this->getScene ().camera.projection.isPerspective ? 0.0f : static_cast<float> (this->getWidth ()),
     };
 }
 
 float CScene::getSceneClock () const {
-    // wallpaper64.exe sub_14017FA70 starts over at 0 once it passes 432000 (the frame crossing it is dropped there)
+    // WE starts over at 0 once it passes 432000 (the frame crossing it is dropped there)
     return std::fmod (std::max (g_Time - this->m_startTime, 0.0f), 432000.0f);
 }
 
@@ -1996,8 +1994,8 @@ const glm::vec4* CScene::getPointerState () const { return &this->m_pointerState
 
 glm::vec3 CScene::unprojectCursor () const {
     // WE unprojects the cursor (x, 1 - y) through the view and projection on top of the renderer's stacks, with glm's
-    // unProject (depth 0.5 -> NDC 0) for scripts (sub_14018E070 -> sub_14019DF90) and NDC depth 0 for particle control
-    // points (sub_14022E3E0). Its projections are Direct3D ones, so NDC depth 0 is the near plane
+    // unProject (depth 0.5 -> NDC 0) for scripts and NDC depth 0 for particle control
+    // points. Its projections are Direct3D ones, so NDC depth 0 is the near plane
     const glm::vec2 ndc { this->m_cursorScreen.x * 2.0f - 1.0f,
 			  cursorClipY (this->m_cursorScreen.y, this->getState ().isVFlipped ()) };
     const auto& camera = this->getCamera ();
@@ -2028,7 +2026,7 @@ glm::vec3 CScene::getCursorWorldPosition () const {
 }
 
 glm::vec2 CScene::getCursorPixelPosition () const {
-    // sub_14018E070 with its screen flag: g_PointerPosition times the window client size, x mirrored on renderer flag
+    // WE with its screen flag: g_PointerPosition times the window client size, x mirrored on renderer flag
     // 0x800 (horizontal flip). m_mousePosition is already mirrored
     const auto& state = this->getState ();
 
@@ -2053,7 +2051,7 @@ glm::vec2 CScene::getParallaxOffset (const Object& object) const {
 	return { 0.0f, 0.0f };
     }
 
-    // every object has a parallaxDepth, (1, 1) unless set (base object constructor sub_14016BE90)
+    // every object has a parallaxDepth, (1, 1) unless set (base object constructor)
     const auto depthOf = [] (const Object& candidate) -> glm::vec2 {
 	if (candidate.is<Image> ()) {
 	    return candidate.as<Image> ()->parallaxDepth->value->getVec2 ();
@@ -2086,7 +2084,7 @@ glm::vec2 CScene::getParallaxOffset (const Object& object) const {
     glm::vec2 shift = (*depth + amount) * this->m_parallaxBias * width;
 
     if (!this->getContext ().getApp ().getContext ().settings.mouse.disableparallax) {
-	// real engine: (origin - cameraPosition) * amount * depth in its y up world (sub_14018AAC0), the camera
+	// real engine: (origin - cameraPosition) * amount * depth in its y up world, the camera
 	// sitting at the mouse-driven point of the scene. This space is y down, hence the negated y
 	const glm::vec3 origin = anchor->origin->value->getVec3 ();
 	shift.x += (origin.x - width * 0.5f - this->m_cameraParallax.x * width) * amount * depth->x;
@@ -2158,8 +2156,8 @@ bool CScene::hasNamedLayerBuffer (int id) const {
 }
 
 std::shared_ptr<const TextureProvider> CScene::getLightCookie () const {
-    // one cookie for every lit material: the last cookie spot the packing takes (sub_140190C80), its "cookie" or
-    // cookie/flashlight1 (sub_14025D080); passes are built before the objects exist, so this goes by the scene data in
+    // one cookie for every lit material: the last cookie spot the packing takes, its "cookie" or
+    // cookie/flashlight1; passes are built before the objects exist, so this goes by the scene data in
     // the packing's order
     const auto& camera = this->getCamera ();
     const glm::vec3 forward = camera.isOrthogonal ()
@@ -2213,7 +2211,7 @@ const CScene::LayerTarget* CScene::getLayerTarget () const {
 bool CScene::isDrawnByPassthroughLayer (const CObject& object) const {
     const Object* current = &object.getObject ();
 
-    // set when the parent has flag 2 or 4 (sub_1401DD9A0), so any passthrough ancestor
+    // set when the parent has flag 2 or 4, so any passthrough ancestor
     for (int depth = 0; current->parent.has_value () && depth < 64; depth++) {
 	const auto* parent = this->getObject (current->parent.value ());
 
@@ -2268,7 +2266,7 @@ void CScene::attachChild (const CObject& child) {
 	return;
     }
 
-    // sub_1401DDA60 / sub_140196C40: after the parent's existing children in scene order, at the end when the child
+    // after the parent's existing children in scene order, at the end when the child
     // comes first or a root object is met
     auto& list = this->m_children[*parent];
     std::erase (list, child.getId ());
@@ -2303,7 +2301,7 @@ void CScene::renderPassthroughChildren (int layerId, const LayerTarget& target) 
     this->m_layerTargets.push_back (target);
 
     // direct children only when visible (slot 13), their subtrees unless they are passthrough layers themselves,
-    // which draw their own (sub_1401ECB20)
+    // which draw their own
     for (auto* child : this->childrenOf (layerId)) {
 	this->renderPassthroughChild (child);
 
@@ -2345,7 +2343,7 @@ void CScene::renderPassthroughChild (CObject* object) {
 	return;
     }
 
-    // lights go into the shared light buffer (sub_140196CE0 from sub_1401ECB20), added onto the scene before the next
+    // lights go into the shared light buffer, added onto the scene before the next
     // non-light top level object; a light before any other child still sees the scene's view projection (live WE)
     if (object->is<Objects::CLight> ()) {
 	const auto& target = this->m_layerTargets.back ();
@@ -2366,7 +2364,7 @@ void CScene::renderLightVolume (const Objects::CLight& object, const glm::mat4& 
     const auto& light = object.getLight ();
 
     // WE sends every light through the same code, but only point and spot lights get a volume matrix
-    // (sub_14025D420). Tubes and directional lights would draw the cone through a matrix nothing sets, left out
+    // . Tubes and directional lights would draw the cone through a matrix nothing sets, left out
     if ((light.type != LightType::Point && light.type != LightType::Spot) || !light.castVolumetrics->value->getBool ()
 	|| !light.visible->value->getBool ()) {
 	return;
@@ -2408,7 +2406,7 @@ bool CScene::isTransparentSorted (const CObject& object) {
 }
 
 std::vector<CObject*> CScene::sortedByDepth (std::vector<CObject*> objects) const {
-    // key = origin . view direction, the renderer keeps -row 2 of the view matrix for it (sub_14017FA70); fullscreen
+    // key = origin. view direction, the renderer keeps -row 2 of the view matrix for it; fullscreen
     // and project layers (object flag 0x200) get -inf. Stable, largest key first
     const glm::mat4& view = this->getCamera ().getView ();
     const glm::vec3 forward = -glm::vec3 (view[0][2], view[1][2], view[2][2]);
@@ -2617,7 +2615,7 @@ void CScene::loadStaticCamera () {
 
     this->m_staticCameraLoaded = true;
 
-    // 2D scenes without camera paths get the reset camera, the others scene.json's (sub_140186C90); zoom stays
+    // 2D scenes without camera paths get the reset camera, the others scene.json's; zoom stays
     if (!this->m_camera->isPerspective () && this->getScene ().camera.paths.empty ()) {
 	this->m_staticCamera.eye = glm::vec3 (0.0f);
 	this->m_staticCamera.center = glm::vec3 (0.0f, 0.0f, -1.0f);

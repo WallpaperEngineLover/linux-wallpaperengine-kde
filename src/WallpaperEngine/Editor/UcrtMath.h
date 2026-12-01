@@ -6,7 +6,7 @@
 
 namespace WallpaperEngine::Editor::Ucrt {
 // sinf and cosf as the Windows C runtime computes them on a CPU with FMA3 (the code path of the 2.8.42 build's own
-// copy, sub_14044B910 / sub_14044C560, the same one ucrtbase.dll runs for assimp-vc143-mt64.dll): the argument as a
+// copy, the same one ucrtbase.dll runs for assimp-vc143-mt64.dll): the argument as a
 // double, reduced by pi / 2 with two fused steps, a Taylor polynomial of the reduced value in double precision, the
 // result rounded to float. glibc rounds some results (about one input in 60) the other way. Arguments beyond what the
 // first reduction covers (|x| above about 1.6e7) and not finite ones use the C library's value, which no model file has
@@ -125,7 +125,7 @@ inline float sinf (float value) {
     return value;
 }
 
-// atan2f as the Windows C runtime computes it (sub_140419990, FMA3 path). Finite arguments with x > 0 and y at least
+// atan2f as the Windows C runtime computes it. Finite arguments with x > 0 and y at least
 // 2^13 times smaller than x give the quotient y / x; otherwise the smaller of |x| and |y| over the larger is reduced
 // with a 256 entry table (ratios above 1/16), a short polynomial (above 1e-4) or taken as it is, then mirrored into the
 // right octant and quadrant, all in double precision

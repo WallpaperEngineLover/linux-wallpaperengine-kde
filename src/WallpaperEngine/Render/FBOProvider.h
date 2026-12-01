@@ -14,7 +14,7 @@ class FBOProvider {
 public:
     explicit FBOProvider (const FBOProvider* parent);
 
-    /** An effect.json buffer for an object of the given size (sub_1401EA500) */
+    /** An effect.json buffer for an object of the given size */
     std::shared_ptr<CFBO> create (const FBO& base, glm::vec2 objectSize, bool hdr);
     std::shared_ptr<CFBO> create (
 	const std::string& name, TextureFormat format, uint32_t flags, float scale, glm::vec2 realSize,
