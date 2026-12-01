@@ -28,7 +28,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-26.04]
     # The CMake configure and build commands are platform agnostic and should work equally well on Windows or Mac.
     # You can convert this to a matrix build if you need cross-platform coverage.
     # See: https://docs.github.com/en/free-pro-team@latest/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
@@ -46,7 +46,7 @@ jobs:
           key: ${{ github.job }}-${{ matrix.os }}
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get -y install libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev
+        run: sudo apt-get update && sudo apt-get -y install --no-install-recommends libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev
 
       - name: Configure CMake
         # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
@@ -55,7 +55,7 @@ jobs:
 
       - name: Build
         # Build your program with the given configuration
-        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --target tests --verbose
+        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --target tests --parallel $(nproc) --verbose
 
       - name: Run tests
         # Run the unit tests available
@@ -76,7 +76,7 @@ jobs:
           - build_type: Debug
             variant: kde
             disable_kde: 'OFF'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -86,7 +86,7 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
         with:
-          key: ${{ github.job }}-ubuntu-24.04-${{ matrix.build_type }}-${{ matrix.variant }}
+          key: ${{ github.job }}-ubuntu-26.04-${{ matrix.build_type }}-${{ matrix.variant }}
 
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get -y install libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev qt6-base-dev libqt6opengl6-dev
@@ -99,13 +99,13 @@ jobs:
 
       - name: Package
         if: ${{ matrix.build_type == 'Release' }}
-        run: tools/package_release.sh build linux-wallpaperengine-${{ matrix.variant }}-ubuntu-24.04-x86_64 "$RUNNER_TEMP"
+        run: tools/package_release.sh build linux-wallpaperengine-${{ matrix.variant }}-ubuntu-26.04-x86_64 "$RUNNER_TEMP"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ matrix.build_type == 'Release' }}
         with:
           name: linux-wallpaperengine-${{ matrix.variant }}
-          path: ${{ runner.temp }}/linux-wallpaperengine-${{ matrix.variant }}-ubuntu-24.04-x86_64.tar.gz
+          path: ${{ runner.temp }}/linux-wallpaperengine-${{ matrix.variant }}-ubuntu-26.04-x86_64.tar.gz
           if-no-files-found: error
 
   # Arch has V8's shared library only in the AUR (libnode, Node.js built with --shared). The package is kept as an
@@ -331,7 +331,7 @@ jobs:
           - { image: 'opensuse/leap:16.0', tarball: kde-portable }
           - { image: 'opensuse/tumbleweed', tarball: kde-portable }
           - { image: 'archlinux:latest', tarball: kde-portable }
-          - { image: 'ubuntu:24.04', tarball: kde-ubuntu-24.04 }
+          - { image: 'ubuntu:26.04', tarball: kde-ubuntu-26.04 }
           - { image: 'fedora:44', tarball: kde-fedora-44 }
           - { image: 'archlinux:latest', tarball: kde-arch }
     runs-on: ubuntu-24.04
@@ -343,7 +343,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           # the Ubuntu build's artifact has no distribution in its name
-          name: linux-wallpaperengine-${{ matrix.tarball == 'kde-ubuntu-24.04' && 'kde' || matrix.tarball }}
+          name: linux-wallpaperengine-${{ matrix.tarball == 'kde-ubuntu-26.04' && 'kde' || matrix.tarball }}
           path: tarball
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

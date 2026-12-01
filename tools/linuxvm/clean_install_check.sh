@@ -23,10 +23,16 @@ remove_cmd=$(sshv '. /etc/os-release; case " $ID $ID_LIKE " in
   *" fedora "*) echo "sudo rpm -e --nodeps vulkan-loader" ;;
   *suse*) echo "sudo zypper --non-interactive ref -f >/dev/null 2>&1; sudo rpm -e --nodeps libvulkan1" ;;
 esac')
-# Ubuntu 24.04 gets the distribution build, whose own libraries (freeglut and the rest) are missing on a fresh install: nothing has to be
+# Ubuntu 26.04 gets the distribution build, whose own libraries (freeglut and the rest) are missing on a fresh install: nothing has to be
 # removed there, and removing libvulkan1 leaves apt with broken dependents (dpkg) or takes the GNOME session along (apt-get remove)
 victim=libvulkan.so.1
-if sshv '. /etc/os-release; [ "$ID" = ubuntu ] || [ "$ID" = linuxmint ] || case " $ID_LIKE " in *" ubuntu "*) true;; *) false;; esac'; then victim=libglut.so.3.12; remove_cmd="sudo apt-get remove -y libglut3.12"; fi
+if sshv '. /etc/os-release; [ "$ID" = ubuntu ] || [ "$ID" = linuxmint ] || case " $ID_LIKE " in *" ubuntu "*) true;; *) false;; esac'; then
+    if sshv '. /etc/os-release; [ "${UBUNTU_CODENAME:-}" = resolute ] || [ "${VERSION_ID:-}" = 26.04 ]'; then
+        victim=libglut.so.3.12; remove_cmd="sudo apt-get remove -y libglut3.12"
+    else
+        echo "SKIP clean install: Ubuntu 24.04 and its derivatives get the portable build, the Debian guests cover that path"; exit 0
+    fi
+fi
 if [ -z "$remove_cmd" ]; then echo "SKIP clean install: no way to remove a system library on this distribution"; exit 0; fi
 if sshv 'touch /usr/.lwe-rw 2>/dev/null && rm /usr/.lwe-rw' || sshv 'sudo touch /usr/.lwe-rw 2>/dev/null && sudo rm /usr/.lwe-rw'; then :; else
     echo "SKIP clean install: read-only system, libraries cannot be installed here"; exit 0
@@ -35,7 +41,7 @@ fi
 work=$(mktemp -d)
 engine_tag=v98.0.$(date +%s)
 for variant in kde generic; do
-    for distro in portable ubuntu-24.04 fedora-44; do cp "$ENGINE_TARBALL" "$work/linux-wallpaperengine-$variant-$distro-x86_64.tar.gz"; done
+    for distro in portable ubuntu-26.04 fedora-44; do cp "$ENGINE_TARBALL" "$work/linux-wallpaperengine-$variant-$distro-x86_64.tar.gz"; done
 done
 assets=$(ls "$work"/*.tar.gz | paste -sd,)
 mkdir -p "$work/certs"

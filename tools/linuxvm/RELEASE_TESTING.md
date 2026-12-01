@@ -15,13 +15,18 @@ over the installed scenes (`tools/regression/regress.py`), `tools/smoke_test_rel
 check (clang-format 22 on `src`), a build of both CMake variants (`DISABLE_KDE_FEATURES` on and off), `tools/size_options_check.sh` (the opt-in `LWE_LTO` + `LWE_LINK_TRIM` build in `build-trim` plus the unit tests on it, prints the size change; expect a `PASS size options` line) and the GitHub workflow's
 `clang-build` job in Debug and Release (`tools/clang_build_check.sh`: everything built with clang 18 inside an Ubuntu 24.04 rootfs with the job's
 apt packages, `--setup` makes it once, `--host` uses this machine's clang; CEF is taken from the main build tree). The job's clang 18 flagged a
-never read private field that newer clang (22) lets through, the rootfs reproduces that failure on 7bf52ed6. All of
+never read private field that newer clang (22) lets through, the rootfs reproduces that failure on 7bf52ed6. The workflow's `tests` job (unit tests) and `build` job matrix on Ubuntu 26.04 run too (`tools/ci_ubuntu_check.sh tests`, then
+`tools/ci_ubuntu_check.sh build`: the archive's gcc and libnode inside a rootfs holding exactly the job's apt
+packages, `--setup tests|build` makes it once, `UBUNTU=24.04` runs the same job on the old release, whose gcc 13 and libnode 18 (V8 without `Iterator`) fail four unit cases; the unit tests start from the repository
+root like the workflow does and two cases that cannot pass under proot are left out). This is the step that reproduces a red CI run on the
+unit tests: a Fedora host passes tests whose pinned float results or V8 builtins differ on Ubuntu (`AutoWeights`, `AutoMesh`, `AudioStream` and
+`Iterator.concat` failed on the release candidate). It goes right after the unit tests and BEFORE the sanitizer runs. All of
 them run before the candidate's smoke tests and the VM matrix, so a pipeline failure in one of those steps shows up here first.
 
 ## Sanitizer runs (before the candidate build, one build at a time)
 
 A release prep also runs the engine and the editor under the sanitizer builds. They need no VM and run on the host after the
-static analysis and the unit tests, before the candidate is built; `tools/release_sanitizers.sh [out dir]` does all of it, one step
+static analysis, the unit tests and the Ubuntu CI check (`tools/ci_ubuntu_check.sh`, see above), before the candidate is built; `tools/release_sanitizers.sh [out dir]` does all of it, one step
 after another with `-j 4`, and prints one line per step (every step is its own checkbox in PROGRESS.md):
 
 - AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`build-asan`): the build (`runtime_analysis.py build asan` reconfigures the
@@ -48,7 +53,7 @@ after another with `-j 4`, and prints one line per step (every step is its own c
 | fedora-kde | Plasma Wayland | distribution + Flatpak | KWin script pause (maximized, fullscreen, show desktop), click passthrough |
 | fedora-kde5 | Plasma 5.27 Wayland (Fedora 39) | portable | no pause, automute or pointer checks (the engine reads the cursor and the windows through KWin scripts that need Plasma 6), desktop icons overlay without wayland-devel (libwayland-client.so symlink workaround) |
 | fedora-gnome | GNOME Wayland | distribution | shell extension, per-output pause |
-| ubuntu-gnome | GNOME Wayland | distribution + .deb we_manager | polkit install/update dialog |
+| ubuntu-gnome | GNOME Wayland (Ubuntu 24.04) | portable + .deb we_manager (the Ubuntu distribution build is for 26.04, there is no 26.04 guest yet) | polkit install/update dialog |
 | debian-gnome | GNOME Wayland | portable + .deb + Flatpak | maximized + fullscreen pause, apt dependency install |
 | debian-xfce | XFCE X11 | portable + .deb | covered root window, second monitor, apt dependency install |
 | zorin-gnome | GNOME Wayland | portable + .deb | Ubuntu 24.04 base |

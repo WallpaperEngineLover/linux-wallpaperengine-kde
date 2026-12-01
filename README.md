@@ -107,6 +107,12 @@ sudo apt-get update
 sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv1 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev qt6-base-dev libqt6opengl6-dev
 ```
 
+### Ubuntu 26.04
+```bash
+sudo apt-get update
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev qt6-base-dev libqt6opengl6-dev
+```
+
 ### Ubuntu 24.04
 ```bash
 sudo apt-get update
@@ -136,7 +142,7 @@ sudo epm install gcc-c++ make cmake libXrandr-devel libXinerama-devel libXcompos
 Tagged releases on the [releases page](https://github.com/WallpaperEngineLover/linux-wallpaperengine-kde/releases) have ready-to-run builds, each with (`kde`) and without (`generic`) the KDE Plasma integration:
 
 - **Portable** (`linux-wallpaperengine-kde-portable-x86_64.tar.gz`): runs on any x86_64 distribution with glibc 2.35 or newer (Ubuntu 22.04 and newer, Debian 12+, Fedora, openSUSE, Arch, SteamOS, Bazzite, Silverblue/Kinoite and other image-based systems) without installing anything: it carries FFmpeg, mpv, V8 and the rest, and only uses what every desktop has (Mesa, the display server's and audio server's libraries, the GTK stack CEF needs). A few libraries it brings are only used where the system has no library of that name (`lib/fallback`), the `linux-wallpaperengine` script in the folder takes care of that.
-- **Distribution builds** for Ubuntu 24.04, Fedora 44 and Arch Linux use the distribution's own FFmpeg, mpv and so on: install the runtime packages from the list above (the non `-dev`/`-devel` ones). The Arch build also needs `libnode`, from the AUR or prebuilt from the `libnode-arch` release (see Limitations).
+- **Distribution builds** for Ubuntu 26.04, Fedora 44 and Arch Linux use the distribution's own FFmpeg, mpv and so on: install the runtime packages from the list above (the non `-dev`/`-devel` ones). The Arch build also needs `libnode`, from the AUR or prebuilt from the `libnode-arch` release (see Limitations).
 
 ```bash
 tar xzf linux-wallpaperengine-kde-portable-x86_64.tar.gz
@@ -166,7 +172,7 @@ fullscreen window and automute.
 |--------------|-------------------|--------|-------|
 | Fedora 44 | KDE Plasma (Wayland) | Supported | |
 | Fedora 44 | GNOME (Wayland) | Supported | |
-| Ubuntu 24.04 | GNOME (Wayland) | Supported | |
+| Ubuntu 26.04 | GNOME (Wayland) | Supported | |
 | Debian 13 | GNOME (Wayland) | Supported | |
 | Debian 13 | XFCE (X11) | Supported | |
 | openSUSE Tumbleweed | KDE Plasma (Wayland) | Supported | |
