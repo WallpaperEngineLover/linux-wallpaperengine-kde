@@ -53,7 +53,8 @@ after another with `-j 4`, and prints one line per step (every step is its own c
 | fedora-kde | Plasma Wayland | distribution + Flatpak | KWin script pause (maximized, fullscreen, show desktop), click passthrough |
 | fedora-kde5 | Plasma 5.27 Wayland (Fedora 39) | portable | no pause, automute or pointer checks (the engine reads the cursor and the windows through KWin scripts that need Plasma 6), desktop icons overlay without wayland-devel (libwayland-client.so symlink workaround) |
 | fedora-gnome | GNOME Wayland | distribution | shell extension, per-output pause |
-| ubuntu-gnome | GNOME Wayland (Ubuntu 24.04) | portable + .deb we_manager (the Ubuntu distribution build is for 26.04, there is no 26.04 guest yet) | polkit install/update dialog |
+| ubuntu-gnome | GNOME Wayland (Ubuntu 24.04) | portable + .deb we_manager (24.04 takes the portable build, the Ubuntu distribution build is for 26.04) | polkit install/update dialog |
+| ubuntu26-gnome | GNOME 50 Wayland (Ubuntu 26.04.1) | distribution + .deb we_manager | the Ubuntu distribution build and its runtime packages, `clean_install_check.sh` removes `libglut3.12` here; made from the 26.04 cloud image (`linuxvm.sh create ubuntu26-gnome ubuntu-26.04`) plus `ubuntu-desktop-minimal`, GDM autologin for lab, no lock or idle (dconf), `gnome-initial-setup` removed (its welcome window covered the desktop), `pulseaudio-utils` and `dosfstools` for the sound rule and lock checks |
 | debian-gnome | GNOME Wayland | portable + .deb + Flatpak | maximized + fullscreen pause, apt dependency install |
 | debian-xfce | XFCE X11 | portable + .deb | covered root window, second monitor, apt dependency install |
 | zorin-gnome | GNOME Wayland | portable + .deb | Ubuntu 24.04 base |

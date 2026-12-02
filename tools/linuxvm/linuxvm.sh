@@ -4,9 +4,9 @@
 # (uid 1000, password "lab", passwordless sudo), reached over ssh on a localhost port. The guest GPU is virtio-vga-gl
 # with QEMU's egl-headless display on the container's render node (virgl), so nothing ever shows on the desktop's
 # display; screenshots and pointer input go through QMP. No audio device unless started with `desktop`.
-#   fetch                 downloads the cloud images (Fedora 44, Arch, Ubuntu 24.04, Debian 13, openSUSE Tumbleweed and Leap 16)
+#   fetch                 downloads the cloud images (Fedora 44, Arch, Ubuntu 24.04 and 26.04, Debian 13, openSUSE Tumbleweed and Leap 16)
 #                         and the installer ISOs (Linux Mint Cinnamon, Manjaro KDE, Pop!_OS, Bazzite)
-#   create <vm> <image>   new VM from images/<image>.qcow2 (fedora-44, arch, ubuntu-24.04, debian-13,
+#   create <vm> <image>   new VM from images/<image>.qcow2 (fedora-44, arch, ubuntu-24.04, ubuntu-26.04, debian-13,
 #                         opensuse-tumbleweed, opensuse-leap-16), 60G overlay
 #   create-iso <vm> <iso> blank 60G disk that boots images/<iso>.iso (a distro installer, e.g. linuxmint-22.3-cinnamon);
 #                         remove <vm>/boot.iso after installing. Such a VM has no cloud-init, ssh needs setting up by hand
@@ -49,6 +49,8 @@ fetch)
     [ -f arch.qcow2 ] || curl -fLo arch.qcow2 https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2
     [ -f ubuntu-24.04.qcow2 ] || curl -fLo ubuntu-24.04.qcow2 \
         https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
+    [ -f ubuntu-26.04.qcow2 ] || curl -fLo ubuntu-26.04.qcow2 \
+        https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img
     [ -f debian-13.qcow2 ] || curl -fLo debian-13.qcow2 \
         https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
     [ -f opensuse-tumbleweed.qcow2 ] || curl -fLo opensuse-tumbleweed.qcow2 \
