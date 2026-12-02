@@ -14,6 +14,8 @@
 # from the main build tree (hard links, nothing is downloaded), ccache lives in ~/.cache/lwe-ubuntu-ccache. JOBS sets the
 # parallelism (default 4), exit code 0 when everything built and the tests passed. Two test cases are left out because they
 # cannot pass under proot (a Unix socket path that long, files owned by another user), everything else runs as in the workflow.
+# On 26.04 the setup enables apt's amd64v3 variants and reinstalls everything as v3 builds, like the GitHub runner does (ARCH_VARIANT=none
+# leaves it out): the v3 g++ defaults to -march=x86-64-v3, which fuses multiply adds in code that has no -march of its own.
 # PROOT points at the proot binary (default: proot on PATH, else ~/.local/share/arch-proot/proot).
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -36,8 +38,14 @@ if [ "${1:-}" = --setup ]; then
     [ -d "$rootfs" ] || cp -a "$ROOTFS_DIR/ubuntu-$UBUNTU" "$rootfs"
     packages=$(job_packages "$job")
     [ -n "$packages" ] || { echo "cannot find the $job job's packages in cmake.yml"; exit 1; }
+    variant=${ARCH_VARIANT:-amd64v3}
+    [ "$UBUNTU" = 24.04 ] && variant=none
+    variants=""
+    [ "$variant" != none ] && variants="echo 'APT::Architecture-Variants \"$variant\";' > /etc/apt/apt.conf.d/99variants;"
+    reinstall=""
+    [ "$variant" != none ] && reinstall="apt-get -y install --reinstall \$(dpkg -l | awk '/^ii/ {print \$2}' | sed 's/:amd64//' | tr '\\n' ' ') >/dev/null;"
     "$ROOT/tools/distro_rootfs.sh" run "$rootfs" bash -c \
-        "export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null && apt-get -y install build-essential cmake ccache git pkg-config ca-certificates curl python3 $packages && g++ --version | head -1"
+        "export DEBIAN_FRONTEND=noninteractive; $variants apt-get update >/dev/null && apt-get -y install build-essential cmake ccache git pkg-config ca-certificates curl python3 $packages && $reinstall g++ --version | head -1; echo | c++ -x c++ -dM -E - | grep -c __FMA__ | sed 's/^/default target has FMA: /'"
     exit $?
 fi
 

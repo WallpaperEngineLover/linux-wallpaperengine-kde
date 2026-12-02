@@ -1462,3 +1462,11 @@ install(CODE [[
         endif()
     endif()
 ]])
+
+# results that are compared byte for byte must not depend on the compiler's default target: Ubuntu 26.04's amd64v3 toolchain
+# defaults to x86-64-v3 and fuses multiply adds in whatever has no -march of its own
+foreach(lwe_target tests linux-wallpaperengine-lib lwe-editor-tool lwe-editor)
+    if(TARGET ${lwe_target})
+        target_compile_options(${lwe_target} PRIVATE -ffp-contract=off)
+    endif()
+endforeach()
