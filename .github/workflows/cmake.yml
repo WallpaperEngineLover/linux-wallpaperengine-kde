@@ -1,11 +1,10 @@
 name: CMake
 
-# main pushes make no release (at most they publish a missing libnode package), they fill the compiler caches: a release
-# runs on a new tag, which can only read its own caches and the default branch's
+# a release runs on a new tag, which can only read its own caches and the default branch's. The weekly run fills them
+# (and keeps them from expiring), it makes no release
 on:
-  push:
-    branches: [ main ]
-    paths-ignore: [ '**.md', 'packaging/aur/**' ]
+  schedule:
+    - cron: '17 3 * * 1'
   release:
     types: [ published ]
   workflow_dispatch:
@@ -15,7 +14,7 @@ permissions:
 
 # not cancel-in-progress, that would throw away a running libnode build; a newer push replaces the waiting run
 concurrency:
-  group: ${{ github.event_name == 'push' && 'cmake-main' || github.run_id }}
+  group: ${{ github.event_name == 'schedule' && 'cmake-cache' || github.run_id }}
 
 jobs:
   formatting:
