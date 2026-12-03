@@ -270,7 +270,8 @@ WebDmabufImport::Entry* WebDmabufImport::import (const DmabufFrame& frame) {
 	if (!this->m_errorLogged) {
 	    this->m_errorLogged = true;
 	    sLog.error (
-		"WebDmabufImport: the GL driver refused the imported buffer (GL error 0x", std::hex, error, ")"
+		"WebDmabufImport: the GL driver refused the imported buffer (GL error 0x", std::hex, error,
+		"), fourcc 0x", frame.fourcc, ", modifier 0x", frame.modifier, std::dec
 	    );
 	}
 

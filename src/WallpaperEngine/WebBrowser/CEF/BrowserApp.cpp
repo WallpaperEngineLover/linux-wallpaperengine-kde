@@ -1,4 +1,5 @@
 #include "BrowserApp.h"
+#include "NvidiaGbm.h"
 #include "TestHookPolicy.h"
 #include "WPSchemeHandlerFactory.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
@@ -8,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 
 using namespace WallpaperEngine::WebBrowser::CEF;
 
@@ -59,6 +61,10 @@ void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, C
     // ANGLE on EGL renders the same, WebGL on the GPU included
     const char* display = std::getenv ("DISPLAY");
     const bool dmabufFrames = m_application.getContext ().settings.general.webHostFrames == "dmabuf";
+
+    if (dmabufFrames && access ("/proc/driver/nvidia/version", F_OK) == 0) {
+	setenv (PRELOAD_NVIDIA_GBM, "1", 1);
+    }
 
     if (dmabufFrames
 	&& (extra == nullptr || std::string_view (extra).find ("--ozone-platform") == std::string_view::npos)) {

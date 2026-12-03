@@ -1,5 +1,6 @@
 #include "WebBrowserContext.h"
 #include "CEF/BrowserApp.h"
+#include "CEF/NvidiaGbm.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Desktop/SessionBus.h"
 #include "WallpaperEngine/FileSystem/SelfPath.h"
@@ -126,6 +127,8 @@ bool chromiumSandboxUsable () {
 }
 
 int WebBrowserContext::runSubprocess (int argc, char* argv[]) {
+    CEF::preloadNvidiaGbm ();
+
     const CefMainArgs mainArgs (argc, argv);
 
     return CefExecuteProcess (mainArgs, new CEF::SubprocessApp (), nullptr);

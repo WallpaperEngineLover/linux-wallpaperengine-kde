@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # cdp.py [--port N] <js expression> - evaluates JavaScript in an Electron app's page over the DevTools protocol and
-# prints the (awaited) result as JSON. Start the app with --remote-debugging-port=N (default 9222). Standard library
+# prints the (awaited) result as JSON. cdp.py [--port N] --shot <png> [WxH] saves a picture of the page laid out at
+# that size (default 1280x800), for README and guide screenshots. Start the app with --remote-debugging-port=N (default 9222). Standard library
 # only, so it runs in a bare VM: e.g. `cdp.py "window.electronAPI.lwe.killAll()"` against we_manager.
 import base64, json, os, socket, struct, sys, urllib.request
 
@@ -42,6 +43,25 @@ def recv_message(s):
             return message.decode()
 
 
+def call(s, number, method, params):
+    send_frame(s, json.dumps({'id': number, 'method': method, 'params': params}))
+    while True:
+        reply = json.loads(recv_message(s))
+        if reply.get('id') == number:
+            return reply.get('result', {})
+
+
+def screenshot(s, path, size):
+    width, height = (int(v) for v in size.split('x'))
+    # the size override only lasts as long as this connection
+    call(s, 1, 'Emulation.setDeviceMetricsOverride',
+         {'width': width, 'height': height, 'deviceScaleFactor': 1, 'mobile': False})
+    call(s, 2, 'Runtime.evaluate', {'expression': 'new Promise(done => setTimeout(done, 4000))', 'awaitPromise': True})
+    picture = call(s, 3, 'Page.captureScreenshot', {'format': 'png'})
+    with open(path, 'wb') as out:
+        out.write(base64.b64decode(picture['data']))
+
+
 def main():
     args = sys.argv[1:]
     port = 9222
@@ -60,13 +80,10 @@ def main():
         response += s.recv(1)
     if b' 101 ' not in response.split(b'\r\n')[0]:
         raise RuntimeError(response.decode(errors='replace'))
-    send_frame(s, json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {
-        'expression': args[0], 'awaitPromise': True, 'returnByValue': True}}))
-    while True:
-        reply = json.loads(recv_message(s))
-        if reply.get('id') == 1:
-            break
-    result = reply.get('result', {})
+    if args[0] == '--shot':
+        screenshot(s, args[1], args[2] if len(args) > 2 else '1280x800')
+        return
+    result = call(s, 1, 'Runtime.evaluate', {'expression': args[0], 'awaitPromise': True, 'returnByValue': True})
     if 'exceptionDetails' in result:
         print(json.dumps(result['exceptionDetails'].get('exception', result['exceptionDetails'])), file=sys.stderr)
         sys.exit(1)

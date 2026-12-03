@@ -25,6 +25,8 @@ install_desktop_runtime() {
     case " $ID ${ID_LIKE:-} " in
         *" debian "* | *" ubuntu "*)
             export DEBIAN_FRONTEND=noninteractive
+            # a file, so apt-file's downloads retry too
+            printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' >/etc/apt/apt.conf.d/80retries
             apt-get update -qq
             # Ubuntu 24.04 and Debian 13 renamed some for the 64 bit time_t transition
             local pkgs=() p

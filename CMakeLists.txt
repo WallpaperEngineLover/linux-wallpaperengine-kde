@@ -1375,7 +1375,8 @@ target_include_directories(linux-wallpaperengine-web-helper PRIVATE
 
 target_link_libraries(linux-wallpaperengine-web-helper PRIVATE
     libcef_lib
-    libcef_dll_wrapper)
+    libcef_dll_wrapper
+    ${CMAKE_DL_LIBS})
 
 add_dependencies(linux-wallpaperengine-web-helper libcef_dll_wrapper)
 REPLACED_SET_EXECUTABLE_TARGET_PROPERTIES(linux-wallpaperengine-web-helper)

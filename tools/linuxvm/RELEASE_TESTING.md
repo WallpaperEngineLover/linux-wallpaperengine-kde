@@ -188,7 +188,7 @@ Run on every VM of the matrix, each one SKIPs where the guest cannot do it:
 - we_manager features (`wem_features_check.sh <vm> <app dir | .deb | flatpak:<bundle | installed>> [screen]`, every VM, run by the gate after
   the optimize check, and inside the Flatpak on profiles with `FLATPAK=1` when the gate gets `--flatpak <bundle>`, after `flatpak_check.sh`):
   saved profiles (capture, change, apply), schedule rules (run now, a profile as the action, a time trigger set two minutes ahead that
-  has to fire by itself), application rules (a copy of `sleep` named `lwe-ruletest` as the program, then another app's sound through
+  has to fire by itself), application rules (a copy of `bash` named `lwe-ruletest` as the program, then another app's sound through
   `paplay`: the rule's wallpaper while it runs, the previous one back after it ends, listed as active; SKIP without pulse), a split
   screen (one engine with two `--screen-slot`, replaced by a normal wallpaper), a daytime playlist following the clock (before and past
   the first item's end), copy and move between two extra library folders (original kept or removed, identical folder reused),
@@ -263,7 +263,7 @@ All of it lives in `tools/linuxvm/`:
   characters under load). `bootstrap_ssh.sh <vm> <port> <us|de>` sets up ssh in an ISO installed VM: it serves a setup script from
   the host and runs it in a terminal already open in the guest (`FETCH='wget -q'` where curl is missing). `<vm>/qemu-extra` holds
   extra QEMU arguments (SteamOS: NVMe disk and Valve SMBIOS, MX Linux: the ISO as USB disk).
-- `update_golden_extension.sh <vm>...` puts the repo's GNOME Shell extension.js onto the golden disks of GNOME VMs (fresh overlay, replace the file, `qemu-img commit` into `golden.qcow2`).
+- `update_golden_extension.sh <vm>...` puts the repo's GNOME Shell extension (extension.js, metadata.json) onto the golden disks of GNOME VMs (fresh overlay, write the files, enable the extension if it is not listed, `qemu-img commit` into `golden.qcow2`). GNOME 46-48 also need the helper binary: a golden that lacks it takes it from `LWE_EXTENSION_DIR=<build or tarball extension folder>`, otherwise the VM is refused.
 - GNOME Shell extension debugging without touching the golden disks: `debug_extension.py <dir>` builds the extension with `LWE_DBG`
   journal lines, `ghost_run.sh <vm> <tag> [extension.js]` runs `release_check.sh` on an overlay that has that extension (needs
   `LWE_CANDIDATE`, `LWE_ENGINE_TARBALL`, `LWE_APP_DEB` or `LWE_APP_DIR`, writes `reports/ghost/<vm>-<tag>/shell-debug.log`),

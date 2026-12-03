@@ -106,12 +106,12 @@ cdp "window.electronAPI.schedule.save({id: '$rule', name: 'wem-run', enabled: tr
 if wait_assigned $B 200; then pass "schedule: a time trigger set for $at fires by itself"; else fail "schedule: nothing happened at $at, screen shows $(assigned)"; fi
 cdp "window.electronAPI.schedule.delete('$rule')" >/dev/null
 
-sshv 'cp "$(command -v sleep)" /tmp/lwe-ruletest'
+sshv 'cp /bin/bash /tmp/lwe-ruletest'
 apply $A
 arule=$(cdp "window.electronAPI.appRules.save({name: 'wem-process', enabled: true, condition: {type: 'process', names: ['lwe-ruletest']}, action: {type: 'wallpaper', wallpaperId: '$B'}, screen: '$screen', revert: true}).then(r => r.id)" | tr -d '"')
 sleep 8
 [ "$(assigned)" = $A ] && pass "app rule: nothing changes while the program is not running" || fail "app rule fired without the program: $(assigned)"
-sshv ". ~/sessenv; (${WEM_LAUNCH:-} setsid nohup /tmp/lwe-ruletest 3000 >/dev/null 2>&1 &); sleep 2"
+sshv ". ~/sessenv; (${WEM_LAUNCH:-} setsid nohup /tmp/lwe-ruletest -c \"read -t 3000 <> <(:)\" >/dev/null 2>&1 &); sleep 2"
 if wait_assigned $B 45; then
     pass "app rule: starting the program shows the rule's wallpaper"
     [[ $(cdp 'window.electronAPI.appRules.active()') == *"$arule"* ]] && pass "app rule: it is listed as active" || fail "app rule not listed as active"

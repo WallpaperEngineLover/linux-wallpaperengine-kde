@@ -44,5 +44,11 @@ if [ "$name" = gnome-shell ]; then
         [ -n "$value" ] && echo "export $v=\"$value\"" >> ~/sessenv
     done
 fi
+# Xwayland takes a new random auth file each time it starts (GNOME 50 starts it on demand), the session's environment can name an old one
+auth=$(pgrep -u "$(id -u)" -a Xwayland | sed -n 's/.* -auth \([^ ]*\).*/\1/p' | head -1)
+if [ -n "$auth" ] && [ -e "$auth" ]; then
+    sed -i '/^export XAUTHORITY=/d' ~/sessenv
+    echo "export XAUTHORITY=\"$auth\"" >> ~/sessenv
+fi
 echo "session of $name (pid $pid):"
 cat ~/sessenv

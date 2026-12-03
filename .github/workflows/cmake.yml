@@ -1,12 +1,21 @@
 name: CMake
 
+# main pushes make no release (at most they publish a missing libnode package), they fill the compiler caches: a release
+# runs on a new tag, which can only read its own caches and the default branch's
 on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md', 'packaging/aur/**' ]
   release:
     types: [ published ]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# not cancel-in-progress, that would throw away a running libnode build; a newer push replaces the waiting run
+concurrency:
+  group: ${{ github.event_name == 'push' && 'cmake-main' || github.run_id }}
 
 jobs:
   formatting:
@@ -22,48 +31,9 @@ jobs:
       - run: echo "Formatted with clang-format version ${{ steps.clang-format.outputs.clang-format-version }}"
 
   tests:
-    #needs: formatting
-    env:
-      BUILD_TYPE: Release
-
-    strategy:
-      matrix:
-        os: [ubuntu-26.04]
-    # The CMake configure and build commands are platform agnostic and should work equally well on Windows or Mac.
-    # You can convert this to a matrix build if you need cross-platform coverage.
-    # See: https://docs.github.com/en/free-pro-team@latest/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          submodules: true
-
-      # cache some build information
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
-        with:
-          key: ${{ github.job }}-${{ matrix.os }}
-
-      - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get -y install --no-install-recommends libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev
-
-      - name: Configure CMake
-        # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
-        # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
-        run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DLWE_DISABLE_EDITOR=ON -DBUILD_TESTING=1 -D CMAKE_C_COMPILER_LAUNCHER=ccache -D CMAKE_CXX_COMPILER_LAUNCHER=ccache
-
-      - name: Build
-        # Build your program with the given configuration
-        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --target tests --parallel $(nproc) --verbose
-
-      - name: Run tests
-        # Run the unit tests available
-        run: ${{github.workspace}}/build/output/tests
+    uses: ./.github/workflows/tests.yml
 
   build:
-    needs: tests
-
     strategy:
       matrix:
         include:
@@ -87,6 +57,10 @@ jobs:
         uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
         with:
           key: ${{ github.job }}-ubuntu-26.04-${{ matrix.build_type }}-${{ matrix.variant }}
+
+      - name: Retry stalled apt downloads
+        run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80retries
 
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get -y install libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev qt6-base-dev libqt6opengl6-dev
@@ -179,8 +153,10 @@ jobs:
           path: /tmp/libnode-ccache
           key: libnode-ccache-${{ steps.libnode.outputs.version }}
 
+      # only saves the next run the build, and a run started at the same time may publish the same asset first
       - name: Publish libnode to the release
         if: steps.prebuilt.outputs.hit != 'true'
+        continue-on-error: true
         run: |
           asset="${{ steps.libnode.outputs.asset }}"
           api="https://api.github.com/repos/$GITHUB_REPOSITORY"
@@ -204,7 +180,7 @@ jobs:
           if-no-files-found: error
 
   distro-build:
-    needs: [tests, libnode-arch]
+    needs: libnode-arch
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +191,7 @@ jobs:
             image: archlinux:latest
             # libnode comes from the libnode-arch job, these are its dependencies plus CEF's
             install: >-
-              pacman -Syu --noconfirm --needed git base-devel curl cmake glew freeglut sdl2-compat lz4 zlib ffmpeg glm
+              pacman -Syu --noconfirm --needed git base-devel curl cmake ccache glew freeglut sdl2-compat lz4 zlib ffmpeg glm
               glfw mpv libpulse freetype2 harfbuzz dbus wayland wayland-protocols mesa libxrandr libxinerama
               libxcursor libxi libxxf86vm fftw gmp nss at-spi2-core libcups libxcomposite libxdamage libxkbcommon
               pango cairo alsa-lib libdrm libxshmfence ada brotli c-ares icu libffi libnghttp2 libnghttp3 libngtcp2
@@ -223,7 +199,7 @@ jobs:
           - distro: fedora-44
             image: fedora:44
             install: >-
-              dnf -y install git gcc gcc-c++ make cmake pkgconf-pkg-config binutils tar gzip
+              dnf -y install git gcc gcc-c++ make cmake ccache pkgconf-pkg-config binutils tar gzip
               libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel libXxf86vm-devel
               mesa-libGL-devel mesa-libEGL-devel glew-devel freeglut-devel sdl2-compat-devel lz4-devel
               zlib-ng-compat-devel ffmpeg-free-devel glm-devel glfw-devel mpv-devel pulseaudio-libs-devel
@@ -231,6 +207,10 @@ jobs:
               nodejs24-devel qt6-qtbase-devel
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
+    env:
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
 
     steps:
       # git has to be there before checkout, otherwise it falls back to a tarball without submodules
@@ -251,11 +231,24 @@ jobs:
         with:
           submodules: true
 
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/ccache
+          key: ccache-${{ matrix.distro }}-${{ matrix.variant }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.distro }}-${{ matrix.variant }}-
+
       - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISABLE_KDE_FEATURES=${{ matrix.variant == 'generic' && 'ON' || 'OFF' }}
+        run: >-
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISABLE_KDE_FEATURES=${{ matrix.variant == 'generic' && 'ON' || 'OFF' }}
+          -D CMAKE_C_COMPILER_LAUNCHER=ccache -D CMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         run: cmake --build build --parallel $(nproc)
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/ccache
+          key: ccache-${{ matrix.distro }}-${{ matrix.variant }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package
         run: tools/package_release.sh build linux-wallpaperengine-${{ matrix.variant }}-${{ matrix.distro }}-x86_64 "$RUNNER_TEMP"
@@ -270,45 +263,7 @@ jobs:
   # V8 >= 10.2 libnode), every library that isn't the system's bundled, glibc floor 2.35 (Ubuntu 22.04), see
   # tools/package_release.sh
   portable:
-    needs: tests
-    strategy:
-      matrix:
-        variant: [kde, generic]
-    runs-on: ubuntu-24.04
-    container: debian:12
-
-    steps:
-      - name: Install dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: >-
-          apt-get update && apt-get -y install --no-install-recommends git ca-certificates curl build-essential
-          cmake pkg-config patchelf python3 binutils libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev
-          libgl-dev libegl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev
-          libavutil-dev libswscale-dev libswresample-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev
-          libpulse-dev libfftw3-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev libnode-dev libwayland-dev
-          wayland-protocols libgmp-dev libnss3 libnspr4 libcups2 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1
-          libxdamage1 libgbm1 libxkbcommon0 libasound2 libpango-1.0-0 libcairo2 libdrm2 libxshmfence1
-          libatspi2.0-0 qt6-base-dev libqt6opengl6-dev qt6-qpa-plugins qt6-wayland
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          submodules: true
-
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISABLE_KDE_FEATURES=${{ matrix.variant == 'generic' && 'ON' || 'OFF' }}
-
-      - name: Build
-        run: cmake --build build --parallel $(nproc)
-
-      - name: Package
-        run: tools/package_release.sh --portable build linux-wallpaperengine-${{ matrix.variant }}-portable-x86_64 "$RUNNER_TEMP"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: linux-wallpaperengine-${{ matrix.variant }}-portable
-          path: ${{ runner.temp }}/linux-wallpaperengine-${{ matrix.variant }}-portable-x86_64.tar.gz
-          if-no-files-found: error
+    uses: ./.github/workflows/portable.yml
 
   # every release tarball unpacked in a bare container of the distributions it is meant for: libraries resolve
   # (portable: with only what a desktop has; distribution builds: plus their packages, found by soname) and
@@ -360,7 +315,7 @@ jobs:
         shell: bash
 
   release:
-    needs: [build, distro-build, portable, smoke]
+    needs: [tests, build, distro-build, portable, smoke]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -387,8 +342,8 @@ jobs:
   # the -bin package points at the release's portable tarball, so it is updated after the upload
   aur:
     needs: release
-    # pre-release tags are no valid pkgver
-    if: ${{ !github.event.release.prerelease }}
+    # pre-release tags are no valid pkgver, and a manual run on one has no release payload
+    if: ${{ !github.event.release.prerelease && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     env:
       HAS_AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
@@ -412,8 +367,6 @@ jobs:
           commit_message: Update to ${{ github.ref_name }}
 
   clang-build:
-    needs: tests
-
     strategy:
       matrix:
         build_type: [Debug, Release]
@@ -432,6 +385,10 @@ jobs:
         with:
           key: ${{ github.job }}-ubuntu-24.04-${{ matrix.build_type }}
 
+      - name: Retry stalled apt downloads
+        run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80retries
+
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get -y install libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfftw3-dev libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev
 
@@ -442,4 +399,4 @@ jobs:
 
       - name: Build
         # Build your program with the given configuration
-        run: cmake --build ${{github.workspace}}/build --config ${{matrix.build_type}} --verbose
+        run: cmake --build ${{github.workspace}}/build --config ${{matrix.build_type}} --parallel $(nproc) --verbose

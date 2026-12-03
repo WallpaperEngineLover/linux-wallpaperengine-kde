@@ -29,6 +29,13 @@ bool GLPlayer::s_globalPause = false;
 // counter at the last transfer
 static constexpr uint64_t UNUSED_FRAMES_BEFORE_PAUSE = 30;
 
+// a stepped player waits this long for the sought frame to show up. An mpv that holds the frame back until the host
+// draws (libmpv 0.35 raises no frame flags for a paused seek) never reports it, so after STALLED_STEPS misses in a row
+// the wait is short
+static constexpr auto STEP_FRAME_WAIT = std::chrono::seconds (5);
+static constexpr auto STALLED_STEP_WAIT = std::chrono::milliseconds (150);
+static constexpr int STALLED_STEPS = 2;
+
 // LWE_FIXED_TIMESTEP (regression renders): the video is paused and every scene frame seeks it to that frame's time, so
 // a screenshot shows the same video frame on every run
 static double fixedStep () {
@@ -705,7 +712,8 @@ uint64_t GLPlayer::stepToFrame () const {
     mpv_get_property (this->m_handle, "time-pos", MPV_FORMAT_DOUBLE, &barrier);
 
     // a redraw of the old picture raises the flag too, the sought frame is the one that is not a redraw
-    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    const auto deadline = std::chrono::steady_clock::now ()
+	+ (this->m_stalledSteps >= STALLED_STEPS ? STALLED_STEP_WAIT : STEP_FRAME_WAIT);
 
     while (std::chrono::steady_clock::now () < deadline) {
 	flags |= mpv_render_context_update (this->m_renderContext);
@@ -715,11 +723,18 @@ uint64_t GLPlayer::stepToFrame () const {
 
 	if ((flags & MPV_RENDER_UPDATE_FRAME) && (info.flags & MPV_RENDER_FRAME_INFO_PRESENT)
 	    && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
-	    break;
+	    this->m_stalledSteps = 0;
+	    return flags;
 	}
 
 	std::this_thread::sleep_for (std::chrono::milliseconds (1));
     }
+
+    // nothing was reported, but the sought frame can be waiting for the draw: an mpv without frame flags for a
+    // paused seek only passes it on once the host renders. Draw now instead of waiting for flags that do not come
+    this->m_stalledSteps++;
+    this->m_hasFrame = true;
+    this->m_needsRedraw = true;
 
     return flags;
 }

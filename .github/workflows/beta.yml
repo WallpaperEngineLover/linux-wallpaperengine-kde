@@ -1,0 +1,87 @@
+name: Beta
+
+on:
+  push:
+    branches: [ beta ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# not cancel-in-progress, that could stop a release in the middle of its upload; a newer push replaces the waiting run
+concurrency:
+  group: beta-${{ github.ref }}
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  portable:
+    uses: ./.github/workflows/portable.yml
+
+  smoke:
+    needs: portable
+    strategy:
+      matrix:
+        variant: [kde, generic]
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-wallpaperengine-${{ matrix.variant }}-portable
+          path: tarball
+
+      - name: Smoke test
+        run: tools/smoke_test_release.sh --install-deps tarball/*.tar.gz
+        shell: bash
+
+  # a pre-release: WE Manager lists it under "other version", its update checks and releases/latest skip it
+  release:
+    needs: [ tests, portable, smoke ]
+    if: github.ref == 'refs/heads/beta'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Publish the pre-release
+        shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          stable=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' || true; } | sort -V | tail -n 1)
+          if [ -z "$stable" ]; then
+            echo "::error::no stable release found to number the beta after"
+            exit 1
+          fi
+          IFS=. read -r major minor patch _ <<< "${stable#v}"
+          tag="v$major.$minor.$((patch + 1))-beta.$GITHUB_RUN_NUMBER"
+          printf 'Test build of %s, not a stable release.\n\n%s\n' "$GITHUB_SHA" "$MESSAGE" > notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber release/*.tar.gz
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md --prerelease --latest=false release/*.tar.gz
+          fi
+          echo "Published $tag" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove old betas
+        shell: bash
+        run: |
+          gh release list --limit 100 --json tagName --jq "[.[].tagName | select(test(\"^v[0-9.]+-beta[.][0-9]+$\"))]
+            | sort_by(split(\"-beta.\")[1] | tonumber) | reverse | .[$KEEP:] | .[]" |
+            while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done

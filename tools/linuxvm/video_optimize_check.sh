@@ -54,7 +54,7 @@ probe_info() { cdp "window.electronAPI.videoTools.probe('${1:-$ID}').then(p => p
 
 encoders=$(encoder_list)
 if ! [[ $encoders =~ ^\"[a-z0-9_+]*\"$ ]]; then
-    fail "the app does not answer: $encoders $(sshv 'tail -3 ~/wem/app.log')"; stop_app; exit 1
+    fail "the app does not answer: $encoders $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"; stop_app; exit 1
 fi
 if [ "$encoders" = '""' ]; then
     if [ "$(cdp 'window.electronAPI.videoTools.status().then(s => s.canDownload)')" != true ]; then
@@ -197,9 +197,9 @@ cdp "window.electronAPI.lwe.launch('$LIB/$ID', {screen: '$screen'})" >/dev/null;
 engine_cmd() { sshv 'pgrep -af "/[l]inux-wallpaperengine(\.bin)? " | head -1'; }
 if [[ $(engine_cmd) == *"$LIB/$ID"* ]]; then
     sleep 10
-    [[ $(engine_cmd) == *"$LIB/$ID"* ]] && pass "the engine plays the converted video" || fail "the engine quit on the converted video: $(sshv 'tail -3 ~/wem/app.log')"
+    [[ $(engine_cmd) == *"$LIB/$ID"* ]] && pass "the engine plays the converted video" || fail "the engine quit on the converted video: $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"
 else
-    fail "the engine does not run the converted video: $(sshv 'tail -3 ~/wem/app.log')"
+    fail "the engine does not run the converted video: $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"
 fi
 
 stop_app

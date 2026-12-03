@@ -74,7 +74,9 @@ GLFWOpenGLDriver::GLFWOpenGLDriver (const char* windowTitle, ApplicationContext&
     glfwWindowHint (GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint (GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint (GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    if (wantsEglContext (context)) {
+    const bool eglContext = wantsEglContext (context);
+
+    if (eglContext) {
 	glfwWindowHint (GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
     }
 
@@ -97,6 +99,13 @@ GLFWOpenGLDriver::GLFWOpenGLDriver (const char* windowTitle, ApplicationContext&
 #endif
 
     this->m_window = glfwCreateWindow (640, 480, windowTitle, nullptr, nullptr);
+
+    // GLFW before 3.3.9 passes EGL_PRESENT_OPAQUE_EXT on X11 too, which the NVIDIA driver rejects
+    if (this->m_window == nullptr && eglContext) {
+	sLog.error ("Cannot create an EGL window, using the native context API: web frames go through shared memory");
+	glfwWindowHint (GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
+	this->m_window = glfwCreateWindow (640, 480, windowTitle, nullptr, nullptr);
+    }
 
     if (this->m_window == nullptr) {
 	sLog.exception ("Cannot create window");

@@ -316,7 +316,7 @@ def render_env (args, preload, display):
         env['DISPLAY'] = display.name
         # software rendering (llvmpipe) starts a thread per core in every instance, which just
         # thrashes when several renders run at once
-        env.setdefault ('LP_NUM_THREADS', str (max (1, (os.cpu_count () or 1) // args.jobs)))
+        env.setdefault ('LP_NUM_THREADS', str (max (1, (os.cpu_count () or 1) // (args.jobs + (getattr (args, 'video_jobs', 0) or args.jobs)))))
 
     return env
 
@@ -384,8 +384,15 @@ def cmd_run (args):
     displays = queue.Queue ()
     opened = []
 
+    # wallpapers with video textures take minutes each (every frame seeks the video), so they start
+    # first in a pool of their own next to the normal one instead of dragging out the end of the sweep
+    videos = [wallpaper for wallpaper in wallpapers if 'video' in animated_textures (wallpaper[1])]
+    video_ids = {wallpaper[0] for wallpaper in videos}
+    others = [wallpaper for wallpaper in wallpapers if wallpaper[0] not in video_ids]
+    video_jobs = min (args.video_jobs or args.jobs, len (videos)) if videos else 0
+
     try:
-        for _ in range (args.jobs):
+        for _ in range (args.jobs + video_jobs):
             if args.gpu:
                 displays.put (None)
                 continue
@@ -414,8 +421,13 @@ def cmd_run (args):
 
         done = 0
 
-        with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
-            for result in pool.map (job, wallpapers):
+        with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool, \
+             concurrent.futures.ThreadPoolExecutor (max (video_jobs, 1)) as video_pool:
+            futures = [video_pool.submit (job, wallpaper) for wallpaper in videos]
+            futures += [pool.submit (job, wallpaper) for wallpaper in others]
+
+            for future in concurrent.futures.as_completed (futures):
+                result = future.result ()
                 done += 1
                 print (f'[{done}/{len (wallpapers)}] {result["id"]} {result["status"]} {result["seconds"]}s', flush = True)
     finally:
@@ -715,6 +727,8 @@ def main ():
                       help = 'extra renders with user properties set (default: variants.json next to this script)')
     run.add_argument ('--types', default = 'scene', help = 'project types to include, comma separated (default: scene)')
     run.add_argument ('--jobs', type = int, help = 'renders at once (default: cores/4 up to 8, cores/2 with --gpu)')
+    run.add_argument ('--video-jobs', type = int,
+                      help = 'extra renders at once for wallpapers with video textures, started first (default: --jobs)')
     run.add_argument ('--gpu', nargs = '?', const = 'auto', metavar = 'RENDER_NODE',
                       help = 'render on the GPU without Xvfb, optionally on this /dev/dri/renderD* node')
     run.add_argument ('--frame', type = int, default = 30, help = 'frame to screenshot (default: 30)')

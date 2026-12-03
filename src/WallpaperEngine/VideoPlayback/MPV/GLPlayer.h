@@ -134,6 +134,7 @@ protected:
     uint64_t m_stepOrigin = 0;
     mutable double m_steppedTo = -1.0;
     mutable int m_stepCount = 0;
+    mutable int m_stalledSteps = 0;
     mutable double m_frameDuration = 0.0;
     mutable std::chrono::steady_clock::time_point m_lastSharedFrame {};
     std::optional<std::filesystem::path> m_file;

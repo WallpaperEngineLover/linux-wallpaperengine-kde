@@ -12,7 +12,7 @@
 # display and audio clients, D-Bus, the GTK/NSS stack CEF loads). Build it on the oldest glibc it should run on
 # (CI: Debian 12). Bundled libraries calling glibc functions newer than GLIBC_FLOOR (default 2.35) get them from
 # tools/glibc_compat. The engine binary becomes linux-wallpaperengine.bin behind tools/portable_launcher.sh, which
-# adds the lib/fallback copies the system lacks. lib/SYSTEM_LIBS lists the sonames left to the system,
+# adds the lib/fallback copies the system lacks (all of libva when one of its libraries is missing). lib/SYSTEM_LIBS lists the sonames left to the system,
 # tools/smoke_test_release.sh checks a tarball against a distribution.
 set -euo pipefail
 
@@ -91,7 +91,7 @@ if [ "$portable" = 1 ]; then
         'libXcomposite' 'libXxf86vm' 'libxkbcommon' 'libxshmfence' 'libudev' 'libinput'
         'libevdev'
         # xcb extensions Mesa and cairo use
-        'libxcb' 'libxcb-(dri2|dri3|present|sync|xfixes|randr|shm|glx|xkb|render|xinput|composite|damage)'
+        'libxcb' 'libxcb-(dri2|dri3|present|sync|xfixes|randr|shm|glx|render|xinput|composite|damage)'
         # audio and IPC client libraries, they load plugins from system paths
         'libdbus-1' 'libsystemd' 'libcap'
         # what CEF and the system's GTK stack link themselves
@@ -102,13 +102,15 @@ if [ "$portable" = 1 ]; then
     )
     system_re="^($(IFS='|'; echo "${system_libs[*]}"))\.so(\..*)?$"
     # bundled but only used when the system lacks that soname, since system libraries may need their own newer
-    # copy (GnuTLS and nettle). The launcher adds lib/fallback/<soname> for the missing ones
+    # copy (GnuTLS and nettle). The launcher adds lib/fallback/<soname> for the missing ones, and every libva one when any
+    # of them is missing
     fallback_libs=(
         'libnettle' 'libhogweed' 'libgnutls' 'libtasn1' 'libidn2' 'libunistring' 'libp11-kit' 'libgmp' 'libgcrypt'
         'libgpg-error' 'libssl' 'libcrypto' 'libbrotli(common|dec|enc)' 'liblzma' 'libzstd' 'liblz4' 'libbz2'
         'libexpat' 'libpng16' 'libfreetype' 'libfontconfig' 'libharfbuzz' 'libgraphite2' 'libfribidi' 'libxml2'
         'libkrb5.*' 'libk5crypto' 'libcom_err' 'libgssapi_krb5' 'libkeyutils' 'libSM' 'libICE' 'libOpenGL'
-        # a bundled libva can't load newer system drivers; Ubuntu minimal may lack libva, but then has no drivers either
+        # a system may lack libva or one of its display libraries. The portable workflow builds a current one, Debian 12's
+        # can't load newer system drivers
         'libva' 'libva-(drm|x11|wayland)'
         # libmpv links PipeWire and ALSA; a desktop on PulseAudio only (openSUSE XFCE) has no libpipewire and the engine did not
         # start, a minimal Debian XFCE no libasound.
@@ -118,6 +120,8 @@ if [ "$portable" = 1 ]; then
         'libpcre2-(16|32)'
         # the editor's xcb platform plugin links it; Arch and openSUSE XFCE ship libxkbcommon without it, so the editor did not start there
         'libxkbcommon-x11'
+        # the same plugin links libxcb-xkb; Ubuntu 26.04's Wayland-only GNOME has no X11 client libraries
+        'libxcb-xkb'
     )
     fallback_re="^($(IFS='|'; echo "${fallback_libs[*]}"))\.so(\..*)?$"
 

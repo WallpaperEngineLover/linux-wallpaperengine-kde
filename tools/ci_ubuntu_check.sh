@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The GitHub workflow's `tests` and `build` jobs (cmake.yml) on this machine: Ubuntu's gcc and its own libnode (24.04 had
+# The GitHub workflows' `tests` (tests.yml) and `build` (cmake.yml) jobs on this machine: Ubuntu's gcc and its own libnode (24.04 had
 # gcc 13 and V8 10.2 without Iterator helpers) are not what a Fedora host builds against, so the unit tests can pass here and
 # fail in CI (AutoWeights pins and Iterator.concat did on the release candidate). The jobs' own apt packages go into a
 # copy of distro-rootfs/ubuntu-<release>, the build runs under proot and the unit tests start the way the workflow starts them
@@ -26,8 +26,11 @@ UBUNTU=${UBUNTU:-26.04}
 export PROOT=${PROOT:-$(command -v proot || echo "$HOME/.local/share/arch-proot/proot")}
 
 job_packages() {
+    local workflow=cmake.yml
+    [ "$1" = tests ] && workflow=tests.yml
     awk -v job="  $1:" '$0 == job { in_job = 1; next } in_job && /^  [a-z]/ { exit }
-        in_job && /apt-get -y install/ { sub(/.*apt-get -y install /, ""); print; exit }' "$ROOT/.github/workflows/cmake.yml"
+        in_job && /apt-get -y install/ { sub(/.*apt-get -y install /, ""); print; exit }' \
+        "$ROOT/.github/workflows/$workflow"
 }
 
 if [ "${1:-}" = --setup ]; then
@@ -37,7 +40,7 @@ if [ "${1:-}" = --setup ]; then
     [ -d "$ROOTFS_DIR/ubuntu-$UBUNTU" ] || { echo "no $ROOTFS_DIR/ubuntu-$UBUNTU, tools/distro_rootfs.sh fetch ubuntu:$UBUNTU it first"; exit 1; }
     [ -d "$rootfs" ] || cp -a "$ROOTFS_DIR/ubuntu-$UBUNTU" "$rootfs"
     packages=$(job_packages "$job")
-    [ -n "$packages" ] || { echo "cannot find the $job job's packages in cmake.yml"; exit 1; }
+    [ -n "$packages" ] || { echo "cannot find the $job job's packages in the workflow"; exit 1; }
     variant=${ARCH_VARIANT:-amd64v3}
     [ "$UBUNTU" = 24.04 ] && variant=none
     variants=""
