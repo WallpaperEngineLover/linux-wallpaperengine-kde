@@ -245,14 +245,46 @@ UserPropertyDialog::UserPropertyDialog (
     connect (m_name, &QLineEdit::textChanged, this, [this] { validate (); });
 
     this->showExisting (existing);
+    alignForms ();
 
     m_colour->setStyleSheet (swatchStyle (m_colourValue));
     typeChanged (m_type->currentIndex ());
     validate ();
 }
 
+// the rows of each type live in their own form: one label width and no page margin keep every field in one column
+void UserPropertyDialog::alignForms () {
+    std::vector<QWidget*> labels;
+    int width = 0;
+
+    for (QFormLayout* form : findChildren<QFormLayout*> ()) {
+	form->setContentsMargins (0, 0, 0, 0);
+	form->setFormAlignment (Qt::AlignLeft | Qt::AlignTop);
+
+	for (int row = 0; row < form->rowCount (); row++) {
+	    if (QLayoutItem* item = form->itemAt (row, QFormLayout::LabelRole);
+		item != nullptr && item->widget () != nullptr) {
+		labels.push_back (item->widget ());
+		width = std::max (width, item->widget ()->sizeHint ().width ());
+	    }
+	}
+    }
+
+    for (QWidget* label : labels) {
+	label->setMinimumWidth (width);
+    }
+}
+
 void UserPropertyDialog::typeChanged (int index) {
     m_fields->setCurrentIndex (KINDS[std::clamp (index, 0, static_cast<int> (std::size (KINDS)) - 1)].page);
+
+    // the stack is as tall as the shown page, not the tallest one
+    for (int page = 0; page < m_fields->count (); page++) {
+	const auto policy = page == m_fields->currentIndex () ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+
+	m_fields->widget (page)->setSizePolicy (policy, policy);
+    }
+
     adjustSize ();
 }
 

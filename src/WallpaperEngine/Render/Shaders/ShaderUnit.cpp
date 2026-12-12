@@ -1359,6 +1359,153 @@ struct LightCounts {
     }
 };
 
+// WE 2.9.3 changed these three in common_pbr_2.h (clustered lights, PCSS); the loop below is 2.8.42's, so it carries
+// 2.8.42's versions under its own names and works with either header
+const char* kLightingV1Helpers = R"(
+#ifdef SHADOW_ATLAS_SAMPLER
+float LweShadowAtlasSampleV1(vec3 coords)
+{
+#if LIGHTS_SHADOW_MAPPING_QUALITY == 1
+	return texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy, coords.z).r;
+#else
+	vec2 offsets = SHADOW_ATLAS_TEXEL.xy;
+	vec2 roundOffset = offsets * CAST2(0.81616);
+	offsets *= CAST2(1.02323);
+	return (
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy - roundOffset, coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(0, -offsets.y), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(roundOffset.x, -roundOffset.y), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(-offsets.x, 0), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy, coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(offsets.x, 0), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(-roundOffset.x, roundOffset.y), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + vec2(0, offsets.y), coords.z).r +
+			texSample2DCompare(SHADOW_ATLAS_SAMPLER, coords.xy + roundOffset, coords.z).r
+			)
+			/ 9.0;
+#endif
+}
+
+float LweShadowMappingV1(vec3 projectedCoords, vec4 atlasTransform)
+{
+	projectedCoords.xy *= atlasTransform.zw;
+	projectedCoords.xy += atlasTransform.xy;
+	return LweShadowAtlasSampleV1(projectedCoords);
+}
+
+float LwePointShadowMappingV1(vec4 shadowMapCoords)
+{
+	return LweShadowAtlasSampleV1(shadowMapCoords.xyz);
+}
+#endif
+
+vec4 LweProjectedCoordsPointV1(vec3 worldPos, vec3 lightOrigin, vec4 projectionInfo, vec4 atlasTransform)
+{
+	vec3 lightDelta = worldPos - lightOrigin;
+	vec3 lightDeltaAbs = abs(lightDelta);
+	vec2 viewportScale = vec2(0.5, 0.3333);
+
+#if LIGHTS_SHADOW_MAPPING_QUALITY == 2 || LIGHTS_SHADOW_MAPPING_QUALITY == 1
+	vec2 viewportPointCompensation = vec2(0.47, -0.47);
+#elif LIGHTS_SHADOW_MAPPING_QUALITY == 3
+	vec2 viewportPointCompensation = vec2(0.48, -0.48);
+#else
+	vec2 viewportPointCompensation = vec2(0.49, -0.49);
+#endif
+
+	vec2 viewportOffset;
+	vec2 viewportOffsetSteps = atlasTransform.zw * viewportScale;
+	mat4 viewMatrix;
+
+	if (lightDeltaAbs.x >= lightDeltaAbs.y && lightDeltaAbs.x >= lightDeltaAbs.z)
+	{
+		if (lightDelta.x >= 0.0)
+		{
+			viewMatrix = mat4(
+				0, 0, -1, 0,
+				0, 1, 0, 0,
+				1, 0, 0, 0,
+				-lightOrigin.z, -lightOrigin.y, lightOrigin.x, 1
+			);
+			viewportOffset = vec2(0.0, 0.0);
+		}
+		else
+		{
+			viewMatrix = mat4(
+				0, 0, 1, 0,
+				0, 1, 0, 0,
+				-1, 0, 0, 0,
+				lightOrigin.z, -lightOrigin.y, -lightOrigin.x, 1
+			);
+			viewportOffset = vec2(viewportOffsetSteps.x, 0.0);
+		}
+	}
+	else if (lightDeltaAbs.y >= lightDeltaAbs.x && lightDeltaAbs.y >= lightDeltaAbs.z)
+	{
+		if (lightDelta.y >= 0.0)
+		{
+			viewMatrix = mat4(
+				1, 0, 0, 0,
+				0, 0, -1, 0,
+				0, 1, 0, 0,
+				-lightOrigin.x, -lightOrigin.z, lightOrigin.y, 1
+			);
+			viewportOffset = vec2(0.0, viewportOffsetSteps.y);
+		}
+		else
+		{
+			viewMatrix = mat4(
+				1, 0, 0, 0,
+				0, 0, 1, 0,
+				0, -1, 0, 0,
+				-lightOrigin.x, lightOrigin.z, -lightOrigin.y, 1
+			);
+			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y);
+		}
+	}
+	else
+	{
+		if (lightDelta.z >= 0.0)
+		{
+			viewMatrix = mat4(
+				-1, 0, 0, 0,
+				0, 1, 0, 0,
+				0, 0, -1, 0,
+				lightOrigin.x, -lightOrigin.y, lightOrigin.z, 1
+			);
+			viewportOffset = vec2(0.0, viewportOffsetSteps.y * 2);
+		}
+		else
+		{
+			viewMatrix = mat4(
+				1, 0, 0, 0,
+				0, 1, 0, 0,
+				0, 0, 1, 0,
+				-lightOrigin.x, -lightOrigin.y, -lightOrigin.z, 1
+			);
+			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y * 2);
+		}
+	}
+
+	mat4 project = mat4(
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, projectionInfo.x, projectionInfo.z,
+		0, 0, projectionInfo.y, projectionInfo.w
+	);
+
+	vec4 projectedCoords = mul(mul(vec4(worldPos, 1.0), viewMatrix), project);
+	projectedCoords.xyz /= projectedCoords.w;
+
+	projectedCoords.xy = projectedCoords.xy	* viewportPointCompensation + CAST2(0.5);
+	projectedCoords.y = mix(projectedCoords.y, 2.0, step(projectedCoords.w, 0.0));
+
+	projectedCoords.xy *= atlasTransform.zw * viewportScale;
+	projectedCoords.xy += atlasTransform.xy + viewportOffset;
+	return projectedCoords;
+}
+)";
+
 void declareLightUniform (std::string& out, const char* type, const char* name, const int size) {
     out += std::string ("uniform ") + type + " " + name + "[" + std::to_string (size) + "];\n";
 }
@@ -1405,9 +1552,9 @@ void addPointLights (std::string& out, const LightCounts& lights) {
     for (; light < lights.pointShadows; light++) {
 	out += "{\n" + lightIndexConstant ("i", light);
 	out += "\tvec3 lightDelta = g_LPoint_Origin[i].xyz - worldPos;\n"
-	       "\tvec4 projectedCoords = CalculateProjectedCoordsPoint(worldPos, g_LPoint_Origin[i].xyz, "
+	       "\tvec4 projectedCoords = LweProjectedCoordsPointV1(worldPos, g_LPoint_Origin[i].xyz, "
 	       "g_LFeature_ShadowPointProjection[i], g_LFeature_ShadowPointProjectionTransform[i]);\n"
-	       "\tfloat shadowFactor = PerformPointShadowMapping(projectedCoords);\n"
+	       "\tfloat shadowFactor = LwePointShadowMappingV1(projectedCoords);\n"
 	       "\tlight += ComputePBRLightShadow(normal, lightDelta, viewVector, color, g_LPoint_Color[i].rgb, "
 	       "g_LPoint_Color[i].w, g_LPoint_Origin[i].w, specularTint, ambient, roughness, metallic, "
 	       "shadowFactor);\n"
@@ -1426,7 +1573,7 @@ void addPointLights (std::string& out, const LightCounts& lights) {
 void addSpotLights (std::string& out, const LightCounts& lights) {
     const std::string spotCookieSample = "\tvec3 projectedCoords = CalculateProjectedCoords(worldPos, "
 					 "g_LFeature_ShadowProjection[i]);\n";
-    const std::string spotShadowSample = "\tfloat shadowFactor = PerformShadowMapping(projectedCoords, "
+    const std::string spotShadowSample = "\tfloat shadowFactor = LweShadowMappingV1(projectedCoords, "
 					 "g_LFeature_ShadowProjectionTransform[i]);\n";
     const std::string spotCone
 	= "\tfloat spotCookie = -dot(normalize(lightDelta), g_LSpot_Direction[i].xyz);\n"
@@ -1489,7 +1636,7 @@ void addDirectionalLights (std::string& out, const LightCounts& lights) {
 	       "\tvec4 uvTransforms = mix(g_LFeature_ShadowProjectionTransform[p1], "
 	       "g_LFeature_ShadowProjectionTransform[p2], projectedCoords1.w);\n"
 	       "\tuvTransforms = mix(uvTransforms, g_LFeature_ShadowProjectionTransform[p3], projectedCoords2.w);\n"
-	       "\tfloat shadowFactor = max(projectedCoords3.w, PerformShadowMapping(projectedCoords1.xyz, "
+	       "\tfloat shadowFactor = max(projectedCoords3.w, LweShadowMappingV1(projectedCoords1.xyz, "
 	       "uvTransforms));\n"
 	       "\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[i].xyz, viewVector, color, "
 	       "g_LDirectional_Color[i].rgb, specularTint, ambient, roughness, metallic, shadowFactor);\n"
@@ -1530,6 +1677,10 @@ std::string ShaderUnit::generateLightingV1 () const {
     std::string out = "// begin of generated module LightingV1\n#if LIGHTING\n";
 
     declareLightUniforms (out, lights);
+
+    if (lights.pointShadows || lights.spotShadows || lights.spotShadowCookies || lights.directionalShadows) {
+	out += kLightingV1Helpers;
+    }
 
     out += "vec3 PerformLighting_V1(vec3 worldPos, vec3 color, vec3 normal, vec3 viewVector, vec3 specularTint, vec3 "
 	   "ambient, float roughness, float metallic)\n{\n\tvec3 light = CAST3(0.0);\n";
@@ -3218,7 +3369,6 @@ void ShaderUnit::parseComboConfiguration (const std::string& content, const int 
 
     this->m_usedCombos.emplace (combo, true);
 
-    // not predefined, take the JSON default
     if (entry == this->m_combos.end () && entryOverride == this->m_overrideCombos.end ()) {
 	// like WE: whole numbers (floats included) are taken as-is, a missing or any other default is 0
 	int value = defaultValue;

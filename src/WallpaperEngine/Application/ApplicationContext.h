@@ -142,7 +142,7 @@ public:
 	float zoom = 1.0f;
 	glm::vec2 offset = { 0.0f, 0.0f };
 	WallpaperEngine::Render::WallpaperState::Alignment alignment = {};
-	glm::vec4 cornerColor = { 0.0f, 0.0f, 0.0f, 1.0f };
+	std::optional<glm::vec4> cornerColor;
 	WallpaperEngine::Data::Model::ImageAdjustments imageAdjustments = {};
     };
 
@@ -203,7 +203,7 @@ public:
 	    std::map<std::string, float> screenRenderScales;
 	    std::map<std::string, glm::vec2> screenOffsets;
 	    std::map<std::string, WallpaperEngine::Render::WallpaperState::Alignment> screenAlignments;
-	    std::map<std::string, glm::vec4> screenCornerColors;
+	    std::map<std::string, std::optional<glm::vec4>> screenCornerColors;
 	    std::map<std::string, WallpaperEngine::Data::Model::ImageAdjustments> screenImageAdjustments;
 	    std::map<std::string, WallpaperEngine::VideoPlayback::VideoSegments> screenVideoSegments;
 	    std::map<std::string, PlaylistDefinition> screenPlaylists;
@@ -217,6 +217,7 @@ public:
 	    uint32_t webHostWidth = 0;
 	    uint32_t webHostHeight = 0;
 	    std::optional<std::filesystem::path> controlFile;
+	    std::optional<std::filesystem::path> pauseFile;
 	} general;
 
 	struct {
@@ -227,6 +228,7 @@ public:
 	    std::string hwdec;
 	    std::string webFrames;
 	    std::string frameLimiter;
+	    std::string jpegDecoder;
 	    std::string transition;
 	    int transitionMs = 0;
 	    bool transitionChosen = false;
@@ -262,7 +264,7 @@ public:
 		float zoom = 0.0f;
 		glm::vec2 offset = {};
 		WallpaperEngine::Render::WallpaperState::Alignment alignment = {};
-		glm::vec4 cornerColor = {};
+		std::optional<glm::vec4> cornerColor;
 		WallpaperEngine::Data::Model::ImageAdjustments imageAdjustments = {};
 		bool asBackground = false;
 		bool regular = false;
@@ -359,6 +361,7 @@ public:
             .webHostWidth = 0,
             .webHostHeight = 0,
             .controlFile = std::nullopt,
+            .pauseFile = std::nullopt,
         },
         .render = {
             .mode = NORMAL_WINDOW,
@@ -368,6 +371,7 @@ public:
             .hwdec = "auto",
             .webFrames = "auto",
             .frameLimiter = "budget",
+            .jpegDecoder = "original",
             .transition = "none",
             .transitionMs = 600,
             .freezeAnimations = false,
@@ -397,7 +401,7 @@ public:
                 .zoom = 1.0f,
                 .offset = { 0.0f, 0.0f },
                 .alignment = {},
-                .cornerColor = { 0.0f, 0.0f, 0.0f, 1.0f },
+                .cornerColor = std::nullopt,
                 .imageAdjustments = {},
                 .asBackground = false,
                 .regular = false,

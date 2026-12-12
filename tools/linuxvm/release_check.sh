@@ -68,13 +68,7 @@ once_more() {
 }
 sshv() { lv ssh "$VM" "$@" </dev/null; }
 
-wait_off() {
-    for _ in $(seq 45); do
-        [ -f "$LINUXVM/vms/$VM/qemu.pid" ] && kill -0 "$(cat "$LINUXVM/vms/$VM/qemu.pid")" 2>/dev/null || return 0
-        sleep 2
-    done
-    lv kill "$VM"; sleep 2
-}
+wait_off() { lv wait-off "$VM"; }
 
 group_of() {
     case $1 in

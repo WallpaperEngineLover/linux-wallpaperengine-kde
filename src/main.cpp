@@ -14,9 +14,14 @@
 #include "WallpaperEngine/WebBrowser/WebBrowserContext.h"
 
 WallpaperEngine::Application::WallpaperApplication* app;
+static volatile std::sig_atomic_t hotswapWhileLoading = 0;
 
 static void signalhandler (const int sig) {
     if (app == nullptr) {
+	if (sig == SIGUSR1) {
+	    hotswapWhileLoading = 1;
+	}
+
 	return;
     }
 
@@ -116,12 +121,27 @@ int main (int argc, char* argv[]) {
 	// threads read through it: the app has to go first, which this does (it is declared after appContext)
 	struct AppReleaser {
 	    ~AppReleaser () {
-		delete app;
+		// the request signals may still be caught here (an early return, an exception): they must not reach an
+		// app that is being destroyed
+		auto* const released = app;
+
 		app = nullptr;
+		delete released;
 	    }
 	} appReleaser;
 
+	// a request signal during the load must not take the default action and end the engine
+	if (!appContext.settings.general.webHost) {
+	    std::signal (SIGUSR1, signalhandler);
+	    std::signal (SIGUSR2, signalhandler);
+	}
+
 	app = new WallpaperEngine::Application::WallpaperApplication (appContext);
+
+	// one sent while it loaded found no app to take it
+	if (hotswapWhileLoading != 0) {
+	    app->signal (SIGUSR1);
+	}
 
 	if (appContext.settings.general.onlyListProperties || appContext.settings.general.onlyListObjects
 	    || appContext.settings.general.onlyListAudioObjects || appContext.settings.general.onlyListEffects
@@ -137,7 +157,6 @@ int main (int argc, char* argv[]) {
 	std::signal (SIGINT, signalhandler);
 	std::signal (SIGTERM, signalhandler);
 	std::signal (SIGKILL, signalhandler);
-	std::signal (SIGUSR1, signalhandler);
 
 	app->show ();
 
@@ -145,6 +164,7 @@ int main (int argc, char* argv[]) {
 	std::signal (SIGTERM, SIG_DFL);
 	std::signal (SIGKILL, SIG_DFL);
 	std::signal (SIGUSR1, SIG_DFL);
+	std::signal (SIGUSR2, SIG_DFL);
 
 	delete app;
 	app = nullptr;

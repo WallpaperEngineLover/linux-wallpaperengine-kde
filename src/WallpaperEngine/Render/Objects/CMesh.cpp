@@ -23,6 +23,7 @@ using namespace WallpaperEngine::Render::Objects;
 using namespace WallpaperEngine::Data::Parsers;
 
 extern float g_Time;
+extern float g_TimeLast;
 
 namespace {
 // vertex attributes in the order they're packed, bit in the mesh's format and size in bytes
@@ -1082,7 +1083,7 @@ void CMesh::updateAnimation () {
     }
 
     this->m_rig.ropeEnvironment = this->getScene ().getRopeEnvironment ();
-    this->m_rig.updatePose (this->getScene ().objectWorldMatrix (this->m_mesh), this);
+    this->m_rig.updatePose (this->getScene ().objectWorldMatrix (this->m_mesh), g_Time, g_Time - g_TimeLast, this);
     this->getScene ().getScriptEngine ().dispatchRigEvents (this->m_rig, *this);
     this->updateBones ();
 

@@ -1,5 +1,7 @@
 #include "EditorTheme.h"
 
+#include <QLabel>
+
 #include <map>
 
 #include <QApplication>
@@ -89,6 +91,7 @@ QTreeView::item:hover, QListView::item:hover { background-color: #20232a; }
 QTreeView::item:selected, QListView::item:selected { background-color: #7567f0; color: #ffffff; }
 QHeaderView::section { background-color: #1c1e24; color: #8b919c; border: none; padding: 4px 8px; }
 QTableView QTableCornerButton::section { background-color: #1c1e24; border: none; }
+QLabel[formHeading="true"] { color: #a39af5; font-weight: 600; padding-top: 10px; }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
 QScrollBar::handle:vertical { background-color: #343944; min-height: 28px; margin: 2px; border-radius: 3px; }
@@ -233,6 +236,14 @@ QMessageBox { background-color: #1c1e24; }
 
 	return !named.isEmpty () && QFileInfo::exists (named + "/fa-solid-900.ttf") ? named : QString ();
     }
+}
+
+QLabel* formHeading (const QString& text) {
+    auto* label = new QLabel (text);
+
+    label->setProperty ("formHeading", true);
+
+    return label;
 }
 
 void applyTheme (QApplication& application) {

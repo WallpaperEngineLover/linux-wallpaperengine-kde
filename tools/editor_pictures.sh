@@ -1,7 +1,7 @@
 #!/bin/bash
 # Takes the editor's pictures offscreen (never on a real display) into one folder: the main window with every left and bottom
-# tab, with layers of every kind selected, the Add Asset / Add Effect windows, the layer menu, and the Welcome, New, mask,
-# particle, user property and texture windows. No engine is given, so there is no live preview and two runs of the same build give
+# tab, with layers of every kind selected, the Add Asset / Add Effect windows, the layer menu, and the Welcome, New, Import Image, mask,
+# particle, Puppet Warp, foreground separation, user property, texture and Project Settings windows. No engine is given, so there is no live preview and two runs of the same build give
 # identical files: run it before and after a change of the widget builders and compare the folders with
 # tools/compare_pictures.py (a changed picture names the pane that moved).
 # usage: tools/editor_pictures.sh <lwe-editor> <lwe-editor-tool> <out dir>     (LWE_ASSETS_DIR for the asset windows)
@@ -67,8 +67,13 @@ done
 run "$work/project" --select-all --grab "$out/main_all.png"
 run --welcome-picture "$out/welcome.png"
 run --new-picture "$out/new.png"
+run --import-image-picture "$out/import_image.png"
 run --mask-picture "$out/mask.png"
 run --particle-picture "$out/particle.png"
+run --warp-picture "$out/puppet_warp.png"
+run --separation-picture "$out/separation.png"
+run "$work/project" --texture-picture "$out/texture.png"
+run "$work/project" --project-settings-picture "$out/project_settings.png"
 run --user-property-picture "$out/user_property.png"
 run "$work/project" --layer-menu-picture "$out/layer_menu.png"
 run "$work/project" --add-asset-picture "$out/add_asset.png"

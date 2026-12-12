@@ -30,6 +30,7 @@ class QSpinBox;
 class QVBoxLayout;
 
 namespace Editor {
+class IkConstraintBox;
 class JointCanvas;
 
 // Edit Puppet Warp: the layer's picture with a chain of bones on it. A click on the picture adds a joint at the end of
@@ -163,22 +164,8 @@ private:
     QSlider* m_opacity = nullptr;
     QSlider* m_amount = nullptr;
     int m_brushKind = 0;
-    QWidget* m_ikBox = nullptr;
-    QSpinBox* m_ikDepth = nullptr;
-    QComboBox* m_ikBehavior = nullptr;
-    QCheckBox* m_ikController = nullptr;
-    QCheckBox* m_ikRotate = nullptr;
-    QSpinBox* m_ikRotateDistance = nullptr;
-    QWidget* m_ikRope = nullptr;
-    QCheckBox* m_ikGravity = nullptr;
-    QCheckBox* m_ikStretch = nullptr;
-    QCheckBox* m_ikFree = nullptr;
-    QDoubleSpinBox* m_ikMass = nullptr;
-    QDoubleSpinBox* m_ikFriction = nullptr;
-    QWidget* m_ikLimits = nullptr;
-    QDoubleSpinBox* m_ikMin = nullptr;
-    QDoubleSpinBox* m_ikMax = nullptr;
-    bool m_ikRefreshing = false;
+    IkConstraintBox* m_ikBox = nullptr;
+    bool m_physicsRefreshing = false;
     QComboBox* m_simMode = nullptr;
     QWidget* m_physBox = nullptr;
     QPushButton* m_layoutSimple = nullptr;

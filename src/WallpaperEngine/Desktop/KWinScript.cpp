@@ -1,5 +1,6 @@
 #include "KWinScript.h"
 #include "SessionBus.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/FileSystem/SelfPath.h"
 
 #include "WallpaperEngine/Logging/Log.h"
@@ -77,24 +78,6 @@ std::set<int> loadedScriptIds (DBusConnection* connection) {
     return ids;
 }
 
-bool writeAll (int descriptor, const std::string& text) {
-    for (size_t done = 0; done < text.size ();) {
-	const ssize_t wrote = ::write (descriptor, text.data () + done, text.size () - done);
-
-	if (wrote < 0 && errno == EINTR) {
-	    continue;
-	}
-
-	if (wrote <= 0) {
-	    return false;
-	}
-
-	done += static_cast<size_t> (wrote);
-    }
-
-    return true;
-}
-
 /** The kwin janitor helper of this engine: unloads its scripts once the pipe to it closes, however the engine ended:
  * the destructors never run for a SIGKILL, and a script of a dead engine makes KWin call a service that isn't there at
  * every cursor move */
@@ -167,7 +150,7 @@ private:
 	    this->start ();
 	}
 
-	if (this->m_pipe >= 0 && !writeAll (this->m_pipe, line)) {
+	if (this->m_pipe >= 0 && !WallpaperEngine::Data::Utils::writeAll (this->m_pipe, line)) {
 	    close (this->m_pipe);
 	    this->m_pipe = -1;
 	}
@@ -255,7 +238,8 @@ KWinScript::KWinScript (DBusConnection* connection, std::string pluginName, cons
     this->m_path = dir + "/" + this->m_pluginName + ".js";
     this->m_lock = open (this->m_path.c_str (), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 
-    if (this->m_lock < 0 || flock (this->m_lock, LOCK_SH) != 0 || !writeAll (this->m_lock, source)) {
+    if (this->m_lock < 0 || flock (this->m_lock, LOCK_SH) != 0
+	|| !WallpaperEngine::Data::Utils::writeAll (this->m_lock, source)) {
 	sLog.error ("KWin script: could not write ", this->m_path);
 	this->m_path.clear ();
 

@@ -36,6 +36,7 @@ bool WallpaperEngine::Application::resolveSwitch (Switch wanted, bool current) {
 bool HotswapRequest::empty () const {
     const bool provided[] = {
 	path.has_value (),
+	prepare.has_value (),
 	layersProvided,
 	volume.has_value (),
 	fps.has_value (),
@@ -191,6 +192,7 @@ Handler adjustmentSwitch (std::optional<bool> ImageAdjustments::* field) {
 
 void addTargetHandlers (Table& result) {
     result["path"] = text (&HotswapRequest::path);
+    result["prepare"] = text (&HotswapRequest::prepare);
     result["screen"] = [] (const Line& line) {
 	line.request.screen = line.value.empty () ? std::nullopt : std::optional<std::string> (line.value);
     };

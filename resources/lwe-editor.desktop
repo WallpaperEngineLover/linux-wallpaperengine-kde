@@ -6,5 +6,5 @@ Comment=Make scene, video and web wallpapers for linux-wallpaperengine
 Exec=lwe-editor
 Icon=linux-wallpaperengine
 Terminal=false
-Categories=Graphics;Utility;
+Categories=Graphics;2DGraphics;
 Keywords=wallpaper;engine;editor;

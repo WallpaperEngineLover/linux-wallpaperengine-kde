@@ -373,6 +373,48 @@ void skipMdlvRecordTail (PuppetFileReader& reader, int version, size_t dataSize)
 	}
     }
 }
+
+void skipU32List (PuppetFileReader& reader) { reader.skip (sizeof (uint32_t) * reader.next<uint32_t> ()); }
+
+// v26 (WE 2.9), once after the meshes: flags, groups of mesh index lists, then by flag 4 fixed 140 byte records
+// and by flag 8 named sets of named entries plus two index lists
+void skipMdlvModelTail (PuppetFileReader& reader) {
+    const auto flags = reader.next<uint32_t> ();
+    const auto groups = reader.next<uint32_t> ();
+
+    for (uint32_t group = 0; group < groups; group++) {
+	(void)reader.next<uint16_t> ();
+	const auto lists = reader.next<uint32_t> ();
+
+	for (uint32_t list = 0; list < lists; list++) {
+	    skipU32List (reader);
+	}
+    }
+
+    if (flags & 4) {
+	reader.skip (static_cast<size_t> (reader.next<uint32_t> ()) * 140);
+    }
+
+    if (flags & 8) {
+	const auto sets = reader.next<uint32_t> ();
+
+	for (uint32_t set = 0; set < sets; set++) {
+	    reader.skip (sizeof (uint64_t));
+	    reader.string ();
+	    reader.skip (sizeof (uint32_t) + sizeof (uint16_t) * 2);
+	    const auto entries = reader.next<uint32_t> ();
+
+	    for (uint32_t entry = 0; entry < entries; entry++) {
+		reader.skip (sizeof (uint64_t));
+		reader.string ();
+		reader.skip (sizeof (uint32_t) * 5);
+	    }
+	}
+
+	skipU32List (reader);
+	skipU32List (reader);
+    }
+}
 }
 
 MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<char>& data) {
@@ -408,6 +450,10 @@ MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<c
 	skipMdlvRecordTail (reader, result.version, data.size ());
 
 	result.meshes.push_back (std::move (record));
+    }
+
+    if (result.version >= 26) {
+	skipMdlvModelTail (reader);
     }
 
     result.end = reader.offset ();

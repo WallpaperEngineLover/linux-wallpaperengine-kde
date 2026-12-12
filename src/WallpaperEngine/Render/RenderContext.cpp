@@ -300,6 +300,16 @@ std::optional<RenderContext::DrawTarget> RenderContext::findDrawTarget (const st
     return DrawTarget { .viewport = viewport->second, .rect = viewport->second->viewport };
 }
 
+bool RenderContext::settled () const {
+    return std::ranges::all_of (this->m_wallpapers, [this] (const auto& entry) {
+	const auto& [display, wallpaper] = entry;
+
+	// nothing draws on an output that is gone, waiting for it would never end
+	return !this->findDrawTarget (display).has_value ()
+	    || (!this->m_heldFrames.contains (display) && wallpaper->hasContent ());
+    });
+}
+
 void RenderContext::setWallpaper (
     const std::string& display, std::shared_ptr<CWallpaper> wallpaper, const bool holdPrevious, const bool animate
 ) {
@@ -311,7 +321,14 @@ void RenderContext::setWallpaper (
 
     wallpaper->setDestinationFramebuffer (this->m_app.getDestinationFramebuffer ());
     this->m_wallpapers.insert_or_assign (display, wallpaper);
+    this->m_playInLeft = 3.0f;
     this->pruneTextures ();
+}
+
+void RenderContext::countPlayIn (const float delta) {
+    if (this->m_playInLeft > 0.0f && this->settled ()) {
+	this->m_playInLeft -= delta;
+    }
 }
 
 void RenderContext::overrideTransition (

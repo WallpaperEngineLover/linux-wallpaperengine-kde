@@ -1,8 +1,12 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "ImageAdjustments.h"
 #include "Types.h"
@@ -26,5 +30,14 @@ struct Project {
     std::filesystem::path sceneFile;
     /** scene.json "version", 0 when missing */
     int sceneVersion = 0;
+    /** never given to another project, unlike its address: what caches key a project by */
+    uint64_t id = nextId ();
+    /** minvalue/maxvalue of each audio reactive script as loaded: audio sensitivity always scales from these */
+    mutable std::map<const DynamicValue*, std::pair<float, float>> unscaledAudioRanges;
+
+    static uint64_t nextId () {
+	static std::atomic<uint64_t> last = 0;
+	return ++last;
+    }
 };
 };

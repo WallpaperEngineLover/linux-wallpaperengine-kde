@@ -1,7 +1,9 @@
 #include "PuppetWarpDialog.h"
+#include "EditorTheme.h"
 #include "MaskPaintDialog.h"
 
 #include "EditorHelpers.h"
+#include "IkConstraintBox.h"
 #include "WallpaperEngine/Editor/ObjectTemplates.h"
 #include "WallpaperEngine/Editor/PuppetDepth.h"
 
@@ -12,6 +14,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
@@ -24,6 +27,7 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -649,6 +653,7 @@ PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& s
     m_startWeights = start.weights;
     addSkeletonControls (side, initial);
     buildBonePanel ();
+    side->addWidget (formHeading ("Selected joint"));
     side->addWidget (m_boneBox);
     addPhysicsControls (side);
     buildIkBox ();
@@ -664,9 +669,22 @@ PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& s
     refreshLayout ();
 
     side->addStretch (1);
-    side->addWidget (buttons);
+
+    // the controls are taller than most screens: they scroll, OK and Cancel stay in view
+    auto* controls = new QWidget;
+    auto* scroll = new QScrollArea;
+    auto* column = new QVBoxLayout;
+
+    controls->setLayout (side);
+    scroll->setWidget (controls);
+    scroll->setWidgetResizable (true);
+    scroll->setFrameShape (QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
+    scroll->setMinimumWidth (controls->sizeHint ().width () + 16);
+    column->addWidget (scroll, 1);
+    column->addWidget (buttons);
     layout->addWidget (m_canvas, 1);
-    layout->addLayout (side);
+    layout->addLayout (column);
     resize (900, 640);
 }
 
@@ -765,6 +783,7 @@ void PuppetWarpDialog::addSkeletonControls (QVBoxLayout* side, const Settings& i
 	m_canvas->update ();
     });
     m_startLayout = skeletonLayout ();
+    side->addWidget (formHeading ("Skeleton"));
     side->addWidget (hint);
     side->addLayout (form);
     side->addWidget (reset);
@@ -820,6 +839,7 @@ void PuppetWarpDialog::addWeightControls (QVBoxLayout* side) {
 	}
     });
 
+    side->addWidget (formHeading ("Weights"));
     side->addWidget (m_paint);
     side->addLayout (kindRow);
     side->addLayout (weightForm);
@@ -855,7 +875,7 @@ void PuppetWarpDialog::addPhysicsControls (QVBoxLayout* side) {
 	}
     });
 
-    m_physicsLabel = new QLabel ("Physics of the selected joint");
+    m_physicsLabel = formHeading ("Physics");
     side->addWidget (m_physicsLabel);
     {
 	auto* row = new QWidget;
@@ -895,93 +915,9 @@ void PuppetWarpDialog::addPhysicsControls (QVBoxLayout* side) {
 }
 
 void PuppetWarpDialog::buildIkBox () {
-    {
-	m_ikBox = new QWidget;
-
-	auto* form = new QFormLayout (m_ikBox);
-
-	form->setContentsMargins (0, 0, 0, 0);
-	m_ikDepth = intSpin (-1000000, 1000000);
-	m_ikBehavior = new QComboBox;
-	m_ikBehavior->addItem ("Inverse kinematics", "");
-	m_ikBehavior->addItem ("Rope", "rope");
-	m_ikController = new QCheckBox ("Use orientation controller");
-	m_ikRotate = new QCheckBox ("Rotate when overstretched");
-	m_ikRotate->setToolTip (
-	    "The last bone will rotate to point towards the target controller when the chain is fully stretched out."
-	);
-	m_ikRotateDistance = intSpin (-1000000, 1000000);
-	m_ikRope = new QWidget;
-
-	auto* rope = new QFormLayout (m_ikRope);
-
-	rope->setContentsMargins (0, 0, 0, 0);
-	m_ikGravity = new QCheckBox ("Gravity enabled");
-	m_ikStretch = new QCheckBox ("Stretch enabled");
-	m_ikFree = new QCheckBox ("Free endpoint");
-	m_ikMass = doubleSpin (-1000000.0, 1000000.0, 1);
-	m_ikFriction = doubleSpin (-1000000.0, 1000000.0, 1);
-	rope->addRow (m_ikGravity);
-	rope->addRow (m_ikStretch);
-	rope->addRow (m_ikFree);
-	rope->addRow ("Mass", m_ikMass);
-	rope->addRow ("Friction", m_ikFriction);
-	m_ikLimits = new QWidget;
-
-	auto* limits = new QFormLayout (m_ikLimits);
-
-	limits->setContentsMargins (0, 0, 0, 0);
-	m_ikMin = doubleSpin (-1000000.0, 1000000.0, 1);
-	m_ikMax = doubleSpin (-1000000.0, 1000000.0, 1);
-	limits->addRow ("Min rotation", m_ikMin);
-	limits->addRow ("Max rotation", m_ikMax);
-	form->addRow ("Limb depth", m_ikDepth);
-	form->addRow ("Behavior", m_ikBehavior);
-	form->addRow (m_ikController);
-	form->addRow (m_ikRotate);
-	form->addRow ("Full rotation distance", m_ikRotateDistance);
-	form->addRow (m_ikRope);
-	form->addRow (m_ikLimits);
-
-	const auto set = [this] (const char* key, const json& value) {
-	    if (!m_ikRefreshing) {
-		setIkValue (key, value);
-	    }
-	};
-
-	connect (m_ikDepth, &QSpinBox::valueChanged, this, [set] (int value) { set ("ikd", value); });
-	connect (m_ikBehavior, &QComboBox::activated, this, [this, set] (int index) {
-	    const std::string mode = m_ikBehavior->itemData (index).toString ().toStdString ();
-
-	    if (!m_ikRefreshing && m_canvas->selected > 0) {
-		auto& keys = m_canvas->extras[static_cast<size_t> (m_canvas->selected)];
-
-		keys["ikm"] = mode;
-		keys["m"] = mode == "rope" ? 600.0 : 20.0;
-		keys["tf"] = mode == "rope" ? 5.0 : 20.0;
-		keys["ikg"] = mode != "rope";
-		keys["ikr"] = mode != "rope";
-		refreshIk ();
-	    }
-	});
-	connect (m_ikController, &QCheckBox::toggled, this, [set] (bool on) { set ("ikg", on); });
-	connect (m_ikRotate, &QCheckBox::toggled, this, [this, set] (bool on) {
-	    set ("ikr", on);
-	    refreshIk ();
-	});
-	connect (m_ikRotateDistance, &QSpinBox::valueChanged, this, [set] (int value) { set ("ikrd", value); });
-	connect (m_ikGravity, &QCheckBox::toggled, this, [set] (bool on) { set ("ge", on); });
-	connect (m_ikStretch, &QCheckBox::toggled, this, [set] (bool on) { set ("ikse", on); });
-	connect (m_ikFree, &QCheckBox::toggled, this, [set] (bool on) { set ("ikfe", on); });
-	connect (m_ikMass, &QDoubleSpinBox::valueChanged, this, [set] (double value) { set ("m", value); });
-	connect (m_ikFriction, &QDoubleSpinBox::valueChanged, this, [set] (double value) { set ("tf", value); });
-	connect (m_ikMin, &QDoubleSpinBox::valueChanged, this, [set] (double value) {
-	    set ("ikrmin", value * 3.14159265358979323846 / 180.0);
-	});
-	connect (m_ikMax, &QDoubleSpinBox::valueChanged, this, [set] (double value) {
-	    set ("ikrmax", value * 3.14159265358979323846 / 180.0);
-	});
-    }
+    m_ikBox = new IkConstraintBox ({ .ropePhysics = true, .unclamped = true, .distanceFollowsRotate = true });
+    m_ikBox->onChange = [this] (const char* key, const json& value) { setIkValue (key, value); };
+    m_ikBox->onRefresh = [this] { refreshIk (); };
 }
 
 void PuppetWarpDialog::buildBlendBox () {
@@ -991,7 +927,8 @@ void PuppetWarpDialog::buildBlendBox () {
 	auto* column = new QVBoxLayout (m_blendBox);
 
 	column->setContentsMargins (0, 0, 0, 0);
-	column->addWidget (new QLabel ("Blend rules: match another bone's transform during animation"));
+	column->addWidget (formHeading ("Blend rules"));
+	column->addWidget (new QLabel ("Match another bone's transform during animation"));
 	m_blendAdd = new QComboBox;
 	m_blendList = new QListWidget;
 	m_blendList->setMaximumHeight (80);
@@ -1119,6 +1056,7 @@ void PuppetWarpDialog::addExtrusionControls (QVBoxLayout* side, const Settings& 
 		QMessageBox::warning (this, "Export depth", "The picture could not be written.");
 	    }
 	});
+	side->addWidget (formHeading ("Depth"));
 	side->addWidget (m_extrusion);
 	side->addLayout (extrusionForm);
 	side->addWidget (m_depthPaint);
@@ -1133,7 +1071,7 @@ void PuppetWarpDialog::addExtrusionControls (QVBoxLayout* side, const Settings& 
 
 void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& initial) {
     {
-	auto* channelsLabel = new QLabel ("Texture channels");
+	auto* channelsLabel = formHeading ("Texture channels");
 	auto* add = new QPushButton ("Add Channel...");
 	auto* remove = new QPushButton ("Remove Channel");
 
@@ -1227,7 +1165,7 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 
 void PuppetWarpDialog::addMaskControls (QVBoxLayout* side, const Settings& initial) {
     {
-	auto* label = new QLabel ("Clipping masks");
+	auto* label = formHeading ("Clipping masks");
 	auto* find = new QPushButton ("Find Islands");
 	auto* add = new QPushButton ("New Mask...");
 	auto* paint = new QPushButton ("Paint Mask...");
@@ -1773,7 +1711,7 @@ void PuppetWarpDialog::buildPhysicsFields () {
     form->setContentsMargins (0, 0, 0, 0);
 
     const auto set = [this] (const std::string& key, const json& value) {
-	if (!m_ikRefreshing) {
+	if (!m_physicsRefreshing) {
 	    setIkValue (key, value);
 	    refreshPhysicsFields ();
 	}
@@ -2069,7 +2007,7 @@ void PuppetWarpDialog::refreshPhysicsFields () {
 	return std::round (z * 180.0 / PI);
     };
 
-    m_ikRefreshing = true;
+    m_physicsRefreshing = true;
 
     for (const auto& [key, widget] : m_physField) {
 	if (auto* box = qobject_cast<QCheckBox*> (widget)) {
@@ -2089,14 +2027,10 @@ void PuppetWarpDialog::refreshPhysicsFields () {
     const bool translation = flag ("t");
     const bool gravity = flag ("ge");
     const auto show = [this] (const std::string& key, bool on) {
-	if (const auto row = m_physRow.find (key); row != m_physRow.end ()) {
-	    row->second->setVisible (on);
+	auto* form = qobject_cast<QFormLayout*> (m_physBox->layout ());
 
-	    if (auto* form = qobject_cast<QFormLayout*> (m_physBox->layout ())) {
-		if (auto* label = form->labelForField (row->second)) {
-		    label->setVisible (on);
-		}
-	    }
+	if (const auto row = m_physRow.find (key); row != m_physRow.end () && form != nullptr) {
+	    form->setRowVisible (row->second, on);
 	}
     };
 
@@ -2114,7 +2048,7 @@ void PuppetWarpDialog::refreshPhysicsFields () {
     show ("lamin", flag ("la"));
     show ("lamax", flag ("la"));
     show ("ltmax", flag ("lt"));
-    m_ikRefreshing = false;
+    m_physicsRefreshing = false;
 }
 
 // the presets the selected joint's bone may take (the original's constraints window by the bone's role in an IK chain)
@@ -2215,46 +2149,14 @@ void PuppetWarpDialog::refreshIk () {
 	return;
     }
 
-    m_ikRefreshing = true;
+    json values = json::object ();
 
-    const bool rope = ikValue ("ikm").is_string () && ikValue ("ikm").get<std::string> () == "rope";
-
-    m_ikDepth->setValue (ikValue ("ikd").get<int> ());
-    m_ikBehavior->setCurrentIndex (rope ? 1 : 0);
-    m_ikController->setChecked (ikValue ("ikg").get<bool> ());
-    m_ikRotate->setChecked (ikValue ("ikr").get<bool> ());
-    m_ikRotateDistance->setValue (static_cast<int> (std::lround (ikValue ("ikrd").get<double> ())));
-    m_ikGravity->setChecked (ikValue ("ge").get<bool> ());
-    m_ikStretch->setChecked (ikValue ("ikse").get<bool> ());
-    m_ikFree->setChecked (ikValue ("ikfe").get<bool> ());
-    m_ikMass->setValue (ikValue ("m").get<double> ());
-    m_ikFriction->setValue (ikValue ("tf").get<double> ());
-    m_ikMin->setValue (ikValue ("ikrmin").get<double> () * 180.0 / 3.14159265358979323846);
-    m_ikMax->setValue (ikValue ("ikrmax").get<double> () * 180.0 / 3.14159265358979323846);
-
-    for (QWidget* widget : { static_cast<QWidget*> (m_ikDepth), static_cast<QWidget*> (m_ikBehavior) }) {
-	widget->setVisible (chain);
-
-	if (auto* form = qobject_cast<QFormLayout*> (m_ikBox->layout ())) {
-	    if (auto* label = form->labelForField (widget)) {
-		label->setVisible (chain);
-	    }
-	}
+    for (const char* key :
+	 { "ikd", "ikm", "ikg", "ikr", "ikrd", "ge", "ikse", "ikfe", "m", "tf", "ikrmin", "ikrmax" }) {
+	values[key] = ikValue (key);
     }
 
-    m_ikController->setVisible (chain && !rope);
-    m_ikRotate->setVisible (chain && !rope);
-    m_ikRotateDistance->setVisible (chain && !rope && m_ikRotate->isChecked ());
-
-    if (auto* form = qobject_cast<QFormLayout*> (m_ikBox->layout ())) {
-	if (auto* label = form->labelForField (m_ikRotateDistance)) {
-	    label->setVisible (m_ikRotateDistance->isVisible ());
-	}
-    }
-
-    m_ikRope->setVisible (chain && rope);
-    m_ikLimits->setVisible (limited);
-    m_ikRefreshing = false;
+    m_ikBox->setConstraint (values, chain, limited);
 }
 
 static QString jointLabel (int index) { return index == 0 ? QString ("base") : QString ("bone %1").arg (index); }

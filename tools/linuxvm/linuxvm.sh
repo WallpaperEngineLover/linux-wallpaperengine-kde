@@ -16,12 +16,13 @@
 #                         LINUXVM_DISPLAY=window start. Stop a headless run of the VM first
 #   ssh <vm> [cmd]        runs a command as lab (or a shell)
 #   scp <vm> <src> <dst>  copies into the VM (dst relative to /home/lab)
-#   shot <vm> <png>       screenshot through the VNC socket (vncshot.py); pointer/click/keys/type/raw go to qmp.py
+#   shot <vm> <png>       screenshot through the VNC socket (vncshot.py); pointer/click/keys/hold/type/raw go to qmp.py
 #   golden <vm>           freezes a stopped VM's disk as golden.qcow2 (and its UEFI vars) and puts a throwaway overlay on top
 #   fresh <vm>            throws the overlay away: the next start begins from the golden state again (release_check.sh)
 #   a file <vm>/vm.env sets LINUXVM_SIZE, LINUXVM_CPUS, LINUXVM_MEM and LINUXVM_CPU (QEMU -cpu model) for that VM (steamdeck: 1280x800, 4 cores, 16G, Zen 2)
 #   a file <vm>/qemu-extra holds extra QEMU arguments (SteamOS: NVMe disk, Valve SMBIOS, the recovery image as USB disk)
 #   stop | kill <vm>      ACPI power off | kill QEMU
+#   wait-off <vm> [s]     waits until QEMU has ended (default 90 s), then kills it
 # QEMU's virtio-gpu and egl-headless modules are not in the image's qemu-system-x86-core: `fetch` unpacks the Fedora
 # RPMs (plus virglrenderer) into $LINUXVM/root and QEMU_MODULE_DIR points there.
 LINUXVM=${LINUXVM:-$HOME/.local/share/linuxvm}
@@ -31,6 +32,9 @@ KEY=$LINUXVM/id_ed25519
 ulimit -c 0
 
 vmdir () { echo "$LINUXVM/vms/$1"; }
+# a dead qemu stays a zombie where nothing reaps it (containers), kill -0 still succeeds on that
+# a zombie or a reused pid of a qemu that is gone does not count
+qemu_alive () { [ -f "$1/qemu.pid" ] && ps -o stat=,comm= -p "$(cat "$1/qemu.pid")" 2>/dev/null | grep -v '^Z' | grep -q qemu; }
 port () { cat "$(vmdir "$1")/port"; }
 
 ssh_vm () {
@@ -125,7 +129,7 @@ create-iso)
     ;;
 start)
     vm=$2 dir=$(vmdir "$2")
-    [ -f "$dir/qemu.pid" ] && kill -0 "$(cat "$dir/qemu.pid")" 2>/dev/null && { echo running; exit 0; }
+    qemu_alive "$dir" && { echo running; exit 0; }
     [ -f "$dir/vm.env" ] && . "$dir/vm.env"
     size=${LINUXVM_SIZE:-1920x1080}
     display=(-display egl-headless,rendernode="${LINUXVM_RENDERNODE:-/dev/dri/renderD128}")
@@ -169,7 +173,7 @@ scp)
     ;;
 golden)
     dir=$(vmdir "$2")
-    [ -f "$dir/qemu.pid" ] && kill -0 "$(cat "$dir/qemu.pid")" 2>/dev/null && { echo "$2 is running, stop it first"; exit 1; }
+    qemu_alive "$dir" && { echo "$2 is running, stop it first"; exit 1; }
     [ -f "$dir/golden.qcow2" ] && { echo "$2 has a golden disk already (delete $dir/golden.qcow2 to redo)"; exit 1; }
     mv "$dir/disk.qcow2" "$dir/golden.qcow2" && cp "$dir/vars.fd" "$dir/golden-vars.fd" \
         && qemu-img create -q -f qcow2 -F qcow2 -b "$dir/golden.qcow2" "$dir/disk.qcow2" \
@@ -178,7 +182,7 @@ golden)
 fresh)
     dir=$(vmdir "$2")
     [ -f "$dir/golden.qcow2" ] || { echo "$2 has no golden disk"; exit 1; }
-    [ -f "$dir/qemu.pid" ] && kill -0 "$(cat "$dir/qemu.pid")" 2>/dev/null && { echo "$2 is running, stop it first"; exit 1; }
+    qemu_alive "$dir" && { echo "$2 is running, stop it first"; exit 1; }
     rm -f "$dir/disk.qcow2" && qemu-img create -q -f qcow2 -F qcow2 -b "$dir/golden.qcow2" "$dir/disk.qcow2" \
         && cp "$dir/golden-vars.fd" "$dir/vars.fd" && echo "$2: back to the golden state"
     ;;
@@ -189,10 +193,19 @@ kill)
     dir=$(vmdir "$2")
     [ -f "$dir/qemu.pid" ] && kill "$(cat "$dir/qemu.pid")"
     ;;
+wait-off)
+    dir=$(vmdir "$2")
+    for _ in $(seq $(( ${3:-90} / 2 ))); do
+        qemu_alive "$dir" || exit 0
+        sleep 2
+    done
+    kill "$(cat "$dir/qemu.pid")"
+    sleep 2
+    ;;
 shot)
     python3 "$HERE/vncshot.py" "$(vmdir "$2")/vnc.sock" "$3"
     ;;
-pointer | click | keys | type | raw)
+pointer | click | keys | hold | type | raw)
     op=$1 vm=$2
     shift 2
     $QMP "$(vmdir "$vm")/qmp.sock" "$op" "$@"

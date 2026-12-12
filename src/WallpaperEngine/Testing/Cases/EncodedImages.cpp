@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <initializer_list>
@@ -368,6 +369,68 @@ TEST_CASE ("JPEGs come out in their EXIF orientation and size probing agrees") {
 	    stbi_image_free (pixels);
 	}
     }
+}
+
+TEST_CASE ("Both JPEG decoders give the same size and close colors, the original one is the default") {
+    using WallpaperEngine::Render::JpegDecoder;
+    using WallpaperEngine::Render::setJpegDecoder;
+
+    // quality 80 subsamples the chroma, where the two decoders upsample differently along a colored edge
+    constexpr int SIZE = 40;
+    std::vector<uint8_t> rgb (SIZE * SIZE * 3);
+
+    for (int i = 0; i < SIZE * SIZE; i++) {
+	const bool red = i % SIZE < 13;
+	rgb[i * 3] = red ? 230 : 20;
+	rgb[i * 3 + 1] = static_cast<uint8_t> (i / SIZE * 5);
+	rgb[i * 3 + 2] = red ? 30 : 220;
+    }
+
+    std::string encoded;
+    stbi_write_jpg_to_func (
+	[] (void* context, void* data, int size) {
+	    static_cast<std::string*> (context)->append (static_cast<const char*> (data), size);
+	},
+	&encoded, SIZE, SIZE, 3, rgb.data (), 80
+    );
+
+    const auto jpeg = withOrientation (encoded, 6, false);
+    const auto decode = [&jpeg] (int& width, int& height) {
+	return WallpaperEngine::Render::decodeImageRGBA (jpeg.data (), jpeg.size (), width, height);
+    };
+    int width = 0;
+    int height = 0;
+    int fastWidth = 0;
+    int fastHeight = 0;
+
+    stbi_uc* original = decode (width, height);
+    setJpegDecoder (JpegDecoder::Fast);
+    stbi_uc* fast = decode (fastWidth, fastHeight);
+    setJpegDecoder (JpegDecoder::Original);
+    stbi_uc* again = decode (width, height);
+
+    REQUIRE (original != nullptr);
+    REQUIRE (fast != nullptr);
+    REQUIRE (again != nullptr);
+    CHECK (fastWidth == width);
+    CHECK (fastHeight == height);
+
+    const size_t bytes = static_cast<size_t> (width) * height * 4;
+    bool differs = false;
+    bool close = true;
+
+    for (size_t i = 0; i < bytes; i++) {
+	differs = differs || original[i] != fast[i];
+	close = close && std::abs (original[i] - fast[i]) <= 128;
+    }
+
+    CHECK (std::equal (original, original + bytes, again));
+    CHECK (differs);
+    CHECK (close);
+
+    stbi_image_free (original);
+    stbi_image_free (fast);
+    stbi_image_free (again);
 }
 
 TEST_CASE ("Broken or missing EXIF data leaves the image as it is") {

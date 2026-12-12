@@ -12,6 +12,7 @@
 #include "FileIo.h"
 #include "PackageWriter.h"
 #include "PathSafety.h"
+#include "VideoWallpaper.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 
 namespace fs = std::filesystem;
@@ -96,7 +97,7 @@ Item describe (const fs::path& folder) {
     }
 
     item.title = stringField (project, "title", item.id);
-    item.type = Data::Utils::lowerCase (stringField (project, "type"));
+    item.type = VideoWallpaper::projectType (project);
 
     if (const std::string previewName = stringField (project, "preview"); safeName (previewName)) {
 	const fs::path preview = folder / previewName;
@@ -106,13 +107,15 @@ Item describe (const fs::path& folder) {
 	}
     }
 
-    if (item.type == "video" || item.type == "web") {
+    if (item.type == "video" || item.type == "web" || item.type == "image") {
 	const std::string target = sceneFileOf (project);
 
 	if (hasString (project, "file") && staysInside (target) && fs::is_regular_file (folder / target, error)) {
 	    item.editable = true;
 	} else {
-	    item.reason = item.type == "video" ? "the video file is missing" : "the web page is missing";
+	    item.reason = item.type == "video" ? "the video file is missing"
+		: item.type == "image"         ? "the picture is missing"
+					       : "the web page is missing";
 	}
 
 	return item;

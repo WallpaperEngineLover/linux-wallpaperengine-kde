@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2154
 # wem_lib.sh - shared setup of the we_manager checks (sourced by video_optimize_check.sh, desktop_icons_auto_check.sh,
 # wem_check.sh and desktop_icons_wem_check.sh, which define HERE, vm, app, sshv, pass and fail).
-# wem_install puts the app into the guest (a .deb is installed, an unpacked dir is copied unless the guest already has this very
+# wem_install puts the app into the guest (a .deb, .rpm or .flatpak bundle is installed, an unpacked dir is copied unless the guest already has this very
 # build) and sets $wem_start_line the way the other we_manager scripts build it, with WEM_LAUNCH and WEM_FLAGS. wem_run starts
 # the app (after the previous instance is gone) and waits for its DevTools port. cdp <js> evaluates JavaScript in the page (CDP_TIMEOUT seconds, default 90).
 
@@ -22,7 +22,24 @@ wem_copy_app() {
 wem_install() {
     sshv 'mkdir -p ~/wem'
     "$HERE/linuxvm.sh" scp "$vm" "$HERE/cdp.py" wem/cdp.py
-    if [[ $app == *.deb ]]; then
+    if [[ $app == *.flatpak ]]; then
+        "$HERE/linuxvm.sh" scp "$vm" "$app" wem/app.flatpak
+        # a reinstall under a running instance leaves the app half removed ("Directory not empty")
+        if ! sshv 'flatpak kill io.github.WallpaperEngineLover.we_manager 2>/dev/null; sleep 2; flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; flatpak --user install -y --noninteractive --reinstall ~/wem/app.flatpak >/tmp/fp-install.log 2>&1'; then
+            fail "the bundle did not install: $(sshv 'tail -3 /tmp/fp-install.log')"
+            return 1
+        fi
+        pass "the bundle installs"
+        wem_start_line="${WEM_LAUNCH:-} flatpak run io.github.WallpaperEngineLover.we_manager ${WEM_FLAGS:-}"
+    elif [[ $app == *.rpm ]]; then
+        "$HERE/linuxvm.sh" scp "$vm" "$app" wem/app.rpm
+        if ! sshv 'sudo dnf install -y ~/wem/app.rpm >/tmp/wem-rpm.log 2>&1 || sudo dnf reinstall -y ~/wem/app.rpm >>/tmp/wem-rpm.log 2>&1'; then
+            fail "the .rpm did not install: $(sshv 'tail -3 /tmp/wem-rpm.log')"
+            return 1
+        fi
+        pass "the .rpm installs"
+        wem_start_line="${WEM_LAUNCH:-} we-manager ${WEM_FLAGS:-}"
+    elif [[ $app == *.deb ]]; then
         "$HERE/linuxvm.sh" scp "$vm" "$app" wem/app.deb
         sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 -y install coreutils >/dev/null 2>&1; true'
         if ! sshv 'sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --allow-downgrades ./wem/app.deb >/tmp/wem-deb.log 2>&1'; then
@@ -113,8 +130,9 @@ wem_layer_shell_install() {
 
 wem_run() {
     wem_wait_gone
-    sshv ". ~/sessenv; (setsid nohup $wem_start_line --remote-debugging-port=9222 > ~/wem/app.log 2>&1 </dev/null &); for _ in \$(seq 40); do grep -q 'DevTools listening' ~/wem/app.log 2>/dev/null && break; sleep 1; done; sleep 8"
-    if [ "$(sshv 'pgrep -fc "[w]e-manager"')" -gt 0 ] && sshv "grep -q 'DevTools listening' ~/wem/app.log"; then return 0; fi
+    # some sessions leave app.log empty: the DevTools port answering counts as started too
+    sshv ". ~/sessenv; (setsid nohup $wem_start_line --remote-debugging-port=9222 > ~/wem/app.log 2>&1 </dev/null &); for _ in \$(seq 60); do grep -q 'DevTools listening' ~/wem/app.log 2>/dev/null && break; curl -sf -m 2 http://127.0.0.1:9222/json/version >/dev/null 2>&1 && break; sleep 1; done; sleep 8"
+    if [ "$(sshv 'pgrep -fc "[w]e-manager"')" -gt 0 ] && sshv "grep -q 'DevTools listening' ~/wem/app.log || curl -sf -m 2 http://127.0.0.1:9222/json/version >/dev/null"; then return 0; fi
     fail "we_manager did not start: $(sshv 'tail -3 ~/wem/app.log')"
     return 1
 }

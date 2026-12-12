@@ -317,7 +317,7 @@ void CImage::updatePuppetPose () {
     }
 
     this->m_rig.ropeEnvironment = this->getScene ().getRopeEnvironment ();
-    this->m_rig.updatePose (this->worldMatrix ());
+    this->m_rig.updatePose (this->worldMatrix (), g_Time, g_Time - g_TimeLast);
     this->updatePuppetDrawOrder ();
     this->getScene ().getScriptEngine ().dispatchRigEvents (this->m_rig, *this);
 }

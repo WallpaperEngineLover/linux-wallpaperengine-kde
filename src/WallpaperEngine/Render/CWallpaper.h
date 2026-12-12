@@ -2,6 +2,7 @@
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include <array>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "WallpaperEngine/Media/MediaSource.h"
 
 #include "FBOProvider.h"
+#include "OutputWrap.h"
 #include "WallpaperState.h"
 
 namespace WallpaperEngine::Application {
@@ -65,6 +67,8 @@ public:
     virtual void setAudioPolicy (bool muted, std::optional<int> ambientVolume);
 
     virtual void setAudioHushed (bool hushed);
+    // volume and speed from the current settings, for what plays media
+    virtual void applyPlaybackSettings () { }
 
     [[nodiscard]] const AssetLocator& getAssetLocator () const;
     AudioContext& getAudioContext () const;
@@ -75,10 +79,15 @@ public:
     void setZoom (float zoom);
 
     void setOffset (float offsetX, float offsetY);
-    [[nodiscard]] const glm::vec4& getCornerColor () const { return this->m_cornerColor; }
+    [[nodiscard]] glm::vec4 getCornerColor () const {
+	return this->m_cornerColor ? *this->m_cornerColor : this->defaultCornerColor ();
+    }
+    [[nodiscard]] OutputWrap getOutputWrap () const { return outputWrapOf (this->m_state.getClampingMode ()); }
+    // the corner colour rounded to bytes, as the CPU paths fill with it
+    [[nodiscard]] std::array<uint8_t, 3> getCornerColorBytes () const;
     void setAlignment (const WallpaperState::Alignment& alignment);
 
-    void setCornerColor (const glm::vec4& color);
+    void setCornerColor (const std::optional<glm::vec4>& color);
 
     void setImageAdjustments (const ImageAdjustments& adjustments);
     [[nodiscard]] const ImageAdjustments& getImageAdjustments () const { return this->m_imageAdjustments; }
@@ -119,6 +128,9 @@ public:
 				      : 0.0f;
     }
     [[nodiscard]] virtual bool rendersAtOutputSize () const { return false; }
+    [[nodiscard]] virtual bool supersamples () const { return false; }
+    // a frame drawn at output size is moved by the hotswap zoom and offset unless the wallpaper takes them itself
+    [[nodiscard]] virtual bool zoomsOutputFrame () const { return true; }
     [[nodiscard]] virtual bool wantsPointerButtons () const { return false; }
     [[nodiscard]] glm::vec4 getOutputUVs () const;
     [[nodiscard]] int getFramebufferWidth () const;
@@ -132,10 +144,11 @@ public:
     static std::unique_ptr<CWallpaper> fromWallpaper (
 	const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
 	const std::filesystem::path& resolvedBackgroundPath, const WallpaperState::TextureUVsScaling& scalingMode,
-	const uint32_t& clampMode, const glm::ivec2& maxRenderSize
+	const uint32_t& clampMode, const glm::ivec2& maxRenderSize, bool muted = false
     );
 
 protected:
+    [[nodiscard]] virtual glm::vec4 defaultCornerColor () const { return { 0.0f, 0.0f, 0.0f, 1.0f }; }
     CWallpaper (
 	const Wallpaper& wallpaperData, RenderContext& context, AudioContext& audioContext,
 	const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode
@@ -193,7 +206,7 @@ private:
     std::map<std::string, std::shared_ptr<const CFBO>> m_fbos = {};
     AudioContext& m_audioContext;
     WallpaperState m_state;
-    glm::vec4 m_cornerColor = { 0.0f, 0.0f, 0.0f, 1.0f };
+    std::optional<glm::vec4> m_cornerColor;
     glm::vec4 m_colorParams = { 1.0f, 1.0f, 1.0f, 0.0f };
     ImageAdjustments m_imageAdjustments;
     bool m_colorEnabled = false;

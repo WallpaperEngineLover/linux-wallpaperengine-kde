@@ -4,6 +4,7 @@
 #include "AutoMesh.h"
 #include "AutoWeights.h"
 #include "ByteOut.h"
+#include "IkSections.h"
 #include "MaskCoverage.h"
 #include "NearestSample.h"
 #include "ObjectTemplates.h"
@@ -63,6 +64,9 @@ namespace {
 	std::vector<BlendRule> blendRules;
 	// the matrix of the reference pose (`puppet.referencepose`) in glm's layout: the file's rows are its columns
 	std::optional<glm::mat4> pose;
+	// where the reference pose puts the bone (its origin without one): the IK lengths and directions are measured
+	// there
+	std::optional<Vec3> posedPlace;
 	// 3x3 rotation, column vector convention (v' = R v)
 	std::array<std::array<float, 3>, 3> rotation {};
     };
@@ -72,26 +76,13 @@ namespace {
 	uint32_t type = 0;
 	Vec3 origin;
 	Vec3 angles;
-    };
-
-    struct IkChain {
-	uint32_t endBone = 0;
-	std::vector<uint32_t> joints;
-    };
-
-    struct IkSubbase {
-	uint32_t bone = 0;
-	std::vector<IkChain> chains;
-    };
-
-    struct IkSet {
-	uint32_t bone = 0;
-	std::vector<IkSubbase> subbases;
+	// where its matrix puts it: `origin`, for a target moved with its bone by the reference pose
+	Vec3 rest;
     };
 
     struct Rig {
 	std::vector<Controller> controllers;
-	std::vector<IkSet> sets;
+	std::vector<Ik::Set> sets;
     };
 
     struct Vertex {
@@ -419,7 +410,8 @@ namespace {
     }
 
     // controllers and iksets name bones by their position in the list, like the compiler does
-    Rig readRig (const json& puppet, size_t boneCount) {
+    Rig readRig (const json& puppet, const std::vector<Bone>& bones) {
+	const size_t boneCount = bones.size ();
 	Rig rig;
 
 	for (const auto& entry : puppet.value ("controllers", json::array ())) {
@@ -436,42 +428,20 @@ namespace {
 	    controller.type = entry["type"].get<uint32_t> ();
 	    controller.origin = vec3 (entry, "origin");
 	    controller.angles = vec3 (entry, "angles");
+	    controller.rest = controller.origin;
 	    rig.controllers.push_back (controller);
 	}
 
-	for (const auto& setEntry : puppet.value ("iksets", json::array ())) {
-	    checkKeys (setEntry, { "bone", "subbases" }, "an ik set");
+	rig.sets = Ik::readSets (
+	    puppet.value ("iksets", json::array ()),
+	    [boneCount] (const json& value, const char* what) { return boneIndex (value, boneCount, what); },
+	    [&bones] (uint32_t endBone) {
+		const auto& constraints = bones[endBone].constraints;
 
-	    IkSet set;
-
-	    set.bone = boneIndex (setEntry.value ("bone", json ()), boneCount, "an ik set");
-
-	    for (const auto& subEntry : setEntry.value ("subbases", json::array ())) {
-		checkKeys (subEntry, { "bone", "chains" }, "an ik subbase");
-
-		IkSubbase sub;
-
-		sub.bone = boneIndex (subEntry.value ("bone", json ()), boneCount, "an ik subbase");
-
-		for (const auto& chainEntry : subEntry.value ("chains", json::array ())) {
-		    checkKeys (chainEntry, { "endbone", "joints" }, "an ik chain");
-
-		    IkChain chain;
-
-		    chain.endBone = boneIndex (chainEntry.value ("endbone", json ()), boneCount, "an ik chain");
-
-		    for (const auto& joint : chainEntry.value ("joints", json::array ())) {
-			chain.joints.push_back (boneIndex (joint, boneCount, "an ik chain"));
-		    }
-
-		    sub.chains.push_back (chain);
-		}
-
-		set.subbases.push_back (sub);
-	    }
-
-	    rig.sets.push_back (set);
-	}
+		return constraints && stringField (*constraints, "ikm") == "rope";
+	    },
+	    checkKeys
+	);
 
 	return rig;
     }
@@ -744,16 +714,8 @@ namespace {
 	    return;
 	}
 
-	const auto number = [&given] (const char* key, float fallback) {
-	    const auto found = given.find (key);
-
-	    return found != given.end () && found->is_number () ? found->get<float> () : fallback;
-	};
-	float low = number ("ikrmin", 0.0f);
-	float high = number ("ikrmax", 0.0f);
-
-	low = number ("ikrminl", low);
-	high = number ("ikrmaxl", high);
+	const float low = numberField (given, "ikrminl", numberField (given, "ikrmin", 0.0f));
+	const float high = numberField (given, "ikrmaxl", numberField (given, "ikrmax", 0.0f));
 
 	const Bone& parent = bones[bone.parent];
 	const glm::mat4 parentWorld = worldOf (parent);
@@ -766,15 +728,10 @@ namespace {
 	const float side
 	    = (((zz * nx - zx * nz) * (tip.y - bone.origin.y) + (zy * nz - zz * ny) * (tip.x - bone.origin.x))
 	       + (zx * ny - zy * nx) * (tip.z - bone.origin.z));
-	const auto pi = glm::pi<float> ();
+	const auto [min, max] = Ik::ikceLimits (low, high, side);
 
-	if (side >= 0.0f) {
-	    result["ikrminl"] = floatNumber (pi - high);
-	    result["ikrmaxl"] = floatNumber (pi - low);
-	} else {
-	    result["ikrminl"] = floatNumber (low - pi);
-	    result["ikrmaxl"] = floatNumber (high - pi);
-	}
+	result["ikrminl"] = floatNumber (min);
+	result["ikrmaxl"] = floatNumber (max);
     }
 
     std::vector<glm::mat4> skinWorldsOf (const std::vector<Bone>& bones, bool posed = false);
@@ -973,12 +930,13 @@ namespace {
 
     // a rule aims at the first bone with that id (a bone without `id` has 0), a rule without such a bone is dropped;
     // every kept rule gets the next number of the whole puppet
-    void writeBlendRules (std::vector<uint8_t>& out, const std::vector<Bone>& bones) {
-	struct Record {
-	    uint32_t bone, number, target;
-	    BlendRule rule;
-	};
-	std::vector<Record> records;
+    struct RuleRecord {
+	uint32_t bone, number, target;
+	BlendRule rule;
+    };
+
+    std::vector<RuleRecord> blendRecords (const std::vector<Bone>& bones) {
+	std::vector<RuleRecord> records;
 
 	for (size_t i = 0; i < bones.size (); i++) {
 	    for (const BlendRule& rule : bones[i].blendRules) {
@@ -994,9 +952,15 @@ namespace {
 	    }
 	}
 
+	return records;
+    }
+
+    void writeBlendRules (std::vector<uint8_t>& out, const std::vector<Bone>& bones) {
+	const std::vector<RuleRecord> records = blendRecords (bones);
+
 	put<uint32_t> (out, static_cast<uint32_t> (records.size ()));
 
-	for (const Record& record : records) {
+	for (const RuleRecord& record : records) {
 	    put<uint32_t> (out, record.bone);
 	    put<uint32_t> (out, record.number);
 	    put<uint32_t> (out, record.target);
@@ -1010,119 +974,39 @@ namespace {
     }
 
     void writeIkSections (std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Rig& rig) {
+	std::vector<int> parents (bones.size ());
 	std::vector<float> lengths (bones.size (), 0.0f);
+	std::vector<Ik::Controller> controllers;
 
-	if (rig.sets.empty ()) {
-	    put<uint16_t> (out, 0);
-	    put<uint16_t> (out, 0);
-	    return;
-	}
-
+	// a bone's length is that of its local translation times its reference pose (a root's local is its world); the
+	// directions to the children are taken between the posed places
 	for (size_t i = 0; i < bones.size (); i++) {
-	    if (bones[i].parent >= 0) {
-		const Bone& parent = bones[bones[i].parent];
+	    glm::mat4 local = localOf (bones, i);
 
-		lengths[i] = length (
-		    { bones[i].origin.x - parent.origin.x, bones[i].origin.y - parent.origin.y,
-		      bones[i].origin.z - parent.origin.z }
-		);
-	    }
-	}
-
-	put<uint16_t> (out, static_cast<uint16_t> (bones.size ()));
-
-	for (const float value : lengths) {
-	    put<float> (out, value);
-	}
-
-	for (size_t i = 0; i < bones.size (); i++) {
-	    std::vector<size_t> children;
-
-	    for (size_t k = 0; k < bones.size (); k++) {
-		if (bones[k].parent == static_cast<int> (i)) {
-		    children.push_back (k);
-		}
+	    if (bones[i].pose) {
+		local = multiplyMatrices (local, *bones[i].pose);
 	    }
 
-	    put<uint16_t> (out, static_cast<uint16_t> (children.size ()));
+	    parents[i] = bones[i].parent;
+	    lengths[i] = length ({ local[3].x, local[3].y, local[3].z });
+	}
 
-	    for (const size_t child : children) {
-		const Vec3 delta { bones[child].origin.x - bones[i].origin.x, bones[child].origin.y - bones[i].origin.y,
-				   bones[child].origin.z - bones[i].origin.z };
+	for (const Controller& controller : rig.controllers) {
+	    controllers.push_back ({ controller.bone, controller.type });
+	}
+
+	const auto place = [&bones] (size_t i) { return bones[i].posedPlace.value_or (bones[i].origin); };
+
+	Ik::writeSections (
+	    out, parents, lengths,
+	    [&place] (size_t bone, size_t child) {
+		const Vec3 delta = sub (place (child), place (bone));
 		const float inverse = 1.0f / length (delta);
 
-		put<uint32_t> (out, static_cast<uint32_t> (child));
-		put<float> (out, delta.x * inverse);
-		put<float> (out, delta.y * inverse);
-		put<float> (out, delta.z * inverse);
-	    }
-	}
-
-	put<uint16_t> (out, static_cast<uint16_t> (rig.sets.size ()));
-
-	for (const auto& set : rig.sets) {
-	    std::vector<uint32_t> extras;
-
-	    for (const auto& sub : set.subbases) {
-		for (const auto& chain : sub.chains) {
-		    for (size_t k = 0; k < rig.controllers.size (); k++) {
-			if (rig.controllers[k].bone == chain.endBone && rig.controllers[k].type == 0) {
-			    extras.push_back (static_cast<uint32_t> (k));
-			}
-		    }
-		}
-	    }
-
-	    put<uint32_t> (out, set.bone);
-	    put<uint32_t> (out, static_cast<uint32_t> (extras.size ()));
-
-	    for (const uint32_t extra : extras) {
-		put<uint32_t> (out, extra);
-	    }
-
-	    put<uint16_t> (out, static_cast<uint16_t> (set.subbases.size ()));
-
-	    for (const auto& sub : set.subbases) {
-		put<uint32_t> (out, sub.bone);
-		put<uint16_t> (out, static_cast<uint16_t> (sub.chains.size ()));
-
-		for (const auto& chain : sub.chains) {
-		    float reach = 0.0f;
-
-		    for (size_t k = 1; k < chain.joints.size (); k++) {
-			reach += lengths[chain.joints[k]];
-		    }
-
-		    const bool targeted = std::any_of (
-			rig.controllers.begin (), rig.controllers.end (), [&chain] (const Controller& controller) {
-			    return controller.bone == chain.endBone && controller.type == 0;
-			}
-		    );
-		    uint32_t flags = 0;
-
-		    if (targeted) {
-			flags |= 1;
-
-			const auto& constraints = bones[chain.endBone].constraints;
-
-			if (constraints && hasString (*constraints, "ikm")
-			    && (*constraints)["ikm"].get<std::string> () == "rope") {
-			    flags |= 4;
-			}
-		    }
-
-		    put<uint32_t> (out, chain.endBone);
-		    put<uint32_t> (out, flags);
-		    put<float> (out, reach);
-		    put<float> (out, 0.0f);
-		    put<uint16_t> (out, static_cast<uint16_t> (chain.joints.size ()));
-
-		    for (const uint32_t joint : chain.joints) {
-			put<int32_t> (out, static_cast<int32_t> (joint));
-		    }
-		}
-	    }
-	}
+		return std::array<float, 3> { delta.x * inverse, delta.y * inverse, delta.z * inverse };
+	    },
+	    rig.sets, controllers
+	);
     }
 
     struct IntPoint {
@@ -1663,39 +1547,33 @@ namespace {
 	}
     }
 
+    // the compiler's closed form Euler matrix (z, y, x) of a controller, rows for row vectors, then the translation
+    // row; the matrix goes through a product with the translation, which turns a minus zero into zero
+    glm::mat4 controllerMatrix (const Controller& controller) {
+	glm::mat4 matrix = PuppetMath::eulerMatrix (
+	    { controller.angles.x, controller.angles.y, controller.angles.z },
+	    { controller.rest.x, controller.rest.y, controller.rest.z }
+	);
+
+	for (int column = 0; column < 4; column++) {
+	    matrix[column] += 0.0f;
+	}
+
+	return matrix;
+    }
+
     void writeControllers (std::vector<uint8_t>& out, const Rig& rig) {
 	put<uint16_t> (out, static_cast<uint16_t> (rig.controllers.size ()));
 
 	for (const auto& controller : rig.controllers) {
-	    // the compiler's closed form Euler matrix (z, y, x), rows for row vectors, then the
-	    // translation row
-	    const float cz = std::cos (controller.angles.z), sz = std::sin (controller.angles.z);
-	    const float cy = std::cos (controller.angles.y), sy = std::sin (controller.angles.y);
-	    const float cx = std::cos (controller.angles.x), sx = std::sin (controller.angles.x);
-	    const float matrix[16] = { cy * cz,
-				       cy * sz,
-				       -sy,
-				       0,
-				       ((sy * cz) * sx) - (cx * sz),
-				       ((sy * sz) * sx) + (cx * cz),
-				       sx * cy,
-				       0,
-				       ((cx * cz) * sy) + (sx * sz),
-				       ((cx * sz) * sy) - (sx * cz),
-				       cx * cy,
-				       0,
-				       controller.origin.x,
-				       controller.origin.y,
-				       controller.origin.z,
-				       1 };
-
 	    out.push_back (0);
 	    put<uint32_t> (out, controller.bone);
 	    put<uint32_t> (out, controller.type);
 
-	    // the matrix goes through a product with the translation, which turns a minus zero into zero
-	    for (const float value : matrix) {
-		put<float> (out, value + 0.0f);
+	    const glm::mat4 matrix = controllerMatrix (controller);
+
+	    for (int i = 0; i < 16; i++) {
+		put<float> (out, glm::value_ptr (matrix)[i]);
 	    }
 	}
     }
@@ -1801,6 +1679,18 @@ namespace {
 	std::vector<std::vector<Key>> offset;
 	std::vector<std::pair<float, std::string>> events;
 	std::map<size_t, std::vector<Key>> channelKeys;
+	// per controller and per blend rule record: what the animation's own `controllers` and `blendrules` lists key
+	struct ControllerTrack {
+	    bool listed = false;
+	    bool disabled = false;
+	    std::array<std::array<std::vector<Key>, 3>, 2> keys;
+	};
+	struct RuleTrack {
+	    bool disabled = false;
+	    std::vector<Key> keys;
+	};
+	std::vector<ControllerTrack> controllers;
+	std::vector<RuleTrack> rules;
     };
 
     // `texturechannels` of the source: a material for the channel mesh and channels `{id, elements}`; the channel's
@@ -1818,6 +1708,25 @@ namespace {
 
 	[[nodiscard]] size_t count () const { return elements.size (); }
     };
+
+    // the c0, c1 and c2 keys of an entry's object `name`; components it leaves out keep what `out` has
+    void readComponents (const json& entry, const char* name, std::array<std::vector<Key>, 3>& out) {
+	const auto found = entry.find (name);
+
+	if (found == entry.end () || !found->is_object ()) {
+	    return;
+	}
+
+	checkKeys (*found, { "c0", "c1", "c2" }, name);
+
+	const char* components[3] = { "c0", "c1", "c2" };
+
+	for (int component = 0; component < 3; component++) {
+	    if (const auto key = found->find (components[component]); key != found->end ()) {
+		out[static_cast<size_t> (component)] = readKeys (*key);
+	    }
+	}
+    }
 
     void readBoneTrack (const json& track, Clip& clip, const std::map<int, uint32_t>& positionOfId) {
 	checkKeys (
@@ -1845,22 +1754,96 @@ namespace {
 	}
 
 	for (int channel = 0; channel < 3; channel++) {
-	    const auto channelFound = track.find (names[channel]);
+	    readComponents (track, names[channel], clip.channels[bone][channel]);
+	}
+    }
 
-	    if (channelFound == track.end () || !channelFound->is_object ()) {
+    // an animation's `controllers`: {id, type, origin, angles, enabled}, the keys of the first controller of the puppet
+    // with that id and type (an entry naming none is left out); the track adds them to the controller's own origin and
+    // angles text
+    void readControllerTracks (const json& entry, const Rig& rig, Clip& clip) {
+	clip.controllers.assign (rig.controllers.size (), {});
+
+	for (const auto& track : entry.value ("controllers", json::array ())) {
+	    checkKeys (track, { "id", "type", "origin", "angles", "enabled" }, "an animation's controller");
+
+	    if (!hasNumber (track, "id") || !hasNumber (track, "type")) {
 		continue;
 	    }
 
-	    checkKeys (*channelFound, { "c0", "c1", "c2" }, names[channel]);
+	    const int64_t id = numberField<int64_t> (track, "id", 0);
+	    const double type = track["type"].get<double> ();
 
-	    const char* components[3] = { "c0", "c1", "c2" };
-
-	    for (int component = 0; component < 3; component++) {
-		const auto componentFound = channelFound->find (components[component]);
-
-		if (componentFound != channelFound->end ()) {
-		    clip.channels[bone][channel][component] = readKeys (*componentFound);
+	    for (size_t k = 0; k < rig.controllers.size (); k++) {
+		if (static_cast<int64_t> (rig.controllers[k].bone) != id
+		    || static_cast<double> (rig.controllers[k].type) != type) {
+		    continue;
 		}
+
+		Clip::ControllerTrack& out = clip.controllers[k];
+		out.listed = true;
+		out.disabled = !boolField (track, "enabled", true);
+		readComponents (track, "origin", out.keys[0]);
+		readComponents (track, "angles", out.keys[1]);
+
+		break;
+	    }
+	}
+    }
+
+    // an animation's `blendrules`: {id, target, animation} keys the weight of the rule from the bone with that id to
+    // the target (the last bones with those ids, the first such rule); a rule of a bone whose target controller is off
+    // in this clip, or of a bone that is off, is off too
+    void readRuleTracks (
+	const json& entry, const std::vector<Bone>& bones, const Rig& rig, const std::vector<RuleRecord>& records,
+	Clip& clip
+    ) {
+	clip.rules.assign (records.size (), {});
+
+	for (const auto& track : entry.value ("blendrules", json::array ())) {
+	    if (!hasNumber (track, "id") || !hasNumber (track, "target")) {
+		continue;
+	    }
+
+	    const int64_t id = numberField<int64_t> (track, "id", 0);
+	    const int64_t target = numberField<int64_t> (track, "target", 0);
+	    int64_t bone = -1, aimed = -1;
+
+	    for (size_t k = 0; k < bones.size (); k++) {
+		const int64_t boneId = bones[k].hasId ? bones[k].id : 0;
+
+		bone = boneId == id ? static_cast<int64_t> (k) : bone;
+		aimed = boneId == target ? static_cast<int64_t> (k) : aimed;
+	    }
+
+	    if (bone < 0 || aimed < 0) {
+		continue;
+	    }
+
+	    for (const RuleRecord& record : records) {
+		if (record.bone != bone || record.target != aimed) {
+		    continue;
+		}
+
+		Clip::RuleTrack& out = clip.rules[record.number];
+		bool targeted = false;
+
+		for (size_t k = 0; k < rig.controllers.size (); k++) {
+		    if (rig.controllers[k].bone == bone && rig.controllers[k].type == 0) {
+			targeted = true;
+			out.disabled = out.disabled || clip.controllers[k].disabled;
+		    }
+		}
+
+		if (!targeted) {
+		    out.disabled = clip.disabled[static_cast<size_t> (bone)];
+		}
+
+		out.keys = track.contains ("animation") && track["animation"].is_array ()
+		    ? readKeys (track["animation"])
+		    : std::vector<Key> {};
+
+		break;
 	    }
 	}
     }
@@ -1877,12 +1860,12 @@ namespace {
 
     Clip readClip (
 	const json& entry, const std::vector<Bone>& bones, const std::map<int, uint32_t>& positionOfId,
-	const Channels& channels
+	const Channels& channels, const Rig& rig, const std::vector<RuleRecord>& records
     ) {
 	checkKeys (
 	    entry,
 	    { "id", "name", "mode", "wraploop", "fps", "length", "bones", "smoothing", "stiffness", "events",
-	      "texturechannels" },
+	      "texturechannels", "controllers", "blendrules" },
 	    "an animation"
 	);
 
@@ -1927,6 +1910,8 @@ namespace {
 	    }
 	}
 
+	readControllerTracks (entry, rig, clip);
+	readRuleTracks (entry, bones, rig, records, clip);
 	readClipEvents (entry, clip);
 
 	return clip;
@@ -1934,23 +1919,92 @@ namespace {
 
     std::vector<Clip> readClips (
 	const json& list, const std::vector<Bone>& bones, const std::map<int, uint32_t>& positionOfId,
-	const Channels& channels
+	const Channels& channels, const Rig& rig
     ) {
 	if (!list.is_array ()) {
 	    refuse ("animations has to be a list");
 	}
 
+	const std::vector<RuleRecord> records = blendRecords (bones);
 	std::vector<Clip> clips;
 
 	for (const auto& entry : list) {
-	    clips.push_back (readClip (entry, bones, positionOfId, channels));
+	    clips.push_back (readClip (entry, bones, positionOfId, channels, rig, records));
 	}
 
 	return clips;
     }
 
+    // a bone with a reference pose: a clip that leaves it out holds it at local * pose, one that animates it adds the
+    // pose's translation and angles to the components it has no keys for
+    void
+    writePosedBoneTrack (std::vector<uint8_t>& out, const std::vector<Bone>& bones, size_t bone, const Clip& clip) {
+	// the compiler's own local matrix (its inverse of the parent's world times the bone's), read back for the base
+	const int parent = bones[bone].parent;
+	const glm::mat4 local = parent >= 0
+	    ? multiplyMatrices (compilerInverse (worldOf (bones[static_cast<size_t> (parent)])), worldOf (bones[bone]))
+	    : worldOf (bones[bone]);
+	const std::array<float, 3> localAngles = PuppetMath::eulerOf (local);
+	const glm::mat4& pose = *bones[bone].pose;
+	const glm::mat4 posedLocal = multiplyMatrices (localOf (bones, bone), pose);
+	const std::array<float, 3> posedAngles = PuppetMath::eulerOf (posedLocal);
+	const std::array<float, 3> poseAngles = PuppetMath::eulerOf (pose);
+	const float base[2][3]
+	    = { { local[3].x, local[3].y, local[3].z }, { localAngles[0], localAngles[1], localAngles[2] } };
+	const float shift[2][3]
+	    = { { pose[3].x, pose[3].y, pose[3].z }, { poseAngles[0], poseAngles[1], poseAngles[2] } };
+	const float held[2][3] = { { posedLocal[3].x, posedLocal[3].y, posedLocal[3].z },
+				   { posedAngles[0], posedAngles[1], posedAngles[2] } };
+	std::vector<float> samples[3][3];
+	bool keyed[3] = { false, false, false };
+
+	for (int channel = 0; channel < 3; channel++) {
+	    for (int component = 0; component < 3; component++) {
+		const auto& keys = clip.channels[bone][channel][component];
+
+		if (!keys.empty ()) {
+		    samples[channel][component] = bake (keys, clip.length, clip.loop);
+		    keyed[channel] = true;
+		}
+	    }
+	}
+
+	// in a channel with keys the compiler gives a component without any the default's x for c0 and c1 and its z for
+	// c2 (the compiler hands c1 the first component too); a channel without keys takes the default as it is
+	const auto fallback
+	    = [&keyed] (int channel, int component) { return keyed[channel] && component == 1 ? 0 : component; };
+
+	put<uint32_t> (out, clip.disabled[bone] ? 1 : 0);
+	put<uint32_t> (out, static_cast<uint32_t> ((clip.length + 1) * 36));
+
+	for (int frame = 0; frame <= clip.length; frame++) {
+	    for (int channel = 0; channel < 3; channel++) {
+		for (int component = 0; component < 3; component++) {
+		    const auto& values = samples[channel][component];
+		    float value = 1.0f;
+
+		    if (!clip.animated[bone]) {
+			value = channel == 2 ? 1.0f : held[channel][component];
+		    } else if (channel == 2) {
+			value = values.empty () ? 1.0f : values[frame];
+		    } else {
+			value = base[channel][component]
+			    + (values.empty () ? shift[channel][fallback (channel, component)] : values[frame]);
+		    }
+
+		    put<float> (out, value);
+		}
+	    }
+	}
+    }
+
     void writeBoneTracks (std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Clip& clip) {
 	for (size_t bone = 0; bone < bones.size (); bone++) {
+	    if (bones[bone].pose) {
+		writePosedBoneTrack (out, bones, bone, clip);
+		continue;
+	    }
+
 	    const Rest rest = restOf (bones, bone);
 	    const float base[3][3] = { { rest.origin.x, rest.origin.y, rest.origin.z },
 				       { rest.angles.x, rest.angles.y, rest.angles.z },
@@ -2043,11 +2097,74 @@ namespace {
 	}
     }
 
+    // one track per controller after the bone tracks (the engine reads as many as MDLS has controllers): a controller
+    // the animation lists gets its origin and angles text plus the keys, the others stay where their matrix puts them
+    // (the angles read back from that matrix); the scale is 1
+    void writeControllerTracks (std::vector<uint8_t>& out, const Rig& rig, const Clip& clip) {
+	for (size_t k = 0; k < rig.controllers.size (); k++) {
+	    const Controller& controller = rig.controllers[k];
+	    const Clip::ControllerTrack& track = clip.controllers[k];
+	    const bool listed = track.listed;
+	    std::array<std::array<std::vector<float>, 3>, 2> samples;
+
+	    if (listed) {
+		for (size_t channel = 0; channel < 2; channel++) {
+		    for (size_t component = 0; component < 3; component++) {
+			samples[channel][component] = bake (track.keys[channel][component], clip.length, clip.loop);
+		    }
+		}
+	    }
+
+	    const float base[2][3] = {
+		{ controller.origin.x, controller.origin.y, controller.origin.z },
+		{ controller.angles.x, controller.angles.y, controller.angles.z },
+	    };
+	    const std::array<float, 3> angles = PuppetMath::eulerOf (controllerMatrix (controller));
+	    const float rest[2][3] = {
+		{ controller.rest.x, controller.rest.y, controller.rest.z },
+		{ angles[0], angles[1], angles[2] },
+	    };
+
+	    put<uint32_t> (out, listed && track.disabled ? 1 : 0);
+	    put<uint32_t> (out, static_cast<uint32_t> ((clip.length + 1) * 36));
+
+	    for (int frame = 0; frame <= clip.length; frame++) {
+		for (size_t channel = 0; channel < 2; channel++) {
+		    for (size_t component = 0; component < 3; component++) {
+			put<float> (
+			    out,
+			    listed ? base[channel][component] + samples[channel][component][frame]
+				   : rest[channel][component]
+			);
+		    }
+		}
+
+		for (int axis = 0; axis < 3; axis++) {
+		    put<float> (out, 1.0f);
+		}
+	    }
+	}
+    }
+
+    // one weight track per blend rule record: the animation's keys, zero without any
+    void writeRuleTracks (std::vector<uint8_t>& out, const Clip& clip) {
+	for (const Clip::RuleTrack& track : clip.rules) {
+	    const std::vector<float> samples = bake (track.keys, clip.length, clip.loop, false);
+
+	    put<uint32_t> (out, track.disabled ? 1 : 0);
+	    put<uint32_t> (out, static_cast<uint32_t> (samples.size () * 4));
+
+	    for (const float value : samples) {
+		put<float> (out, value);
+	    }
+	}
+    }
+
     // MDLA0006: clips of baked per frame tracks (origin, angles, scale per bone and frame, `length + 1` frames); a
     // keyed component adds to the rest value for origin and angles and stands for the scale
     void writeAnimations (
-	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const std::vector<Clip>& clips, bool sectionFollows,
-	size_t channelCount = 0
+	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Rig& rig, const std::vector<Clip>& clips,
+	bool sectionFollows, size_t channelCount = 0
     ) {
 	putText (out, "MDLA0006");
 
@@ -2067,6 +2184,8 @@ namespace {
 	    put<uint32_t> (out, static_cast<uint32_t> (bones.size ()));
 
 	    writeBoneTracks (out, bones, clip);
+	    writeControllerTracks (out, rig, clip);
+	    writeRuleTracks (out, clip);
 
 	    put<uint32_t> (out, static_cast<uint32_t> (channelCount));
 
@@ -2595,6 +2714,28 @@ namespace {
 	}
 
 	return skinWorlds;
+    }
+
+    // the posed worlds as the compiler builds them for the IK lengths and the controllers: (parent's * local) * pose,
+    // the pose multiplied last (the skinning's worlds take local * pose first, which rounds differently)
+    std::vector<glm::mat4> placedWorldsOf (const std::vector<Bone>& bones) {
+	std::vector<glm::mat4> worlds (bones.size (), glm::mat4 (1.0f));
+
+	for (size_t i = 0; i < bones.size (); i++) {
+	    const int parent = bones[i].parent;
+	    const glm::mat4 local = localOf (bones, i);
+	    glm::mat4 world = parent >= 0 && static_cast<size_t> (parent) < i
+		? multiplyMatrices (worlds[static_cast<size_t> (parent)], local)
+		: local;
+
+	    if (bones[i].pose) {
+		world = multiplyMatrices (world, *bones[i].pose);
+	    }
+
+	    worlds[i] = world;
+	}
+
+	return worlds;
     }
 
     // the automatic mesh: the vertices are the triangles' corners in first seen order, position (x - w / 2, y - h / 2)
@@ -3154,7 +3295,6 @@ namespace {
 	return meshFlags;
     }
 
-    // one clipping record of the file
     struct ClipRecord {
 	uint64_t id = 0;
 	std::string texture;
@@ -3538,7 +3678,7 @@ namespace {
 	const bool skinning = source.value ("skinning", false);
 
 	std::vector<Bone> bones = readBones (member (puppet, "bones"));
-	const Rig rig = readRig (puppet, bones.size ());
+	Rig rig = readRig (puppet, bones);
 	MeshBuild build;
 
 	build.skinned.assign (bones.size (), false);
@@ -3551,6 +3691,25 @@ namespace {
 	const bool posed = applyReferencePose (puppet, bones);
 	const std::vector<glm::mat4> skinWorlds = skinWorldsOf (bones);
 	const std::vector<glm::mat4> posedWorlds = posed ? skinWorldsOf (bones, true) : skinWorlds;
+
+	// a reference pose moves each target controller as far as it moves the controller's bone (poles stay)
+	if (posed) {
+	    const std::vector<glm::mat4> placed = placedWorldsOf (bones);
+
+	    for (size_t i = 0; i < bones.size (); i++) {
+		bones[i].posedPlace = Vec3 { placed[i][3].x, placed[i][3].y, placed[i][3].z };
+	    }
+
+	    for (Controller& controller : rig.controllers) {
+		if (controller.type == 0 && controller.bone < bones.size ()) {
+		    const Vec3 at = *bones[controller.bone].posedPlace;
+		    const glm::vec4& bind = skinWorlds[controller.bone][3];
+
+		    controller.rest = { controller.origin.x + (at.x - bind.x), controller.origin.y + (at.y - bind.y),
+					controller.origin.z + (at.z - bind.z) };
+		}
+	    }
+	}
 
 	// the original positions go next to the posed ones in the aux block that vertex offsets use
 	build.offsetUsed = posed;
@@ -3617,7 +3776,7 @@ namespace {
 	}
 
 	const auto clips = source.contains ("animations")
-	    ? readClips (source["animations"], bones, build.positionOfId, channels)
+	    ? readClips (source["animations"], bones, build.positionOfId, channels, rig)
 	    : std::vector<Clip> {};
 	std::vector<uint8_t> out;
 
@@ -3651,7 +3810,7 @@ namespace {
 	);
 
 	if (!clips.empty ()) {
-	    writeAnimations (out, bones, clips, !shapes.empty () || posed, channelMesh ? channels.count () : 0);
+	    writeAnimations (out, bones, rig, clips, !shapes.empty () || posed, channelMesh ? channels.count () : 0);
 	}
 
 	if (!shapes.empty ()) {
@@ -3997,6 +4156,18 @@ namespace PuppetMath {
     glm::mat4 inverse (const glm::mat4& matrix) { return compilerInverse (matrix); }
 
     glm::vec4 transform (const glm::mat4& m, const glm::vec4& v) { return transformPoint (m, v); }
+
+    std::array<float, 3> eulerOf (const std::array<float, 9>& m) {
+	const auto at = [&m] (int column, int row) { return m[static_cast<size_t> (column) * 3 + row]; };
+	const float t1 = Ucrt::atan2f (at (0, 1), at (0, 0));
+	const float c2 = std::sqrt (at (1, 2) * at (1, 2) + at (2, 2) * at (2, 2));
+	const float t2 = Ucrt::atan2f (-at (0, 2), c2);
+	const float s1 = Ucrt::sinf (t1);
+	const float c1 = Ucrt::cosf (t1);
+	const float t3 = Ucrt::atan2f (s1 * at (2, 0) - c1 * at (2, 1), c1 * at (1, 1) - s1 * at (1, 0));
+
+	return { t3, t2, t1 };
+    }
 
     glm::mat4 eulerMatrix (const glm::vec3& angles, const glm::vec3& origin) {
 	const float cz = Ucrt::cosf (angles.z), sz = Ucrt::sinf (angles.z);

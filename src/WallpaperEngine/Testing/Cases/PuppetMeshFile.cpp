@@ -52,6 +52,8 @@ struct Options {
     std::vector<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>> records;
     bool skeleton = false;
     bool attachmentsFirst = false;
+    // v26: the flags of the block after the meshes (4 and 8 add their records), one group of mesh lists
+    uint32_t modelFlags = 0;
 };
 
 struct Fixture {
@@ -205,6 +207,52 @@ Fixture puppet (const Options& options = {}) {
 	}
     }
 
+    if (options.version >= 26) {
+	out.u32 (options.modelFlags);
+	out.u32 (1);
+	out.bytes.push_back (static_cast<char> (0xFF));
+	out.bytes.push_back (static_cast<char> (0xFF));
+	out.u32 (2);
+	out.u32 (1);
+	out.u32 (0);
+	out.u32 (2);
+	out.u32 (0);
+	out.u32 (0);
+
+	if (options.modelFlags & 4) {
+	    out.u32 (1);
+
+	    for (int i = 0; i < 35; i++) {
+		out.u32 (0);
+	    }
+	}
+
+	if (options.modelFlags & 8) {
+	    out.u32 (1);
+	    out.u32 (7);
+	    out.u32 (0);
+	    out.text ("set");
+	    out.u32 (0);
+	    out.u8 (0);
+	    out.u8 (0);
+	    out.u8 (0);
+	    out.u8 (0);
+	    out.u32 (1);
+	    out.u32 (9);
+	    out.u32 (0);
+	    out.text ("entry");
+
+	    for (int i = 0; i < 5; i++) {
+		out.f32 (1.0f);
+	    }
+
+	    for (int list = 0; list < 2; list++) {
+		out.u32 (1);
+		out.u32 (0);
+	    }
+	}
+    }
+
     fixture.sections = out.size ();
 
     if (options.attachmentsFirst) {
@@ -306,6 +354,126 @@ TEST_CASE ("MDLS is found among the sections after the meshes in any order") {
 
     const auto first = puppet ({ .skeleton = true });
     CHECK (readPuppetMeshFile (first.bytes)->sections == first.skeleton);
+}
+
+TEST_CASE ("WE 2.9 models (MDLV0026) find their skeleton past the block after the meshes") {
+    for (const uint32_t flags : { 0u, 4u, 8u, 12u }) {
+	CAPTURE (flags);
+	const auto model = puppet ({ .version = 26, .skeleton = true, .modelFlags = flags });
+
+	CHECK (readMdlvMeshes (model.bytes).end == model.sections);
+	CHECK (findPuppetSkeleton (model.bytes) == model.skeleton);
+
+	PuppetRig rig;
+	REQUIRE_NOTHROW (rig.load (model.bytes, model.sections, 1, "test"));
+	CHECK (rig.bones.size () == 1);
+    }
+}
+
+namespace {
+// one bone clip: two samples of the bone track, then everything a v6 clip has after it, and v7's typed blocks
+void appendClip (Builder& out, int version, uint64_t id, uint32_t frames, uint32_t flags, bool block) {
+    out.u32 (static_cast<uint32_t> (id));
+    out.u32 (0);
+    out.text ("clip");
+    out.text ("loop");
+    out.f32 (30.0f);
+    out.u32 (frames);
+    out.u32 (flags);
+    out.u32 (1);
+    out.u32 (0);
+
+    const uint32_t samples = frames + ((version >= 7 && (flags & 0xC) != 0) ? 0 : 1);
+    out.u32 (samples * 9 * 4);
+
+    for (uint32_t sample = 0; sample < samples * 9; sample++) {
+	out.f32 (sample % 9 >= 6 ? 1.0f : 0.0f);
+    }
+
+    out.u32 (0);
+    out.u8 (0);
+    out.u8 (0);
+
+    for (int i = 0; i < 6; i++) {
+	out.f32 (0.0f);
+    }
+
+    out.u8 (0);
+    out.u32 (0);
+
+    if (version >= 7) {
+	out.u32 (block ? 1 : 0);
+
+	if (block) {
+	    out.u32 (3);
+	    out.u32 (1);
+	    out.u32 (4);
+	    out.u32 (0);
+	}
+    }
+}
+
+PuppetRig rigWithClips (int version) {
+    auto model = puppet ({ .version = 26, .skeleton = true, .modelFlags = 4 });
+    Builder out;
+    out.bytes = model.bytes;
+
+    const auto mdla = static_cast<uint32_t> (out.size ());
+    std::memcpy (out.bytes.data () + model.skeleton + 9, &mdla, sizeof (mdla));
+
+    out.text (version >= 7 ? "MDLA0007" : "MDLA0006");
+    const size_t endAt = out.size ();
+    out.u32 (0);
+    out.u32 (2);
+    appendClip (out, version, 5, 2, 4, true);
+    appendClip (out, version, 6, 1, 0, false);
+
+    if (version >= 7) {
+	out.u32 (0);
+    }
+
+    const auto end = static_cast<uint32_t> (out.size ());
+    std::memcpy (out.bytes.data () + endAt, &end, sizeof (end));
+
+    PuppetRig rig;
+    rig.load (out.bytes, model.sections, 1, "test");
+    return rig;
+}
+}
+
+TEST_CASE ("MDLA v7 clips with flag 4 store frameCount samples and wrap to the first, typed blocks are skipped") {
+    const auto rig = rigWithClips (7);
+
+    REQUIRE (rig.clips.size () == 2);
+    CHECK (rig.clips[0].id == 5);
+    CHECK (rig.clips[0].flags == 4);
+    CHECK (rig.clips[0].boneTracks[0].size () == 2);
+    CHECK (puppetSampleCount (rig.clips[0]) == 2);
+    CHECK (puppetNextSample (rig.clips[0], 0) == 1);
+    CHECK (puppetNextSample (rig.clips[0], 1) == 0);
+
+    CHECK (rig.clips[1].id == 6);
+    CHECK (rig.clips[1].boneTracks[0].size () == 2);
+    CHECK (puppetNextSample (rig.clips[1], 1) == 1);
+}
+
+TEST_CASE ("Before MDLA v7 the clip flags 4 and 8 are dropped and every clip has frameCount + 1 samples") {
+    const auto rig = rigWithClips (6);
+
+    REQUIRE (rig.clips.size () == 2);
+    CHECK (rig.clips[0].flags == 0);
+    CHECK (rig.clips[0].boneTracks[0].size () == 3);
+    CHECK (puppetNextSample (rig.clips[0], 2) == 2);
+}
+
+TEST_CASE ("A v7 clip with flag 8 holds its last sample") {
+    PuppetAnimationClip clip;
+    clip.frameCount = 3;
+    clip.flags = 8;
+
+    CHECK (puppetSampleCount (clip) == 3);
+    CHECK (puppetNextSample (clip, 1) == 2);
+    CHECK (puppetNextSample (clip, 2) == 2);
 }
 
 TEST_CASE ("Meshes the header doesn't describe fall back to the stride search") {

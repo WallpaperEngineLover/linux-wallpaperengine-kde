@@ -285,7 +285,6 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 
     this->updateMipMappedFrameBuffer ();
 
-    // after every object
     timeStep ("post processing", [&] { this->renderPostProcessing (); });
     this->feedLeds ();
 }
@@ -373,7 +372,7 @@ void CScene::paintLetterbox () const {
     const GLint right = std::clamp (columnOf (width), 0, static_cast<GLint> (bufferWidth));
     const GLint bottom = std::clamp (rowOf (0.0f), 0, static_cast<GLint> (bufferHeight));
     const GLint top = std::clamp (rowOf (height), 0, static_cast<GLint> (bufferHeight));
-    const glm::vec4& color = this->getCornerColor ();
+    const glm::vec4 color = this->getCornerColor ();
 
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1140,7 +1139,6 @@ glm::mat4 CScene::parentChainMatrix (const Object& object, bool scaled) const {
 	    break;
 	}
 
-	// onto the parent's attachment point first
 	if (current->attachment.has_value ()) {
 	    std::optional<glm::mat4> attachment;
 
@@ -1579,7 +1577,6 @@ void CScene::updateCamera () {
 	zoom = active->getCamera ().zoom->value->getFloat ();
 	fov = active->getCamera ().fov->value->getFloat ();
 
-	// a camera path file drives the camera's transform, zoom and fov
 	const auto& data = active->getObject ();
 	const CObject* parent = data.parent.has_value () ? this->getObject (data.parent.value ()) : nullptr;
 	const glm::mat4 parentWorld
@@ -2633,6 +2630,8 @@ bool CScene::wantsPointerButtons () const {
 
 void CScene::setAudioPolicy (bool muted, std::optional<int> ambientVolume) {
     const std::optional<int> volume = muted ? std::optional<int> (0) : ambientVolume;
+
+    this->m_soundVolumeOverride = volume;
 
     for (const auto& entry : this->m_objects) {
 	if (entry.second->is<Objects::CSound> ()) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,8 @@ nlohmann::json particleSystem (const std::string& name, float x, float y);
 // and, with `swayRadians` above zero, a looping 4 second clip that turns the tip bone to both sides ("sway":
 // plants, hair, banners)
 nlohmann::json swayPuppet (int height, int subdivision, double swayRadians);
+// one entry of a puppet's or model's "animationlayers" with the original's defaults, playing clip `animation`
+nlohmann::json animationLayer (int id, int64_t animation, const std::string& name);
 // A puppet source with a chain of bones through `joints` (the joint positions in the picture's frame, x right, y up
 // from the middle of the picture, root first), `subdivision` as in the automatic mesh, and, when `swayRadians` is
 // above 0, a looping "Sway" clip that turns every bone but the root, each `delayFrames` later than the one before
@@ -68,6 +71,9 @@ nlohmann::json physicsDefaults (int responsiveness);
 // rotation limit ("0 0 radians"), numbers as JavaScript writes them (90 degrees is "6.123233995736766e-17 -1 0")
 std::string directionText (double degrees);
 std::string limitText (double degrees);
+
+// the joints an IK end bone's constraints reach up: their `ikd`, at least 1, else 2
+int ikDepth (const nlohmann::json& constraints);
 
 // The light `object` as another kind (lpoint, lspot, ltube or ldirectional): its own settings stay (colour,
 // intensity, radius, falloff, shadow, ...), the keys only the old kind has go (cones, tube end, cascades, projected

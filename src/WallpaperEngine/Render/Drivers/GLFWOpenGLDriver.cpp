@@ -3,6 +3,7 @@
 #include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/GpuVendor.h"
 
 #include "WallpaperEngine/Render/Drivers/Output/GLFWWindowOutput.h"
 #ifdef ENABLE_X11
@@ -19,7 +20,6 @@
 #include <fstream>
 #include <regex>
 #include <sstream>
-#include <unistd.h>
 
 using namespace WallpaperEngine::Render::Drivers;
 
@@ -32,7 +32,8 @@ static bool isWebProject (const std::filesystem::path& background) {
 
 // dmabuf web frames are imported through EGL, which a GLX context has no display for: --web-frames dmabuf asks for an
 // EGL context, and so does auto when the first wallpaper is a web page (the swap, the cursor and everything else go
-// through GLFW either way). Scenes keep GLX, and so does the NVIDIA proprietary driver, where dmabuf is not trusted
+// through GLFW either way). AMD and Intel take EGL even for scenes, so a web wallpaper swapped in later can still use
+// dmabuf without a new window. The NVIDIA proprietary driver keeps GLX, where dmabuf is not trusted
 static bool wantsEglContext (const ApplicationContext& context) {
     const auto& frames = context.settings.render.webFrames;
 
@@ -40,8 +41,13 @@ static bool wantsEglContext (const ApplicationContext& context) {
 	return true;
     }
 
-    if (frames != "auto" || access ("/proc/driver/nvidia/version", F_OK) == 0) {
+    if (frames != "auto" || WallpaperEngine::Render::GpuVendor::nvidiaDriverLoaded ()) {
 	return false;
+    }
+
+    // AMD's and Intel's Mesa drivers import the browser's dmabufs without the NVIDIA caveats
+    if (GpuVendor::amdOrIntelPresent ()) {
+	return true;
     }
 
     const auto& general = context.settings.general;
@@ -102,7 +108,9 @@ GLFWOpenGLDriver::GLFWOpenGLDriver (const char* windowTitle, ApplicationContext&
 
     // GLFW before 3.3.9 passes EGL_PRESENT_OPAQUE_EXT on X11 too, which the NVIDIA driver rejects
     if (this->m_window == nullptr && eglContext) {
-	sLog.error ("Cannot create an EGL window, using the native context API: web frames go through shared memory");
+	sLog.error (
+	    "Cannot create an EGL window, using the native context API (web frames then go through shared memory)"
+	);
 	glfwWindowHint (GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
 	this->m_window = glfwCreateWindow (640, 480, windowTitle, nullptr, nullptr);
     }

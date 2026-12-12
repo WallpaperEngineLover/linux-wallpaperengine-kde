@@ -92,6 +92,7 @@ public:
     void addFile (const std::string& path, std::vector<uint8_t> data);
 
     [[nodiscard]] std::optional<std::vector<uint8_t>> file (const std::string& path) const;
+    [[nodiscard]] bool hasFile (const std::string& path) const { return m_files.contains (path); }
     [[nodiscard]] std::optional<std::string> fileText (const std::string& path) const;
     void removeFile (const std::string& path);
 

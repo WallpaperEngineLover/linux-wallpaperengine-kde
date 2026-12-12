@@ -231,6 +231,7 @@ private:
     void chainBoundTextures ();
     void addTextureResolutionUniforms ();
     void registerReflectionReceiver ();
+    [[nodiscard]] bool samplesSlot (int index) const;
     struct ShaderRequest {
 	std::string name;
 	TextureMap passTextures;

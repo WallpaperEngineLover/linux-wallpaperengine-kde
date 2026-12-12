@@ -14,4 +14,5 @@ ulimit -c 0
 WLR_RENDER_DRM_DEVICE=$node WLR_RENDERER=gles2 python3 "$here/desktop_session.py" start sway > /dev/null
 trap 'python3 "$here/desktop_session.py" stop sway > /dev/null 2>&1 || true' EXIT
 eval "$(python3 "$here/desktop_session.py" env sway)"
-LWE_ASSETS_DIR=$assets LWE_EDITOR_SMOKE_GL=1 LWE_HEADLESS_DEVICE=$node QT_QPA_PLATFORM=wayland timeout 600 "$editor" --smoke
+# no LWE_HEADLESS_DEVICE: the editor hands the engine the render node of its own EGL display
+LWE_ASSETS_DIR=$assets LWE_EDITOR_SMOKE_GL=1 QT_QPA_PLATFORM=wayland timeout 600 "$editor" --smoke

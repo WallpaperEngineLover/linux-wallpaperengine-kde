@@ -24,8 +24,12 @@ step () {
     echo "$name rc=$rc ($out/$name.log)"
 }
 
+# UBSan writes into the engine's own log, not a report file
 reports () {
-    find "$1" -name "$2.*" -type f 2> /dev/null | wc -l
+    local files lines
+    files=$(find "$1" -name "$2.*" -type f 2> /dev/null | wc -l)
+    lines=$(cat $(find "$1" -name engine.log -type f 2> /dev/null) /dev/null | grep -cE 'runtime error:|ERROR: (Address|Leak)Sanitizer|WARNING: ThreadSanitizer')
+    echo $((files + lines))
 }
 
 # the ScriptLimits test asks for 2^61 bytes on purpose and expects a refusal, the sanitizers abort on that by default

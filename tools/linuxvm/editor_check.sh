@@ -45,7 +45,14 @@ EOF
 
 for platform in $platforms; do
     out=$(sshv ". ~/sessenv; QT_QPA_PLATFORM=$platform timeout 240 $editor --smoke --assets $assets 2>&1 | tail -6")
-    echo "$out" | grep -q "smoke check: PASS" && pass "$platform: the editor's smoke run passes" || fail "$platform: smoke run: $(echo "$out" | tail -3 | tr '\n' '|')"
+    if echo "$out" | grep -q "smoke check: PASS"; then
+        pass "$platform: the editor's smoke run passes"
+    else
+        fail "$platform: smoke run: $(echo "$out" | tail -3 | tr '\n' '|')"
+        # which copies of the X keyboard libraries the failed run loads, and what the session hands it
+        sshv ". ~/sessenv; rm -f /tmp/edlibs.*; QT_QPA_PLATFORM=$platform LD_DEBUG=libs LD_DEBUG_OUTPUT=/tmp/edlibs timeout 240 $editor --smoke --assets $assets >/dev/null 2>&1; grep -h 'calling init: .*xkb' /tmp/edlibs.* | sort -u; env | grep -E '^(LD_|QT_|XKB|GTK_IM|XMODIFIERS)' | sort" \
+            | sed 's/^/     /'
+    fi
 
     sshv ". ~/sessenv; QT_QPA_PLATFORM=$platform timeout 240 $editor --assets $assets --grab \$HOME/edcheck/$platform.png $scene > ~/edcheck/grab-$platform.log 2>&1"
     size=$(sshv "stat -c %s ~/edcheck/$platform.png 2>/dev/null || echo 0")

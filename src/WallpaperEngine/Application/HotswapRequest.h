@@ -19,6 +19,7 @@ enum class Switch { Off, On, Toggle };
 
 struct HotswapRequest {
     std::optional<std::string> path;
+    std::optional<std::string> prepare;
     std::optional<std::string> screen;
     // a layers=1 line makes disabledObjects/enabledObjects a full replacement
     bool layersProvided = false;

@@ -9,6 +9,7 @@
 
 #include <GL/glew.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <thread>
@@ -33,6 +34,8 @@ struct ViewportCapture {
     int xoffset;
     int yoffset;
     float ustart, uend, vstart, vend;
+    WallpaperEngine::Render::OutputWrap wrap;
+    std::array<uint8_t, 3> border;
 };
 
 using ScreenshotPart = std::pair<std::string, glm::ivec4>;
@@ -95,11 +98,13 @@ uint8_t* readWallpaperPixels (WallpaperEngine::Render::CWallpaper& wallpaper, co
     return buffer;
 }
 
+// the output pixel's center in the picture's 0..1 range
+double sampleCenter (const int pixel, const int size, const float start, const float end) {
+    return start + (pixel + 0.5) / size * (end - start);
+}
+
 // sample from the output pixel's center, its left edge truncated 250/1920*1920 to 249
-int firstSample (
-    const int pixel, const int size, const float start, const float end, const int readSize, const int samples
-) {
-    const double center = start + (pixel + 0.5) / size * (end - start);
+int firstSample (const double center, const int readSize, const int samples) {
     return static_cast<int> (std::floor (center * readSize - samples * 0.5 + 0.5));
 }
 
@@ -113,31 +118,57 @@ void blitCapture (
     const int samplesX = std::max (1, static_cast<int> (std::lround (spanX)));
     const int samplesY = std::max (1, static_cast<int> (std::lround (spanY)));
 
-    // the sample origin of a column or a row does not depend on the other axis
+    // the sample origin of a column or a row, and whether it lies past the picture's edge, does not depend on the
+    // other axis
     std::vector<int> originsX (static_cast<size_t> (std::max (capture.vpWidth, 0)));
     std::vector<int> originsY (static_cast<size_t> (std::max (capture.vpHeight, 0)));
+    std::vector<char> borderX (originsX.size ());
+    std::vector<char> borderY (originsY.size ());
 
     for (int x = 0; x < capture.vpWidth; x++) {
-	originsX[static_cast<size_t> (x)]
-	    = firstSample (x, capture.vpWidth, capture.ustart, capture.uend, capture.readWidth, samplesX);
+	const double center = sampleCenter (x, capture.vpWidth, capture.ustart, capture.uend);
+
+	originsX[static_cast<size_t> (x)] = firstSample (center, capture.readWidth, samplesX);
+	borderX[static_cast<size_t> (x)] = WallpaperEngine::Render::showsBorder (center, capture.wrap);
     }
 
     for (int y = 0; y < capture.vpHeight; y++) {
-	originsY[static_cast<size_t> (y)]
-	    = firstSample (y, capture.vpHeight, capture.vstart, capture.vend, capture.readHeight, samplesY);
+	const double center = sampleCenter (y, capture.vpHeight, capture.vstart, capture.vend);
+
+	originsY[static_cast<size_t> (y)] = firstSample (center, capture.readHeight, samplesY);
+	borderY[static_cast<size_t> (y)] = WallpaperEngine::Render::showsBorder (center, capture.wrap);
     }
+
+    const auto source = [&capture] (int index, int size) {
+	return WallpaperEngine::Render::wrappedTexel (index, size, capture.wrap);
+    };
 
     for (int y = 0; y < capture.vpHeight; y++) {
 	for (int x = 0; x < capture.vpWidth; x++) {
+	    const int xfinal = x + capture.xoffset;
+	    // FBOs aren't flipped like the default framebuffer
+	    const int yfinal = capture.yoffset + (vflip ? y : (capture.vpHeight - y - 1));
+
+	    if (yfinal < 0 || yfinal >= height || xfinal < 0 || xfinal >= width) {
+		continue;
+	    }
+
+	    uint8_t* out = bitmap + (yfinal * width + xfinal) * 3;
+
+	    if (borderX[static_cast<size_t> (x)] || borderY[static_cast<size_t> (y)]) {
+		std::copy_n (capture.border.begin (), 3, out);
+		continue;
+	    }
+
 	    const int srcX = originsX[static_cast<size_t> (x)];
 	    const int srcY = originsY[static_cast<size_t> (y)];
 	    int sum[3] = { 0, 0, 0 };
 
 	    for (int sy = 0; sy < samplesY; sy++) {
-		const int row = std::clamp (srcY + sy, 0, capture.readHeight - 1);
+		const int row = source (srcY + sy, capture.readHeight);
 
 		for (int sx = 0; sx < samplesX; sx++) {
-		    const int column = std::clamp (srcX + sx, 0, capture.readWidth - 1);
+		    const int column = source (srcX + sx, capture.readWidth);
 		    const int srcIdx = (row * capture.readWidth + column) * 3;
 
 		    sum[0] += capture.buffer[srcIdx];
@@ -147,15 +178,9 @@ void blitCapture (
 	    }
 
 	    const int count = samplesX * samplesY;
-	    const int xfinal = x + capture.xoffset;
-	    // FBOs aren't flipped like the default framebuffer
-	    const int yfinal = capture.yoffset + (vflip ? y : (capture.vpHeight - y - 1));
 
-	    if (yfinal >= 0 && yfinal < height && xfinal >= 0 && xfinal < width) {
-		for (int channel = 0; channel < 3; channel++) {
-		    bitmap[yfinal * width * 3 + xfinal * 3 + channel]
-			= static_cast<uint8_t> ((sum[channel] + count / 2) / count);
-		}
+	    for (int channel = 0; channel < 3; channel++) {
+		out[channel] = static_cast<uint8_t> ((sum[channel] + count / 2) / count);
 	    }
 	}
     }
@@ -229,7 +254,8 @@ bool WallpaperApplication::exportFrameDmabuf () const {
 
 	    pieces.push_back (
 		{ { wallpaper.renderAdjustedFramebuffer (), wallpaper.getFramebufferWidth (),
-		    wallpaper.getFramebufferHeight (), uvs.x, uvs.y, uvs.z, uvs.w, vflip },
+		    wallpaper.getFramebufferHeight (), uvs.x, uvs.y, uvs.z, uvs.w, vflip, wallpaper.getOutputWrap (),
+		    wallpaper.getCornerColor () },
 		  currentXOffset + area.x,
 		  area.y,
 		  area.z,
@@ -248,7 +274,7 @@ bool WallpaperApplication::exportFrameDmabuf () const {
 
     if (this->m_dmabufExporter == nullptr) {
 	if (!Render::FrameDmabufExporter::available ()) {
-	    sLog.out ("The GPU cannot export dma-bufs here, the pictures go through the CPU");
+	    sLog.out ("The GPU cannot export dma-bufs here (or is NVIDIA), the pictures go through the CPU");
 	    this->m_context.settings.screenshot.dmabufFd = -1;
 	    close (descriptor);
 
@@ -303,7 +329,8 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
 
 	    captures.push_back (
 		{ buffer, wallpaper->getFramebufferWidth (), wallpaper->getFramebufferHeight (), area.z, area.w,
-		  currentXOffset + area.x, area.y, uvs.x, uvs.y, uvs.z, uvs.w }
+		  currentXOffset + area.x, area.y, uvs.x, uvs.y, uvs.z, uvs.w, wallpaper->getOutputWrap (),
+		  wallpaper->getCornerColorBytes () }
 	    );
 	}
 

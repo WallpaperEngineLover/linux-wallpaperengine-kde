@@ -111,30 +111,22 @@ NewWallpaperDialog::NewWallpaperDialog (
 
     layout->addLayout (form);
     m_name = new QLineEdit (defaultName);
-    form->addRow ("Project name", m_name);
 
     if (fromPicture) {
 	m_picture = QImage (file);
 	m_scheme = dominantColour (m_picture);
-	form->addRow ("File", new QLabel (file));
 
-	m_colour = new QPushButton;
-	form->addRow ("Scheme color", m_colour);
-	paintColour ();
-	connect (m_colour, &QPushButton::clicked, this, [this] {
-	    const QColor picked = QColorDialog::getColor (m_scheme, this, "Scheme color");
+	auto* source = new QLabel (QFileInfo (file).fileName ());
 
-	    if (picked.isValid ()) {
-		m_scheme = picked;
-		paintColour ();
-	    }
-	});
+	source->setToolTip (file);
+	form->addRow ("Image", source);
+	form->addRow ("Project name", m_name);
 
 	const QList<QSize> fits = recommendations (m_picture.size ());
 	const bool portrait = m_picture.height () > m_picture.width ();
 	const bool unusual = !m_picture.isNull () && !isUsualResolution (m_picture.size ());
 
-	m_resize = new QCheckBox;
+	m_resize = new QCheckBox ("Resize to");
 	m_resize->setChecked (unusual && resizeByDefault);
 	m_resolutions = new QComboBox;
 
@@ -154,8 +146,14 @@ NewWallpaperDialog::NewWallpaperDialog (
 	    );
 	}
 
-	form->addRow ("Resize image", m_resize);
-	form->addRow ("Resize resolution", m_resolutions);
+	auto* sizeLine = new QHBoxLayout;
+	auto* size = new QWidget;
+
+	sizeLine->setContentsMargins (0, 0, 0, 0);
+	sizeLine->addWidget (m_resize);
+	sizeLine->addWidget (m_resolutions, 1);
+	size->setLayout (sizeLine);
+	form->addRow ("Size", size);
 
 	if (unusual) {
 	    auto* hint = new QLabel (
@@ -167,19 +165,33 @@ NewWallpaperDialog::NewWallpaperDialog (
 			       .arg (m_picture.height ())
 			 : QString (
 			       "Your image has a resolution of %1 x %2 pixels which is not a common display "
-			       "resolution. It's recommended to let Wallpaper Engine resize the image for you."
+			       "resolution. It's recommended to let the editor resize it for you."
 			   )
 			       .arg (m_picture.width ())
 			       .arg (m_picture.height ())
 	    );
 
 	    hint->setWordWrap (true);
-	    layout->addWidget (hint);
+	    form->addRow ("", hint);
 	}
+
+	m_colour = new QPushButton;
+	form->addRow ("Scheme color", m_colour);
+	paintColour ();
+	connect (m_colour, &QPushButton::clicked, this, [this] {
+	    const QColor picked = QColorDialog::getColor (m_scheme, this, "Scheme color");
+
+	    if (picked.isValid ()) {
+		m_scheme = picked;
+		paintColour ();
+	    }
+	});
 
 	m_resolutions->setEnabled (m_resize->isChecked ());
 	connect (m_resize, &QCheckBox::toggled, m_resolutions, &QWidget::setEnabled);
     } else {
+	form->addRow ("Project name", m_name);
+
 	// the original's template list: 2D Scene (with a resolution), 3D Scene, then the install's templates
 	m_templates = new QComboBox;
 	m_templates->addItem ("2D Scene", QString ());

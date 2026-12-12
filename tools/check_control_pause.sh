@@ -5,6 +5,7 @@
 #
 # Usage: tools/check_control_pause.sh <binary> <wallpaper dir> [assets dir]
 set -euo pipefail
+. "$(dirname "$0")/lib/env.sh"
 
 binary=${1:?usage: $0 <binary> <wallpaper dir> [assets dir]}
 wallpaper=${2:?usage: $0 <binary> <wallpaper dir> [assets dir]}
@@ -16,12 +17,24 @@ chmod 700 "$work"
 args=(--window 0x0x640x360 --silent --no-audio-processing --control-file "$work/ctl")
 [ -n "$assets" ] && args+=(--assets-dir "$assets")
 
-XDG_RUNTIME_DIR=$work XDG_SESSION_TYPE=headless WAYLAND_DISPLAY= DISPLAY= \
-    dbus-run-session -- sh -c "echo \$\$ > $work/pid; exec $(printf '%q ' "$binary" "${args[@]}" "$wallpaper")" \
-    > "$work/log" 2>&1 &
+start() {
+    launch_headless_engine "$work" "$binary" "${args[@]}" "$@" "$wallpaper"
+    sleep 14
+    pid=$(cat "$work/pid")
+}
 
-sleep 14
-pid=$(cat "$work/pid")
+expect() {
+    seen=$(grep -E "^(Paused: user|Resumed)$" "$work/log" | tr '\n' ',')
+
+    if [ "$seen" != "$2" ]; then
+        echo "$1: FAIL, saw $seen"
+        exit 1
+    fi
+
+    echo "$1: PASS"
+}
+
+start
 
 for line in pause=on pause=off pause=toggle play=1; do
     echo "$line" > "$work/ctl"
@@ -29,12 +42,20 @@ for line in pause=on pause=off pause=toggle play=1; do
     sleep 4
 done
 
-seen=$(grep -E "^(Paused: user|Resumed)$" "$work/log" | tr '\n' ',')
-expected="Paused: user,Resumed,Paused: user,Resumed,"
+expect "control pause" "Paused: user,Resumed,Paused: user,Resumed,"
 
-if [ "$seen" = "$expected" ]; then
-    echo "control pause: PASS"
-else
-    echo "control pause: FAIL, saw $seen"
-    exit 1
-fi
+kill "$pid"
+wait "$engine_job" || true
+echo on > "$work/paused"
+start --pause-file "$work/paused"
+expect "pause file at startup" "Paused: user,"
+
+echo "$wallpaper" > "$work/ctl"
+kill -USR1 "$pid"
+sleep 8
+expect "swap while paused" "Paused: user,Resumed,Paused: user,"
+
+echo off > "$work/paused"
+kill -USR2 "$pid"
+sleep 2
+expect "pause file off" "Paused: user,Resumed,Paused: user,Resumed,"

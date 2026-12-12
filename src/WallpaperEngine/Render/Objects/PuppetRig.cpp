@@ -28,9 +28,6 @@ using namespace WallpaperEngine::Data::Model;
 using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Data::Utils;
 
-extern float g_Time;
-extern float g_TimeLast;
-
 namespace {
 constexpr uint32_t PuppetClockMirror = 1;
 constexpr uint32_t PuppetClockSingle = 2;
@@ -808,7 +805,7 @@ void readRootMotion (
 	const bool own = (flags & 0x400) != 0;
 	const PuppetAnimationClip& source = own ? clip : clips[record.clip];
 	const uint32_t first = own ? 0 : record.frameStart;
-	const uint32_t last = own ? clip.frameCount : record.frameEnd;
+	const uint32_t last = own ? puppetSampleCount (clip) - 1 : record.frameEnd;
 
 	record.frames.first = samplePuppetBoneChain (rig.bones, source, record.bone, first, first, 0.0f);
 	record.frames.inverseFirst = glm::inverse (glm::mat3 (record.frames.first));
@@ -829,13 +826,36 @@ void readClipEvents (const BinaryReader& reader, PuppetAnimationClip& clip) {
     }
 }
 
+// MDLA v7 (WE 2.9), after the events: typed blocks (type, a u32, byte size, data), none of them is played here
+bool skipClipBlocks (const BinaryReader& reader) {
+    const uint32_t blocks = reader.nextUInt32 ();
+
+    if (!reader.fits (blocks, 3 * sizeof (uint32_t))) {
+	return false;
+    }
+
+    for (uint32_t block = 0; block < blocks; block++) {
+	reader.skipUInt32 ();
+	reader.skipUInt32 ();
+	const uint32_t bytes = reader.nextUInt32 ();
+
+	if (bytes > reader.remaining ()) {
+	    return false;
+	}
+
+	reader.base ().seekg (bytes, std::ios::cur);
+    }
+
+    return true;
+}
+
 // the tracks of one clip, `version` of the section deciding which of them follow the bone tracks; false once a
 // track does not match the layout
 bool readClipBody (
     const BinaryReader& reader, PuppetAnimationClip& clip, const std::vector<PuppetAnimationClip>& clips,
     const PuppetBoneSet& rig, int version, uint32_t flags, uint32_t boneCount, uint32_t meshCount
 ) {
-    const uint32_t sampleCount = clip.frameCount + 1;
+    const uint32_t sampleCount = puppetSampleCount (clip.frameCount, flags);
     bool valid = true;
 
     readBoneTracks (reader, clip, boneCount, sampleCount, valid);
@@ -875,6 +895,10 @@ bool readClipBody (
 	readClipEvents (reader, clip);
     }
 
+    if (version >= 7 && valid) {
+	valid = skipClipBlocks (reader);
+    }
+
     return valid;
 }
 
@@ -909,7 +933,8 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 	clip.mode = reader.nextNullTerminatedString ();
 	clip.fps = reader.nextFloat ();
 	clip.frameCount = reader.nextUInt32 ();
-	const uint32_t flags = reader.nextUInt32 ();
+	// 4 and 8 only mean something from v7 on (WE 2.9 masks them off below)
+	const uint32_t flags = reader.nextUInt32 () & (version >= 7 ? ~0u : ~PuppetClipNoEndSample);
 	const uint32_t boneCount = reader.nextUInt32 ();
 
 	// the loader takes the clip's own bone count and compares it with nothing: a clip may name
@@ -937,7 +962,8 @@ std::vector<PuppetAnimationClip> parsePuppetAnimationClips (
 	clips.push_back (std::move (clip));
     }
 
-    if (clips.size () == clipCount && static_cast<size_t> (reader.base ().tellg ()) != sectionEnd) {
+    // v7 puts records after the clips that nothing here reads, the section's end skips them
+    if (version < 7 && clips.size () == clipCount && static_cast<size_t> (reader.base ().tellg ()) != sectionEnd) {
 	sLog.error (
 	    "Puppet MDLA clips end at ", static_cast<size_t> (reader.base ().tellg ()), " but the section ends at ",
 	    sectionEnd
@@ -1562,7 +1588,7 @@ std::vector<PuppetLayerSample> PuppetRig::blendLayers (
 	const int frame0 = std::clamp (static_cast<int> (time / frameTime), 0, lastFrame);
 	PuppetLayerSample sample { .clip = &clip,
 				   .frame0 = static_cast<uint32_t> (frame0),
-				   .frame1 = std::min (static_cast<uint32_t> (frame0 + 1), clip.frameCount),
+				   .frame1 = puppetNextSample (clip, static_cast<uint32_t> (frame0)),
 				   .alpha = std::fmod (time, frameTime) / frameTime,
 				   .weight = puppetLayerWeight (candidate, duration),
 				   .additive = candidate.additive };
@@ -1616,7 +1642,9 @@ std::vector<PuppetLayerSample> PuppetRig::blendLayers (
     return samples;
 }
 
-void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* host) {
+void PuppetRig::updatePose (
+    const glm::mat4& objectWorld, const float time, const float frameStep, PuppetRootMotionHost* host
+) {
     if (this->bones.empty ()) {
 	return;
     }
@@ -1624,8 +1652,8 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
     // WE's layer blend (2.8.42, models): bones start at the MDLS rest pose, each visible
     // layer steps its clock (dt * rate) and blends towards its clip's sample or adds its difference
     // from rest when additive; bones flagged off in a clip keep what they have
-    const float dt = this->clockTime < 0.0f ? 0.0f : std::max (g_Time - this->clockTime, 0.0f);
-    this->clockTime = g_Time;
+    const float dt = this->clockTime < 0.0f ? 0.0f : std::max (time - this->clockTime, 0.0f);
+    this->clockTime = time;
 
     const size_t count = this->bones.size ();
     const size_t extraCount = this->extras.size ();
@@ -1661,7 +1689,9 @@ void PuppetRig::updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* 
     }
 
     // root motion may have moved the object, WE takes the world matrix again for the bones
-    this->composePose (animatedParents, animatedLocals, host != nullptr ? host->rootMotionWorld () : objectWorld);
+    this->composePose (
+	animatedParents, animatedLocals, host != nullptr ? host->rootMotionWorld () : objectWorld, frameStep
+    );
     this->updateMorphWeights (samples);
     this->updateDrawOrder (samples);
     this->updateBoneAlpha (samples);
@@ -1851,10 +1881,11 @@ void PuppetRig::applyRootMotion (
 }
 
 void PuppetRig::composePose (
-    const std::vector<int>& parents, const std::vector<glm::mat4>& locals, const glm::mat4& objectWorld
+    const std::vector<int>& parents, const std::vector<glm::mat4>& locals, const glm::mat4& objectWorld,
+    const float frameStep
 ) {
     const size_t count = parents.size ();
-    const float dt = std::max (g_Time - g_TimeLast, 0.0f);
+    const float dt = std::max (frameStep, 0.0f);
 
     // WE swaps the current and previous scene matrices first, so whatever a script wrote into the current
     // ones last frame is what the physics compares against

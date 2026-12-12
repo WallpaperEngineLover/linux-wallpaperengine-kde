@@ -32,6 +32,7 @@ public:
     void setVolume (double volume);
 
     void setSpeed (double speed);
+    void applyPlaybackSettings () override;
 
     /** a playlist with videosequence plays its videos to the end instead of looping them */
     void setLoop (bool loop);

@@ -1,4 +1,5 @@
 #include "EditorWindow.h"
+#include "DmabufImporter.h"
 
 #include "AddAssetDialog.h"
 #include "CameraPathDialog.h"
@@ -23,6 +24,7 @@
 #include "WallpaperEngine/Editor/CharacterSheet.h"
 #include "WallpaperEngine/Editor/ModelCompiler.h"
 #include "WallpaperEngine/Editor/PuppetCompiler.h"
+#include "WallpaperEngine/Editor/SkeletalIkPreview.h"
 #include "WallpaperEngine/Editor/SkeletalModel.h"
 #include "WallpaperEngine/Editor/TextureChannels.h"
 #include "WallpaperEngine/Editor/UnusedAssets.h"
@@ -43,6 +45,7 @@
 #include "WallpaperEngine/Data/Assets/Package.h"
 #include "WallpaperEngine/Data/Parsers/PackageParser.h"
 #include "WallpaperEngine/Data/Utils/AtomicFile.h"
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
 #include "WallpaperEngine/Editor/EffectPackager.h"
 #include "WallpaperEngine/Editor/FbxReader.h"
@@ -154,6 +157,7 @@ using WallpaperEngine::Editor::ProjectBuilder;
 using WallpaperEngine::Editor::readText;
 using WallpaperEngine::Editor::stringField;
 using WallpaperEngine::Editor::tryReadBytes;
+using WallpaperEngine::Editor::tryReadText;
 
 namespace Editor {
 namespace {
@@ -543,6 +547,15 @@ void EditorWindow::createPreview () {
 	&& (QGuiApplication::platformName () == "wayland" || QGuiApplication::platformName () == "xcb"
 	    || QGuiApplication::platformName () == "wayland-egl")
     );
+
+    if (m_preview->dmabuf ()) {
+	if (const auto node = DmabufImporter::sharingNode ()) {
+	    m_preview->setRenderNode (*node);
+	} else {
+	    m_preview->setDmabuf (false);
+	}
+    }
+
     connect (m_preview, &PreviewRenderer::dmabufFrame, this, &EditorWindow::showDmabufFrame);
     connect (m_preview, &PreviewRenderer::rendered, this, [this] (const QImage& image) {
 	if (m_viewport->glBacked ()) {
@@ -2069,7 +2082,6 @@ void EditorWindow::buildWorkshopMenu () {
 void EditorWindow::buildHelpMenu () {
     using namespace Colours;
 
-    // ---- Help: the original's documentation pages
     auto* help = menuBar ()->addMenu ("Help");
     const struct {
 	const char* label;
@@ -3322,7 +3334,13 @@ bool EditorWindow::renderPreviewNow (QImage* image, QString* error) {
     m_previewTimer->stop ();
     applyPreviewMode ();
     m_preview->render (*m_project, m_folder, previewSize ());
-    loop.exec ();
+
+    // a render that cannot start (no assets folder) fails inside render (), before the loop could see the quit; a
+    // picture handed over inside render () is the running engine's last one, the loop waits for the new one
+    if (failure.isEmpty ()) {
+	loop.exec ();
+    }
+
     disconnect (ok);
     disconnect (bad);
 
@@ -3818,7 +3836,7 @@ namespace {
 }
 
 std::optional<ImportImageDialog::Previous> EditorWindow::previousImport (const QString& name) const {
-    if (m_project == nullptr || name.isEmpty () || !currentFile ("materials/" + name.toStdString () + ".tex")) {
+    if (m_project == nullptr || name.isEmpty () || !hasFile ("materials/" + name.toStdString () + ".tex")) {
 	return std::nullopt;
     }
 
@@ -4041,7 +4059,7 @@ int EditorWindow::importImage (
 
     try {
 	const std::string material
-	    = freeImageName (wanted, [this] (const std::string& path) { return currentFile (path).has_value (); });
+	    = freeImageName (wanted, [this] (const std::string& path) { return hasFile (path); });
 	const auto known = m_project->filePaths ();
 	const int id = m_project->addImage (material, image, options, origin, cropOffset);
 
@@ -4090,7 +4108,7 @@ int EditorWindow::addImageFile (const QString& path, QString* error) {
 	const auto known = m_project->filePaths ();
 	const std::string name
 	    = freeImageName (QFileInfo (path).completeBaseName ().toStdString (), [this] (const std::string& file) {
-		  return currentFile (file).has_value ();
+		  return hasFile (file);
 	      });
 	WallpaperEngine::Editor::TextureOptions sheetOptions;
 
@@ -4221,8 +4239,7 @@ int EditorWindow::addModelFile (const QString& path, QString* error, const Impor
 	    const auto known3D = m_project->filePaths ();
 	    const std::string name3D
 		= freeImageName (QFileInfo (path).completeBaseName ().toStdString (), [this] (const std::string& file) {
-		      return currentFile (file).has_value ()
-			  || currentFile ("models/" + file + "/" + file + ".mdl").has_value ();
+		      return hasFile (file) || hasFile ("models/" + file + "/" + file + ".mdl");
 		  });
 	    std::map<std::string, WallpaperEngine::Editor::ProjectBuilder::ModelTexture> pictures;
 	    std::map<std::string, WallpaperEngine::Editor::ProjectBuilder::ModelMaterialPick> picks;
@@ -4282,8 +4299,7 @@ int EditorWindow::addModelFile (const QString& path, QString* error, const Impor
 	const auto known = m_project->filePaths ();
 	const std::string name
 	    = freeImageName (QFileInfo (path).completeBaseName ().toStdString (), [this] (const std::string& file) {
-		  return currentFile (file).has_value ()
-		      || currentFile ("models/" + file + "/" + file + ".mdl").has_value ();
+		  return hasFile (file) || hasFile ("models/" + file + "/" + file + ".mdl");
 	      });
 	const QSize scene = sceneSize ();
 	const int id = m_project->addModel (
@@ -5857,7 +5873,7 @@ int EditorWindow::applyCharacterSheet (int id, const WallpaperEngine::Editor::Te
     try {
 	const auto known = m_project->filePaths ();
 	const std::string fresh = freeImageName (name.toStdString () + "_sheet", [this] (const std::string& file) {
-	    return currentFile (file).has_value ();
+	    return hasFile (file);
 	});
 	const int added = m_project->addImage (fresh, sheet);
 
@@ -5915,7 +5931,7 @@ bool EditorWindow::applyForegroundSeparation (
 
 	const auto known = m_project->filePaths ();
 	const std::string fresh = freeImageName (name.toStdString () + "_foreground", [this] (const std::string& file) {
-	    return currentFile (file).has_value ();
+	    return hasFile (file);
 	});
 	const int added = m_project->addImage (fresh, foreground, options);
 
@@ -5994,20 +6010,16 @@ void EditorWindow::configureModel (int id) {
     }
 
     try {
-	const std::string text (fbx->begin (), fbx->end ());
-	const auto compiled = WallpaperEngine::Editor::compileSkeletalFbx (
-	    text, json { { "editor", editor } }.dump (), true, [] (const std::string&) { return std::string (); },
-	    [this] (const std::string& path) -> std::optional<std::string> {
-		const auto file = currentFile (path);
-
-		if (!file) {
-		    return std::nullopt;
-		}
-
-		return std::string (file->begin (), file->end ());
-	    }
-	);
-	ModelEditorDialog::Input input = ModelEditorDialog::inputFrom (compiled);
+	// shared: the dialog's callbacks each hold a copy of compileWith
+	const auto text = std::make_shared<const std::string> (fbx->begin (), fbx->end ());
+	const auto readProject = [this] (const std::string& path) { return currentText (path); };
+	const auto compileWith = [text, readProject] (const json& keys) {
+	    return WallpaperEngine::Editor::compileSkeletalFbx (
+		*text, json { { "editor", keys } }.dump (), true, [] (const std::string&) { return std::string (); },
+		readProject
+	    );
+	};
+	ModelEditorDialog::Input input = ModelEditorDialog::inputFrom (compileWith (editor));
 
 	if (input.animations.empty ()) {
 	    QMessageBox::information (this, "Configure Model", "This model has no animations.");
@@ -6021,36 +6033,97 @@ void EditorWindow::configureModel (int id) {
 	};
 
 	input.editor = editor;
-	input.addFbx = [this, stem] () -> std::string {
-	    const QString file = QFileDialog::getOpenFileName (this, "Add FBX File", {}, "FBX files (*.fbx)");
-	    QFile source (file);
+	input.animationsWith = [compileWith, editor] (const std::vector<std::string>& files) {
+	    json keys = editor;
 
-	    if (file.isEmpty () || !source.open (QIODevice::ReadOnly)) {
+	    keys.erase ("clips");
+	    keys["additionalfiles"] = files;
+
+	    return ModelEditorDialog::inputFrom (compileWith (keys)).animations;
+	};
+	input.inProject = [this] (const std::string& file) { return hasFile (file); };
+	input.ikPoses
+	    = [compileWith] (const json& keys) { return WallpaperEngine::Editor::ikPoses (compileWith (keys)); };
+	input.layers = object->contains ("animationlayers") && (*object)["animationlayers"].is_array ()
+	    ? (*object)["animationlayers"]
+	    : json::array ();
+	input.firstLayerId = m_project->scene ().nextId ();
+	bool addedFbx = false;
+	input.addFbx = [this, stem, &addedFbx] () -> std::string {
+	    const QString file = QFileDialog::getOpenFileName (this, "Add FBX File", {}, "FBX files (*.fbx)");
+	    const auto read = file.isEmpty () ? std::nullopt : tryReadBytes (file.toStdString ());
+
+	    if (!read) {
 		return {};
 	    }
 
-	    const QByteArray bytes = source.readAll ();
+	    const std::vector<uint8_t>& content = *read;
 	    const std::string folder = stem.substr (0, stem.find_last_of ('/') + 1);
-	    const std::string target = folder + QFileInfo (file).fileName ().toStdString ();
+	    const QFileInfo info (file);
+	    std::string target = folder + info.fileName ().toStdString ();
 
-	    editProjectFile (target, std::vector<uint8_t> (bytes.begin (), bytes.end ()));
-	    m_project->scene ().joinLast ();
+	    // the compiler reads further files from the project only: copied next to the model, under a free name when
+	    // another file (the model's own .fbx) already has this one
+	    for (int n = 2;; n++) {
+		if (!hasFile (target) || currentFile (target) == content) {
+		    break;
+		}
+
+		target = folder + info.completeBaseName ().toStdString () + "_" + std::to_string (n) + "."
+		    + info.suffix ().toStdString ();
+	    }
+
+	    editProjectFile (target, content);
+
+	    // every file added in one session of the dialog is one step, separate from what came before it
+	    if (addedFbx) {
+		m_project->scene ().joinLast ();
+	    }
+
+	    addedFbx = true;
 
 	    return target;
 	};
 
-	ModelEditorDialog dialog (input, this);
+	const json layersBefore = input.layers;
+	ModelEditorDialog dialog (std::move (input), this);
 	QString error;
 
-	if (dialog.exec () == QDialog::Accepted && !applyModelEditor (modelPath, dialog.editor (), &error)) {
-	    QMessageBox::warning (this, "Configure Model", error);
+	if (dialog.exec () != QDialog::Accepted) {
+	    return;
 	}
+
+	if (!applyModelEditor (modelPath, dialog.editor (), &error, addedFbx)) {
+	    QMessageBox::warning (this, "Configure Model", error);
+
+	    return;
+	}
+
+	applyModelLayers (id, dialog.animationLayers (), layersBefore);
     } catch (const std::exception& failure) {
 	QMessageBox::warning (this, "Configure Model", failure.what ());
     }
 }
 
-bool EditorWindow::applyModelEditor (const std::string& modelPath, const json& editor, QString* error) {
+void EditorWindow::applyModelLayers (int id, const json& layers, const json& before) {
+    if (layers == before) {
+	return;
+    }
+
+    if (layers.empty ()) {
+	m_project->scene ().eraseProperty (id, "animationlayers");
+    } else {
+	m_project->scene ().setProperty (id, "animationlayers", layers);
+    }
+
+    m_project->scene ().joinLast ();
+    rebuildObjects ();
+    schedulePreview ();
+}
+
+bool EditorWindow::applyModelEditor (
+    const std::string& modelPath, const json& editor, QString* error, bool joinPrevious
+) {
     try {
 	const std::string stem = modelPath.substr (0, modelPath.find_last_of ('.'));
 	const auto fbx = currentFile (stem + ".fbx");
@@ -6078,19 +6151,16 @@ bool EditorWindow::applyModelEditor (const std::string& modelPath, const json& e
 	    [name] (const std::string& material) {
 		return WallpaperEngine::Editor::defaultMaterialPath ("materials/models/" + name, material);
 	    },
-	    [this] (const std::string& path) -> std::optional<std::string> {
-		const auto file = currentFile (path);
-
-		if (!file) {
-		    return std::nullopt;
-		}
-
-		return std::string (file->begin (), file->end ());
-	    }
+	    [this] (const std::string& path) { return currentText (path); }
 	);
 	const std::string sidecarText = WallpaperEngine::Editor::writeStyled (sidecar);
 
 	editProjectFile (stem + ".json", std::vector<uint8_t> (sidecarText.begin (), sidecarText.end ()));
+
+	if (joinPrevious) {
+	    m_project->scene ().joinLast ();
+	}
+
 	editProjectFile (modelPath, compiled.mdl);
 	m_project->scene ().joinLast ();
 	m_texturePictures.clear ();
@@ -6667,16 +6737,9 @@ namespace {
 
 void EditorWindow::setWarpAnimationLayer (int id, const PuppetWarpDialog::Settings& settings) {
     if (settings.sway || !settings.channels.empty ()) {
-	const json layer = { { "additive", false },
-			     { "animation", 1 },
-			     { "blend", 1.0 },
-			     { "blendin", false },
-			     { "blendout", false },
-			     { "blendtime", 0.5 },
-			     { "id", m_project->scene ().nextId () },
-			     { "name", settings.sway ? "Sway" : "Channels" },
-			     { "rate", 1.0 },
-			     { "visible", true } };
+	const json layer = WallpaperEngine::Editor::ObjectTemplates::animationLayer (
+	    m_project->scene ().nextId (), 1, settings.sway ? "Sway" : "Channels"
+	);
 
 	m_project->scene ().setProperty (id, "animationlayers", json::array ({ layer }));
     } else if (
@@ -6853,9 +6916,8 @@ bool EditorWindow::duplicateLayerTexture (int id, QString* error) {
 
     const std::string fresh
 	= freeImageName (QFileInfo (name).fileName ().toStdString () + "_copy", [this] (const std::string& file) {
-	      return currentFile ("materials/" + file + ".tex").has_value ()
-		  || currentFile ("materials/" + file + ".json").has_value ()
-		  || currentFile ("models/" + file + ".json").has_value ();
+	      return hasFile ("materials/" + file + ".tex") || hasFile ("materials/" + file + ".json")
+		  || hasFile ("models/" + file + ".json");
 	  });
 
     material["passes"][0]["textures"][0] = fresh;
@@ -9472,10 +9534,26 @@ std::optional<std::vector<uint8_t>> EditorWindow::diskFile (const std::string& p
     return tryReadBytes (*m_folder / path);
 }
 
-std::optional<std::vector<uint8_t>> EditorWindow::currentFile (const std::string& path) const {
-    const auto bytes = m_project->file (path);
+std::optional<std::string> EditorWindow::currentText (const std::string& path) const {
+    if (auto text = m_project->fileText (path)) {
+	return text;
+    }
 
-    return bytes ? bytes : diskFile (path);
+    return m_folder ? tryReadText (*m_folder / path) : std::nullopt;
+}
+
+std::optional<std::vector<uint8_t>> EditorWindow::currentFile (const std::string& path) const {
+    if (auto bytes = m_project->file (path)) {
+	return bytes;
+    }
+
+    return diskFile (path);
+}
+
+bool EditorWindow::hasFile (const std::string& path) const {
+    std::error_code error;
+
+    return m_project->hasFile (path) || (m_folder && std::filesystem::is_regular_file (*m_folder / path, error));
 }
 
 void EditorWindow::editProjectFile (const std::string& path, std::vector<uint8_t> bytes, bool coalesce) {
@@ -9660,7 +9738,6 @@ void EditorWindow::rebuildObjectsNow () {
 	    if (visible == object.end () || visible->is_boolean ()) {
 		const bool shown = visible == object.end () || visible->get<bool> ();
 
-		// the eye of the original: clicking it shows or hides the layer
 		item->setData (2, Qt::UserRole, shown);
 	    } else {
 		item->setText (2, "bound");
@@ -11323,6 +11400,7 @@ void EditorWindow::leaveVideoMode () {
     m_preview->stop ();
     m_videoLive = false;
     m_video.reset ();
+    m_picture = QImage ();
     m_videoDirty = false;
     setSimpleLayout (false);
 
@@ -11349,7 +11427,7 @@ bool EditorWindow::openVideoFolder (const std::filesystem::path& folder, QString
 	return false;
     }
 
-    if (settings->type == "web") {
+    if (settings->type == WallpaperEngine::Editor::VideoWallpaper::ProjectType::Web) {
 	if (!std::filesystem::is_regular_file (folder / settings->file)) {
 	    if (error != nullptr) {
 		*error = "the web page " + QString::fromStdString ((folder / settings->file).string ()) + " is missing";
@@ -11364,7 +11442,6 @@ bool EditorWindow::openVideoFolder (const std::filesystem::path& folder, QString
 	m_videoInfo = {};
 	m_videoDirty = false;
 	m_folder = folder;
-	m_videoPanel->setWeb (true);
 	m_leftTabs->setTabText (m_projectTab, "Web page");
 	m_videoPanel->setSettings (*m_video);
 	enterVideoMode ();
@@ -11382,6 +11459,10 @@ bool EditorWindow::openVideoFolder (const std::filesystem::path& folder, QString
 	return true;
     }
 
+    if (settings->type == WallpaperEngine::Editor::VideoWallpaper::ProjectType::Image) {
+	return openPictureFolder (folder, *settings, error);
+    }
+
     const auto info = VW::probe (folder / settings->file);
 
     if (!info.ok) {
@@ -11394,38 +11475,98 @@ bool EditorWindow::openVideoFolder (const std::filesystem::path& folder, QString
 	return false;
     }
 
-    m_videoPanel->setWeb (false);
     m_viewport->setEmptyText ("no preview");
     m_leftTabs->setTabText (m_projectTab, "Video");
 
     m_video = *settings;
     m_videoInfo = info;
+    finishMediaOpen (
+	folder,
+	QString ("%1  -  %2 x %3, %4 fps, %5 s, %6, %7")
+	    .arg (QString::fromStdString (settings->file))
+	    .arg (info.width)
+	    .arg (info.height)
+	    .arg (info.fps, 0, 'f', 1)
+	    .arg (info.duration, 0, 'f', 1)
+	    .arg (QString::fromStdString (info.codec))
+	    .arg (info.hasAudio ? "with sound" : "no sound"),
+	"video"
+    );
+
+    return true;
+}
+
+// what opening a video or a picture project ends with, once m_video and m_videoInfo are set
+void EditorWindow::finishMediaOpen (const std::filesystem::path& folder, const QString& info, const QString& kind) {
     m_videoDirty = false;
     m_folder = folder;
     m_videoPanel->setSettings (*m_video);
     enterVideoMode ();
-    m_videoPanel->setInfo (QString ("%1  -  %2 x %3, %4 fps, %5 s, %6, %7")
-			       .arg (QString::fromStdString (settings->file))
-			       .arg (info.width)
-			       .arg (info.height)
-			       .arg (info.fps, 0, 'f', 1)
-			       .arg (info.duration, 0, 'f', 1)
-			       .arg (QString::fromStdString (info.codec))
-			       .arg (info.hasAudio ? "with sound" : "no sound"));
+    m_videoPanel->setInfo (info);
     showVideoFrame (m_videoFraction);
     rememberProject (folder);
     updateActions ();
-    statusBar ()->showMessage ("video wallpaper " + QString::fromStdString (folder.string ()));
+    statusBar ()->showMessage (kind + " wallpaper " + QString::fromStdString (folder.string ()));
 
     if (m_videoLive) {
 	refreshPreview ();
     }
+}
+
+bool EditorWindow::openPictureFolder (
+    const std::filesystem::path& folder, const WallpaperEngine::Editor::VideoWallpaper::Settings& settings,
+    QString* error
+) {
+    QImageReader reader (QString::fromStdString ((folder / settings.file).string ()));
+
+    // .jfif is a jpeg the suffix does not name
+    reader.setDecideFormatFromContent (true);
+
+    const QImage picture = reader.read ();
+
+    if (picture.isNull ()) {
+	if (error != nullptr) {
+	    *error = "the picture " + QString::fromStdString ((folder / settings.file).string ())
+		+ " cannot be read: " + reader.errorString ();
+	}
+
+	return false;
+    }
+
+    m_viewport->setEmptyText ("no preview");
+    m_leftTabs->setTabText (m_projectTab, "Picture");
+
+    m_video = settings;
+    m_videoInfo = {};
+    m_videoInfo.ok = true;
+    m_videoInfo.width = picture.width ();
+    m_videoInfo.height = picture.height ();
+    m_picture = picture;
+    finishMediaOpen (
+	folder,
+	QString ("%1  -  %2 x %3")
+	    .arg (QString::fromStdString (settings.file))
+	    .arg (picture.width ())
+	    .arg (picture.height ()),
+	"picture"
+    );
 
     return true;
 }
 
 void EditorWindow::showVideoFrame (double fraction) {
     if (!m_video || isWebProject ()) {
+	return;
+    }
+
+    if (isPictureProject ()) {
+	if (!m_videoLive) {
+	    m_image = m_picture;
+	    m_viewport->setSceneSize ({ m_videoInfo.width, m_videoInfo.height });
+	    m_viewport->setSelection (std::nullopt);
+	    m_viewport->setImage (m_image);
+	}
+
 	return;
     }
 
@@ -11492,22 +11633,32 @@ bool EditorWindow::setVideoSettings (const WallpaperEngine::Editor::VideoWallpap
     return true;
 }
 
+namespace {
+    // preview.jpg, unless a picture wallpaper's own picture has that name (in any case: on Windows it is one file)
+    std::string previewNameFor (const std::string& mainFile) {
+	const bool taken = WallpaperEngine::Data::Utils::lowerCase (mainFile) == "preview.jpg";
+
+	return taken ? "preview_thumb.jpg" : "preview.jpg";
+    }
+}
+
 bool EditorWindow::useVideoFrameAsPreview () {
     if (!m_video || !m_folder || m_image.isNull ()) {
 	return false;
     }
 
-    const QString target = QString::fromStdString ((*m_folder / "preview.jpg").string ());
+    const std::string name = previewNameFor (m_video->file);
+    const QString target = QString::fromStdString ((*m_folder / name).string ());
 
     std::error_code ignored;
 
-    std::filesystem::remove (*m_folder / "preview.jpg", ignored);
+    std::filesystem::remove (*m_folder / name, ignored);
 
     if (!m_image.convertToFormat (QImage::Format_RGB32).save (target, "JPEG", 90)) {
 	return false;
     }
 
-    m_video->preview = "preview.jpg";
+    m_video->preview = name;
     m_videoDirty = true;
     m_videoPanel->setSettings (*m_video);
     updateActions ();
@@ -11518,7 +11669,7 @@ bool EditorWindow::useVideoFrameAsPreview () {
 bool EditorWindow::replaceVideo (const QString& path, QString* error) {
     namespace VW = WallpaperEngine::Editor::VideoWallpaper;
 
-    if (!m_video || isWebProject () || !m_folder) {
+    if (!isPlainVideoProject () || !m_folder) {
 	if (error != nullptr) {
 	    *error = "no video project";
 	}
@@ -11614,7 +11765,7 @@ bool EditorWindow::newVideoWallpaper (const QString& videoPath, const QString& t
 }
 
 bool EditorWindow::optimizeVideoQuick (QString* error, bool* skipped) {
-    if (!m_video || isWebProject () || !m_folder) {
+    if (!isPlainVideoProject () || !m_folder) {
 	if (error != nullptr) {
 	    *error = "no video project";
 	}
@@ -11796,9 +11947,9 @@ bool EditorWindow::newWebWallpaper (const QString& pagePath, const QString& titl
 }
 
 bool EditorWindow::useWebPreview (const QString& imagePath, QString* error) {
-    if (!isWebProject () || !m_folder) {
+    if ((!isWebProject () && !isPictureProject ()) || !m_folder) {
 	if (error != nullptr) {
-	    *error = "no web wallpaper";
+	    *error = "no web or picture wallpaper";
 	}
 
 	return false;
@@ -11818,12 +11969,13 @@ bool EditorWindow::useWebPreview (const QString& imagePath, QString* error) {
 	picture = picture.scaledToWidth (640, Qt::SmoothTransformation);
     }
 
+    const std::string name = previewNameFor (m_video->file);
     std::error_code ignored;
 
-    std::filesystem::remove (*m_folder / "preview.jpg", ignored);
+    std::filesystem::remove (*m_folder / name, ignored);
 
     if (!picture.convertToFormat (QImage::Format_RGB32)
-	     .save (QString::fromStdString ((*m_folder / "preview.jpg").string ()), "JPEG", 90)) {
+	     .save (QString::fromStdString ((*m_folder / name).string ()), "JPEG", 90)) {
 	if (error != nullptr) {
 	    *error = "the preview picture could not be written";
 	}
@@ -11831,10 +11983,13 @@ bool EditorWindow::useWebPreview (const QString& imagePath, QString* error) {
 	return false;
     }
 
-    m_video->preview = "preview.jpg";
+    m_video->preview = name;
     m_videoDirty = true;
     m_videoPanel->setSettings (*m_video);
-    showWebPreview ();
+
+    if (isWebProject ()) {
+	showWebPreview ();
+    }
     updateActions ();
 
     return true;
@@ -11884,7 +12039,7 @@ bool EditorWindow::setWebProperties (const json& properties, QString* error) {
 }
 
 void EditorWindow::chooseWebPreview () {
-    if (!isWebProject ()) {
+    if (!isWebProject () && !isPictureProject ()) {
 	return;
     }
 
@@ -12144,7 +12299,7 @@ void EditorWindow::chooseReplaceVideo () {
 }
 
 void EditorWindow::optimizeVideo () {
-    if (!m_video || isWebProject () || !m_folder) {
+    if (!isPlainVideoProject () || !m_folder) {
 	return;
     }
 
@@ -12333,8 +12488,9 @@ bool EditorWindow::exportWallpaperFolder (const std::filesystem::path& folder, Q
 	try {
 	    const BusyCopy busy (
 		statusBar (),
-		isWebProject () ? "copying the page into the wallpaper folder..."
-				: "copying the video into the wallpaper folder..."
+		isWebProject ()           ? "copying the page into the wallpaper folder..."
+		    : isPictureProject () ? "copying the picture into the wallpaper folder..."
+					  : "copying the video into the wallpaper folder..."
 	    );
 
 	    if (isWebProject ()) {
@@ -13510,7 +13666,15 @@ void EditorWindow::handToWeManager (bool asNewItem) {
 
 // the original's Project Settings window: title, scheme colour, preview picture (capture the preview or import a file),
 // the scene's resolution, then what the Workshop page needs (description, genre tags, content rating)
-void EditorWindow::askProjectDetails () {
+QImage EditorWindow::projectSettingsPicture () {
+    QImage picture;
+
+    askProjectDetails (&picture);
+
+    return picture;
+}
+
+void EditorWindow::askProjectDetails (QImage* grabInstead) {
     if (m_project == nullptr) {
 	return;
     }
@@ -13611,16 +13775,17 @@ void EditorWindow::askProjectDetails () {
     previewRow->addWidget (thumbnail);
     previewRow->addLayout (previewButtons);
     resolution->addWidget (width);
-    resolution->addWidget (new QLabel ("X"));
+    resolution->addWidget (new QLabel (QString::fromUtf8 ("\u00d7")));
     resolution->addWidget (height);
+    resolution->addStretch (1);
 
-    form->addRow (new QLabel ("General"));
+    form->addRow (formHeading ("General"));
     form->addRow ("Title", title);
     form->addRow ("Scheme color", colour);
     form->addRow ("Preview image", previewRow);
-    form->addRow (new QLabel ("Scene"));
+    form->addRow (formHeading ("Scene"));
     form->addRow ("Resolution", resolution);
-    form->addRow (new QLabel ("Workshop"));
+    form->addRow (formHeading ("Workshop"));
     form->addRow ("Description", description);
     form->addRow ("Genre tags", tags);
     form->addRow ("Content rating", rating);
@@ -13628,6 +13793,14 @@ void EditorWindow::askProjectDetails () {
     auto* buttons = okCancelBox (&dialog);
 
     form->addRow (buttons);
+
+    if (grabInstead != nullptr) {
+	dialog.show ();
+	QApplication::processEvents ();
+	*grabInstead = dialog.grab ().toImage ();
+
+	return;
+    }
 
     if (dialog.exec () == QDialog::Accepted) {
 	Details chosen;

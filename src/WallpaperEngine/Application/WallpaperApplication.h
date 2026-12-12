@@ -31,6 +31,10 @@
 #include <set>
 #include <thread>
 
+namespace WallpaperEngine::Render {
+class CWallpaper;
+}
+
 namespace WallpaperEngine::Application {
 struct HotswapRequest;
 
@@ -49,6 +53,7 @@ public:
     void runWebHost ();
 
     [[nodiscard]] const std::map<std::string, ProjectUniquePtr>& getBackgrounds () const;
+    [[nodiscard]] bool isProjectLoaded (uint64_t projectId) const;
     [[nodiscard]] ApplicationContext& getContext () const;
     void update (Render::Drivers::Output::OutputViewport* viewport);
     [[nodiscard]] const WallpaperEngine::Render::Drivers::Output::Output& getOutput () const;
@@ -77,6 +82,7 @@ private:
     void loadBackgrounds ();
     [[nodiscard]] ProjectUniquePtr
     loadBackground (const std::string& bg, const WallpaperEngine::Data::JSON::JSON* userPreset = nullptr);
+    void armScreenshot ();
     [[nodiscard]] const WallpaperEngine::Data::JSON::JSON*
     playlistItemPreset (const std::string& screen, const std::filesystem::path& path) const;
     void setupProperties ();
@@ -141,6 +147,8 @@ private:
     void initializePlaylists ();
     void updatePlaylists ();
     void checkHotswapRequest ();
+    void checkPauseFile ();
+    void setUserPause (bool paused, bool cutPlayIn);
     struct OverrideSnapshot;
     [[nodiscard]] std::optional<std::filesystem::path> hotswapControlFile () const;
     [[nodiscard]] OverrideSnapshot takeOverrides (const HotswapTarget& target);
@@ -227,7 +235,9 @@ private:
     [[nodiscard]] glm::vec2 resolveScreenOffset (const std::string& screen) const;
     [[nodiscard]] WallpaperEngine::Render::WallpaperState::Alignment
     resolveScreenAlignment (const std::string& screen) const;
-    [[nodiscard]] glm::vec4 resolveScreenCornerColor (const std::string& screen) const;
+    [[nodiscard]] std::optional<glm::vec4> resolveScreenCornerColor (const std::string& screen) const;
+    [[nodiscard]] WallpaperEngine::Render::WallpaperState::TextureUVsScaling
+    resolveScreenScaling (const std::string& screen) const;
     [[nodiscard]] ImageAdjustments
     resolveScreenImageAdjustments (const std::string& screen, const Project& project) const;
     [[nodiscard]] glm::ivec2 resolveScreenRenderSize (const std::string& screen) const;
@@ -235,8 +245,16 @@ private:
     [[nodiscard]] ApplicationContext::SpanGroup* findSpanGroup (const std::string& screen);
     void installWallpaper (
 	const std::string& screen, const Project& project, const std::filesystem::path& path, bool holdPrevious,
-	bool animate = false
+	bool animate = false, std::shared_ptr<::WallpaperEngine::Render::CWallpaper> prebuilt = nullptr
     );
+    [[nodiscard]] std::shared_ptr<::WallpaperEngine::Render::CWallpaper> buildScreenWallpaper (
+	const std::string& screen, const Project& project, const std::filesystem::path& path, bool muted = false
+    );
+    void prepareBackgrounds (const HotswapTarget& target, const std::string& path);
+    void runPendingPrepare ();
+    [[nodiscard]] std::optional<std::filesystem::path> prepareReadyFile () const;
+    void reportPrepare (bool built, const std::string& path);
+    static void warmWallpaper (WallpaperEngine::Render::CWallpaper& wallpaper, const glm::ivec2& size);
     [[nodiscard]] std::optional<std::string> resolveHotswapScreen (const std::string& name) const;
     [[nodiscard]] bool hotswapReaches (const HotswapTarget& target, const std::string& screen) const;
 
@@ -248,9 +266,6 @@ private:
     std::unique_ptr<WallpaperEngine::Audio::AudioContext> m_audioContext = nullptr;
     std::unique_ptr<WallpaperEngine::Audio::Drivers::SDLAudioDriver> m_audioDriver = nullptr;
     std::unique_ptr<WallpaperEngine::Audio::Drivers::Recorders::PlaybackRecorder> m_audioRecorder = nullptr;
-    // the recorder replaced by ensureAudioCapture(), the outgoing wallpaper's passes still point into it
-    std::unique_ptr<WallpaperEngine::Audio::Drivers::Recorders::PlaybackRecorder> m_previousAudioRecorder = nullptr;
-    bool m_audioCapturing = false;
     // the driver goes last: the render context's upload threads hold GL contexts of its display
     std::unique_ptr<WallpaperEngine::Render::Drivers::VideoDriver> m_videoDriver = nullptr;
     std::unique_ptr<WallpaperEngine::Render::RenderContext> m_renderContext = nullptr;
@@ -259,6 +274,29 @@ private:
     std::unique_ptr<WallpaperEngine::Media::MediaSource> m_mediaSource = nullptr;
     std::mt19937 m_playlistRng { std::random_device {}() };
     std::atomic<bool> m_hotswapRequested { false };
+    // what a wallpaper's build reads and nothing changes afterwards: a prepared one built with others is not shown
+    struct BuildInputs {
+	bool expandCanvas = false;
+	bool repairAssets = false;
+	Data::Assets::TextureFlags clamp = {};
+	glm::ivec2 renderSize {};
+
+	bool operator== (const BuildInputs&) const = default;
+    };
+    [[nodiscard]] BuildInputs buildInputs (const std::string& screen) const;
+    struct StagedBackground {
+	std::string path;
+	ProjectUniquePtr project;
+	// declared after the project it refers to, so it is destroyed first
+	std::shared_ptr<::WallpaperEngine::Render::CWallpaper> wallpaper;
+	BuildInputs inputs;
+    };
+    [[nodiscard]] bool
+    canShowStaged (const std::string& screen, const StagedBackground& staged, const HotswapRequest& request) const;
+    std::map<std::string, StagedBackground> m_staged;
+    std::vector<std::pair<HotswapTarget, std::string>> m_pendingPrepares;
+    std::atomic<bool> m_pauseFileChanged { true };
+    bool m_pauseFileRead = false;
     bool m_isPaused = false;
     bool m_inputSuspended = false;
     enum PauseReason : uint32_t {

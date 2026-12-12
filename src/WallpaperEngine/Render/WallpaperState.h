@@ -32,6 +32,8 @@ public:
     };
 
     static std::optional<TextureUVsScaling> parseScalingMode (const std::string& value);
+    /** an alignment setting (0-100, zoom 0-200) as WE keeps it: times its float 0.01, so 20 is a hair under 0.2 */
+    static float alignmentFraction (float percent) { return percent * 0.0099999998f; }
 
     WallpaperState (const TextureUVsScaling& textureUVsMode, const uint32_t& clampMode);
 
@@ -72,8 +74,11 @@ public:
     [[nodiscard]] float getOffsetY () const;
 
     void setOffset (float offsetX, float offsetY);
+    // the hotswap zoom and offset over UVs (ustart, uend, vstart, vend) that already show the whole frame
+    [[nodiscard]] glm::vec4 zoomedAndOffset (glm::vec4 uvs) const;
 
     void setAlignment (const Alignment& alignment);
+    [[nodiscard]] const Alignment& getAlignment () const { return m_alignment; }
 
     [[nodiscard]] int getViewportWidth () const;
     [[nodiscard]] int getViewportHeight () const;

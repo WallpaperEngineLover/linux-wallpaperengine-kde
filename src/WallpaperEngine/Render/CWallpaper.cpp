@@ -502,8 +502,9 @@ WallpaperEngine::Input::MouseClickStatus CWallpaper::cursorRightClick () const {
 
 glm::vec4 CWallpaper::getOutputUVs () const {
     if (this->rendersAtOutputSize ()) {
-	return this->m_state.isVFlipped () ? glm::vec4 { 0.0f, 1.0f, 0.0f, 1.0f }
-					   : glm::vec4 { 0.0f, 1.0f, 1.0f, 0.0f };
+	const glm::vec4 whole
+	    = this->m_state.isVFlipped () ? glm::vec4 { 0.0f, 1.0f, 0.0f, 1.0f } : glm::vec4 { 0.0f, 1.0f, 1.0f, 0.0f };
+	return this->zoomsOutputFrame () ? this->m_state.zoomedAndOffset (whole) : whole;
     }
 
     const auto uvs = this->m_state.getTextureUVs ();
@@ -545,8 +546,7 @@ void CWallpaper::render (
 	? std::nullopt
 	: std::optional (this->getContext ().getOutput ().getFullHeight ());
     this->m_cursorViewport = this->toCursorSpace (sceneViewport);
-    this->m_supersampling
-	= this->rendersAtOutputSize () ? this->supersamplingFor ({ sceneViewport.z, sceneViewport.w }) : 1;
+    this->m_supersampling = this->supersamples () ? this->supersamplingFor ({ sceneViewport.z, sceneViewport.w }) : 1;
     // the scene reads the visible region from these while it renders
     this->updateUVs (sceneViewport, vflip);
 
@@ -715,14 +715,16 @@ void CWallpaper::drawOutputQuad (const int supersample) {
 	glSamplerParameteri (this->m_outputSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
 
-    const uint32_t clamp = this->m_state.getClampingMode ();
-    const GLint wrap = (clamp & TextureFlags_ClampUVs) ? GL_CLAMP_TO_EDGE
-	: (clamp & TextureFlags_ClampUVsBorder)        ? GL_CLAMP_TO_BORDER
-						       : GL_REPEAT;
+    const OutputWrap outputWrap = this->getOutputWrap ();
+    const GLint wrap = outputWrap == OutputWrap::Edge ? GL_CLAMP_TO_EDGE
+	: outputWrap == OutputWrap::Border            ? GL_CLAMP_TO_BORDER
+						      : GL_REPEAT;
 
     glSamplerParameteri (this->m_outputSampler, GL_TEXTURE_WRAP_S, wrap);
     glSamplerParameteri (this->m_outputSampler, GL_TEXTURE_WRAP_T, wrap);
-    glSamplerParameterfv (this->m_outputSampler, GL_TEXTURE_BORDER_COLOR, &this->m_cornerColor.x);
+    const glm::vec4 corner = this->getCornerColor ();
+
+    glSamplerParameterfv (this->m_outputSampler, GL_TEXTURE_BORDER_COLOR, &corner.x);
     glBindSampler (0, this->m_outputSampler);
 
     // a sampler2D and a sampler3D on the same unit is an invalid draw even when the LUT is never read
@@ -784,7 +786,15 @@ void CWallpaper::setOffset (float offsetX, float offsetY) { this->m_state.setOff
 
 void CWallpaper::setAlignment (const WallpaperState::Alignment& alignment) { this->m_state.setAlignment (alignment); }
 
-void CWallpaper::setCornerColor (const glm::vec4& color) { this->m_cornerColor = color; }
+std::array<uint8_t, 3> CWallpaper::getCornerColorBytes () const {
+    const glm::vec4 color = this->getCornerColor ();
+    const auto toByte
+	= [] (float value) { return static_cast<uint8_t> (std::lround (std::clamp (value, 0.0f, 1.0f) * 255.0f)); };
+
+    return { toByte (color.r), toByte (color.g), toByte (color.b) };
+}
+
+void CWallpaper::setCornerColor (const std::optional<glm::vec4>& color) { this->m_cornerColor = color; }
 
 void CWallpaper::setImageAdjustments (const ImageAdjustments& adjustments) {
     this->m_imageAdjustments = adjustments;
@@ -947,11 +957,11 @@ const std::filesystem::path& CWallpaper::getSceneFile () const { return this->m_
 std::unique_ptr<CWallpaper> CWallpaper::fromWallpaper (
     const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
     const std::filesystem::path& resolvedBackgroundPath, const WallpaperState::TextureUVsScaling& scalingMode,
-    const uint32_t& clampMode, const glm::ivec2& maxRenderSize
+    const uint32_t& clampMode, const glm::ivec2& maxRenderSize, const bool muted
 ) {
     if (wallpaper.is<Scene> ()) {
 	return std::make_unique<WallpaperEngine::Render::Wallpapers::CScene> (
-	    wallpaper, context, audioContext, scalingMode, clampMode
+	    wallpaper, context, audioContext, scalingMode, clampMode, muted
 	);
     }
 

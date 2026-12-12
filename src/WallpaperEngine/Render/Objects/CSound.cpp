@@ -74,6 +74,8 @@ CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
 	this->registerProperty (name, *setting->value);
     }
 
+    this->m_screenVolumeOverride = scene.soundVolumeOverride ();
+
     this->m_lastStartSilent = this->m_startSilent;
     this->m_lastVolume
 	= this->m_sound.volume && this->m_sound.volume->value ? this->m_sound.volume->value->getFloat () : 1.0f;

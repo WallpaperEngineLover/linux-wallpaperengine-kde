@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,8 @@
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#include <unistd.h>
 
 namespace WallpaperEngine::Data::Utils {
 namespace FileIoDetail {
@@ -44,6 +47,25 @@ namespace FileIoDetail {
 
 	return std::ifstream (path, std::ios::binary);
     }
+}
+
+// all of `bytes` to a descriptor, again after a signal; false on an error or a write that takes nothing
+inline bool writeAll (int descriptor, std::string_view bytes) {
+    while (!bytes.empty ()) {
+	const ssize_t wrote = ::write (descriptor, bytes.data (), bytes.size ());
+
+	if (wrote < 0 && errno == EINTR) {
+	    continue;
+	}
+
+	if (wrote <= 0) {
+	    return false;
+	}
+
+	bytes.remove_prefix (static_cast<size_t> (wrote));
+    }
+
+    return true;
 }
 
 // the whole file, nothing when it cannot be opened

@@ -39,6 +39,10 @@ EGLDisplay openDisplay () {
     queryDevices (count, devices.data (), &count);
 
     const char* wanted = std::getenv ("LWE_HEADLESS_DEVICE");
+
+    if (wanted != nullptr && *wanted == 0) {
+	wanted = nullptr;
+    }
     std::vector<std::pair<EGLDeviceEXT, std::string>> candidates;
 
     for (const auto device : devices) {

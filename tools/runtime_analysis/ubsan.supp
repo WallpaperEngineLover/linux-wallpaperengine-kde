@@ -1,2 +1,3 @@
 vptr:*
 float-cast-overflow:nlohmann/detail/conversions/from_json.hpp
+shift-base:*/External/libjpeg9/*

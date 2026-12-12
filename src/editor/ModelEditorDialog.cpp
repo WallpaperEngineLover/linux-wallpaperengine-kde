@@ -8,8 +8,11 @@
 #include <numbers>
 #include <ranges>
 #include <sstream>
+#include <string_view>
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -21,8 +24,11 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -32,20 +38,41 @@
 #include <utility>
 
 #include "EditorHelpers.h"
+#include "EditorTheme.h"
+#include "IkConstraintBox.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
 #include "WallpaperEngine/Editor/ObjectTemplates.h"
 #include "WallpaperEngine/Editor/PuppetMath.h"
 #include "WallpaperEngine/Editor/SkeletalModel.h"
 
+using WallpaperEngine::Editor::boolField;
 using WallpaperEngine::Editor::hasBoolean;
 using WallpaperEngine::Editor::hasNumber;
 using WallpaperEngine::Editor::hasString;
+using WallpaperEngine::Editor::stringField;
 
 using json = nlohmann::json;
 
 namespace Editor {
 namespace {
     constexpr double pi = std::numbers::pi;
+    // the bone setting each Simulation mode entry turns on, by index
+    constexpr std::array<const char*, 5> MODE_KEYS { nullptr, "se", "re", "ik", "ikce" };
+    // the mode only a joint inside a chain may take besides none
+    constexpr int CONSTRAINED_MODE = 4;
+    constexpr const char* IK_ONLY_HERE
+	= "Only linux-wallpaperengine-kde supports inverse kinematics on 3D models. Wallpaper Engine ignores it: there "
+	  "the bones follow the animation as if this was not set.";
+
+    // an entry only this engine plays: red in the list, with the reason as its tooltip
+    void markLweOnly (QComboBox* box, int index) {
+	box->setItemData (index, Colours::danger, Qt::ForegroundRole);
+	box->setItemData (index, IK_ONLY_HERE, Qt::ToolTipRole);
+    }
+
+    double numberOf (const nlohmann::json& value, double fallback) {
+	return value.is_number () ? value.get<double> () : fallback;
+    }
 
     std::array<double, 3> wordsOf (const json& value) {
 	std::array<double, 3> out { 0, 0, 0 };
@@ -185,6 +212,10 @@ public:
 	skin ();
 	fit ();
 	update ();
+    }
+
+    [[nodiscard]] std::array<double, 3> bonePosition (size_t bone) const {
+	return bone < m_pose.size () ? position (bone) : std::array<double, 3> { 0, 0, 0 };
     }
 
     void setPose (const std::vector<std::array<float, 16>>& pose) {
@@ -714,6 +745,17 @@ ModelEditorDialog::ModelEditorDialog (Input input, QWidget* parent) : QDialog (p
     readEvents (editor);
     readConstraints (editor);
 
+    if (m_input.layers.is_array ()) {
+	for (const json& layer : m_input.layers) {
+	    if (layer.is_object ()) {
+		m_layers.push_back (layer);
+		m_nextLayerId = std::max (m_nextLayerId, layer.value ("id", 0) + 1);
+	    }
+	}
+    }
+
+    m_nextLayerId = std::max (m_nextLayerId, m_input.firstLayerId);
+
     auto* layout = new QVBoxLayout (this);
 
     buildLayout (layout);
@@ -869,6 +911,13 @@ void ModelEditorDialog::buildLayout (QVBoxLayout* layout) {
     playRow->addWidget (m_play);
     playRow->addWidget (m_frameSlider, 1);
     playRow->addWidget (m_frameLabel);
+
+    if (m_input.ikPoses) {
+	m_solveIk = new QCheckBox ("Solve IK");
+	m_solveIk->setToolTip ("Show the clips with the bones' IK solved, as a scene plays them");
+	playRow->addWidget (m_solveIk);
+    }
+
     side->addLayout (playRow);
     body->addWidget (tabs, 3);
     body->addLayout (side, 2);
@@ -877,6 +926,8 @@ void ModelEditorDialog::buildLayout (QVBoxLayout* layout) {
     buildAttachmentTab (tabs);
     buildEventTab (tabs);
     buildConstraintTab (tabs);
+    buildLayerTab (tabs);
+    buildTransitionTab (tabs);
 }
 
 void ModelEditorDialog::connectSignals () {
@@ -884,7 +935,8 @@ void ModelEditorDialog::connectSignals () {
     connect (m_view, &SkeletonView::surfacePicked, this, [this] (int bone, double x, double y, double z) {
 	const int at = m_attachmentList->currentRow ();
 
-	if (m_tabs->currentIndex () != 1 || at < 0 || static_cast<size_t> (bone) >= m_input.bones.size ()) {
+	if (m_tabs->currentIndex () != AttachmentsTab || at < 0
+	    || static_cast<size_t> (bone) >= m_input.bones.size ()) {
 	    return;
 	}
 
@@ -915,7 +967,18 @@ void ModelEditorDialog::connectSignals () {
 	    );
 	}
     });
-    connect (m_tabs, &QTabWidget::currentChanged, this, [this] { updateMarkers (); });
+    connect (m_tabs, &QTabWidget::currentChanged, this, [this] (int tab) {
+	if (tab == BlendLayersTab || tab == TransitionsTab) {
+	    showLayer ();
+	}
+
+	updateMarkers ();
+	solveIk ();
+    });
+
+    if (m_solveIk != nullptr) {
+	connect (m_solveIk, &QCheckBox::toggled, this, [this] { solveIk (); });
+    }
     connect (m_animationList, &QListWidget::currentRowChanged, this, [this] (int row) {
 	if (row >= 0 && static_cast<size_t> (row) < m_input.animations.size ()) {
 	    showPreview (
@@ -942,9 +1005,11 @@ void ModelEditorDialog::buildFooter (QVBoxLayout* layout, const json& editor) {
     auto* buttons = okCancelBox (this);
 
     layout->addWidget (buttons);
+    refreshFiles ();
     refreshClips ();
     refreshAttachments ();
     refreshEvents ();
+    refreshLayers ();
 
     if (!m_input.animations.empty ()) {
 	showPreview (m_input.animations.front ().name, 0, m_input.animations.front ().length);
@@ -978,19 +1043,59 @@ void ModelEditorDialog::showPreview (const std::string& animation, int start, in
     previewFrame (m_shownStart);
 }
 
-void ModelEditorDialog::setTab (int tab) { m_tabs->setCurrentIndex (tab); }
+void ModelEditorDialog::setTab (Tab tab) { m_tabs->setCurrentIndex (tab); }
 
 void ModelEditorDialog::clickView (double x, double y) { m_view->clickAt ({ x, y }); }
 
 QSize ModelEditorDialog::viewSize () const { return m_view->size (); }
+
+std::array<double, 3> ModelEditorDialog::bonePosition (size_t bone) const { return m_view->bonePosition (bone); }
 
 void ModelEditorDialog::previewFrame (int frame) {
     if (m_shown == nullptr || frame < 0 || static_cast<size_t> (frame) >= m_shown->poses.size ()) {
 	return;
     }
 
-    m_view->setPose (m_shown->poses[static_cast<size_t> (frame)]);
+    const auto solved = m_solved.find (m_shown->id);
+
+    if (solved != m_solved.end () && static_cast<size_t> (frame) < solved->second.size ()) {
+	m_view->setPose (solved->second[static_cast<size_t> (frame)]);
+    } else {
+	m_view->setPose (m_shown->poses[static_cast<size_t> (frame)]);
+    }
+
     m_frameLabel->setText (QString ("Frame %1").arg (frame));
+}
+
+// a solve compiles the whole model: done again only when the keys changed since the last one
+void ModelEditorDialog::solveIk () {
+    if (m_solveIk != nullptr && m_solveIk->isChecked ()) {
+	json keys = editor ();
+
+	if (keys != m_solvedFor) {
+	    QApplication::setOverrideCursor (Qt::WaitCursor);
+
+	    // a compile that fails on these keys turns the solve off instead of retrying it at every tab change
+	    try {
+		m_solved = m_input.ikPoses (keys);
+		m_solvedFor = std::move (keys);
+	    } catch (const std::exception&) {
+		m_solved.clear ();
+		m_solvedFor.reset ();
+
+		const QSignalBlocker blocker (m_solveIk);
+
+		m_solveIk->setChecked (false);
+	    }
+
+	    QApplication::restoreOverrideCursor ();
+	}
+    } else {
+	m_solved.clear ();
+	m_solvedFor.reset ();
+    }
+
+    previewFrame (m_frameSlider->value ());
 }
 
 void ModelEditorDialog::updateMarkers () {
@@ -1005,9 +1110,9 @@ void ModelEditorDialog::updateMarkers () {
 	);
     }
 
-    m_view->setMarkers (markers, m_tabs->currentIndex () == 1 ? m_attachmentList->currentRow () : -1);
+    m_view->setMarkers (markers, m_tabs->currentIndex () == AttachmentsTab ? m_attachmentList->currentRow () : -1);
 
-    if (m_tabs->currentIndex () == 1 && m_attachmentList->currentRow () >= 0) {
+    if (m_tabs->currentIndex () == AttachmentsTab && m_attachmentList->currentRow () >= 0) {
 	const std::string& bone = m_attachments[static_cast<size_t> (m_attachmentList->currentRow ())].bone;
 	const auto found = std::find (m_input.bones.begin (), m_input.bones.end (), bone);
 
@@ -1023,19 +1128,19 @@ void ModelEditorDialog::previewBonePicked (int bone) {
     const QString name = QString::fromStdString (m_input.bones[static_cast<size_t> (bone)]);
 
     switch (m_tabs->currentIndex ()) {
-	case 0:
+	case AnimationTab:
 	    if (m_clipList->currentRow () >= 0) {
 		m_clipRoot->setCurrentIndex (std::max (0, m_clipRoot->findData (name)));
 	    }
 
 	    break;
-	case 1:
+	case AttachmentsTab:
 	    if (m_attachmentList->currentRow () >= 0) {
 		m_attachmentBone->setCurrentIndex (std::max (0, m_attachmentBone->findText (name)));
 	    }
 
 	    break;
-	case 3:
+	case ConstraintsTab:
 	    m_boneList->setCurrentRow (bone);
 
 	    break;
@@ -1111,29 +1216,20 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
     left->addWidget (new QLabel ("FBX files"));
     m_fileList = new QListWidget;
 
-    for (const std::string& file : m_files) {
-	m_fileList->addItem (QString::fromStdString (file));
-    }
-
     left->addWidget (m_fileList);
 
     auto* addFile = new QPushButton ("Add FBX File");
     auto* removeFile = new QPushButton ("Remove");
 
     connect (addFile, &QPushButton::clicked, this, [this] {
-	const std::string file = m_input.addFbx ? m_input.addFbx () : std::string ();
-
-	if (!file.empty () && std::find (m_files.begin (), m_files.end (), file) == m_files.end ()) {
-	    m_files.push_back (file);
-	    m_fileList->addItem (QString::fromStdString (file));
-	}
+	addFbxFile (m_input.addFbx ? m_input.addFbx () : std::string ());
     });
     connect (removeFile, &QPushButton::clicked, this, [this] {
 	const int at = m_fileList->currentRow ();
 
 	if (at >= 0) {
 	    m_files.erase (m_files.begin () + at);
-	    delete m_fileList->takeItem (at);
+	    reloadAnimations ();
 	}
     });
     left->addWidget (addFile);
@@ -1246,6 +1342,101 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 	}
     });
     tabs->addTab (page, "Animation");
+}
+
+void ModelEditorDialog::addFbxFile (const std::string& file) {
+    if (!file.empty () && std::find (m_files.begin (), m_files.end (), file) == m_files.end ()) {
+	m_files.push_back (file);
+	reloadAnimations ();
+    }
+}
+
+QString ModelEditorDialog::fileLabel (int row) const {
+    const QListWidgetItem* item = m_fileList->item (row);
+
+    return item != nullptr ? item->text () : QString ();
+}
+
+bool ModelEditorDialog::presetAllowed (const std::string& bone, const std::string& preset) {
+    const auto found = std::find (m_input.bones.begin (), m_input.bones.end (), bone);
+    const int index = m_preset->findData (QString::fromStdString (preset));
+
+    if (found == m_input.bones.end () || index < 0) {
+	return false;
+    }
+
+    m_boneList->setCurrentRow (static_cast<int> (found - m_input.bones.begin ()));
+    showConstraint ();
+
+    const auto* model = qobject_cast<QStandardItemModel*> (m_preset->model ());
+
+    return m_preset->isEnabled () && model != nullptr && model->item (index)->isEnabled ();
+}
+
+// a further file the project does not hold is listed, but the compiler skips it, so are its animations
+void ModelEditorDialog::refreshFiles () {
+    const int at = m_fileList->currentRow ();
+
+    m_fileList->clear ();
+
+    for (const std::string& file : m_files) {
+	const bool missing = m_input.inProject && !m_input.inProject (file);
+
+	m_fileList->addItem (QString::fromStdString (missing ? file + " (not in the project)" : file));
+    }
+
+    m_fileList->setCurrentRow (std::min (at, m_fileList->count () - 1));
+}
+
+// the animation list after the further files changed: the new files' animations join it at once, a removed file's
+// leave it (clips and events that name them stay, like the original keeps them in the json)
+void ModelEditorDialog::reloadAnimations () {
+    refreshFiles ();
+
+    if (!m_input.animationsWith) {
+	return;
+    }
+
+    std::vector<Animation> animations;
+
+    try {
+	animations = m_input.animationsWith (m_files);
+    } catch (const std::exception&) {
+	return;
+    }
+
+    const int row = m_animationList->currentRow ();
+    const std::string selected
+	= row >= 0 && static_cast<size_t> (row) < m_input.animations.size () ? m_input.animations[row].name : "";
+
+    m_timer->stop ();
+    m_shown = nullptr;
+    m_input.animations = std::move (animations);
+    m_animationList->blockSignals (true);
+    m_animationList->clear ();
+
+    int keep = -1;
+
+    for (size_t i = 0; i < m_input.animations.size (); i++) {
+	m_animationList->addItem (QString::fromStdString (m_input.animations[i].name));
+
+	if (m_input.animations[i].name == selected) {
+	    keep = static_cast<int> (i);
+	}
+    }
+
+    m_animationList->blockSignals (false);
+    refreshClips ();
+    refreshEvents ();
+
+    // the clip ids can move with the files: the solve of the old list would pose another clip
+    m_solved.clear ();
+    m_solvedFor.reset ();
+    solveIk ();
+
+    if (!m_input.animations.empty ()) {
+	m_animationList->setCurrentRow (std::max (keep, 0));
+    }
 }
 
 void ModelEditorDialog::refreshClips () {
@@ -1672,6 +1863,10 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
     m_preset->addItem ("Gravity position", "gravityposition");
     m_preset->addItem ("Drag rotation", "dragrotation");
     m_preset->addItem ("Drag position", "dragposition");
+    // the original's Model Editor leaves the IK presets out ("noik"); ours writes the chains into the model
+    m_preset->addItem ("Inverse kinematics arm/leg", "ik2limbs");
+    m_preset->addItem ("Rope with 4 elements", "ikrope4");
+    m_preset->addItem ("Inverse kinematics constrained", "ikconstrained");
     m_responsiveness = new QSlider (Qt::Horizontal);
     m_responsiveness->setRange (0, 100);
     form->addRow ("Simulation preset", m_preset);
@@ -1679,21 +1874,35 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
     m_simple = { form->labelForField (m_preset), m_preset, form->labelForField (m_responsiveness), m_responsiveness };
 
     m_mode = new QComboBox;
-    m_mode->addItems ({ "Not simulated", "Spring physics", "Rigid physics" });
+    m_mode->addItems ({ "Not simulated", "Spring physics", "Rigid physics", "Kinematic chain", "IK constraints" });
     form->addRow ("Simulation mode", m_mode);
     m_advanced.push_back (form->labelForField (m_mode));
     m_advanced.push_back (m_mode);
 
-    const auto update = [this] (const std::string& key, const json& value) {
-	const int at = m_filling ? -1 : m_boneList->currentRow ();
+    // measured 2026-12-08: Wallpaper Engine loads a model's IK sections but never solves them, its bones follow the
+    // clip
+    m_lweOnly = new QLabel (IK_ONLY_HERE);
+    m_lweOnly->setWordWrap (true);
+    m_lweOnly->setStyleSheet (QString ("color: %1;").arg (Colours::danger.name ()));
+    m_lweOnly->hide ();
+    form->addRow (m_lweOnly);
 
-	if (at < 0) {
-	    return;
+    for (int i = 0; i < m_preset->count (); i++) {
+	if (m_preset->itemData (i).toString ().startsWith ("ik")) {
+	    markLweOnly (m_preset, i);
 	}
+    }
 
-	json& settings = settingsOf (m_input.bones[static_cast<size_t> (at)]);
+    for (int i = 1; i < static_cast<int> (MODE_KEYS.size ()); i++) {
+	if (std::string_view (MODE_KEYS[static_cast<size_t> (i)]).starts_with ("ik")) {
+	    markLweOnly (m_mode, i);
+	}
+    }
 
-	settings[key] = value;
+    const auto update = [this] (const std::string& key, const json& value) {
+	if (json* settings = selectedSettings ()) {
+	    (*settings)[key] = value;
+	}
     };
 
     for (const Field& field : physicsFields) {
@@ -1744,9 +1953,15 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
 	m_advanced.push_back (widget);
     }
 
-    connect (m_mode, &QComboBox::currentIndexChanged, this, [update] (int mode) {
-	update ("se", mode == 1);
-	update ("re", mode == 2);
+    buildIkBox (form);
+    connect (m_mode, &QComboBox::currentIndexChanged, this, [this, update] (int mode) {
+	for (int i = 1; i < static_cast<int> (MODE_KEYS.size ()); i++) {
+	    update (MODE_KEYS[static_cast<size_t> (i)], mode == i);
+	}
+
+	if (!m_filling) {
+	    showConstraint ();
+	}
     });
     connect (m_layout, &QComboBox::currentIndexChanged, this, [this, update] {
 	update ("layout", m_layout->currentData ().toString ().toStdString ());
@@ -1808,9 +2023,13 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
     form->addRow (buttons);
 
     auto* holder = new QWidget;
+    auto* scroll = new QScrollArea;
 
     holder->setLayout (form);
-    row->addWidget (holder, 2);
+    scroll->setWidgetResizable (true);
+    scroll->setFrameShape (QFrame::NoFrame);
+    scroll->setWidget (holder);
+    row->addWidget (scroll, 2);
     connect (m_boneList, &QListWidget::currentRowChanged, this, [this] {
 	if (!m_filling) {
 	    showConstraint ();
@@ -1818,6 +2037,314 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
     });
     tabs->addTab (page, "Constraints");
     showConstraint ();
+}
+
+// Blend Layers: the model object's animation layers, which the original's window lists as a tab without content (the
+// scene keeps them on the object, the engine plays them bottom to top): the clip, the speed, the weight it blends
+// with, whether it shows and whether it adds its difference from the rest pose
+int ModelEditorDialog::selectedLayer () const { return m_filling ? -1 : m_layerList->currentRow (); }
+
+auto ModelEditorDialog::layerSetter (const char* key) {
+    return [this, key] (auto value) {
+	if (const int at = selectedLayer (); at >= 0) {
+	    setLayerValue (static_cast<size_t> (at), key, value);
+	}
+    };
+}
+
+void ModelEditorDialog::buildLayerTab (QTabWidget* tabs) {
+    auto* page = new QWidget;
+    auto* row = new QHBoxLayout (page);
+    auto* left = new QVBoxLayout;
+    auto* form = new QFormLayout;
+    auto* buttons = new QHBoxLayout;
+
+    left->addWidget (new QLabel ("Layers"));
+    m_layerList = new QListWidget;
+    left->addWidget (m_layerList);
+
+    auto* add = new QPushButton ("Add Layer");
+    auto* remove = new QPushButton ("Remove");
+    auto* up = new QPushButton ("Up");
+    auto* down = new QPushButton ("Down");
+
+    buttons->addWidget (add);
+    buttons->addWidget (remove);
+    buttons->addWidget (up);
+    buttons->addWidget (down);
+    left->addLayout (buttons);
+    row->addLayout (left, 1);
+
+    m_layerName = new QLineEdit;
+    m_layerAnimation = new QComboBox;
+    m_layerRate = doubleSpin (-100.0, 100.0, 2);
+    m_layerRate->setSingleStep (0.1);
+    m_layerBlend = doubleSpin (0.0, 1.0, 2);
+    m_layerBlend->setSingleStep (0.05);
+    m_layerVisible = new QCheckBox;
+    m_layerAdditive = new QCheckBox;
+    m_layerAdditive->setToolTip ("Adds the clip's difference from the rest pose to the layers below");
+    form->addRow ("Name", m_layerName);
+    form->addRow ("Animation", m_layerAnimation);
+    form->addRow ("Rate", m_layerRate);
+    form->addRow ("Blend", m_layerBlend);
+    form->addRow ("Visible", m_layerVisible);
+    form->addRow ("Additive", m_layerAdditive);
+
+    auto* holder = new QWidget;
+
+    holder->setLayout (form);
+    row->addWidget (holder, 2);
+
+    connect (add, &QPushButton::clicked, this, [this] {
+	const auto choices = targets ();
+
+	addLayer (choices.empty () ? 1 : choices.front ().first);
+    });
+    connect (remove, &QPushButton::clicked, this, [this] {
+	const int at = m_layerList->currentRow ();
+
+	if (at >= 0) {
+	    m_layers.erase (static_cast<size_t> (at));
+	    refreshLayers ();
+	}
+    });
+
+    const auto move = [this] (int by) {
+	const int at = m_layerList->currentRow ();
+	const int to = at + by;
+
+	if (at < 0 || to < 0 || to >= static_cast<int> (m_layers.size ())) {
+	    return;
+	}
+
+	std::swap (m_layers[static_cast<size_t> (at)], m_layers[static_cast<size_t> (to)]);
+	refreshLayers ();
+	m_layerList->setCurrentRow (to);
+    };
+
+    connect (up, &QPushButton::clicked, this, [move] { move (-1); });
+    connect (down, &QPushButton::clicked, this, [move] { move (1); });
+    connect (m_layerList, &QListWidget::currentRowChanged, this, [this] {
+	if (!m_filling) {
+	    showLayer ();
+	}
+    });
+    connect (m_layerName, &QLineEdit::textEdited, this, [this] (const QString& text) {
+	if (const int at = selectedLayer (); at >= 0) {
+	    setLayerValue (static_cast<size_t> (at), "name", text.toStdString ());
+	    m_layerList->item (at)->setText (text);
+	    m_transitionList->item (at)->setText (text);
+	}
+    });
+    connect (m_layerAnimation, &QComboBox::activated, this, [this] {
+	if (const int at = selectedLayer (); at >= 0) {
+	    setLayerValue (static_cast<size_t> (at), "animation", m_layerAnimation->currentData ().toUInt ());
+	    showLayer ();
+	}
+    });
+    connect (m_layerRate, &QDoubleSpinBox::valueChanged, this, layerSetter ("rate"));
+    connect (m_layerBlend, &QDoubleSpinBox::valueChanged, this, layerSetter ("blend"));
+    connect (m_layerVisible, &QCheckBox::toggled, this, layerSetter ("visible"));
+    connect (m_layerAdditive, &QCheckBox::toggled, this, layerSetter ("additive"));
+    tabs->addTab (page, "Blend Layers");
+}
+
+// Transitions: how a layer fades in after it starts and out before its clip ends (the layer's blend in, blend out and
+// blend time, which the engine ramps its weight with), the other tab the original lists without content
+void ModelEditorDialog::buildTransitionTab (QTabWidget* tabs) {
+    auto* page = new QWidget;
+    auto* row = new QHBoxLayout (page);
+    auto* left = new QVBoxLayout;
+    auto* form = new QFormLayout;
+
+    left->addWidget (new QLabel ("Layers"));
+    m_transitionList = new QListWidget;
+    left->addWidget (m_transitionList);
+    row->addLayout (left, 1);
+
+    m_blendIn = new QCheckBox;
+    m_blendOut = new QCheckBox;
+    m_blendTime = doubleSpin (0.0, 60.0, 2);
+    m_blendTime->setSingleStep (0.1);
+    m_blendTime->setSuffix (" s");
+    form->addRow ("Blend in", m_blendIn);
+    form->addRow ("Blend out", m_blendOut);
+    form->addRow ("Blend time", m_blendTime);
+    auto* hint = new QLabel (
+	"A layer that blends in starts at no weight and reaches its Blend value after the blend time; one that blends "
+	"out fades away over the blend time before its clip ends."
+    );
+
+    hint->setWordWrap (true);
+    form->addRow (hint);
+
+    auto* holder = new QWidget;
+
+    holder->setLayout (form);
+    row->addWidget (holder, 2);
+
+    connect (m_transitionList, &QListWidget::currentRowChanged, this, [this] (int at) {
+	if (!m_filling) {
+	    m_filling = true;
+	    m_layerList->setCurrentRow (at);
+	    m_filling = false;
+	    showLayer ();
+	}
+    });
+    connect (m_blendIn, &QCheckBox::toggled, this, layerSetter ("blendin"));
+    connect (m_blendOut, &QCheckBox::toggled, this, layerSetter ("blendout"));
+    connect (m_blendTime, &QDoubleSpinBox::valueChanged, this, layerSetter ("blendtime"));
+    tabs->addTab (page, "Transitions");
+}
+
+void ModelEditorDialog::addLayer (uint32_t animation) {
+    std::string name = "Layer";
+
+    for (const auto& [id, label] : targets ()) {
+	if (id == animation) {
+	    name = label;
+	}
+    }
+
+    m_layers.push_back (WallpaperEngine::Editor::ObjectTemplates::animationLayer (m_nextLayerId++, animation, name));
+    refreshLayers ();
+    m_layerList->setCurrentRow (static_cast<int> (m_layers.size ()) - 1);
+}
+
+// a value bound to a user property keeps its binding: the number goes into the binding's "value"
+void ModelEditorDialog::setLayerValue (size_t layer, const std::string& key, const json& value) {
+    if (layer >= m_layers.size ()) {
+	return;
+    }
+
+    json& entry = m_layers[layer];
+
+    if (entry.contains (key) && entry[key].is_object () && entry[key].contains ("value")) {
+	entry[key]["value"] = value;
+    } else {
+	entry[key] = value;
+    }
+}
+
+json ModelEditorDialog::layerValue (size_t layer, const char* key, const json& fallback) const {
+    if (layer >= m_layers.size () || !m_layers[layer].contains (key)) {
+	return fallback;
+    }
+
+    const json& value = m_layers[layer][key];
+
+    if (value.is_object ()) {
+	return value.contains ("value") ? value["value"] : fallback;
+    }
+
+    return value;
+}
+
+double ModelEditorDialog::layerNumber (size_t layer, const char* key, double fallback) const {
+    return numberOf (layerValue (layer, key, fallback), fallback);
+}
+
+void ModelEditorDialog::refreshLayers () {
+    if (m_layerList == nullptr) {
+	return;
+    }
+
+    const int at = m_layerList->currentRow ();
+
+    m_filling = true;
+    m_layerList->clear ();
+    m_transitionList->clear ();
+
+    for (size_t i = 0; i < m_layers.size (); i++) {
+	const json value = layerValue (i, "name", "Layer");
+	const QString name = value.is_string () ? QString::fromStdString (value.get<std::string> ()) : "Layer";
+
+	m_layerList->addItem (name);
+	m_transitionList->addItem (name);
+    }
+
+    m_filling = false;
+
+    const int keep = std::min (std::max (at, 0), static_cast<int> (m_layers.size ()) - 1);
+
+    m_layerList->setCurrentRow (keep);
+    showLayer ();
+}
+
+void ModelEditorDialog::showLayer () {
+    const int at = m_layerList->currentRow ();
+    const bool any = at >= 0;
+
+    m_filling = true;
+
+    for (QWidget* widget : std::initializer_list<QWidget*> { m_layerName, m_layerAnimation, m_layerRate, m_layerBlend,
+							     m_layerVisible, m_layerAdditive }) {
+	widget->setEnabled (any);
+    }
+
+    m_layerAnimation->clear ();
+
+    for (const auto& [id, label] : targets ()) {
+	m_layerAnimation->addItem (QString::fromStdString (label), id);
+    }
+
+    if (any) {
+	const auto index = static_cast<size_t> (at);
+	const auto id = static_cast<uint32_t> (layerNumber (index, "animation", 0.0));
+
+	if (m_layerAnimation->findData (id) < 0) {
+	    m_layerAnimation->addItem (QString ("Clip %1 (not in the model)").arg (id), id);
+	}
+
+	const json name = layerValue (index, "name", "");
+
+	m_layerName->setText (name.is_string () ? QString::fromStdString (name.get<std::string> ()) : QString ());
+	m_layerAnimation->setCurrentIndex (m_layerAnimation->findData (id));
+	m_layerRate->setValue (layerNumber (index, "rate", 1.0));
+	m_layerBlend->setValue (layerNumber (index, "blend", 1.0));
+	m_layerVisible->setChecked (layerValue (index, "visible", true) != false);
+	m_layerAdditive->setChecked (layerValue (index, "additive", false) == true);
+
+	m_transitionList->setCurrentRow (at);
+
+	for (const Animation& entry : m_input.animations) {
+	    if (entry.id == id) {
+		showPreview (entry.name, 0, entry.length);
+	    }
+	}
+
+	for (const Clip& clip : m_clips) {
+	    if (clip.id == id) {
+		showPreview (clip.animation, clip.start, clip.end);
+	    }
+	}
+    } else {
+	m_layerName->clear ();
+    }
+
+    m_filling = false;
+    showTransition ();
+}
+
+void ModelEditorDialog::showTransition () {
+    const int at = m_transitionList->currentRow ();
+    const bool any = at >= 0;
+
+    m_filling = true;
+    m_blendIn->setEnabled (any);
+    m_blendOut->setEnabled (any);
+    m_blendTime->setEnabled (any);
+
+    if (any) {
+	const auto index = static_cast<size_t> (at);
+
+	m_blendIn->setChecked (layerValue (index, "blendin", false) == true);
+	m_blendOut->setChecked (layerValue (index, "blendout", false) == true);
+	m_blendTime->setValue (layerNumber (index, "blendtime", 0.5));
+    }
+
+    m_filling = false;
 }
 
 // a bone's settings the way the original keeps them: the window's defaults with what the file has laid over
@@ -1888,7 +2415,13 @@ void ModelEditorDialog::showConstraint () {
     );
     m_responsiveness->setEnabled (at >= 0);
     m_responsiveness->setValue (config.value ("presetresponsiveness", 50));
-    m_mode->setCurrentIndex (config.value ("se", false) ? 1 : (config.value ("re", false) ? 2 : 0));
+    int mode = 0;
+
+    for (int i = 1; i < static_cast<int> (MODE_KEYS.size ()) && mode == 0; i++) {
+	mode = boolField (config, MODE_KEYS[static_cast<size_t> (i)]) ? i : 0;
+    }
+
+    m_mode->setCurrentIndex (mode);
 
     for (QWidget* widget : m_simple) {
 	if (widget != nullptr) {
@@ -1901,6 +2434,8 @@ void ModelEditorDialog::showConstraint () {
 	    widget->setVisible (advanced);
 	}
     }
+
+    showIk (config, at >= 0 ? chainRole (bone) : NoChain, advanced);
 
     for (const Field& field : physicsFields) {
 	QWidget* widget = m_physics[field.key];
@@ -1926,6 +2461,155 @@ void ModelEditorDialog::showConstraint () {
     }
 
     m_filling = false;
+}
+
+// the IK keys of the original's bone constraints window (puppets only there): Limb depth, Behavior, the orientation
+// controller, rotation when overstretched, the rope's stretch and free end, an `ikce` joint's rotation limits; and
+// ours, where the target of a 3D model's chain goes while a clip plays
+void ModelEditorDialog::buildIkBox (QFormLayout* form) {
+    m_constraintForm = form;
+    m_ikBox = new IkConstraintBox ({});
+    m_ikBox->onChange = [this] (const char* key, const json& value) {
+	if (json* settings = selectedSettings ()) {
+	    (*settings)[key] = value;
+	}
+    };
+    m_ikBox->onRefresh = [this] {
+	if (!m_filling) {
+	    showConstraint ();
+	}
+    };
+    form->addRow (m_ikBox);
+
+    m_ikTarget = new QComboBox;
+    m_ikTarget->addItem ("Follows the animation", "");
+    m_ikTarget->addItem ("Stays at the bind pose", "rest");
+    m_ikTarget->setToolTip (
+	"Where the end of the chain is pulled while a clip plays: where the animation puts the bone, or the place it "
+	"has in the model's bind pose (feet that stay on the ground)."
+    );
+    form->addRow ("IK target", m_ikTarget);
+
+    connect (m_ikTarget, &QComboBox::currentIndexChanged, this, [this] {
+	json* settings = selectedSettings ();
+
+	if (settings == nullptr) {
+	    return;
+	}
+
+	if (m_ikTarget->currentData ().toString () == "rest") {
+	    (*settings)["lweiktarget"] = "rest";
+	} else {
+	    settings->erase ("lweiktarget");
+	}
+    });
+}
+
+const json& ModelEditorDialog::storedConstraint (const std::string& bone) const {
+    static const json empty = json::object ();
+    const auto found = m_constraints.find (bone);
+
+    return found != m_constraints.end () && found->second.is_object () ? found->second : empty;
+}
+
+json* ModelEditorDialog::selectedSettings () {
+    const int at = m_filling ? -1 : m_boneList->currentRow ();
+
+    return at >= 0 ? &settingsOf (m_input.bones[static_cast<size_t> (at)]) : nullptr;
+}
+
+// the bone's part in the IK chains, as the puppet window's constraints button decides it: the end of a chain (a bone
+// with `ik`), a joint between the end and the chain's root (only Inverse kinematics constrained), the root (nothing to
+// set) or none; a chain reaches `ikd` bones up from its end
+ModelEditorDialog::ChainRole ModelEditorDialog::chainRole (const std::string& bone) const {
+    const auto index = std::find (m_input.bones.begin (), m_input.bones.end (), bone);
+
+    if (index == m_input.bones.end ()) {
+	return NoChain;
+    }
+
+    const int self = static_cast<int> (index - m_input.bones.begin ());
+    const auto parentOf = [this] (int at) {
+	return at >= 0 && static_cast<size_t> (at) < m_input.parents.size () ? m_input.parents[static_cast<size_t> (at)]
+									     : -1;
+    };
+
+    if (boolField (storedConstraint (bone), "ik")) {
+	return ChainEnd;
+    }
+
+    ChainRole role = NoChain;
+
+    for (size_t end = 0; end < m_input.bones.size (); end++) {
+	const json& config = storedConstraint (m_input.bones[end]);
+
+	if (!boolField (config, "ik")) {
+	    continue;
+	}
+
+	const int depth = WallpaperEngine::Editor::ObjectTemplates::ikDepth (config);
+	int at = parentOf (static_cast<int> (end));
+
+	for (int level = 1; at >= 0 && level <= depth; level++, at = parentOf (at)) {
+	    if (at == self) {
+		role = std::max (role, level == depth || parentOf (at) < 0 ? ChainRoot : ChainJoint);
+	    }
+	}
+    }
+
+    return role;
+}
+
+void ModelEditorDialog::showIk (const json& config, ChainRole role, bool advanced) {
+    const bool chain = boolField (config, "ik");
+    const bool limited = boolField (config, "ikce");
+    const bool lweOnly = chain || limited || role != NoChain;
+
+    m_lweOnly->setVisible (lweOnly);
+
+    const QString style = lweOnly
+	? QString ("QComboBox { border: 1px solid %1; color: %1; }").arg (Colours::danger.name ())
+	: QString ();
+
+    // setting a style sheet polishes the box again, even an unchanged one
+    for (QComboBox* box : { m_preset, m_mode }) {
+	if (box->styleSheet () != style) {
+	    box->setStyleSheet (style);
+	}
+    }
+
+    auto* presets = qobject_cast<QStandardItemModel*> (m_preset->model ());
+    auto* modes = qobject_cast<QStandardItemModel*> (m_mode->model ());
+
+    for (int i = 0; presets != nullptr && i < m_preset->count (); i++) {
+	const bool constrained = m_preset->itemData (i).toString () == "ikconstrained";
+	const bool allowed
+	    = role == ChainJoint ? (i == 0 || constrained) : (!constrained || m_preset->currentIndex () == i);
+
+	presets->item (i)->setEnabled (allowed);
+    }
+
+    for (int i = 0; modes != nullptr && i < m_mode->count (); i++) {
+	modes->item (i)->setEnabled (
+	    role == ChainJoint ? (i == 0 || i == CONSTRAINED_MODE)
+			       : (i != CONSTRAINED_MODE || m_mode->currentIndex () == i)
+	);
+    }
+
+    m_preset->setEnabled (m_preset->isEnabled () && role != ChainRoot);
+    m_mode->setEnabled (m_preset->isEnabled ());
+    json values = config;
+
+    values["ikd"] = WallpaperEngine::Editor::ObjectTemplates::ikDepth (config);
+    m_ikBox->setVisible (advanced && (chain || limited));
+    m_ikBox->setConstraint (values, chain, limited);
+
+    const std::string preset = config.value ("preset", std::string ("none"));
+    const bool responsive = preset != "none" && preset != "ik2limbs" && preset != "ikconstrained";
+
+    m_constraintForm->setRowVisible (m_responsiveness, !advanced && responsive);
+    m_ikTarget->setCurrentIndex (stringField (config, "lweiktarget") == "rest" ? 1 : 0);
+    m_constraintForm->setRowVisible (m_ikTarget, chain);
 }
 
 void ModelEditorDialog::choosePreset (const std::string& bone, const std::string& preset, int responsiveness) {

@@ -1,5 +1,4 @@
 #include "WallpaperApplication.h"
-#include "WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
 
 #include "ControlFileOwner.h"
@@ -12,7 +11,9 @@
 
 #include "WallpaperEngine/Application/ApplicationState.h"
 #include "WallpaperEngine/Audio/Drivers/Detectors/PulseAudioPlayingDetector.h"
+#include "WallpaperEngine/Data/Utils/FileIo.h"
 #include "WallpaperEngine/Data/Utils/FiniteFloat.h"
+#include "WallpaperEngine/Data/Utils/Trim.h"
 #ifdef ENABLE_WAYLAND
 #include "WallpaperEngine/Desktop/HostWayland.h"
 #endif
@@ -72,6 +73,39 @@ using namespace WallpaperEngine::Data::Model;
 using namespace WallpaperEngine::FileSystem;
 
 namespace {
+// a scene or a web page that was built as one takes property changes without a reload
+bool takesPropertiesLive (const Project& project, const WallpaperEngine::Render::CWallpaper* wallpaper) {
+    using namespace WallpaperEngine::Render::Wallpapers;
+
+    if (wallpaper == nullptr) {
+	return false;
+    }
+
+    return (project.wallpaper->is<Scene> () && wallpaper->is<CScene> ())
+	|| (project.wallpaper->is<Web> () && (wallpaper->is<CWeb> () || wallpaper->is<CSplat> ()));
+}
+
+// new property values reach a scene's scripts and a page's host only when they are told
+void announceProperties (
+    WallpaperEngine::Render::CWallpaper& wallpaper, const std::vector<std::string>& names,
+    const std::map<std::string, std::string>& values
+) {
+    using namespace WallpaperEngine::Render::Wallpapers;
+
+    if (wallpaper.is<CScene> ()) {
+	wallpaper.as<CScene> ()->getScriptEngine ().notifyUserPropertiesChanged (names);
+    } else if (wallpaper.is<CWeb> ()) {
+	wallpaper.as<CWeb> ()->setPropertyOverrides (values);
+    }
+}
+
+// a layers=1 or effects=1 line with empty lists asks for what a clean build already has
+bool matchesCleanList (
+    const bool provided, const std::vector<std::string>& disabled, const std::vector<std::string>& enabled
+) {
+    return !provided || (disabled.empty () && enabled.empty ());
+}
+
 template <class Map, class Fallback> auto valueOr (const Map& map, const std::string& key, const Fallback& fallback) {
     const auto it = map.find (key);
 
@@ -232,9 +266,7 @@ void WallpaperApplication::applyPlaybackHotswap (const HotswapRequest& request) 
     }
 
     if (request.pause.has_value ()) {
-	auto& userPause = this->m_context.settings.render.userPause;
-
-	userPause = resolveSwitch (*request.pause, userPause);
+	this->setUserPause (resolveSwitch (*request.pause, this->m_context.settings.render.userPause), true);
     }
 
     if (request.next) {
@@ -412,11 +444,25 @@ bool WallpaperApplication::swapBackgrounds (const HotswapRequest& request, const
 	const std::string currentPath = this->resolveScreenBackgroundPath (screen);
 	const std::string targetPath = request.path.value_or (currentPath);
 	const bool animate = request.path.has_value () && targetPath != currentPath;
+	auto staged
+	    = request.path.has_value () ? this->m_staged.extract (screen) : decltype (this->m_staged)::node_type {};
+	const bool useStaged = !staged.empty () && staged.mapped ().path == targetPath && targetPath != currentPath
+	    && this->canShowStaged (screen, staged.mapped (), request);
 
 	try {
-	    auto project = this->loadBackground (
-		targetPath, targetPath == currentPath ? this->playlistItemPreset (screen, targetPath) : nullptr
-	    );
+	    ProjectUniquePtr project;
+	    std::shared_ptr<WallpaperEngine::Render::CWallpaper> prebuilt;
+
+	    if (useStaged) {
+		sLog.out ("Showing the prepared wallpaper on ", screen);
+		project = std::move (staged.mapped ().project);
+		prebuilt = std::move (staged.mapped ().wallpaper);
+		this->armScreenshot ();
+	    } else {
+		project = this->loadBackground (
+		    targetPath, targetPath == currentPath ? this->playlistItemPreset (screen, targetPath) : nullptr
+		);
+	    }
 
 	    this->applyProjectSettings (*project);
 
@@ -425,7 +471,20 @@ bool WallpaperApplication::swapBackgrounds (const HotswapRequest& request, const
 
 	    try {
 		if (this->m_renderContext) {
-		    this->installWallpaper (screen, *background, targetPath, true, animate);
+		    this->installWallpaper (screen, *background, targetPath, true, animate, std::move (prebuilt));
+
+		    // built without the request's properties, canShowStaged let only live ones through: they arrive as
+		    // a live change does
+		    const auto& installed = this->m_renderContext->getWallpapers ();
+
+		    if (const auto shown = installed.find (screen);
+			useStaged && !request.properties.empty () && shown != installed.end ()) {
+			const auto keys = request.properties | std::views::keys;
+
+			announceProperties (
+			    *shown->second, { keys.begin (), keys.end () }, this->m_context.settings.general.properties
+			);
+		    }
 		}
 	    } catch (...) {
 		project = std::move (background);
@@ -461,6 +520,137 @@ bool WallpaperApplication::swapBackgrounds (const HotswapRequest& request, const
     return swapped;
 }
 
+// the build blocks the render loop, a transition or a frame still held for a switch would freeze half done
+void WallpaperApplication::runPendingPrepare () {
+    if (this->m_pendingPrepares.empty () || (this->m_renderContext && !this->m_renderContext->settled ())) {
+	return;
+    }
+
+    const auto [target, path] = std::move (this->m_pendingPrepares.front ());
+    this->m_pendingPrepares.erase (this->m_pendingPrepares.begin ());
+    this->prepareBackgrounds (target, path);
+}
+
+void WallpaperApplication::prepareBackgrounds (const HotswapTarget& target, const std::string& path) {
+    bool built = false;
+
+    if (this->makeAnyViewportCurrent () && this->preflightWallpaper (path)) {
+	// built with what a later path= line starts from: none of the running wallpaper's overrides
+	const auto running = this->takeOverrides (target);
+	// loading arms --screenshot, which belongs to the wallpaper on screen until this one is shown
+	const auto nextScreenshot = this->m_nextFrameScreenshot;
+	const bool screenshotTaken = this->m_screenShotTaken;
+
+	for (const auto& [screen, background] : this->m_backgrounds) {
+	    if (!this->hotswapReaches (target, screen) || screen.starts_with ("span:")) {
+		continue;
+	    }
+
+	    // the old wallpaper's textures are freed before the new build
+	    if (const auto old = this->m_staged.find (screen); old != this->m_staged.end ()) {
+		this->m_staged.erase (old);
+		this->m_renderContext->pruneTextures ();
+	    }
+
+	    try {
+		const auto started = std::chrono::steady_clock::now ();
+		auto project = this->loadBackground (path);
+
+		// audio capture starts when the wallpaper is shown, not for one that may never be
+		this->setupPropertiesForProject (*project);
+		this->setupAudioSensitivityForProject (*project);
+		this->setupSoundVolumeForProject (*project);
+		auto wallpaper = this->buildScreenWallpaper (screen, *project, path, true);
+
+		wallpaper->setAudioPolicy (true, std::nullopt);
+
+		wallpaper->setStorageScreen (this->storageScreen (screen));
+		warmWallpaper (*wallpaper, this->resolveScreenRenderSize (screen));
+		// a hidden video or page would otherwise play on and be shown mid way
+		wallpaper->setPause (true);
+		const auto took = std::chrono::duration_cast<std::chrono::milliseconds> (
+		    std::chrono::steady_clock::now () - started
+		);
+		sLog.out ("Prepared ", path, " for ", screen, " in ", took.count (), " ms");
+		this->m_staged.emplace (
+		    screen,
+		    StagedBackground { path, std::move (project), std::move (wallpaper), this->buildInputs (screen) }
+		);
+		built = true;
+	    } catch (const std::exception& e) {
+		sLog.error ("Prepare failed for screen ", screen, ": ", e.what ());
+	    }
+	}
+
+	this->restoreOverrides (running);
+	this->m_nextFrameScreenshot = nextScreenshot;
+	this->m_screenShotTaken = screenshotTaken;
+    }
+
+    this->reportPrepare (built, path);
+}
+
+// a prepared wallpaper was built with no overrides: a request that sets what only a build reads loads fresh
+bool WallpaperApplication::canShowStaged (
+    const std::string& screen, const StagedBackground& staged, const HotswapRequest& request
+) const {
+    if (request.audioSensitivityProvided
+	|| !matchesCleanList (request.layersProvided, request.disabledObjects, request.enabledObjects)
+	|| !matchesCleanList (request.effectsProvided, request.disabledEffects, request.enabledEffects)
+	|| staged.inputs != this->buildInputs (screen)) {
+	return false;
+    }
+
+    if (request.properties.empty ()) {
+	return true;
+    }
+
+    if (!takesPropertiesLive (*staged.project, staged.wallpaper.get ())) {
+	return false;
+    }
+
+    return std::ranges::all_of (request.properties | std::views::keys, [&staged] (const std::string& name) {
+	const auto property = staged.project->properties.find (name);
+
+	return property == staged.project->properties.end () || property->second->appliesLive ();
+    });
+}
+
+// a pause asked for now holds at once; the play-in is for a wallpaper shown while the pause was already on
+void WallpaperApplication::setUserPause (const bool paused, const bool cutPlayIn) {
+    auto& userPause = this->m_context.settings.render.userPause;
+
+    if (paused && !userPause && cutPlayIn && this->m_renderContext) {
+	this->m_renderContext->endPlayIn ();
+    }
+
+    userPause = paused;
+}
+
+void WallpaperApplication::checkPauseFile () {
+    const auto& file = this->m_context.settings.general.pauseFile;
+
+    if (!this->m_pauseFileChanged.exchange (false) || !file.has_value ()) {
+	return;
+    }
+
+    const auto text = WallpaperEngine::Data::Utils::tryReadText (*file);
+
+    if (!text.has_value ()) {
+	return;
+    }
+
+    const std::string value = WallpaperEngine::Data::Utils::trim (*text);
+
+    if (const auto wanted = parseSwitch (value)) {
+	// the read at startup leaves the first wallpaper its play-in
+	this->setUserPause (*wanted == Switch::On, this->m_pauseFileRead);
+	this->m_pauseFileRead = true;
+    } else {
+	sLog.error ("Pause file holds neither on nor off: ", value);
+    }
+}
+
 void WallpaperApplication::checkHotswapRequest () {
     if (!this->m_hotswapRequested.exchange (false)) {
 	return;
@@ -487,6 +677,11 @@ void WallpaperApplication::checkHotswapRequest () {
 
 	if (!target.has_value ()) {
 	    sLog.error ("Hotswap: no screen or slot called ", *request.screen);
+
+	    if (request.prepare.has_value ()) {
+		this->reportPrepare (false, *request.prepare);
+	    }
+
 	    return;
 	}
     }
@@ -494,6 +689,43 @@ void WallpaperApplication::checkHotswapRequest () {
     if (request.empty ()) {
 	sLog.error ("Hotswap requested but control file was empty");
 	return;
+    }
+
+    if (request.prepare.has_value ()) {
+	HotswapRequest rest = request;
+	rest.prepare.reset ();
+
+	if (!rest.empty ()) {
+	    sLog.error ("Hotswap: prepare= is handled alone, the other lines of this request are ignored");
+	}
+
+	if (const auto readyFile = this->prepareReadyFile ()) {
+	    std::error_code ignored;
+	    std::filesystem::remove (*readyFile, ignored);
+	}
+
+	std::erase_if (this->m_pendingPrepares, [&target] (const auto& pending) {
+	    return !target.has_value () || pending.first == target;
+	});
+	this->m_pendingPrepares.emplace_back (target, *request.prepare);
+	return;
+    }
+
+    if (request.path.has_value ()) {
+	const auto overtaken = [&] (const HotswapTarget& prepared) {
+	    return std::ranges::any_of (this->m_backgrounds | std::views::keys, [&] (const std::string& screen) {
+		return this->hotswapReaches (prepared, screen) && this->hotswapReaches (target, screen);
+	    });
+	};
+
+	std::erase_if (this->m_pendingPrepares, [&] (const auto& pending) {
+	    if (!overtaken (pending.first)) {
+		return false;
+	    }
+
+	    this->reportPrepare (false, pending.second);
+	    return true;
+	});
     }
 
     // before anything changes: a wallpaper that can't load leaves the running one with everything it had
@@ -668,9 +900,16 @@ WallpaperApplication::resolveScreenAlignment (const std::string& screen) const {
     );
 }
 
-glm::vec4 WallpaperApplication::resolveScreenCornerColor (const std::string& screen) const {
+std::optional<glm::vec4> WallpaperApplication::resolveScreenCornerColor (const std::string& screen) const {
     return valueOr (
 	this->m_context.settings.general.screenCornerColors, screen, this->m_context.settings.render.window.cornerColor
+    );
+}
+
+WallpaperEngine::Render::WallpaperState::TextureUVsScaling
+WallpaperApplication::resolveScreenScaling (const std::string& screen) const {
+    return valueOr (
+	this->m_context.settings.general.screenScalings, screen, this->m_context.settings.render.window.scalingMode
     );
 }
 
@@ -948,11 +1187,14 @@ void WallpaperApplication::applyAlignmentHotswap (const HotswapTarget& target, c
 	return;
     }
 
-    const WallpaperEngine::Render::WallpaperState::Alignment alignment {
-	.position = std::clamp (values[0], 0.0f, 100.0f) / 100.0f,
-	.x = std::clamp (values[1], 0.0f, 100.0f) / 100.0f,
-	.y = std::clamp (values[2], 0.0f, 100.0f) / 100.0f,
-	.zoom = std::clamp (values[3], 0.0f, 200.0f) / 100.0f,
+    using WallpaperEngine::Render::WallpaperState;
+    const auto fraction
+	= [] (float value, float max) { return WallpaperState::alignmentFraction (std::clamp (value, 0.0f, max)); };
+    const WallpaperState::Alignment alignment {
+	.position = fraction (values[0], 100.0f),
+	.x = fraction (values[1], 100.0f),
+	.y = fraction (values[2], 100.0f),
+	.zoom = fraction (values[3], 200.0f),
     };
 
     this->updateScreenSetting (
@@ -1204,12 +1446,8 @@ void WallpaperApplication::applyAudioInputHotswap (
 	return;
     }
 
-    // a wallpaper without audio processing has no capture yet, ensureAudioCapture starts it with these settings
-    if (auto* recorder = dynamic_cast<WallpaperEngine::Audio::Drivers::Recorders::PulseAudioPlaybackRecorder*> (
-	    this->m_audioRecorder.get ()
-	)) {
-	recorder->setInput (this->audioInput ());
-    }
+    // without a running capture the recorder keeps these settings for ensureAudioCapture
+    this->m_audioRecorder->setInput (this->audioInput ());
 
     sLog.out ("Hotswap: applied audio input live");
 }
@@ -1248,9 +1486,6 @@ void WallpaperApplication::applySoundVolumeHotswap (const std::map<std::string, 
 }
 
 bool WallpaperApplication::applyPropertiesLive (const std::vector<std::string>& names) {
-    using WallpaperEngine::Render::Wallpapers::CScene;
-    using WallpaperEngine::Render::Wallpapers::CWeb;
-
     const auto wallpaperOf = [this] (const std::string& screen) -> WallpaperEngine::Render::CWallpaper* {
 	if (!this->m_renderContext) {
 	    return nullptr;
@@ -1270,13 +1505,8 @@ bool WallpaperApplication::applyPropertiesLive (const std::vector<std::string>& 
 	    }
 
 	    static const bool force = std::getenv ("LWE_FORCE_LIVE_PROPERTIES") != nullptr;
-	    const auto* wallpaper = wallpaperOf (screen);
 
-	    const bool scene = info->wallpaper->is<Scene> () && wallpaper != nullptr && wallpaper->is<CScene> ();
-	    const bool web = info->wallpaper->is<Web> () && wallpaper != nullptr
-		&& (wallpaper->is<CWeb> () || wallpaper->is<WallpaperEngine::Render::Wallpapers::CSplat> ());
-
-	    if (!(scene || web) || (!force && !property->second->appliesLive ())) {
+	    if (!takesPropertiesLive (*info, wallpaperOf (screen)) || (!force && !property->second->appliesLive ())) {
 		return false;
 	    }
 	}
@@ -1300,11 +1530,7 @@ bool WallpaperApplication::applyPropertiesLive (const std::vector<std::string>& 
 
     if (this->m_renderContext && !names.empty ()) {
 	for (const auto& wallpaper : this->m_renderContext->getWallpapers () | std::views::values) {
-	    if (wallpaper->is<CScene> ()) {
-		wallpaper->as<CScene> ()->getScriptEngine ().notifyUserPropertiesChanged (names);
-	    } else if (wallpaper->is<CWeb> ()) {
-		wallpaper->as<CWeb> ()->setPropertyOverrides (this->m_context.settings.general.properties);
-	    }
+	    announceProperties (*wallpaper, names, this->m_context.settings.general.properties);
 	}
     }
 

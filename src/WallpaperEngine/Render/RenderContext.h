@@ -48,6 +48,12 @@ namespace Render {
 	);
 	void overrideTransition (const std::string& display, const std::string& transition, int milliseconds);
 	void setPause (bool newState) const;
+	[[nodiscard]] bool settled () const;
+	// a newly set wallpaper plays for a few seconds of settled frames before a user pause holds it: a transition
+	// or a page still loading would otherwise stay on screen half done
+	[[nodiscard]] bool playingIn () const { return this->m_playInLeft > 0.0f; }
+	void countPlayIn (float delta);
+	void endPlayIn () { this->m_playInLeft = 0.0f; }
 	void pruneTextures () const;
 	void beginTexturePrefetch (
 	    const Data::Model::Project& project,
@@ -155,6 +161,7 @@ namespace Render {
 	Media::MediaSource& m_mediaSource;
 	std::unique_ptr<TextureCache> m_textureCache = nullptr;
 	std::map<std::string, HeldFrame> m_heldFrames = {};
+	float m_playInLeft = 0.0f;
 	std::map<std::string, glm::ivec4> m_slotRects = {};
 	GLuint m_transitionProgram = GL_NONE;
 	bool m_transitionProgramFailed = false;

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -12,8 +13,11 @@
 #include "WallpaperEngine/Editor/ModelCompiler.h"
 #include "WallpaperEngine/Editor/ProjectBuilder.h"
 #include "WallpaperEngine/Editor/PuppetCompiler.h"
+#include "WallpaperEngine/Editor/SkeletalIkPreview.h"
 #include "WallpaperEngine/Editor/SkeletalModel.h"
 #include "WallpaperEngine/Editor/UcrtMath.h"
+#include "WallpaperEngine/Render/Objects/PuppetMeshFile.h"
+#include "WallpaperEngine/Render/Objects/PuppetRig.h"
 
 using namespace WallpaperEngine::Editor;
 
@@ -360,4 +364,164 @@ TEST_CASE ("the fixes are on unless the json asks for the original's behaviour",
     CHECK (skeletalOptionsFromJson (R"({"editor": {}})").fixBugs);
     CHECK (!skeletalOptionsFromJson (R"({"editor": {"fixbugs": false}})").fixBugs);
     CHECK (skeletalOptionsFromJson (R"({"editor": {"fixbugs": true}})").fixBugs);
+}
+
+namespace {
+WallpaperEngine::Render::Objects::PuppetRig loadRig (const SkeletalModel& model) {
+    using namespace WallpaperEngine::Render::Objects;
+
+    const std::vector<char> bytes (model.mdl.begin (), model.mdl.end ());
+    const auto mesh = readPuppetMeshFile (bytes);
+    PuppetRig rig;
+
+    REQUIRE (mesh.has_value ());
+    rig.load (bytes, mesh->sections, mesh->meshCount, "ik");
+
+    return rig;
+}
+
+SkeletalModel compileFixed (const std::string& fbx, const std::string& json) {
+    Assimp::Scene scene = Assimp::importFbxScene (fbx);
+
+    Assimp::postProcess (scene);
+
+    return compileSkeletalScene (
+	scene, true, [] (const std::string& material) { return defaultMaterialPath ("materials/models/ik", material); },
+	skeletalOptionsFromJson (json)
+    );
+}
+}
+
+TEST_CASE ("IK presets on a 3D model write chains, controllers and their clip tracks", "[editor][model][skeleton]") {
+    // the offsets fixture's bones stand apart in the bind pose: b0 at 0, b1 one up, b2 two up
+    const std::string arm
+	= R"({"editor": {"constraints": [{"bone": "b2", "config": {"ik": true, "ikd": 2, "ikg": true, "ikse": true, "ikm": ""}}]}})";
+    const SkeletalModel plain = compileFixed (SkeletalFixtures::fbx_offsets, "");
+    const SkeletalModel fixed = compileFixed (SkeletalFixtures::fbx_offsets, arm);
+    const auto rig = loadRig (fixed);
+
+    REQUIRE (rig.ik.chains.size () == 1);
+    REQUIRE (rig.extras.size () == 2);
+    CHECK (rig.extras[0].type == 1);
+    CHECK (rig.extras[1].type == 0);
+    REQUIRE (rig.clips.size () == plain.clips.size ());
+
+    for (const auto& clip : rig.clips) {
+	REQUIRE (clip.extraTracks.size () == 2);
+	CHECK (clip.extraTracks[1].size () == clip.frameCount + 1);
+	CHECK (clip.extraAnimated[1]);
+    }
+
+    CHECK (std::abs (rig.extras[1].restLocal[3][1] - 2.0f) < 1e-3f);
+    REQUIRE (rig.ik.chains[0].links.size () == 1);
+    CHECK (std::abs (rig.ik.chains[0].links[0].entries[0].length - 2.0f) < 1e-3f);
+    CHECK (rig.ik.chains[0].links[0].entries[0].bones.size () == 3);
+
+    const SkeletalModel original = compileFixed (
+	SkeletalFixtures::fbx_offsets,
+	R"({"editor": {"fixbugs": false, "constraints": [{"bone": "b2", "config": {"ik": true, "ikd": 2}}]}})"
+    );
+
+    CHECK (loadRig (original).extras.empty ());
+    CHECK (loadRig (plain).ik.chains.empty ());
+}
+
+TEST_CASE ("a 3D IK target kept at rest is not animated by the clips", "[editor][model][skeleton]") {
+    const SkeletalModel model = compileFixed (
+	SkeletalFixtures::fbx_offsets,
+	R"({"editor": {"constraints": [{"bone": "b2", "config": {"ik": true, "ikd": 1, "ikg": false, "lweiktarget": "rest"}}]}})"
+    );
+    const auto rig = loadRig (model);
+
+    REQUIRE (rig.extras.size () == 1);
+    REQUIRE (!rig.clips.empty ());
+    CHECK (!rig.clips[0].extraAnimated[0]);
+    CHECK (
+	model.mdl.end ()
+	== std::search (model.mdl.begin (), model.mdl.end (), std::begin ("lweiktarget"), std::end ("lweiktarget") - 1)
+    );
+}
+
+TEST_CASE ("a 3D IK chain whose joints share a spot in the bind pose is left out", "[editor][model][skeleton]") {
+    // every bone of the tree fixture sits at the origin in its bind pose
+    const SkeletalModel model = compileFixed (
+	SkeletalFixtures::fbx_tree,
+	R"({"editor": {"constraints": [{"bone": "legR", "config": {"ik": true, "ikd": 1}}]}})"
+    );
+    const auto rig = loadRig (model);
+
+    CHECK (rig.ik.chains.empty ());
+    CHECK (rig.extras.empty ());
+}
+
+TEST_CASE ("a 3D rope chain hangs still when the clock steps a frame at a time", "[editor][model][skeleton]") {
+    for (const char* stretch : { "false", "true" }) {
+	const SkeletalModel model = compileFixed (
+	    SkeletalFixtures::fbx_offsets,
+	    std::string (
+		R"({"editor": {"constraints": [{"bone": "b2", "config": {"ik": true, "ikm": "rope", "ikd": 2, "ge": true, )"
+		R"("ikg": false, "ikr": false, "ikfe": false, "m": 600, "tf": 5, "lweiktarget": "rest", "ikse": )"
+	    ) + stretch
+		+ "}}]}}"
+	);
+	auto rig = loadRig (model);
+	float settled = 0.0f;
+
+	REQUIRE (rig.ik.chains.size () == 1);
+	float previous = 0.0f;
+
+	for (int frame = 0; frame <= 600; frame++) {
+	    const float time = static_cast<float> (frame) / 30.0f;
+
+	    rig.updatePose (glm::mat4 (1.0f), time, time - previous);
+	    previous = time;
+
+	    if (frame == 300) {
+		settled = rig.boneModel[2][3][1];
+	    }
+	}
+
+	// WE shows a rope joint where the Verlet step put it, one step of gravity (600 / 900) below the constrained
+	// place
+	CHECK (std::abs (settled - (1.0f - 600.0f / 900.0f)) < 1e-3f);
+	CHECK (std::abs (rig.boneModel[2][3][1] - settled) < 1e-4f);
+    }
+}
+
+TEST_CASE ("the Model Editor's Solve IK poses every clip frame like a scene does", "[editor][model][skeleton]") {
+    const SkeletalModel plain = compileFixed (SkeletalFixtures::fbx_offsets, "");
+    const SkeletalModel rope = compileFixed (
+	SkeletalFixtures::fbx_offsets,
+	R"({"editor": {"constraints": [{"bone": "b2", "config": {"ik": true, "ikm": "rope", "ikd": 2, "ge": true, )"
+	R"("ikg": false, "ikr": false, "ikfe": false, "m": 600, "tf": 5, "lweiktarget": "rest", "ikse": false}}]}})"
+    );
+
+    CHECK (WallpaperEngine::Editor::ikPoses (plain).empty ());
+
+    const auto poses = WallpaperEngine::Editor::ikPoses (rope);
+
+    REQUIRE (!rope.clips.empty ());
+    REQUIRE (poses.size () == rope.clips.size ());
+
+    for (const auto& clip : rope.clips) {
+	const auto found = poses.find (clip.id);
+
+	REQUIRE (found != poses.end ());
+	REQUIRE (found->second.size () == static_cast<size_t> (clip.length) + 1);
+	CHECK (found->second.front ().size () == loadRig (rope).boneModel.size ());
+
+	// the rope (b1 to b2, one unit in the bind pose) never stretches, and the solver moves the joint
+	float longest = 0.0f;
+
+	for (const auto& pose : found->second) {
+	    const float dx = pose[2][12] - pose[1][12];
+	    const float dy = pose[2][13] - pose[1][13];
+	    const float dz = pose[2][14] - pose[1][14];
+
+	    longest = std::max (longest, std::sqrt (dx * dx + dy * dy + dz * dz));
+	}
+
+	CHECK (longest < 1.0f + 1e-3f);
+	CHECK (std::abs (found->second.back ()[2][13] - found->second.front ()[2][13]) > 0.01f);
+    }
 }

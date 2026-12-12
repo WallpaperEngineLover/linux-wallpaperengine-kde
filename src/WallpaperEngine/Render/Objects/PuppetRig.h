@@ -9,6 +9,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -100,7 +101,8 @@ struct PuppetAnimationClip {
     };
     std::vector<MeshMorphTracks> morphTracks;
     /** the clip's flags: 1 has the record below, 0x400 the record refers to this clip itself, 0x800/0x1000/0x2000
-     *  root motion along x/y/z, 0x8000 root rotation (0x1F800 any root motion) */
+     *  root motion along x/y/z, 0x8000 root rotation (0x1F800 any root motion); MDLA v7 (WE 2.9): 4 or 8 store
+     *  frameCount samples instead of frameCount + 1, past the last one 4 goes on with sample 0 and 8 holds */
     uint32_t flags = 0;
 
     /** flags & 1 (MDLA): models play another clip's frames from frameStart on, and
@@ -139,13 +141,35 @@ struct PuppetAttachmentPoint {
     return static_cast<float> (clip.frameCount) / clip.fps;
 }
 
+constexpr uint32_t PuppetClipWrapsToFirst = 4;
+constexpr uint32_t PuppetClipNoEndSample = PuppetClipWrapsToFirst | 8;
+
+[[nodiscard]] inline uint32_t puppetSampleCount (uint32_t frameCount, uint32_t flags) {
+    return frameCount + ((flags & PuppetClipNoEndSample) == 0 ? 1 : 0);
+}
+
+[[nodiscard]] inline uint32_t puppetSampleCount (const PuppetAnimationClip& clip) {
+    return puppetSampleCount (clip.frameCount, clip.flags);
+}
+
+/** the sample after `frame`: past the last one a v7 loop goes on with sample 0, everything else holds the last */
+[[nodiscard]] inline uint32_t puppetNextSample (const PuppetAnimationClip& clip, uint32_t frame) {
+    const uint32_t samples = puppetSampleCount (clip);
+
+    if (frame + 1 < samples) {
+	return frame + 1;
+    }
+
+    return (clip.flags & PuppetClipWrapsToFirst) != 0 || samples == 0 ? 0 : samples - 1;
+}
+
 /** One of an object's animationlayers[] entries, paired with the baked clip it plays and its own clock (WE's layer
  *  timeline) */
 struct PuppetActiveAnimation {
     PuppetAnimationClip clip;
     const WallpaperEngine::Data::Model::ImageAnimationLayer* layer = nullptr;
-    /** layers made by createAnimationLayer()/playSingleAnimation() own their settings */
-    WallpaperEngine::Data::Model::ImageAnimationLayerUniquePtr ownedLayer = nullptr;
+    /** layers made by createAnimationLayer()/playSingleAnimation() own their settings (a copied rig shares them) */
+    std::shared_ptr<WallpaperEngine::Data::Model::ImageAnimationLayer> ownedLayer = nullptr;
     /** stable handle for scripts: the index in the object's animationlayers[] for scene layers, counted on from
      *  there for created ones */
     size_t serial = 0;
@@ -164,7 +188,6 @@ struct PuppetActiveAnimation {
     PuppetRootMotionState rootMotion;
 };
 
-/** What root motion moves: a model object */
 class PuppetRootMotionHost {
 public:
     virtual ~PuppetRootMotionHost () = default;
@@ -219,7 +242,8 @@ public:
     [[nodiscard]] std::vector<std::string> takeFiredEvents ();
     void finishEndedLayers (const std::function<void (size_t)>& dispatch);
 
-    void updatePose (const glm::mat4& objectWorld, PuppetRootMotionHost* host = nullptr);
+    // time: the scene clock the layers step by, frameStep: the frame's step for the physics and ropes
+    void updatePose (const glm::mat4& objectWorld, float time, float frameStep, PuppetRootMotionHost* host = nullptr);
     struct PoseChannel;
     [[nodiscard]] std::vector<PuppetLayerSample>
     blendLayers (float dt, PoseChannel& boneChannel, PoseChannel& extraChannel, PuppetRootMotionHost* host);
@@ -236,8 +260,10 @@ public:
 	PuppetActiveAnimation& layer, const PuppetLayerSample& sample, std::vector<glm::vec3>& positions,
 	std::vector<glm::quat>& orientations, float rest, PuppetRootMotionHost& host
     ) const;
-    void
-    composePose (const std::vector<int>& parents, const std::vector<glm::mat4>& locals, const glm::mat4& objectWorld);
+    void composePose (
+	const std::vector<int>& parents, const std::vector<glm::mat4>& locals, const glm::mat4& objectWorld,
+	float frameStep
+    );
 
     [[nodiscard]] bool hasPose () const;
     [[nodiscard]] int findBone (const std::string& name) const;

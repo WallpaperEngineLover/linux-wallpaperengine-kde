@@ -336,12 +336,6 @@ namespace {
 	    files[materials + label + ".json"] = bytesOf (writeStyled (json { { "passes", json::array ({ pass }) } }));
 	}
     }
-
-    json firstClipLayer (int id, const std::string& name) {
-	return { { "additive", false }, { "animation", 1 },   { "blend", 1.0 }, { "blendin", false },
-		 { "blendout", false }, { "blendtime", 0.5 }, { "id", id },     { "name", name },
-		 { "rate", 1.0 },       { "visible", true } };
-    }
 }
 
 int ProjectBuilder::addModel3D (
@@ -403,7 +397,8 @@ int ProjectBuilder::addModel3D (
 
     if (!skeletalClips.empty ()) {
 	m_scene.setProperty (
-	    object, "animationlayers", json::array ({ firstClipLayer (m_scene.nextId (), skeletalClips.front ()) })
+	    object, "animationlayers",
+	    json::array ({ ObjectTemplates::animationLayer (m_scene.nextId (), 1, skeletalClips.front ()) })
 	);
     }
 
@@ -438,16 +433,9 @@ int ProjectBuilder::addPuppet (
 
     if (!animations.empty ()) {
 	const auto& clip = animations[0];
-	const json layer = { { "additive", false },
-			     { "animation", clip.value ("id", 0) },
-			     { "blend", 1.0 },
-			     { "blendin", false },
-			     { "blendout", false },
-			     { "blendtime", 0.5 },
-			     { "id", m_scene.nextId () },
-			     { "name", clip.value ("name", std::string ("Animation 1")) },
-			     { "rate", 1.0 },
-			     { "visible", true } };
+	const json layer = ObjectTemplates::animationLayer (
+	    m_scene.nextId (), clip.value ("id", 0), clip.value ("name", std::string ("Animation 1"))
+	);
 
 	m_scene.setProperty (id, "animationlayers", json::array ({ layer }));
     }

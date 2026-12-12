@@ -103,8 +103,12 @@ void TexturePickerDialog::fillSome () {
 	const QPixmap picture = m_pictureOf ? m_pictureOf (m_entries[m_next].name) : QPixmap ();
 
 	if (!picture.isNull () && static_cast<int> (m_next) < m_list->count ()) {
-	    m_list->item (static_cast<int> (m_next))
-		->setIcon (QIcon (picture.scaled (TILE, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+	    // gradients and other strips a few pixels high would be a line at the top of an empty tile: they fill it
+	    const bool strip = picture.width () > 8 * picture.height () || picture.height () > 8 * picture.width ();
+	    const QPixmap tile
+		= picture.scaled (TILE, strip ? Qt::IgnoreAspectRatio : Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+	    m_list->item (static_cast<int> (m_next))->setIcon (QIcon (tile));
 	}
     }
 

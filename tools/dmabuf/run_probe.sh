@@ -11,6 +11,6 @@ trap 'kill $bus 2>/dev/null || true; rm -rf "$run"' EXIT
 cd "$engine"
 env -i PATH="$PATH" HOME="$HOME" XDG_SESSION_TYPE=headless XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus \
     DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent-sys PULSE_SERVER=unix:/nonexistent-pulse PIPEWIRE_REMOTE=/nonexistent \
-    LD_LIBRARY_PATH="$engine" LD_PRELOAD=/tmp/dbus_noop_shim.so LWE_HEADLESS_CURSOR=0.5,0.5 LWE_HEADLESS_DEVICE="${LWE_HEADLESS_DEVICE:-}" \
+    LD_LIBRARY_PATH="$engine" LD_PRELOAD=/tmp/dbus_noop_shim.so LWE_HEADLESS_CURSOR=0.5,0.5 LWE_HEADLESS_DEVICE="${LWE_HEADLESS_DEVICE:-}" LWE_DMABUF_TILED="${LWE_DMABUF_TILED:-}" \
     timeout 90 "$here/dmabuf_probe" "$out" 30 "$engine/linux-wallpaperengine" --assets-dir "$assets" --window "0x0x$size" \
     --screenshot "$run/live.bmp" --screenshot-delay 1 --screenshot-repeat "$scene" 2>&1 | grep -E "^frame|^frames|cannot|Cannot|dma-buf"

@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <vector>
 
+#include <glm/vec4.hpp>
+
+#include "OutputWrap.h"
 #include "WallpaperEngine/WebBrowser/IPC/DmabufChannel.h"
 
 namespace WallpaperEngine::Render {
@@ -35,6 +38,8 @@ public:
 	int readHeight = 0;
 	float ustart = 0, uend = 1, vstart = 0, vend = 1;
 	bool vflip = false;
+	OutputWrap wrap = OutputWrap::Edge;
+	glm::vec4 border { 0.0f, 0.0f, 0.0f, 1.0f };
     };
 
     struct Piece {
@@ -52,6 +57,20 @@ public:
     };
 
     [[nodiscard]] static Rectangle destination (const Piece& piece, int outputHeight);
+
+    // one axis of a piece cut where the frame ends: from..to of the frame (0..1) drawn to at0..at1, or the border
+    struct Span {
+	float from = 0.0f, to = 0.0f;
+	int at0 = 0, at1 = 0;
+	bool border = false;
+
+	bool operator== (const Span&) const = default;
+    };
+
+    // start..end of the frame's coordinates on from..to of the target, cut at every whole number: the part in 0..1
+    // is the frame, the rest the frame's edge pixel, the border or the frame again as the wrap says
+    [[nodiscard]] static std::vector<Span>
+    spans (float start, float end, int from, int to, OutputWrap wrap, int readSize);
 
     [[nodiscard]] bool publish (const std::vector<Piece>& pieces, int width, int height);
 
@@ -71,7 +90,7 @@ private:
 	uint64_t lastSequence = 0;
     };
 
-    bool build (int width, int height);
+    bool build (int width, int height, bool tiled);
     void release ();
     void readHolding ();
     bool ensureSlots (int width, int height);

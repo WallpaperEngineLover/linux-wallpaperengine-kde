@@ -22,7 +22,6 @@ public:
     void setSettings (const WallpaperEngine::Editor::VideoWallpaper::Settings& settings);
     [[nodiscard]] WallpaperEngine::Editor::VideoWallpaper::Settings settings () const;
     void setInfo (const QString& text);
-    void setWeb (bool web);
 
 signals:
     void changed ();
@@ -36,6 +35,7 @@ signals:
 private:
     void chooseColor ();
     void showColor ();
+    void showType (WallpaperEngine::Editor::VideoWallpaper::ProjectType type);
 
     WallpaperEngine::Editor::VideoWallpaper::Settings m_settings;
     QLineEdit* m_title = nullptr;
@@ -46,7 +46,8 @@ private:
     QLabel* m_info = nullptr;
     QSlider* m_frame = nullptr;
     QList<QWidget*> m_videoOnly;
-    QList<QWidget*> m_webOnly;
+    QList<QWidget*> m_previewPickers;
+    QWidget* m_properties = nullptr;
     QLabel* m_kind = nullptr;
     bool m_filling = false;
 };

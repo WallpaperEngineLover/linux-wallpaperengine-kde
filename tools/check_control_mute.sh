@@ -5,6 +5,7 @@
 #
 # Usage: tools/check_control_mute.sh <binary> <wallpaper dir> [assets dir]
 set -euo pipefail
+. "$(dirname "$0")/lib/env.sh"
 
 binary=${1:?usage: $0 <binary> <wallpaper dir> [assets dir]}
 wallpaper=${2:?usage: $0 <binary> <wallpaper dir> [assets dir]}
@@ -16,9 +17,7 @@ chmod 700 "$work"
 args=(--window 0x0x640x360 --silent --no-audio-processing --volume 64 --control-file "$work/ctl")
 [ -n "$assets" ] && args+=(--assets-dir "$assets")
 
-XDG_RUNTIME_DIR=$work XDG_SESSION_TYPE=headless WAYLAND_DISPLAY= DISPLAY= \
-    dbus-run-session -- sh -c "echo \$\$ > $work/pid; exec $(printf '%q ' "$binary" "${args[@]}" "$wallpaper")" \
-    > "$work/log" 2>&1 &
+launch_headless_engine "$work" "$binary" "${args[@]}" "$wallpaper"
 
 sleep 14
 pid=$(cat "$work/pid")

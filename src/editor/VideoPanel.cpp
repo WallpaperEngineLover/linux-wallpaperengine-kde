@@ -75,11 +75,13 @@ VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent) {
 	m_videoOnly << widget;
     }
 
-    for (QWidget* widget : { static_cast<QWidget*> (useLive), static_cast<QWidget*> (choosePreview),
-			     static_cast<QWidget*> (properties) }) {
-	m_webOnly << widget;
+    for (QWidget* widget : { static_cast<QWidget*> (useLive), static_cast<QWidget*> (choosePreview) }) {
+	m_previewPickers << widget;
 	widget->hide ();
     }
+
+    m_properties = properties;
+    m_properties->hide ();
 
     layout->addWidget (replace);
     layout->addWidget (optimize);
@@ -147,6 +149,7 @@ void VideoPanel::setSettings (const WallpaperEngine::Editor::VideoWallpaper::Set
 
     m_rating->setCurrentText (rating);
     showColor ();
+    showType (settings.type);
     m_filling = false;
 }
 
@@ -161,16 +164,21 @@ WallpaperEngine::Editor::VideoWallpaper::Settings VideoPanel::settings () const 
     return result;
 }
 
-void VideoPanel::setWeb (bool web) {
-    m_kind->setText (web ? "Web page" : "Video");
+void VideoPanel::showType (const WallpaperEngine::Editor::VideoWallpaper::ProjectType type) {
+    using WallpaperEngine::Editor::VideoWallpaper::ProjectType;
+
+    m_kind->setText (type == ProjectType::Web ? "Web page" : type == ProjectType::Image ? "Picture" : "Video");
 
     for (QWidget* widget : m_videoOnly) {
-	widget->setVisible (!web);
+	widget->setVisible (type == ProjectType::Video);
     }
 
-    for (QWidget* widget : m_webOnly) {
-	widget->setVisible (web);
+    // a picture takes its preview from the picture or the engine's picture like a page, it has no user properties
+    for (QWidget* widget : m_previewPickers) {
+	widget->setVisible (type != ProjectType::Video);
     }
+
+    m_properties->setVisible (type == ProjectType::Web);
 }
 
 void VideoPanel::setInfo (const QString& text) { m_info->setText (text); }

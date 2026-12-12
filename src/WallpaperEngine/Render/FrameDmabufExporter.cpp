@@ -1,4 +1,5 @@
 #include "FrameDmabufExporter.h"
+#include "GpuVendor.h"
 #include "WallpaperEngine/Render/Helpers/EglExtensions.h"
 
 #include <EGL/egl.h>
@@ -6,10 +7,11 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <string_view>
+#include <vector>
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -18,6 +20,7 @@
 #include <unistd.h>
 
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/WebBrowser/IPC/DmabufImageAttributes.h"
 
 using WallpaperEngine::WebBrowser::IPC::DmabufFrame;
 
@@ -37,6 +40,14 @@ namespace {
 	void (*destroyBuffer) (GbmBuffer*) = nullptr;
 	int (*getFd) (GbmBuffer*) = nullptr;
 	uint32_t (*getStride) (GbmBuffer*) = nullptr;
+	// tiled buffers, all present or none
+	GbmBuffer* (*createWithModifiers) (GbmDevice*, uint32_t, uint32_t, uint32_t, const uint64_t*, unsigned)
+	    = nullptr;
+	uint64_t (*getModifier) (GbmBuffer*) = nullptr;
+	int (*getPlaneCount) (GbmBuffer*) = nullptr;
+	int (*getFdForPlane) (GbmBuffer*, int) = nullptr;
+	uint32_t (*getStrideForPlane) (GbmBuffer*, int) = nullptr;
+	uint32_t (*getOffset) (GbmBuffer*, int) = nullptr;
     };
 
     constexpr uint32_t FOURCC_ARGB8888 = 0x34325241;
@@ -63,6 +74,18 @@ namespace {
 	    *reinterpret_cast<void**> (&result.getFd) = symbol ("gbm_bo_get_fd");
 	    *reinterpret_cast<void**> (&result.getStride) = symbol ("gbm_bo_get_stride");
 
+	    *reinterpret_cast<void**> (&result.createWithModifiers) = symbol ("gbm_bo_create_with_modifiers");
+	    *reinterpret_cast<void**> (&result.getModifier) = symbol ("gbm_bo_get_modifier");
+	    *reinterpret_cast<void**> (&result.getPlaneCount) = symbol ("gbm_bo_get_plane_count");
+	    *reinterpret_cast<void**> (&result.getFdForPlane) = symbol ("gbm_bo_get_fd_for_plane");
+	    *reinterpret_cast<void**> (&result.getStrideForPlane) = symbol ("gbm_bo_get_stride_for_plane");
+	    *reinterpret_cast<void**> (&result.getOffset) = symbol ("gbm_bo_get_offset");
+
+	    if (result.getModifier == nullptr || result.getPlaneCount == nullptr || result.getFdForPlane == nullptr
+		|| result.getStrideForPlane == nullptr || result.getOffset == nullptr) {
+		result.createWithModifiers = nullptr;
+	    }
+
 	    if (result.createDevice == nullptr || result.destroyDevice == nullptr || result.createBuffer == nullptr
 		|| result.destroyBuffer == nullptr || result.getFd == nullptr || result.getStride == nullptr) {
 		result.createDevice = nullptr;
@@ -79,6 +102,8 @@ namespace {
 	PFNEGLDESTROYIMAGEKHRPROC destroyImage = nullptr;
 	ImageTargetTexture targetTexture = nullptr;
 	std::string renderNode;
+	// what the driver can render ARGB8888 into, empty without EGL_EXT_image_dma_buf_import_modifiers
+	std::vector<uint64_t> modifiers;
     };
 
     Functions queryFunctions () {
@@ -96,19 +121,9 @@ namespace {
 	    return result;
 	}
 
-	const auto queryDisplay
-	    = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC> (eglGetProcAddress ("eglQueryDisplayAttribEXT"));
-	const auto queryDevice
-	    = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC> (eglGetProcAddress ("eglQueryDeviceStringEXT"));
-	EGLAttrib device = 0;
+	const std::string node = renderNodeOf (display);
 
-	if (queryDisplay == nullptr || queryDevice == nullptr || !queryDisplay (display, EGL_DEVICE_EXT, &device)) {
-	    return result;
-	}
-
-	const char* node = queryDevice (reinterpret_cast<EGLDeviceEXT> (device), EGL_DRM_RENDER_NODE_FILE_EXT);
-
-	if (node == nullptr) {
+	if (node.empty ()) {
 	    return result;
 	}
 
@@ -119,6 +134,31 @@ namespace {
 	result.targetTexture
 	    = reinterpret_cast<ImageTargetTexture> (eglGetProcAddress ("glEGLImageTargetTexture2DOES"));
 	result.renderNode = node;
+
+	if (hasExtension (extensions, "EGL_EXT_image_dma_buf_import_modifiers")) {
+	    const auto queryModifiers = reinterpret_cast<PFNEGLQUERYDMABUFMODIFIERSEXTPROC> (
+		eglGetProcAddress ("eglQueryDmaBufModifiersEXT")
+	    );
+	    EGLint count = 0;
+
+	    if (queryModifiers != nullptr
+		&& queryModifiers (display, static_cast<EGLint> (FOURCC_ARGB8888), 0, nullptr, nullptr, &count)
+		&& count > 0) {
+		std::vector<EGLuint64KHR> all (static_cast<size_t> (count));
+		std::vector<EGLBoolean> externalOnly (static_cast<size_t> (count));
+
+		if (queryModifiers (
+			display, static_cast<EGLint> (FOURCC_ARGB8888), count, all.data (), externalOnly.data (), &count
+		    )) {
+		    for (EGLint i = 0; i < count; i++) {
+			// a buffer only sampled as an external image cannot be drawn into
+			if (!externalOnly[static_cast<size_t> (i)]) {
+			    result.modifiers.push_back (all[static_cast<size_t> (i)]);
+			}
+		    }
+		}
+	    }
+	}
 
 	if (!glImport || result.createImage == nullptr || result.destroyImage == nullptr
 	    || result.targetTexture == nullptr) {
@@ -182,7 +222,9 @@ namespace {
     };
 }
 
-bool FrameDmabufExporter::available () { return loadFunctions ().createImage != nullptr; }
+bool FrameDmabufExporter::available () {
+    return !GpuVendor::nvidiaContext () && loadFunctions ().createImage != nullptr;
+}
 
 FrameDmabufExporter::FrameDmabufExporter (const int socket) : m_socket (socket) { }
 
@@ -230,7 +272,7 @@ void FrameDmabufExporter::release () {
     }
 }
 
-bool FrameDmabufExporter::build (const int width, const int height) {
+bool FrameDmabufExporter::build (const int width, const int height, const bool tiled) {
     release ();
 
     const Functions functions = loadFunctions ();
@@ -267,53 +309,63 @@ bool FrameDmabufExporter::build (const int width, const int height) {
     };
 
     for (Slot& slot : m_slots) {
-	auto* buffer = gbm ().createBuffer (
-	    static_cast<GbmDevice*> (m_device), static_cast<uint32_t> (width), static_cast<uint32_t> (height),
-	    FOURCC_ARGB8888, GBM_USE_RENDERING | GBM_USE_LINEAR
-	);
+	GbmBuffer* buffer = tiled
+	    ? gbm ().createWithModifiers (
+		  static_cast<GbmDevice*> (m_device), static_cast<uint32_t> (width), static_cast<uint32_t> (height),
+		  FOURCC_ARGB8888, functions.modifiers.data (), static_cast<unsigned> (functions.modifiers.size ())
+	      )
+	    : gbm ().createBuffer (
+		  static_cast<GbmDevice*> (m_device), static_cast<uint32_t> (width), static_cast<uint32_t> (height),
+		  FOURCC_ARGB8888, GBM_USE_RENDERING | GBM_USE_LINEAR
+	      );
 
 	if (buffer == nullptr) {
 	    return fail ();
 	}
 
 	slot.buffer = buffer;
-
-	const int fd = gbm ().getFd (buffer);
-	const uint32_t stride = gbm ().getStride (buffer);
-
-	if (fd < 0) {
-	    return fail ();
-	}
-
 	slot.frame.width = static_cast<uint32_t> (width);
 	slot.frame.height = static_cast<uint32_t> (height);
 	slot.frame.fourcc = FOURCC_ARGB8888;
-	slot.frame.modifier = MODIFIER_LINEAR;
-	slot.frame.planeCount = 1;
-	slot.frame.fd[0] = fd;
-	slot.frame.stride[0] = stride;
-	slot.frame.offset[0] = 0;
 
-	const EGLint attributes[] = {
-	    EGL_WIDTH,
-	    width,
-	    EGL_HEIGHT,
-	    height,
-	    EGL_LINUX_DRM_FOURCC_EXT,
-	    static_cast<EGLint> (FOURCC_ARGB8888),
-	    EGL_DMA_BUF_PLANE0_FD_EXT,
-	    fd,
-	    EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-	    0,
-	    EGL_DMA_BUF_PLANE0_PITCH_EXT,
-	    static_cast<EGLint> (stride),
-	    EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-	    0,
-	    EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-	    0,
-	    EGL_NONE,
-	};
+	if (tiled) {
+	    const int planes = gbm ().getPlaneCount (buffer);
 
+	    if (planes < 1 || planes > WallpaperEngine::WebBrowser::IPC::DmabufFrame::MAX_PLANES) {
+		return fail ();
+	    }
+
+	    slot.frame.modifier = gbm ().getModifier (buffer);
+	    slot.frame.planeCount = planes;
+
+	    for (int plane = 0; plane < planes; plane++) {
+		slot.frame.fd[plane] = gbm ().getFdForPlane (buffer, plane);
+		slot.frame.stride[plane] = gbm ().getStrideForPlane (buffer, plane);
+		slot.frame.offset[plane] = gbm ().getOffset (buffer, plane);
+
+		if (slot.frame.fd[plane] < 0) {
+		    return fail ();
+		}
+	    }
+	} else {
+	    const int fd = gbm ().getFd (buffer);
+
+	    if (fd < 0) {
+		return fail ();
+	    }
+
+	    slot.frame.modifier = MODIFIER_LINEAR;
+	    slot.frame.planeCount = 1;
+	    slot.frame.fd[0] = fd;
+	    slot.frame.stride[0] = gbm ().getStride (buffer);
+	    slot.frame.offset[0] = 0;
+	}
+
+	// a linear buffer names its modifier too where the display takes one, the driver's implicit one may be tiled
+	EGLint attributes[WallpaperEngine::WebBrowser::IPC::DMABUF_ATTRIBUTE_COUNT];
+	WallpaperEngine::WebBrowser::IPC::dmabufImageAttributes (
+	    slot.frame, tiled || !functions.modifiers.empty (), attributes
+	);
 	slot.image = functions.createImage (display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes);
 
 	if (slot.image == EGL_NO_IMAGE_KHR) {
@@ -367,7 +419,17 @@ bool FrameDmabufExporter::ensureSlots (const int width, const int height) {
 	return true;
     }
 
-    if (build (width, height)) {
+    // linear unless LWE_DMABUF_TILED asks for tiled: tiled is faster to draw into but only imports on the GPU that
+    // made it, and the receiver may be on another one; tiled falls back to linear when the buffer cannot be made
+    const char* wanted = std::getenv ("LWE_DMABUF_TILED");
+    const bool tiled = wanted != nullptr && *wanted != 0 && std::strcmp (wanted, "0") != 0
+	&& gbm ().createWithModifiers != nullptr && !loadFunctions ().modifiers.empty ();
+
+    if (tiled && build (width, height, true)) {
+	return true;
+    }
+
+    if (build (width, height, false)) {
 	return true;
     }
 
@@ -396,22 +458,97 @@ FrameDmabufExporter::Slot* FrameDmabufExporter::nextSlot () {
     return target;
 }
 
+std::vector<FrameDmabufExporter::Span> FrameDmabufExporter::spans (
+    const float start, const float end, const int from, const int to, const OutputWrap wrap, const int readSize
+) {
+    // a frame zoomed out this far repeats more often than is worth drawing
+    constexpr int MOST = 256;
+    std::vector<Span> out;
+
+    if (start == end || from == to || readSize <= 0) {
+	return out;
+    }
+
+    const auto at = [&] (float value) {
+	return from + static_cast<int> (std::lround ((value - start) / (end - start) * static_cast<float> (to - from)));
+    };
+    std::vector<float> cuts { start };
+
+    if (start < end) {
+	for (long k = std::lround (std::floor (start)) + 1; static_cast<float> (k) < end && cuts.size () <= MOST; k++) {
+	    cuts.push_back (static_cast<float> (k));
+	}
+    } else {
+	for (long k = std::lround (std::ceil (start)) - 1; static_cast<float> (k) > end && cuts.size () <= MOST; k--) {
+	    cuts.push_back (static_cast<float> (k));
+	}
+    }
+
+    cuts.push_back (end);
+
+    const float texel = 1.0f / static_cast<float> (readSize);
+
+    for (size_t i = 0; i + 1 < cuts.size (); i++) {
+	const float a = cuts[i];
+	const float b = cuts[i + 1];
+	Span span { .at0 = at (a), .at1 = at (b) };
+
+	if (span.at0 == span.at1) {
+	    continue;
+	}
+
+	const float cell = std::floor (std::min (a, b));
+
+	if (showsBorder ((a + b) * 0.5, wrap)) {
+	    span.border = true;
+	} else if (cell == 0.0f || wrap == OutputWrap::Repeat) {
+	    // past MOST cuts the last span covers many repeats: it shows one, a blit outside the frame reads nothing
+	    span.from = std::clamp (a - cell, 0.0f, 1.0f);
+	    span.to = std::clamp (b - cell, 0.0f, 1.0f);
+	} else {
+	    span.from = cell < 0.0f ? 0.0f : 1.0f - texel;
+	    span.to = cell < 0.0f ? texel : 1.0f;
+	}
+
+	out.push_back (span);
+    }
+
+    return out;
+}
+
 void FrameDmabufExporter::blitPiece (const Piece& piece, const int outputHeight) {
     const Source& source = piece.source;
     const Rectangle area = destination (piece, outputHeight);
-
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, source.framebuffer);
-
+    const auto columns = spans (source.ustart, source.uend, area.x0, area.x1, source.wrap, source.readWidth);
+    const auto rows = spans (source.vstart, source.vend, area.y0, area.y1, source.wrap, source.readHeight);
     const bool same = source.readWidth == piece.width && source.readHeight == piece.height && source.ustart == 0.0f
 	&& source.uend == 1.0f && source.vstart == 0.0f && source.vend == 1.0f;
 
-    glBlitFramebuffer (
-	static_cast<GLint> (std::lround (source.ustart * static_cast<float> (source.readWidth))),
-	static_cast<GLint> (std::lround (source.vstart * static_cast<float> (source.readHeight))),
-	static_cast<GLint> (std::lround (source.uend * static_cast<float> (source.readWidth))),
-	static_cast<GLint> (std::lround (source.vend * static_cast<float> (source.readHeight))), area.x0, area.y0,
-	area.x1, area.y1, GL_COLOR_BUFFER_BIT, same ? GL_NEAREST : GL_LINEAR
-    );
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, source.framebuffer);
+
+    for (const Span& row : rows) {
+	for (const Span& column : columns) {
+	    if (row.border || column.border) {
+		glEnable (GL_SCISSOR_TEST);
+		glScissor (
+		    std::min (column.at0, column.at1), std::min (row.at0, row.at1), std::abs (column.at1 - column.at0),
+		    std::abs (row.at1 - row.at0)
+		);
+		glClearColor (source.border.r, source.border.g, source.border.b, 1.0f);
+		glClear (GL_COLOR_BUFFER_BIT);
+		glDisable (GL_SCISSOR_TEST);
+		continue;
+	    }
+
+	    glBlitFramebuffer (
+		static_cast<GLint> (std::lround (column.from * static_cast<float> (source.readWidth))),
+		static_cast<GLint> (std::lround (row.from * static_cast<float> (source.readHeight))),
+		static_cast<GLint> (std::lround (column.to * static_cast<float> (source.readWidth))),
+		static_cast<GLint> (std::lround (row.to * static_cast<float> (source.readHeight))), column.at0, row.at0,
+		column.at1, row.at1, GL_COLOR_BUFFER_BIT, same ? GL_NEAREST : GL_LINEAR
+	    );
+	}
+    }
 }
 
 void FrameDmabufExporter::drawPieces (const Slot& target, const std::vector<Piece>& pieces, int width, int height) {

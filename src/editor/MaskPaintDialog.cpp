@@ -10,6 +10,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -296,16 +297,6 @@ void MaskPaintDialog::build () {
 	layout->addWidget (panel);
     }
 
-    auto* ok = new QPushButton (Icons::icon ("save", Colours::text, 12), " OK");
-    auto* cancel = new QPushButton (Icons::icon ("times", Colours::text, 12), " Cancel");
-
-    ok->setProperty ("primary", true);
-    cancel->setProperty ("danger", true);
-    column->addWidget (ok);
-    column->addWidget (cancel);
-    connect (ok, &QPushButton::clicked, this, &QDialog::accept);
-    connect (cancel, &QPushButton::clicked, this, &QDialog::reject);
-
     auto* history = new QHBoxLayout;
 
     m_undoButton = new QPushButton (Icons::icon ("undo", Colours::text, 12), QString ());
@@ -314,13 +305,13 @@ void MaskPaintDialog::build () {
     m_repeatButton->setToolTip ("Repeat");
     history->addWidget (m_undoButton);
     history->addWidget (m_repeatButton);
-    column->addLayout (history);
     connect (m_undoButton, &QPushButton::clicked, this, &MaskPaintDialog::undo);
     connect (m_repeatButton, &QPushButton::clicked, this, &MaskPaintDialog::repeat);
 
     auto* fill = new QPushButton (Icons::icon ("fill-drip", Colours::text, 12), " Clear");
 
-    column->addWidget (fill);
+    history->addWidget (fill);
+    column->addWidget (formHeading ("Brush"));
     connect (fill, &QPushButton::clicked, this, &MaskPaintDialog::clear);
 
     // the brush types of the original's panel: an opacity or depth mask has Draw and Smooth, a flow mask Direction,
@@ -433,6 +424,10 @@ void MaskPaintDialog::build () {
 	return bar;
     };
 
+    m_sizeSlider = control ("Size", 1, 512, m_size, [this] (int now) { m_size = now; });
+    m_opacitySlider = control ("Opacity", 1, 100, m_opacity, [this] (int now) { m_opacity = now; });
+    m_hardnessSlider = control ("Hardness", 0, 100, m_hardness, [this] (int now) { m_hardness = now; });
+
     if (m_kind != Kind::Colour) {
 	auto* swatch = new QLabel;
 
@@ -469,15 +464,14 @@ void MaskPaintDialog::build () {
 	}
     }
 
-    m_sizeSlider = control ("Size", 1, 512, m_size, [this] (int now) { m_size = now; });
-    m_opacitySlider = control ("Opacity", 1, 100, m_opacity, [this] (int now) { m_opacity = now; });
-    m_hardnessSlider = control ("Hardness", 0, 100, m_hardness, [this] (int now) { m_hardness = now; });
     column->addLayout (grid);
     canvas->brushValues = [this] { return std::array<int, 3> { m_size, m_opacity, m_hardness }; };
     canvas->setBrushValues = [this] (int size, int opacity, int hardness) { applyBrush (size, opacity, hardness); };
     canvas->maskScale = [this, canvas] {
 	return canvas->imageRect ().width () > 0 ? canvas->imageRect ().width () / m_mask.width () : 1.0;
     };
+
+    column->addWidget (formHeading ("View"));
 
     auto* showMask = new QCheckBox ("Show mask");
 
@@ -510,6 +504,12 @@ void MaskPaintDialog::build () {
 	emit changed ();
     });
     column->addStretch (1);
+    column->addLayout (history);
+
+    auto* buttons = okCancelBox (this);
+
+    buttons->button (QDialogButtonBox::Ok)->setProperty ("primary", true);
+    column->addWidget (buttons);
     refresh ();
 }
 

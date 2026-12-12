@@ -44,11 +44,14 @@ public:
     explicit PulseAudioPlaybackRecorder (const Input& input);
     ~PulseAudioPlaybackRecorder () override;
 
+    /** connects to the server and starts capturing; until then the spectrum stays silent */
+    void start () override;
+
     void lock () const override;
     void unlock () const override;
 
     /** applied by the capture thread within 100 ms, a changed device re-takes the stream */
-    void setInput (const Input& input);
+    void setInput (const Input& input) override;
 
     [[nodiscard]] std::string wantedInput () const;
 
@@ -92,5 +95,6 @@ private:
     std::thread m_captureThread;
     mutable SDL_mutex* m_dataMutex = nullptr;
     std::atomic<bool> m_running { true };
+    bool m_started = false;
 };
 }

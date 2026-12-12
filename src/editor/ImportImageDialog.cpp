@@ -1,5 +1,6 @@
 #include "ImportImageDialog.h"
 #include "EditorHelpers.h"
+#include "EditorTheme.h"
 
 #include <algorithm>
 
@@ -106,7 +107,6 @@ ImportImageDialog::ImportImageDialog (
     layout->addLayout (form);
     m_name = new QLineEdit (QFileInfo (file).completeBaseName ());
     form->addRow ("Material name", m_name);
-    layout->addWidget (new QLabel ("Settings"));
 
     m_format = new QComboBox;
     m_format->addItem ("Good Performance - Minor Compression (DXT5)", static_cast<int> (TextureEncoding::Dxt5));
@@ -124,6 +124,7 @@ ImportImageDialog::ImportImageDialog (
     m_crop = new QCheckBox ("Crop transparent area");
     m_crop->setChecked (border);
     m_pixelArt = new QCheckBox ("Pixel Art Optimization - (Disable Bilinear Filtering)");
+    layout->addWidget (formHeading ("Cropping"));
     layout->addWidget (m_crop);
 
     auto* paddingLine = new QHBoxLayout;
@@ -149,6 +150,7 @@ ImportImageDialog::ImportImageDialog (
     m_cropWarning->setStyleSheet ("color: #e5575a;");
     layout->addWidget (m_cropHelp);
     layout->addWidget (m_cropWarning);
+    layout->addWidget (formHeading ("More"));
     layout->addWidget (m_pixelArt);
 
     const auto refresh = [this, picture, lookup] {

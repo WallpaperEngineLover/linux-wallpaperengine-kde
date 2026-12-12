@@ -100,7 +100,9 @@ private:
 
     struct ConditionalTexture {
 	std::weak_ptr<CTexture> texture;
+	// read only while the project with this id is loaded
 	const Data::Model::Project* project = nullptr;
+	uint64_t projectId = 0;
 	std::string filename;
 	std::vector<std::function<void ()>> listeners = {};
 	bool dirty = false;
@@ -122,8 +124,7 @@ private:
     std::shared_ptr<const AlbumTexture> m_currentThumbnail = nullptr;
     std::set<std::string> m_iconNames = {};
     std::map<std::string, std::shared_ptr<const TextureProvider>> m_sharedTextures = {};
-    std::map<std::pair<const Data::Model::Project*, std::string>, std::shared_ptr<const TextureProvider>> m_textureCache
-	= {};
+    std::map<std::pair<uint64_t, std::string>, std::shared_ptr<const TextureProvider>> m_textureCache = {};
     std::function<void ()> m_mediaCallback;
 
     struct PrefetchTask {
@@ -133,14 +134,13 @@ private:
     };
 
     Debugging::Mutex m_prefetchMutex;
-    std::map<std::pair<const Data::Model::Project*, std::string>, std::shared_ptr<Prefetched>>
+    std::map<std::pair<uint64_t, std::string>, std::shared_ptr<Prefetched>>
 	m_prefetched LWE_GUARDED_BY (m_prefetchMutex) = {};
-    std::set<std::pair<const Data::Model::Project*, std::string>> m_prefetchRequested LWE_GUARDED_BY (m_prefetchMutex)
-	= {};
+    std::set<std::pair<uint64_t, std::string>> m_prefetchRequested LWE_GUARDED_BY (m_prefetchMutex) = {};
     std::deque<PrefetchTask> m_prefetchQueue LWE_GUARDED_BY (m_prefetchMutex) = {};
     std::deque<PrefetchTask> m_prefetchJobs LWE_GUARDED_BY (m_prefetchMutex) = {};
     uint64_t m_prefetchGeneration LWE_GUARDED_BY (m_prefetchMutex) = 0;
-    std::map<const Data::Model::Project*, int> m_reduction LWE_GUARDED_BY (m_prefetchMutex) = {};
+    std::map<uint64_t, int> m_reduction LWE_GUARDED_BY (m_prefetchMutex) = {};
     unsigned int m_prefetchTracked LWE_GUARDED_BY (m_prefetchMutex) = 0;
     bool m_prefetchScanning LWE_GUARDED_BY (m_prefetchMutex) = false;
     std::condition_variable_any m_prefetchScanned = {};

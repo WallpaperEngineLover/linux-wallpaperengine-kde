@@ -34,6 +34,7 @@ flatpak build-bundle repo we-manager.flatpak io.github.WallpaperEngineLover.we_m
     sshv 'cat ~/fpbuild/we-manager.flatpak' > "$out" && [ -s "$out" ] && status=0
 }
 sshv "sudo systemctl poweroff" >/dev/null 2>&1
+lv wait-off "$VM"
 release_slot
 [ $status = 0 ] && echo "bundle: $out ($(du -h "$out" | cut -f1))" || echo "FAIL: no bundle"
 exit $status

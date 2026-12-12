@@ -98,6 +98,10 @@ public:
     // `dmabufFrame`); the mailbox stays as the fallback for an engine that cannot export (no render node, no libgbm, a
     // driver without it). Takes effect when the engine is started next
     void setDmabuf (bool on) { m_dmabuf = on; }
+    [[nodiscard]] bool dmabuf () const { return m_dmabuf; }
+    // the GPU the editor draws on; the engine renders there too unless LWE_HEADLESS_DEVICE says otherwise, a buffer
+    // from another GPU could not be imported
+    void setRenderNode (const QString& node) { m_renderNode = node; }
     // the picture whose buffer the viewport draws from now on (the engine does not write it); 0 lets go
     void holding (quint64 sequence) const;
 signals:
@@ -156,6 +160,7 @@ private:
     // a live scene's pictures: the engine's memory mapped frame mailbox, read as often as the timer fires
     std::unique_ptr<WallpaperEngine::Render::FrameMailboxReader> m_mailbox;
     bool m_dmabuf = false;
+    QString m_renderNode;
     int m_dmabufSocket = -1;
     void closeDmabuf ();
     QString m_output;

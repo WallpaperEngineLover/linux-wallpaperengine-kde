@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -44,6 +45,87 @@ namespace Editor {
 using nlohmann::json;
 
 namespace {
+    // the files spell keys as one lowercase word ("maxcount", "velocitymin"): split into these, longest first, or left
+    // as they are when a piece does not match
+    QString readableKey (const QString& key) {
+	static const QStringList words = [] {
+	    QStringList list {
+		"acceleration", "additive",  "alignment", "amplitude",  "angular",    "animation", "attractor",
+		"blend",        "boids",     "bounds",    "brightness", "center",     "children",  "collision",
+		"color",        "control",   "count",     "cursor",     "damping",    "decay",     "delay",
+		"density",      "direction", "distance",  "drag",       "duration",   "emitter",   "end",
+		"exponent",     "fade",      "falloff",   "flags",      "force",      "frequency", "friction",
+		"gravity",      "height",    "id",        "in",         "inherit",    "initial",   "instance",
+		"interval",     "length",    "life",      "lifetime",   "limit",      "line",      "map",
+		"mask",         "mass",      "material",  "max",        "min",        "mode",      "model",
+		"movement",     "name",      "noise",     "offset",     "operator",   "origin",    "out",
+		"override",     "parent",    "periodic",  "phase",      "point",      "position",  "probability",
+		"radius",       "random",    "range",     "rate",       "reduction",  "remap",     "render",
+		"renderer",     "repeat",    "rope",      "rotation",   "scale",      "segments",  "sequence",
+		"size",         "spawn",     "speed",     "spheres",    "start",      "strength",  "subdivision",
+		"texture",      "threshold", "time",      "trail",      "turbulence", "type",      "uv",
+		"value",        "velocity",  "visible",   "width",      "worldspace",
+	    };
+	    std::ranges::sort (list, [] (const QString& a, const QString& b) { return a.size () > b.size (); });
+	    return list;
+	}();
+	QStringList parts;
+	int at = 0;
+
+	while (at < key.size ()) {
+	    if (key[at].isDigit ()) {
+		int end = at;
+
+		while (end < key.size () && key[end].isDigit ()) {
+		    end++;
+		}
+
+		parts << key.mid (at, end - at);
+		at = end;
+		continue;
+	    }
+
+	    const auto found = std::ranges::find_if (words, [&] (const QString& word) {
+		return QStringView (key).sliced (at).startsWith (word);
+	    });
+
+	    if (found == words.end ()) {
+		return key;
+	    }
+
+	    parts << *found;
+	    at += static_cast<int> (found->size ());
+	}
+
+	if (parts.isEmpty ()) {
+	    return key;
+	}
+
+	parts[0][0] = parts[0][0].toUpper ();
+	return parts.join (' ');
+    }
+
+    // only the painting changes: the cell keeps the key, which is what is read back and edited
+    class KeyDelegate : public QStyledItemDelegate {
+    public:
+	using QStyledItemDelegate::QStyledItemDelegate;
+
+	[[nodiscard]] QString displayText (const QVariant& value, const QLocale&) const override {
+	    const QString key = value.toString ();
+	    auto found = m_readable.find (key);
+
+	    if (found == m_readable.end ()) {
+		found = m_readable.insert (key, readableKey (key));
+	    }
+
+	    return *found;
+	}
+
+    private:
+	// asked at every paint of a cell
+	mutable QHash<QString, QString> m_readable;
+    };
+
     // the groups of the original's Particle Editor, in its order
     const char* const SECTIONS[] = { "renderer", "emitter", "initializer", "operator", "children", "controlpoint" };
     const char* const SECTION_TITLES[]
@@ -496,6 +578,7 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
 
     m_table = new QTableWidget (0, 2);
     m_table->setHorizontalHeaderLabels ({ "Key", "Value" });
+    m_table->setItemDelegateForColumn (0, new KeyDelegate (m_table));
     m_table->horizontalHeader ()->setSectionResizeMode (0, QHeaderView::ResizeToContents);
     m_table->horizontalHeader ()->setSectionResizeMode (1, QHeaderView::Stretch);
     m_table->setItemDelegateForColumn (
@@ -761,7 +844,10 @@ void ParticleEditorDialog::showItem (QTreeWidgetItem* item) {
 	    const int row = m_table->rowCount ();
 
 	    m_table->insertRow (row);
-	    m_table->setItem (row, 0, new QTableWidgetItem (QString::fromStdString (key)));
+	    auto* keyItem = new QTableWidgetItem (QString::fromStdString (key));
+
+	    keyItem->setToolTip (keyItem->text ());
+	    m_table->setItem (row, 0, keyItem);
 	    m_table->setItem (row, 1, new QTableWidgetItem (textOf (value)));
 	}
     };

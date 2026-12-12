@@ -135,7 +135,7 @@ fs::path createProject (const fs::path& workspace, const fs::path& page, VideoWa
 	throw std::runtime_error ("the page's file name is not usable");
     }
 
-    settings.type = "web";
+    settings.type = VideoWallpaper::ProjectType::Web;
     settings.file = name;
 
     if (settings.title.empty ()) {
@@ -154,7 +154,8 @@ fs::path createProject (const fs::path& workspace, const fs::path& page, VideoWa
 	// a page's folder may be a web wallpaper already (a Workshop download, an earlier export): what it says about
 	// itself stays unless the caller gave something of its own, and every other key of its project.json (the user
 	// properties) is kept by writeSettings
-	if (const auto existing = VideoWallpaper::readSettings (folder); existing && existing->type == "web") {
+	if (const auto existing = VideoWallpaper::readSettings (folder);
+	    existing && existing->type == VideoWallpaper::ProjectType::Web) {
 	    if (settings.description.empty ()) {
 		settings.description = existing->description;
 	    }
@@ -190,7 +191,7 @@ void exportFolder (const fs::path& projectFolder, const fs::path& outFolder) {
 
     const auto settings = VideoWallpaper::readSettings (projectFolder);
 
-    if (!settings || settings->type != "web" || !staysInside (settings->file)
+    if (!settings || settings->type != VideoWallpaper::ProjectType::Web || !staysInside (settings->file)
 	|| !fs::is_regular_file (projectFolder / settings->file, error)) {
 	throw std::runtime_error ("the project has no web page");
     }

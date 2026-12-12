@@ -433,70 +433,8 @@ bool runStressCheck (EditorWindow& window, unsigned seed, int steps) {
     return true;
 }
 
-bool runSmokeCheck (EditorWindow& window) {
-    {
-	using namespace PropertyEditors;
-
-	const auto vector = parseVector ("320.00000 180 0.5");
-	const bool vectors = vector && vector->size () == 3 && formatVector (*vector) == "320.00000 180.00000 0.50000"
-	    && !parseVector ("hello 1") && !parseVector ("1") && !parseVector ("1 2 3 4 5") && !parseVector ("1 2x");
-	const bool kinds = kindOf ("visible", json (true)) == Kind::Bool && kindOf ("alpha", json (1.0)) == Kind::Number
-	    && kindOf ("id", json (3)) == Kind::Integer && kindOf ("origin", json ("1 2 3")) == Kind::Vector
-	    && kindOf ("color", json ("1 0.5 0")) == Kind::Color && kindOf ("name", json ("abc")) == Kind::Text
-	    && kindOf ("effects", json::array ()) == Kind::Json && kindOf ("size", json ("1 2 3")) == Kind::Vector;
-
-	if (!vectors || !kinds) {
-	    std::cerr << "smoke: the property editors' parsing is wrong (vectors " << vectors << ", kinds " << kinds
-		      << ")" << std::endl;
-
-	    return false;
-	}
-    }
-
-    if (window.project () == nullptr) {
-	window.newProject (1920, 1080);
-    }
-
+static bool checkSceneObjects (EditorWindow& window) {
     auto& scene = window.project ()->scene ();
-    const size_t before = scene.objectCount ();
-    const int id = window.addObject ({ { "name", "smoke" }, { "origin", "0 0 0" }, { "size", "100 100" } });
-    const auto nameOf = [&scene, id] () -> std::string {
-	const json* object = scene.object (id);
-
-	return object != nullptr ? stringField (*object, "name", std::string ()) : std::string ("<gone>");
-    };
-
-    window.selectObject (id);
-
-    if (window.selectedObject () != id || scene.objectCount () != before + 1) {
-	std::cerr << "smoke: the object was not added or selected" << std::endl;
-
-	return false;
-    }
-
-    window.editProperty ("name", "\"renamed\"");
-
-    if (nameOf () != "renamed") {
-	std::cerr << "smoke: the rename did not apply: " << nameOf () << std::endl;
-
-	return false;
-    }
-
-    window.undo ();
-
-    if (nameOf () != "smoke") {
-	std::cerr << "smoke: undo did not restore the name: " << nameOf () << std::endl;
-
-	return false;
-    }
-
-    window.redo ();
-
-    if (nameOf () != "renamed") {
-	std::cerr << "smoke: redo did not apply: " << nameOf () << std::endl;
-
-	return false;
-    }
 
     {
 	const size_t base = scene.objectCount ();
@@ -946,6 +884,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
+    return true;
+}
+
+static bool checkResolutionAndImports (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     {
 	const QSize before = window.sceneSizeNow ();
 
@@ -1115,6 +1059,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	window.selectObject (layer);
 	window.removeSelected ();
     }
+
+    return true;
+}
+
+static bool checkAttachmentsAndImages (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
 
     {
 	const int parent = window.addSolid ("family parent", 40, 40);
@@ -1328,6 +1278,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	window.removeSelected ();
     }
 
+    return true;
+}
+
+static bool checkCompositionsAndPuppets (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     {
 	const int a = window.addComposition ("composelayer");
 	const int b = window.addComposition ("composelayer");
@@ -1534,6 +1490,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	    return false;
 	}
     }
+
+    return true;
+}
+
+static bool checkLightsSoundsAndEffects (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
 
     {
 	const int typed = window.addLight ("lpoint");
@@ -1771,8 +1733,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
-    // the viewport's mouse: a click picks the topmost object, a drag moves it, a corner drag resizes it (real mouse
-    // events through the widget)
+    return true;
+}
+
+static bool checkViewportMouse (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     {
 	window.show ();
 	QApplication::processEvents ();
@@ -2094,6 +2060,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	window.hide ();
     }
 
+    return true;
+}
+
+static bool checkMaterialsAndCameras (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     {
 	window.setPreviewFrame (60);
 
@@ -2352,7 +2324,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	window.enterAssets ("");
     }
 
-    // View > Show Stats (never / automatically / always) and Show Debug > Hitboxes
+    return true;
+}
+
+static bool checkViewMenu (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     {
 	window.setStatsMode (2);
 	const bool always = window.viewport ()->showsStats ();
@@ -2594,7 +2571,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
-    // the live preview: the engine keeps running and sends pictures
+    return true;
+}
+
+static bool checkLivePreview (EditorWindow& window) {
+    auto& scene = window.project ()->scene ();
+
     if (window.previewProblem ().isEmpty ()) {
 	const int frames = window.collectLiveFrames (3, 60000);
 
@@ -2640,7 +2622,9 @@ bool runSmokeCheck (EditorWindow& window) {
 	    window.show ();
 	    QApplication::processEvents ();
 
-	    const bool onGpu = window.collectGpuFrames (120, 60000);
+	    // LWE_EDITOR_SMOKE_GL_FRAMES keeps it running longer, to measure the export (LWE_FRAME_STATS in the engine)
+	    const int gpuFrames = std::max (120, qEnvironmentVariableIntValue ("LWE_EDITOR_SMOKE_GL_FRAMES"));
+	    const bool onGpu = window.collectGpuFrames (gpuFrames, std::max (60000, gpuFrames * 100));
 	    const QImage picture = window.previewPicture ();
 	    const QImage whole = window.grab ().toImage ();
 	    quint64 sum = 0;
@@ -2840,6 +2824,12 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
+    return true;
+}
+
+static bool checkExportsAndSave (EditorWindow& window, int id) {
+    auto& scene = window.project ()->scene ();
+
     {
 	const std::filesystem::path out = (QDir::tempPath () + "/lwe-editor-smoke.pkg").toStdString ();
 	QString error;
@@ -2938,8 +2928,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "preview skipped: " << missing.toStdString () << std::endl;
     }
 
-    // the workflow: a new wallpaper, saved, exported as a wallpaper folder, found in a library, opened as a working
-    // copy that leaves the original alone
+    return true;
+}
+
+static bool checkNewWallpaperWorkflow (EditorWindow& window) {
     {
 	QTemporaryDir temp;
 	QString error;
@@ -3158,7 +3150,7 @@ bool runSmokeCheck (EditorWindow& window) {
 		ModelEditorDialog rig (input);
 
 		rig.show ();
-		rig.setTab (1);
+		rig.setTab (ModelEditorDialog::AttachmentsTab);
 		rig.addAttachment (input.bones.empty () ? std::string () : input.bones.front ());
 		rig.clickView (rig.viewSize ().width () / 2.0, rig.viewSize ().height () / 2.0);
 
@@ -3421,8 +3413,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
-    // video wallpapers: made from a video file, edited, optimized with we_manager's tools, exported and found again as
-    // an editable library item
+    return true;
+}
+
+static bool checkVideoWallpapers (EditorWindow& window) {
     if (!QStandardPaths::findExecutable ("ffmpeg").isEmpty ()) {
 	namespace VW = WallpaperEngine::Editor::VideoWallpaper;
 
@@ -3658,228 +3652,323 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "video skipped: no ffmpeg" << std::endl;
     }
 
-    {
-	// web wallpapers: made from a page's folder, edited, given user properties and a preview picture, exported,
-	// found again as library items
-	QTemporaryDir webTemp;
-	QString error;
+    return true;
+}
 
-	if (!webTemp.isValid ()) {
-	    std::cerr << "smoke: no temporary folder for the web check" << std::endl;
+static bool checkWebWallpapers (EditorWindow& window) {
+    QTemporaryDir webTemp;
+    QString error;
 
-	    return false;
-	}
+    if (!webTemp.isValid ()) {
+	std::cerr << "smoke: no temporary folder for the web check" << std::endl;
 
-	const std::filesystem::path root = webTemp.path ().toStdString ();
+	return false;
+    }
 
-	std::filesystem::create_directories (root / "page" / "js");
-	std::ofstream (root / "page" / "index.html") << "<html><body><script src=\"js/app.js\"></script></body></html>";
-	std::ofstream (root / "page" / "js" / "app.js") << "window.wallpaperPropertyListener = {};";
+    const std::filesystem::path root = webTemp.path ().toStdString ();
 
-	QImage picture (800, 450, QImage::Format_RGB32);
+    std::filesystem::create_directories (root / "page" / "js");
+    std::ofstream (root / "page" / "index.html") << "<html><body><script src=\"js/app.js\"></script></body></html>";
+    std::ofstream (root / "page" / "js" / "app.js") << "window.wallpaperPropertyListener = {};";
 
-	picture.fill (Qt::darkCyan);
-	picture.save (QString::fromStdString ((root / "cover.png").string ()));
-	window.setWorkspace (root / "workspace");
+    QImage picture (800, 450, QImage::Format_RGB32);
+
+    picture.fill (Qt::darkCyan);
+    picture.save (QString::fromStdString ((root / "cover.png").string ()));
+    window.setWorkspace (root / "workspace");
+
+    if (!window.newWebWallpaper (QString::fromStdString ((root / "page" / "index.html").string ()), "Web Test", &error)
+	|| !window.isWebProject () || !window.isVideoProject () || window.folder ()->filename () != "Web-Test"
+	|| !std::filesystem::exists (*window.folder () / "js" / "app.js")) {
+	std::cerr << "smoke: a web wallpaper could not be made: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    QString refused;
+
+    if (window.useVideoFrameAsPreview () || window.replaceVideo ("/nonexistent.mp4", &refused)) {
+	std::cerr << "smoke: a video action ran on a web wallpaper" << std::endl;
+
+	return false;
+    }
+
+    auto settings = window.videoSettings ();
+
+    settings.description = "A page";
+    settings.tags = { "Abstract" };
+
+    const json properties = json::parse (
+	R"({"speed": {"type": "slider", "text": "Speed", "value": 5, "min": 0, "max": 10, "order": 1}})"
+    );
+
+    if (!window.setVideoSettings (settings)
+	|| !window.useWebPreview (QString::fromStdString ((root / "cover.png").string ()), &error)
+	|| !window.setWebProperties (properties, &error) || window.webProperties ()["speed"]["max"] != 10
+	|| !window.save (&error)) {
+	std::cerr << "smoke: editing a web wallpaper failed: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    const auto reread = WallpaperEngine::Editor::VideoWallpaper::readSettings (*window.folder ());
+
+    if (!reread || reread->type != WallpaperEngine::Editor::VideoWallpaper::ProjectType::Web
+	|| reread->description != "A page" || reread->tags.size () != 1 || reread->preview != "preview.jpg"
+	|| !std::filesystem::exists (*window.folder () / "preview.jpg")
+	|| !WallpaperEngine::Editor::WebWallpaper::readProperties (*window.folder ()).contains ("speed")) {
+	std::cerr << "smoke: the web wallpaper's project.json is wrong" << std::endl;
+
+	return false;
+    }
+
+    if (!window.exportWallpaperFolder (root / "exported", &error)
+	|| !std::filesystem::exists (root / "exported" / "js" / "app.js")
+	|| !std::filesystem::exists (root / "exported" / "preview.jpg")) {
+	std::cerr << "smoke: the web wallpaper was not exported: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    const auto described = WallpaperEngine::Editor::WallpaperSource::describe (root / "exported");
+
+    if (!described.editable || described.type != "web") {
+	std::cerr << "smoke: the exported web wallpaper is not an editable library item" << std::endl;
+
+	return false;
+    }
+
+    window.setWorkspace (root / "copies");
+
+    if (!window.openItem (described, false, &error) || !window.isWebProject ()
+	|| window.videoSettings ().description != "A page") {
+	std::cerr << "smoke: the web working copy did not open: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    if (qEnvironmentVariableIsSet ("LWE_EDITOR_SMOKE_WEB") && window.previewProblem ().isEmpty ()) {
+	const auto near = [] (const QImage& image, QRgb want) {
+	    const QRgb got
+		= image.convertToFormat (QImage::Format_RGB32).pixel (image.width () / 2, image.height () / 2);
+
+	    return std::abs (qRed (got) - qRed (want)) < 12 && std::abs (qGreen (got) - qGreen (want)) < 12
+		&& std::abs (qBlue (got) - qBlue (want)) < 12;
+	};
+	const auto page = [] (const char* colour) {
+	    return std::string (R"(<html><body style="margin:0"><div style="width:100vw;height:100vh;background:)")
+		+ colour + "\"></div></body></html>";
+	};
+
+	window.setWorkspace (root / "live");
+	std::filesystem::create_directories (root / "livepage");
+	std::ofstream (root / "livepage" / "index.html") << page ("rgb(200,40,40)");
 
 	if (!window.newWebWallpaper (
-		QString::fromStdString ((root / "page" / "index.html").string ()), "Web Test", &error
+		QString::fromStdString ((root / "livepage" / "index.html").string ()), "Live Web", &error
 	    )
-	    || !window.isWebProject () || !window.isVideoProject () || window.folder ()->filename () != "Web-Test"
-	    || !std::filesystem::exists (*window.folder () / "js" / "app.js")) {
-	    std::cerr << "smoke: a web wallpaper could not be made: " << error.toStdString () << std::endl;
+	    || !window.waitForPicture ([&] (const QImage& image) { return near (image, qRgb (200, 40, 40)); }, 90000)) {
+	    std::cerr << "smoke: the live preview of a page did not show its colour: " << error.toStdString ()
+		      << std::endl;
 
 	    return false;
 	}
 
-	QString refused;
+	std::ofstream (*window.folder () / "index.html", std::ios::trunc) << page ("rgb(30,60,210)");
 
-	if (window.useVideoFrameAsPreview () || window.replaceVideo ("/nonexistent.mp4", &refused)) {
-	    std::cerr << "smoke: a video action ran on a web wallpaper" << std::endl;
-
-	    return false;
-	}
-
-	auto settings = window.videoSettings ();
-
-	settings.description = "A page";
-	settings.tags = { "Abstract" };
-
-	const json properties = json::parse (
-	    R"({"speed": {"type": "slider", "text": "Speed", "value": 5, "min": 0, "max": 10, "order": 1}})"
-	);
-
-	if (!window.setVideoSettings (settings)
-	    || !window.useWebPreview (QString::fromStdString ((root / "cover.png").string ()), &error)
-	    || !window.setWebProperties (properties, &error) || window.webProperties ()["speed"]["max"] != 10
-	    || !window.save (&error)) {
-	    std::cerr << "smoke: editing a web wallpaper failed: " << error.toStdString () << std::endl;
+	if (!window.waitForPicture ([&] (const QImage& image) { return near (image, qRgb (30, 60, 210)); }, 90000)) {
+	    std::cerr << "smoke: the live preview did not follow a change of the page" << std::endl;
 
 	    return false;
 	}
 
-	const auto reread = WallpaperEngine::Editor::VideoWallpaper::readSettings (*window.folder ());
+	{
+	    std::ofstream (*window.folder () / "index.html", std::ios::trunc)
+		<< "<html><body "
+		   "style=\"margin:0;background:rgb(0,0,0)\"><script>document.addEventListener('mousemove',"
+		   "function(e){document.body.style.background="
+		   "e.clientX<innerWidth/2?'rgb(200,40,40)':'rgb(30,60,210)'});</script></body></html>";
 
-	if (!reread || reread->type != "web" || reread->description != "A page" || reread->tags.size () != 1
-	    || reread->preview != "preview.jpg" || !std::filesystem::exists (*window.folder () / "preview.jpg")
-	    || !WallpaperEngine::Editor::WebWallpaper::readProperties (*window.folder ()).contains ("speed")) {
-	    std::cerr << "smoke: the web wallpaper's project.json is wrong" << std::endl;
+	    int wiggle = 0;
 
-	    return false;
-	}
+	    const bool left = window.waitForPicture (
+		[&] (const QImage& image) {
+		    window.setPreviewPointer ({ 0.1 + 0.02 * (wiggle++ % 2), 0.5 }, false);
 
-	if (!window.exportWallpaperFolder (root / "exported", &error)
-	    || !std::filesystem::exists (root / "exported" / "js" / "app.js")
-	    || !std::filesystem::exists (root / "exported" / "preview.jpg")) {
-	    std::cerr << "smoke: the web wallpaper was not exported: " << error.toStdString () << std::endl;
-
-	    return false;
-	}
-
-	const auto described = WallpaperEngine::Editor::WallpaperSource::describe (root / "exported");
-
-	if (!described.editable || described.type != "web") {
-	    std::cerr << "smoke: the exported web wallpaper is not an editable library item" << std::endl;
-
-	    return false;
-	}
-
-	window.setWorkspace (root / "copies");
-
-	if (!window.openItem (described, false, &error) || !window.isWebProject ()
-	    || window.videoSettings ().description != "A page") {
-	    std::cerr << "smoke: the web working copy did not open: " << error.toStdString () << std::endl;
-
-	    return false;
-	}
-
-	// the live preview of a page (needs the engine's web support, so only when asked for): the page's colour comes
-	// back, and a change of the page file is seen without any action
-	if (qEnvironmentVariableIsSet ("LWE_EDITOR_SMOKE_WEB") && window.previewProblem ().isEmpty ()) {
-	    const auto near = [] (const QImage& image, QRgb want) {
-		const QRgb got
-		    = image.convertToFormat (QImage::Format_RGB32).pixel (image.width () / 2, image.height () / 2);
-
-		return std::abs (qRed (got) - qRed (want)) < 12 && std::abs (qGreen (got) - qGreen (want)) < 12
-		    && std::abs (qBlue (got) - qBlue (want)) < 12;
-	    };
-	    const auto page = [] (const char* colour) {
-		return std::string (R"(<html><body style="margin:0"><div style="width:100vw;height:100vh;background:)")
-		    + colour + "\"></div></body></html>";
-	    };
-
-	    window.setWorkspace (root / "live");
-	    std::filesystem::create_directories (root / "livepage");
-	    std::ofstream (root / "livepage" / "index.html") << page ("rgb(200,40,40)");
-
-	    if (!window.newWebWallpaper (
-		    QString::fromStdString ((root / "livepage" / "index.html").string ()), "Live Web", &error
-		)
-		|| !window.waitForPicture (
-		    [&] (const QImage& image) { return near (image, qRgb (200, 40, 40)); }, 90000
-		)) {
-		std::cerr << "smoke: the live preview of a page did not show its colour: " << error.toStdString ()
-			  << std::endl;
-
-		return false;
-	    }
-
-	    std::ofstream (*window.folder () / "index.html", std::ios::trunc) << page ("rgb(30,60,210)");
-
-	    if (!window.waitForPicture (
-		    [&] (const QImage& image) { return near (image, qRgb (30, 60, 210)); }, 90000
-		)) {
-		std::cerr << "smoke: the live preview did not follow a change of the page" << std::endl;
-
-		return false;
-	    }
-
-	    {
-		std::ofstream (*window.folder () / "index.html", std::ios::trunc)
-		    << "<html><body "
-		       "style=\"margin:0;background:rgb(0,0,0)\"><script>document.addEventListener('mousemove',"
-		       "function(e){document.body.style.background="
-		       "e.clientX<innerWidth/2?'rgb(200,40,40)':'rgb(30,60,210)'});</script></body></html>";
-
-		int wiggle = 0;
-
-		const bool left = window.waitForPicture (
+		    return near (image, qRgb (200, 40, 40));
+		},
+		90000
+	    );
+	    const bool right = left
+		&& window.waitForPicture (
 		    [&] (const QImage& image) {
-			window.setPreviewPointer ({ 0.1 + 0.02 * (wiggle++ % 2), 0.5 }, false);
+			window.setPreviewPointer ({ 0.9 - 0.02 * (wiggle++ % 2), 0.5 }, false);
 
-			return near (image, qRgb (200, 40, 40));
+			return near (image, qRgb (30, 60, 210));
 		    },
-		    90000
+		    30000
 		);
-		const bool right = left
-		    && window.waitForPicture (
-			[&] (const QImage& image) {
-			    window.setPreviewPointer ({ 0.9 - 0.02 * (wiggle++ % 2), 0.5 }, false);
 
-			    return near (image, qRgb (30, 60, 210));
-			},
-			30000
-		    );
-
-		if (!left || !right) {
-		    std::cerr << "smoke: the pointer of the preview did not reach the page (left " << left << ", right "
-			      << right << ")" << std::endl;
-
-		    return false;
-		}
-	    }
-
-	    // the live picture becomes the preview picture
-	    if (!window.useVideoFrameAsPreview () || !std::filesystem::exists (*window.folder () / "preview.jpg")) {
-		std::cerr << "smoke: the live picture did not become the preview picture" << std::endl;
+	    if (!left || !right) {
+		std::cerr << "smoke: the pointer of the preview did not reach the page (left " << left << ", right "
+			  << right << ")" << std::endl;
 
 		return false;
 	    }
-
-	    std::cout << "web live preview: shows the page, follows its file and its pointer" << std::endl;
 	}
 
-	std::cout << "web wallpaper: new, edit, properties, preview, export, library item, working copy" << std::endl;
-    }
-
-    {
-	const auto fits = NewWallpaperDialog::recommendations (QSize (1920, 1080));
-
-	if (fits.isEmpty () || fits.first () != QSize (1920, 1080)
-	    || !NewWallpaperDialog::isUsualResolution (QSize (1920, 1080))
-	    || NewWallpaperDialog::isUsualResolution (QSize (1000, 700))) {
-	    std::cerr << "smoke: the resolution recommendations are wrong" << std::endl;
+	if (!window.useVideoFrameAsPreview () || !std::filesystem::exists (*window.folder () / "preview.jpg")) {
+	    std::cerr << "smoke: the live picture did not become the preview picture" << std::endl;
 
 	    return false;
 	}
 
-	const QString picturePath = QDir::tempPath () + "/lwe-editor-smoke-unusual.png";
-	QImage drawn (1000, 700, QImage::Format_RGBA8888);
-
-	drawn.fill (QColor (30, 200, 60));
-	drawn.save (picturePath);
-
-	NewWallpaperDialog::Result chosen;
-	QString error;
-
-	chosen.name = "Smoke picture " + QString::number (QDateTime::currentMSecsSinceEpoch ());
-	chosen.resolution = QSize (1024, 768);
-	chosen.resizeImage = true;
-	chosen.hasScheme = true;
-	chosen.scheme = NewWallpaperDialog::dominantColour (drawn);
-
-	const bool made = window.startFromPicture (picturePath, chosen, &error);
-
-	QFile::remove (picturePath);
-
-	if (!made || window.sceneSizeNow () != QSize (1024, 768) || window.project ()->scene ().objectCount () != 1
-	    || window.schemeColor ().greenF () < 0.5) {
-	    std::cerr << "smoke: starting a scene from a picture: " << error.toStdString () << std::endl;
-
-	    return false;
-	}
+	std::cout << "web live preview: shows the page, follows its file and its pointer" << std::endl;
     }
 
+    std::cout << "web wallpaper: new, edit, properties, preview, export, library item, working copy" << std::endl;
+
+    return true;
+}
+
+static bool checkPictureWallpapers (EditorWindow& window) {
+    QTemporaryDir temp;
+    QString error;
+
+    if (!temp.isValid ()) {
+	std::cerr << "smoke: no temporary folder for the picture check" << std::endl;
+
+	return false;
+    }
+
+    const std::filesystem::path root = temp.path ().toStdString ();
+    const auto source = root / "library" / "777";
+
+    std::filesystem::create_directories (source);
+
+    QImage picture (400, 200, QImage::Format_RGB32);
+
+    picture.fill (Qt::darkRed);
+
+    // a jpeg named .jfif, the suffix Qt does not know
+    if (!picture.save (QString::fromStdString ((source / "photo.jfif").string ()), "JPEG")) {
+	std::cerr << "smoke: the test picture could not be written" << std::endl;
+
+	return false;
+    }
+
+    std::ofstream (source / "project.json")
+	<< R"({"file": "photo.jfif", "title": "Picture Test", "type": "scene", "general": {"properties": )"
+	   R"({"schemecolor": {"order": 0, "type": "color", "value": "0.2 0.6 0.9"}}}})";
+
+    const auto items = WallpaperEngine::Editor::WallpaperSource::listWallpapers (root / "library");
+
+    if (items.size () != 1 || items[0].type != "image" || !items[0].editable) {
+	std::cerr << "smoke: the picture wallpaper is not an editable library item" << std::endl;
+
+	return false;
+    }
+
+    window.setWorkspace (root / "workspace");
+
+    if (!window.openItem (items[0], false, &error) || !window.isPictureProject () || window.isWebProject ()
+	|| window.videoSettings ().schemeColor != "0.2 0.6 0.9" || window.videoInfo ().width != 400) {
+	std::cerr << "smoke: the picture wallpaper did not open: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    QString refused;
+    bool skipped = false;
+
+    if (window.replaceVideo ("/nonexistent.mp4", &refused) || window.optimizeVideoQuick (&refused, &skipped)) {
+	std::cerr << "smoke: a video action ran on a picture wallpaper" << std::endl;
+
+	return false;
+    }
+
+    auto settings = window.videoSettings ();
+
+    settings.title = "Picture Edited";
+    settings.schemeColor = "1 0.5 0";
+
+    if (!window.setVideoSettings (settings) || !window.useVideoFrameAsPreview () || !window.save (&error)) {
+	std::cerr << "smoke: editing the picture wallpaper failed: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    const auto saved = WallpaperEngine::Editor::VideoWallpaper::readSettings (*window.folder ());
+
+    if (!saved || saved->type != WallpaperEngine::Editor::VideoWallpaper::ProjectType::Image
+	|| saved->title != "Picture Edited" || saved->schemeColor != "1 0.5 0" || saved->preview != "preview.jpg"
+	|| !std::filesystem::exists (*window.folder () / "preview.jpg")) {
+	std::cerr << "smoke: the picture wallpaper's project.json is wrong" << std::endl;
+
+	return false;
+    }
+
+    const auto exported = root / "out" / "778";
+
+    if (!window.exportWallpaperFolder (exported, &error) || !std::filesystem::exists (exported / "photo.jfif")
+	|| !std::filesystem::exists (exported / "preview.jpg")) {
+	std::cerr << "smoke: the picture wallpaper was not exported: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    if (!window.newWallpaper ("After Picture", 640, 360, &error) || window.isVideoProject ()) {
+	std::cerr << "smoke: a scene could not follow a picture project" << std::endl;
+
+	return false;
+    }
+
+    std::cout << "picture wallpaper: library item, open, edit, preview, export, video actions refused" << std::endl;
+
+    return true;
+}
+
+static bool checkStartFromPicture (EditorWindow& window) {
+    const auto fits = NewWallpaperDialog::recommendations (QSize (1920, 1080));
+
+    if (fits.isEmpty () || fits.first () != QSize (1920, 1080)
+	|| !NewWallpaperDialog::isUsualResolution (QSize (1920, 1080))
+	|| NewWallpaperDialog::isUsualResolution (QSize (1000, 700))) {
+	std::cerr << "smoke: the resolution recommendations are wrong" << std::endl;
+
+	return false;
+    }
+
+    const QString picturePath = QDir::tempPath () + "/lwe-editor-smoke-unusual.png";
+    QImage drawn (1000, 700, QImage::Format_RGBA8888);
+
+    drawn.fill (QColor (30, 200, 60));
+    drawn.save (picturePath);
+
+    NewWallpaperDialog::Result chosen;
+    QString error;
+
+    chosen.name = "Smoke picture " + QString::number (QDateTime::currentMSecsSinceEpoch ());
+    chosen.resolution = QSize (1024, 768);
+    chosen.resizeImage = true;
+    chosen.hasScheme = true;
+    chosen.scheme = NewWallpaperDialog::dominantColour (drawn);
+
+    const bool made = window.startFromPicture (picturePath, chosen, &error);
+
+    QFile::remove (picturePath);
+
+    if (!made || window.sceneSizeNow () != QSize (1024, 768) || window.project ()->scene ().objectCount () != 1
+	|| window.schemeColor ().greenF () < 0.5) {
+	std::cerr << "smoke: starting a scene from a picture: " << error.toStdString () << std::endl;
+
+	return false;
+    }
+
+    return true;
+}
+
+static bool checkNewFromTemplates (EditorWindow& window) {
     if (!window.assetsFolder ().isEmpty ()) {
 	const auto templates = NewWallpaperDialog::listTemplates (window.assetsFolder () + "/..");
 
@@ -4002,8 +4091,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "animated GIF: template texture and Add > Image become sprite sheets" << std::endl;
     }
 
-    // effect masks: the opacity effect's mask slot is painted, the library's mask texture lands in the project and in
-    // the pass, and one Undo takes both away; a flow mask starts at "no flow" and is painted along a stroke
+    return true;
+}
+
+static bool checkEffectMasks (EditorWindow& window) {
     if (!window.assetsFolder ().isEmpty ()) {
 	const auto opacitySlots
 	    = WallpaperEngine::Editor::EffectPackager::maskSlots (window.assetsFolder ().toStdString (), "opacity");
@@ -4108,6 +4199,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
+    return true;
+}
+
+static bool checkModelAndImageFiles (EditorWindow& window) {
     {
 	const QString folder = QDir::tempPath () + "/lwe-editor-smoke-model";
 	QString error;
@@ -4291,8 +4386,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
-    // Apply Wallpaper: the project is exported into the library folder (replacing an earlier export, refusing a folder
-    // that is not one), we_manager is asked to show it
+    return true;
+}
+
+static bool checkApplyWallpaper (EditorWindow& window) {
     if (window.project () != nullptr) {
 	QTemporaryDir library;
 	QString error;
@@ -4321,6 +4418,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
     }
 
+    return true;
+}
+
+static bool check3dViewKeys () {
     {
 	QTemporaryDir empty;
 	const QString assets = qEnvironmentVariable ("LWE_ASSETS_DIR");
@@ -4392,6 +4493,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "3D view keys: forward, right and down along the camera, a light at the focus" << std::endl;
     }
 
+    return true;
+}
+
+static bool checkLayerTextures (EditorWindow& window) {
     {
 	QImage pieces (64, 32, QImage::Format_RGBA8888);
 
@@ -4515,7 +4620,7 @@ bool runSmokeCheck (EditorWindow& window) {
 	model.setClipRange (0, 4, 12);
 	model.pickBone (1);
 	model.addAttachment ("b2");
-	model.setTab (1);
+	model.setTab (ModelEditorDialog::AttachmentsTab);
 	model.pickBone (1);
 	model.addEvent (0, "step", 6);
 	model.setConstraint ("b1", json::parse (R"({"a": "0 1 0", "s": 50})"));
@@ -4552,6 +4657,175 @@ bool runSmokeCheck (EditorWindow& window) {
 	}
 
 	std::cout << "model editor: clips, attachments, events and bone constraints written as the compiler reads them"
+		  << std::endl;
+    }
+
+    {
+	ModelEditorDialog::Input input;
+	const auto place = [] (float x, float y) {
+	    return std::array<float, 16> { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1 };
+	};
+	const std::vector<std::array<float, 16>> pose { place (0, 0), place (0, 1), place (0, 2), place (0, 3) };
+	const std::vector<std::array<float, 16>> reached { place (0, 0), place (0, 1), place (1, 2), place (2, 2) };
+	int solves = 0;
+
+	input.animations = { { "run", 1, 2, 24.0f, { pose, pose, pose } } };
+	input.bones = { "RootNode", "b1", "b2", "b3" };
+	input.parents = { -1, 0, 1, 2 };
+	input.bindPose = pose;
+	input.ikPoses = [&solves, reached] (const json&) {
+	    solves++;
+	    return WallpaperEngine::Editor::IkPoses { { 1, { reached, reached, reached } } };
+	};
+
+	ModelEditorDialog model (input);
+	QCheckBox* box = nullptr;
+
+	for (QCheckBox* candidate : model.findChildren<QCheckBox*> ()) {
+	    if (candidate->text () == "Solve IK") {
+		box = candidate;
+	    }
+	}
+
+	model.show ();
+
+	const double before = model.bonePosition (3)[0];
+
+	if (box != nullptr) {
+	    box->click ();
+	}
+
+	const double ticked = model.bonePosition (3)[0];
+	const int solvedOnTick = solves;
+
+	if (box != nullptr) {
+	    box->click ();
+	}
+
+	if (box == nullptr || before != 0.0 || ticked != 2.0 || solvedOnTick != 1 || model.bonePosition (3)[0] != 0.0
+	    || solves != 1) {
+	    std::cerr << "smoke: the Model Editor's Solve IK box: " << (box != nullptr) << " " << before << " "
+		      << ticked << " " << solvedOnTick << " " << model.bonePosition (3)[0] << std::endl;
+
+	    return false;
+	}
+
+	std::cout << "model editor: the Solve IK box shows the solved pose and the clip again when cleared"
+		  << std::endl;
+    }
+
+    {
+	ModelEditorDialog::Input input;
+	const auto place = [] (float x, float y) {
+	    return std::array<float, 16> { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1 };
+	};
+	const std::vector<std::array<float, 16>> pose { place (0, 0), place (0, 1), place (0, 2), place (0, 3) };
+
+	input.animations = { { "run", 1, 2, 24.0f, { pose, pose, pose } } };
+	input.bones = { "RootNode", "b1", "b2", "b3" };
+	input.parents = { -1, 0, 1, 2 };
+	input.bindPose = pose;
+	input.layers
+	    = json::parse (R"([{"id": 5, "name": "base", "animation": 1, "rate": {"user": "speed", "value": 1}}])");
+	input.firstLayerId = 10;
+	input.animationsWith = [pose] (const std::vector<std::string>& files) {
+	    std::vector<ModelEditorDialog::Animation> out { { "run", 1, 2, 24.0f, { pose, pose, pose } } };
+
+	    for (const std::string& file : files) {
+		out.push_back (
+		    { file + " wave", static_cast<uint32_t> (out.size () + 1), 2, 24.0f, { pose, pose, pose } }
+		);
+	    }
+
+	    return out;
+	};
+	input.inProject = [] (const std::string& file) { return file != "models/gone.fbx"; };
+
+	ModelEditorDialog model (input);
+
+	model.setTab (ModelEditorDialog::ConstraintsTab);
+	model.choosePreset ("b3", "ik2limbs", 50);
+
+	QLabel* lweOnly = nullptr;
+
+	for (QLabel* label : model.findChildren<QLabel*> ()) {
+	    if (label->text ().startsWith ("Only linux-wallpaperengine-kde")) {
+		lweOnly = label;
+	    }
+	}
+
+	const bool warnedOnIk = lweOnly != nullptr && lweOnly->isVisibleTo (&model);
+
+	if (!qEnvironmentVariable ("LWE_SMOKE_SHOT").isEmpty ()) {
+	    model.show ();
+	    model.grab ().save (qEnvironmentVariable ("LWE_SMOKE_SHOT") + ".ik_warning.png");
+	}
+
+	model.pickBone (0);
+
+	const bool quietOutsideChains = lweOnly != nullptr && !lweOnly->isVisibleTo (&model);
+
+	model.pickBone (3);
+
+	if (!warnedOnIk || !quietOutsideChains) {
+	    std::cerr << "smoke: Model Editor IK warning: shown on the IK bone " << warnedOnIk << ", hidden elsewhere "
+		      << quietOutsideChains << std::endl;
+
+	    return false;
+	}
+
+	const bool endTakesIk = model.presetAllowed ("b3", "ikrope4");
+	const bool jointOnlyConstrained
+	    = model.presetAllowed ("b2", "ikconstrained") && !model.presetAllowed ("b2", "gravityrotation");
+	const bool rootLocked = !model.presetAllowed ("b1", "ikconstrained");
+
+	model.addFbxFile ("models/extra.fbx");
+	model.addFbxFile ("models/gone.fbx");
+	model.addLayer (2);
+	model.setLayerValue (0, "rate", 2.0);
+	model.setLayerValue (1, "blendin", true);
+
+	const json answer = model.editor ();
+	const json layers = model.animationLayers ();
+	json ik;
+
+	for (const json& entry : answer.value ("constraints", json::array ())) {
+	    if (entry["bone"] == "b3") {
+		ik = entry["config"];
+	    }
+	}
+
+	if (!endTakesIk || !jointOnlyConstrained || !rootLocked || ik.value ("ik", false) != true
+	    || ik.value ("ikd", 0) != 2 || model.animationCount () != 3
+	    || !model.fileLabel (1).endsWith ("(not in the project)") || model.fileLabel (0) != "models/extra.fbx"
+	    || layers.size () != 2 || layers[0]["rate"]["user"] != "speed" || layers[0]["rate"]["value"] != 2.0
+	    || layers[1]["id"] != 10 || layers[1]["animation"] != 2 || layers[1]["blendin"] != true
+	    || layers[1]["name"] != "models/extra.fbx wave") {
+	    std::cerr << "smoke: Model Editor IK, further files or layers: " << endTakesIk << jointOnlyConstrained
+		      << rootLocked << " " << answer.dump () << " " << layers.dump () << std::endl;
+
+	    return false;
+	}
+
+	if (!qEnvironmentVariable ("LWE_SMOKE_SHOT").isEmpty ()) {
+	    model.show ();
+
+	    json advanced = ik;
+
+	    advanced["layout"] = "advanced";
+	    model.setConstraint ("b3", advanced);
+	    if (!model.presetAllowed ("b3", "ik2limbs")) {
+		std::cerr << "model editor: ik2limbs not offered on b3 in the screenshot state" << std::endl;
+	    }
+
+	    for (int tab = ModelEditorDialog::ConstraintsTab; tab <= ModelEditorDialog::TransitionsTab; tab++) {
+		model.setTab (static_cast<ModelEditorDialog::Tab> (tab));
+		model.grab ().save (qEnvironmentVariable ("LWE_SMOKE_SHOT") + ".tab" + QString::number (tab) + ".png");
+	    }
+	}
+
+	std::cout << "model editor: IK presets by chain role, further files' animations at once, blend layers and "
+		     "transitions"
 		  << std::endl;
     }
 
@@ -5145,8 +5419,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "texture variants: conditions and patches written, one undo" << std::endl;
     }
 
-    // the brush types of the panel: the eye dropper takes the mask's value, Smooth blurs an edge, a flow mask's Spin,
-    // Pinch, Spread and Fixed direction lay the colours of the original's shader
+    return true;
+}
+
+static bool checkMaskBrushes (EditorWindow& window) {
     {
 	MaskPaintDialog grey (QImage (64, 64, QImage::Format_RGBA8888), QImage (), MaskPaintDialog::Kind::Grey, 64);
 
@@ -5294,6 +5570,10 @@ bool runSmokeCheck (EditorWindow& window) {
 	std::cout << "paint over the preview: brush tab, strokes on the viewport, cancel and ok" << std::endl;
     }
 
+    return true;
+}
+
+static bool checkLayoutsAndSaving (EditorWindow& window) {
     {
 	Editor::EditorWindow::deleteNamedLayout ("smoke");
 	window.saveNamedLayout ("smoke");
@@ -5392,5 +5672,80 @@ bool runSmokeCheck (EditorWindow& window) {
     }
 
     return true;
+}
+
+bool runSmokeCheck (EditorWindow& window) {
+    {
+	using namespace PropertyEditors;
+
+	const auto vector = parseVector ("320.00000 180 0.5");
+	const bool vectors = vector && vector->size () == 3 && formatVector (*vector) == "320.00000 180.00000 0.50000"
+	    && !parseVector ("hello 1") && !parseVector ("1") && !parseVector ("1 2 3 4 5") && !parseVector ("1 2x");
+	const bool kinds = kindOf ("visible", json (true)) == Kind::Bool && kindOf ("alpha", json (1.0)) == Kind::Number
+	    && kindOf ("id", json (3)) == Kind::Integer && kindOf ("origin", json ("1 2 3")) == Kind::Vector
+	    && kindOf ("color", json ("1 0.5 0")) == Kind::Color && kindOf ("name", json ("abc")) == Kind::Text
+	    && kindOf ("effects", json::array ()) == Kind::Json && kindOf ("size", json ("1 2 3")) == Kind::Vector;
+
+	if (!vectors || !kinds) {
+	    std::cerr << "smoke: the property editors' parsing is wrong (vectors " << vectors << ", kinds " << kinds
+		      << ")" << std::endl;
+
+	    return false;
+	}
+    }
+
+    if (window.project () == nullptr) {
+	window.newProject (1920, 1080);
+    }
+
+    auto& scene = window.project ()->scene ();
+    const size_t before = scene.objectCount ();
+    const int id = window.addObject ({ { "name", "smoke" }, { "origin", "0 0 0" }, { "size", "100 100" } });
+    const auto nameOf = [&scene, id] () -> std::string {
+	const json* object = scene.object (id);
+
+	return object != nullptr ? stringField (*object, "name", std::string ()) : std::string ("<gone>");
+    };
+
+    window.selectObject (id);
+
+    if (window.selectedObject () != id || scene.objectCount () != before + 1) {
+	std::cerr << "smoke: the object was not added or selected" << std::endl;
+
+	return false;
+    }
+
+    window.editProperty ("name", "\"renamed\"");
+
+    if (nameOf () != "renamed") {
+	std::cerr << "smoke: the rename did not apply: " << nameOf () << std::endl;
+
+	return false;
+    }
+
+    window.undo ();
+
+    if (nameOf () != "smoke") {
+	std::cerr << "smoke: undo did not restore the name: " << nameOf () << std::endl;
+
+	return false;
+    }
+
+    window.redo ();
+
+    if (nameOf () != "renamed") {
+	std::cerr << "smoke: redo did not apply: " << nameOf () << std::endl;
+
+	return false;
+    }
+
+    return checkSceneObjects (window) && checkResolutionAndImports (window) && checkAttachmentsAndImages (window)
+	&& checkCompositionsAndPuppets (window) && checkLightsSoundsAndEffects (window) && checkViewportMouse (window)
+	&& checkMaterialsAndCameras (window) && checkViewMenu (window) && checkLivePreview (window)
+	&& checkExportsAndSave (window, id) && checkNewWallpaperWorkflow (window) && checkVideoWallpapers (window)
+	&& checkWebWallpapers (window) && checkPictureWallpapers (window) && checkStartFromPicture (window)
+	&& checkNewFromTemplates (window) && checkEffectMasks (window) && checkModelAndImageFiles (window)
+	&& checkApplyWallpaper (window) && check3dViewKeys () && checkLayerTextures (window)
+	&& checkMaskBrushes (window) && checkLayoutsAndSaving (window);
 }
 }

@@ -80,7 +80,7 @@ pass "clean install: no engine and no $victim on the system"
 # installPrebuilt resolves with the engine status either way, the outcome comes as progress events
 expr='(async () => { const seen = []; const off = window.electronAPI.on.lweInstallProgress(p => seen.push(p.stage + ": " + p.message)); const status = await window.electronAPI.lwe.installPrebuilt(); off(); return { installed: status.installed, last: seen.slice(-3) }; })()'
 for _ in 1 2 3; do
-    out=$(sshv ". ~/sessenv; cd ~/wem; NODE_EXTRA_CA_CERTS=\$HOME/wem/fake-ca.pem timeout 900 python3 cdp.py '$expr' 2>&1 | cut -c1-700")
+    out=$(sshv ". ~/sessenv; cd ~/wem; NODE_EXTRA_CA_CERTS=\$HOME/wem/fake-ca.pem timeout 900 python3 cdp.py '$expr' 2>&1 | cut -c1-4000")
     # an empty answer is the DevTools page not being ready yet (it was seen on zorin-xorg and manjaro-kde), not an install result
     [ -n "$out" ] && break
     sleep 10

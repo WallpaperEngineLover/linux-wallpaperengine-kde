@@ -52,11 +52,7 @@ void CVideo::createPlayer () {
 	this->getContext (), this->CWallpaper::getWallpaperTexture (), this->m_path, 64, 64,
 	this->CWallpaper::getWallpaperFramebuffer ()
     );
-    // --silent and a volume of 0 mute mpv too
-    const auto& audioSettings = this->getContext ().getApp ().getContext ().settings.audio;
-    this->m_player->setVolume (audioSettings.enabled ? audioSettings.volume * 100.0 / 128.0 : 0.0);
-    const auto& renderSettings = this->getContext ().getApp ().getContext ().settings.render;
-    this->m_player->setSpeed (renderSettings.playbackSpeed);
+    this->applyPlaybackSettings ();
     this->m_player->setSegments (this->m_segments);
 
     if (!this->m_loop) {
@@ -338,6 +334,13 @@ void CVideo::setVolume (double volume) {
     if (const auto& player = this->root ().m_player) {
 	player->setVolume (volume);
     }
+}
+
+// --silent and a volume of 0 mute mpv too
+void CVideo::applyPlaybackSettings () {
+    const auto& settings = this->getContext ().getApp ().getContext ().settings;
+    this->setVolume (settings.audio.enabled ? settings.audio.volume * 100.0 / 128.0 : 0.0);
+    this->setSpeed (settings.render.playbackSpeed);
 }
 
 void CVideo::setSpeed (double speed) {

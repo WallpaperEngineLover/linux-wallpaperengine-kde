@@ -1,4 +1,5 @@
 #include "ImageDecoder.h"
+#include "JpegDecoder.h"
 
 #include <atomic>
 #include <cstdint>
@@ -102,9 +103,12 @@ int orientationOf (const void* data, size_t size) { return jpegOrientation (stat
 bool swapsAxes (int orientation) { return orientation >= 5; }
 
 std::atomic<int> maxSide = 0;
+std::atomic<bool> fastJpeg = false;
 }
 
 namespace WallpaperEngine::Render {
+void setJpegDecoder (const JpegDecoder decoder) { fastJpeg = decoder == JpegDecoder::Fast; }
+
 void setMaxImageSide (const int side) { maxSide = side; }
 
 int maxImageSide () { return maxSide; }
@@ -125,9 +129,31 @@ stbi_uc* decodeImageRGBA (const void* data, size_t size, int& width, int& height
 	return nullptr;
     }
 
-    stbi_uc* pixels = stbi_load_from_memory (
-	static_cast<const stbi_uc*> (data), static_cast<int> (size), &width, &height, &channels, 4
-    );
+    const auto* bytes = static_cast<const unsigned char*> (data);
+    // WE decodes JPEGs with FreeImage's libjpeg 9c, whose chroma upsampling stb does not share
+    const bool jpeg = size > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    const bool fast = fastJpeg;
+    const auto withStb = [&] {
+	return stbi_load_from_memory (
+	    static_cast<const stbi_uc*> (data), static_cast<int> (size), &width, &height, &channels, 4
+	);
+    };
+    stbi_uc* pixels = !jpeg || fast ? withStb () : nullptr;
+
+    if (pixels == nullptr && jpeg) {
+	pixels = lweDecodeJpeg (bytes, size, maxImageSide (), &width, &height);
+
+	if (pixels == nullptr && exceedsMaxImageSide (width, height)) {
+	    sLog.error (
+		"Image ", width, "x", height, " is past the GPU's texture size limit ", maxImageSide (), ", skipped"
+	    );
+	    return nullptr;
+	}
+
+	if (pixels == nullptr && !fast) {
+	    pixels = withStb ();
+	}
+    }
 
     if (pixels == nullptr) {
 	return nullptr;

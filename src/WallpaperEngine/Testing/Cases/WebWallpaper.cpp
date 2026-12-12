@@ -60,7 +60,7 @@ TEST_CASE ("a web wallpaper is made from a page's folder without hidden files an
     const auto read1 = VW::readSettings (folder);
 
     REQUIRE (read1);
-    CHECK (read1->type == "web");
+    CHECK (read1->type == VW::ProjectType::Web);
     CHECK (read1->file == "index.html");
     CHECK (read1->title == "My Page");
     CHECK (read1->tags == std::vector<std::string> { "Abstract" });
@@ -134,7 +134,7 @@ TEST_CASE ("saving the settings of a web wallpaper keeps its type spelling and i
     auto settings = VW::readSettings (scratch.root / "p");
 
     REQUIRE (settings);
-    CHECK (settings->type == "web");
+    CHECK (settings->type == VW::ProjectType::Web);
     settings->description = "changed";
     VW::writeSettings (scratch.root / "p", *settings);
 
@@ -236,5 +236,5 @@ TEST_CASE ("a library web wallpaper is editable when its page is there and opens
 
     CHECK (fs::exists (copy / "index.html"));
     CHECK (fs::exists (copy / "js/app.js"));
-    CHECK (VW::readSettings (copy)->type == "web");
+    CHECK (VW::readSettings (copy)->type == VW::ProjectType::Web);
 }

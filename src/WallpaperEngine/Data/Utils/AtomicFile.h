@@ -1,19 +1,23 @@
 #pragma once
 
 #include <atomic>
+#include <cerrno>
 #include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <system_error>
 
+#include "FileIo.h"
+
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace WallpaperEngine::Data::Utils {
 // writes the chunks to a sibling file and renames it over the target, so a reader never sees half of it; the sibling's
 // name holds the pid and a counter so two writers of one file (threads or processes) do not share it. A short write
-// leaves the target as it was
+// leaves the target as it was. The sibling is created new and never followed through a link: in a shared directory
+// like /tmp another user could otherwise plant one under the predictable name
 inline bool writeFileAtomic (const std::filesystem::path& target, std::initializer_list<std::string_view> chunks) {
     static std::atomic<unsigned> counter = 0;
 
@@ -21,22 +25,30 @@ inline bool writeFileAtomic (const std::filesystem::path& target, std::initializ
     partial += "." + std::to_string (getpid ()) + "." + std::to_string (counter++) + ".tmp";
 
     std::error_code error;
+    constexpr int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
+    int fd = ::open (partial.c_str (), flags, 0666);
 
-    {
-	std::ofstream file (partial, std::ios::binary | std::ios::trunc);
+    // a leftover of an earlier process with the same pid
+    if (fd < 0 && errno == EEXIST && std::filesystem::remove (partial, error)) {
+	fd = ::open (partial.c_str (), flags, 0666);
+    }
 
-	for (const std::string_view chunk : chunks) {
-	    file.write (chunk.data (), static_cast<std::streamsize> (chunk.size ()));
-	}
+    if (fd < 0) {
+	return false;
+    }
 
-	file.flush ();
+    bool written = true;
 
-	if (!file) {
-	    file.close ();
-	    std::filesystem::remove (partial, error);
+    for (const std::string_view chunk : chunks) {
+	written = written && writeAll (fd, chunk);
+    }
 
-	    return false;
-	}
+    written = ::close (fd) == 0 && written;
+
+    if (!written) {
+	std::filesystem::remove (partial, error);
+
+	return false;
     }
 
     std::filesystem::rename (partial, target, error);

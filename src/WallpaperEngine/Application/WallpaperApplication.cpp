@@ -6,6 +6,7 @@
 #include "DayFraction.h"
 #include "HotswapRequest.h"
 #include "PlaylistSchedule.h"
+#include "WallpaperEngine/Render/ImageDecoder.h"
 #include "WallpaperEngine/Render/Transition.h"
 
 #include <cstdio>
@@ -75,6 +76,7 @@ using WallpaperEngine::Data::Utils::parseFiniteFloat;
 #define FULLSCREEN_CHECK_WAIT_TIME 250000
 #define INPUT_SUSPEND_AFTER std::chrono::seconds (3)
 #define SCHEDULE_RETRY_AFTER std::chrono::seconds (60)
+#define MAX_FRAME_STEP 0.25f
 
 float g_Time;
 float g_TimeLast;
@@ -114,6 +116,10 @@ static void CustomGLDebugCallback (
 
 WallpaperApplication::WallpaperApplication (ApplicationContext& context) : m_context (context) {
     Render::Shaders::ShaderCache::get ().setEnabled (!this->m_context.settings.general.noShaderCache);
+    Render::setJpegDecoder (
+	this->m_context.settings.render.jpegDecoder == "fast" ? Render::JpegDecoder::Fast
+							      : Render::JpegDecoder::Original
+    );
     this->initializeSubsystems ();
 
     this->loadBackgrounds ();
@@ -460,15 +466,7 @@ WallpaperApplication::loadBackground (const std::string& bg, const WallpaperEngi
     LWE_ZONE_TEXT ("load background", bg);
     auto [container, json, preset, directory] = this->openProjectSource (bg);
 
-    if (this->m_context.settings.screenshot.take) {
-	this->m_nextFrameScreenshot = this->m_context.settings.screenshot.delay;
-
-	if (this->m_videoDriver != nullptr) {
-	    this->m_nextFrameScreenshot += this->m_videoDriver->getFrameCounter ();
-	}
-
-	this->m_screenShotTaken = false;
-    }
+    this->armScreenshot ();
 
     const std::string sceneFileName = json.contains ("file") && json.at ("file").is_string ()
 	? json.at ("file").get<std::string> ()
@@ -505,6 +503,21 @@ WallpaperApplication::loadBackground (const std::string& bg, const WallpaperEngi
     return project;
 } catch (const std::exception& e) {
     throw std::runtime_error ("Cannot load wallpaper '" + bg + "': " + e.what ());
+}
+
+// --screenshot is taken that many frames after a wallpaper comes in
+void WallpaperApplication::armScreenshot () {
+    if (!this->m_context.settings.screenshot.take) {
+	return;
+    }
+
+    this->m_nextFrameScreenshot = this->m_context.settings.screenshot.delay;
+
+    if (this->m_videoDriver != nullptr) {
+	this->m_nextFrameScreenshot += this->m_videoDriver->getFrameCounter ();
+    }
+
+    this->m_screenShotTaken = false;
 }
 
 std::vector<std::size_t>
@@ -739,6 +752,18 @@ bool WallpaperApplication::loadPlaylistItem (
 	    throw std::runtime_error ("No viewport available");
 	}
 
+	// a prepared wallpaper waits for a path= line, a playlist moving on means it will not come; one still waiting
+	// to be built for this screen alone would only be held hidden
+	this->m_staged.erase (screen);
+	std::erase_if (this->m_pendingPrepares, [this, &screen] (const auto& pending) {
+	    if (pending.first != screen) {
+		return false;
+	    }
+
+	    this->reportPrepare (false, pending.second);
+	    return true;
+	});
+
 	const auto* userPreset = playlist.definition.presetValues (itemIndex);
 	auto project = this->loadBackground (nextPath.string (), userPreset);
 
@@ -972,7 +997,7 @@ uint32_t WallpaperApplication::pauseReasons () const {
 	}
     }
 
-    if (render.userPause) {
+    if (render.userPause && !(this->m_renderContext && this->m_renderContext->playingIn ())) {
 	reasons |= PauseUser;
     }
 
@@ -1344,9 +1369,14 @@ void WallpaperApplication::setupAudioSensitivityForProject (const Project& proje
 		continue;
 	    }
 
-	    const auto [newMin, newMax] = WallpaperEngine::Data::Utils::scaleAudioRange (
-		minIt->second->value->getFloat (), maxIt->second->value->getFloat (), sensitivity.value ()
-	    );
+	    const auto& [unscaledMin, unscaledMax]
+		= project.unscaledAudioRanges
+		      .try_emplace (
+			  reactive.value, minIt->second->value->getFloat (), maxIt->second->value->getFloat ()
+		      )
+		      .first->second;
+	    const auto [newMin, newMax]
+		= WallpaperEngine::Data::Utils::scaleAudioRange (unscaledMin, unscaledMax, sensitivity.value ());
 
 	    minIt->second->value->update (newMin, DynamicValue::UpdateSource::User);
 	    maxIt->second->value->update (newMax, DynamicValue::UpdateSource::User);
@@ -1445,18 +1475,13 @@ void WallpaperApplication::setupOutput () {
 }
 
 void WallpaperApplication::setupAudio () {
-    const bool audioProcessingRequired = std::ranges::any_of (
-	this->m_backgrounds, [] (const std::pair<const std::string, ProjectUniquePtr>& pair) -> bool {
-	    return pair.second->supportsAudioProcessing;
-	}
-    );
-
-    if (audioProcessingRequired && this->m_context.settings.audio.audioprocessing) {
+    // one recorder for the whole run: wallpapers keep a reference to it, its capture starts with the first wallpaper
+    // that processes audio
+    if (this->m_context.settings.audio.audioprocessing) {
 	this->m_audioRecorder
 	    = std::make_unique<WallpaperEngine::Audio::Drivers::Recorders::PulseAudioPlaybackRecorder> (
 		this->audioInput ()
 	    );
-	this->m_audioCapturing = true;
     } else {
 	this->m_audioRecorder = std::make_unique<WallpaperEngine::Audio::Drivers::Recorders::PlaybackRecorder> ();
     }
@@ -1475,22 +1500,16 @@ void WallpaperApplication::setupAudio () {
 	this->m_context, *this->m_audioDetector, *this->m_audioRecorder
     );
     m_audioContext = std::make_unique<WallpaperEngine::Audio::AudioContext> (*m_audioDriver);
+
+    for (const auto& [background, project] : this->m_backgrounds) {
+	this->ensureAudioCapture (*project);
+    }
 }
 
 void WallpaperApplication::ensureAudioCapture (const Project& project) {
-    if (this->m_audioCapturing || !project.supportsAudioProcessing || !this->m_context.settings.audio.audioprocessing
-	|| !this->m_audioDriver) {
-	return;
+    if (project.supportsAudioProcessing && this->m_audioDriver) {
+	this->m_audioRecorder->start ();
     }
-
-    sLog.out ("Starting audio capture for ", project.title);
-
-    this->m_previousAudioRecorder = std::move (this->m_audioRecorder);
-    this->m_audioRecorder = std::make_unique<WallpaperEngine::Audio::Drivers::Recorders::PulseAudioPlaybackRecorder> (
-	this->audioInput ()
-    );
-    this->m_audioDriver->setRecorder (*this->m_audioRecorder);
-    this->m_audioCapturing = true;
 }
 
 ApplicationContext::SpanGroup* WallpaperApplication::findSpanGroup (const std::string& screen) {
@@ -1535,13 +1554,67 @@ struct OutgoingHush {
 };
 }
 
+std::shared_ptr<WallpaperEngine::Render::CWallpaper> WallpaperApplication::buildScreenWallpaper (
+    const std::string& screen, const Project& project, const std::filesystem::path& path, const bool muted
+) {
+    const BuildInputs inputs = this->buildInputs (screen);
+
+    return WallpaperEngine::Render::CWallpaper::fromWallpaper (
+	*project.wallpaper, *this->m_renderContext, *this->m_audioContext, path, this->resolveScreenScaling (screen),
+	inputs.clamp, inputs.renderSize, muted
+    );
+}
+
+WallpaperApplication::BuildInputs WallpaperApplication::buildInputs (const std::string& screen) const {
+    const auto& general = this->m_context.settings.general;
+    const auto clampIt = general.screenClamps.find (screen);
+
+    return {
+	.expandCanvas = general.expandCanvas,
+	.repairAssets = general.repairAssets,
+	.clamp
+	= clampIt != general.screenClamps.end () ? clampIt->second : this->m_context.settings.render.window.clamp,
+	.renderSize = this->resolveScreenRenderSize (screen),
+    };
+}
+
+// one hidden draw does the first-frame work (textures, shaders) before the switch; render() also presents, so it goes
+// to a scratch target that is thrown away
+void WallpaperApplication::warmWallpaper (WallpaperEngine::Render::CWallpaper& wallpaper, const glm::ivec2& size) {
+    const auto width = static_cast<uint32_t> (size.x);
+    const auto height = static_cast<uint32_t> (size.y);
+    const WallpaperEngine::Render::CFBO target (
+	"_rt_Warm", WallpaperEngine::Data::Assets::TextureFormat_ARGB8888,
+	WallpaperEngine::Data::Assets::TextureFlags_ClampUVs, 1.0f, width, height, width, height
+    );
+
+    wallpaper.setDestinationFramebuffer (target.getFramebuffer ());
+    wallpaper.render (glm::ivec4 (0, 0, size.x, size.y), false);
+    wallpaper.setDestinationFramebuffer (0);
+    WallpaperEngine::Render::DrawStats::bindFramebuffer (GL_FRAMEBUFFER, 0);
+}
+
+std::optional<std::filesystem::path> WallpaperApplication::prepareReadyFile () const {
+    const auto controlFile = this->hotswapControlFile ();
+
+    if (!controlFile.has_value ()) {
+	return std::nullopt;
+    }
+
+    return controlFile->string () + ".ready";
+}
+
+void WallpaperApplication::reportPrepare (const bool built, const std::string& path) {
+    if (const auto readyFile = this->prepareReadyFile ()) {
+	writeFileAtomic (*readyFile, { built ? "prepared " : "failed ", path, "\n" });
+    }
+}
+
 void WallpaperApplication::installWallpaper (
     const std::string& screen, const Project& project, const std::filesystem::path& path, const bool holdPrevious,
-    const bool animate
+    const bool animate, std::shared_ptr<WallpaperEngine::Render::CWallpaper> prebuilt
 ) try {
     LWE_ZONE_TEXT ("install wallpaper", screen);
-    const auto& general = this->m_context.settings.general;
-    const auto& window = this->m_context.settings.render.window;
     const auto* spanGroup = this->findSpanGroup (screen);
 
     OutgoingHush outgoing;
@@ -1578,15 +1651,16 @@ void WallpaperApplication::installWallpaper (
 	  };
 
     if (spanGroup == nullptr) {
-	const auto scalingIt = general.screenScalings.find (screen);
-	const auto clampIt = general.screenClamps.find (screen);
+	const bool reused = prebuilt != nullptr;
+	auto wallpaper = reused ? std::move (prebuilt) : this->buildScreenWallpaper (screen, project, path);
 
-	auto wallpaper = WallpaperEngine::Render::CWallpaper::fromWallpaper (
-	    *project.wallpaper, *this->m_renderContext, *this->m_audioContext, path,
-	    scalingIt != general.screenScalings.end () ? scalingIt->second : window.scalingMode,
-	    clampIt != general.screenClamps.end () ? clampIt->second : window.clamp,
-	    this->resolveScreenRenderSize (screen)
-	);
+	// built by prepare=: the live settings may have changed since (the build inputs have not, see canShowStaged)
+	if (reused) {
+	    wallpaper->setScalingMode (this->resolveScreenScaling (screen));
+	    wallpaper->setPause (false);
+	    wallpaper->applyPlaybackSettings ();
+	}
+
 	configure (
 	    *wallpaper, this->resolveScreenZoom (screen), this->resolveScreenOffset (screen),
 	    this->resolveScreenAlignment (screen), this->resolveScreenCornerColor (screen)
@@ -1699,6 +1773,7 @@ void WallpaperApplication::render () {
     }
 
     this->checkHotswapRequest ();
+    this->runPendingPrepare ();
     this->updatePlaylists ();
     this->takeScheduledScreenshot ();
 }
@@ -1721,6 +1796,8 @@ bool WallpaperApplication::updatePausedFrame () {
     if (this->m_audioDriver != nullptr) {
 	this->m_audioDriver->getAudioDetector ().update ();
     }
+
+    this->checkPauseFile ();
 
     const uint32_t reasons = this->pauseReasons ();
     this->logPauseReasons (reasons);
@@ -1773,8 +1850,9 @@ WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
     if (!this->m_context.settings.render.freezeAnimations) {
 	// WE clamps a frame's step to [1e-4, 0.25] (2.8.42), a stall doesn't make scripts catch up at
 	// once
-	g_Time
-	    += std::clamp (std::min (rawDelta, 0.25f) * this->m_context.settings.render.playbackSpeed, 0.0001f, 0.25f);
+	g_Time += std::clamp (
+	    std::min (rawDelta, MAX_FRAME_STEP) * this->m_context.settings.render.playbackSpeed, 0.0001f, MAX_FRAME_STEP
+	);
     }
     g_RealTime = fixedTimestep > 0.0f ? g_RealTime + fixedTimestep : rawTimeNow;
 
@@ -1805,6 +1883,8 @@ bool WallpaperApplication::advanceFrame () {
 	LWE_ZONE ("dispatch events");
 	m_videoDriver->dispatchEventQueue ();
     }
+
+    this->m_renderContext->countPlayIn (std::min (rawDelta, MAX_FRAME_STEP));
 
     if (fixedTimestep <= 0.0f && !this->m_context.settings.render.freezeAnimations) {
 	this->waitForSpriteSheets ();
@@ -1918,6 +1998,8 @@ void WallpaperApplication::recordDemoFrame () {
 }
 
 bool WallpaperApplication::enterPauseIfNeeded () {
+    this->checkPauseFile ();
+
     const uint32_t reasons = this->pauseReasons ();
 
     if (reasons != 0 && !this->m_showFrameWhilePaused && this->m_context.state.general.keepRunning) {
@@ -2042,6 +2124,11 @@ void WallpaperApplication::signal (int signal) {
 	return;
     }
 
+    if (signal == SIGUSR2) {
+	this->m_pauseFileChanged = true;
+	return;
+    }
+
     // no logger here, it allocates and a signal mid-malloc would deadlock
     static constexpr char message[] = "Stop requested by signal\n";
     std::ignore = write (STDOUT_FILENO, message, sizeof (message) - 1);
@@ -2050,6 +2137,16 @@ void WallpaperApplication::signal (int signal) {
 
 const std::map<std::string, ProjectUniquePtr>& WallpaperApplication::getBackgrounds () const {
     return this->m_backgrounds;
+}
+
+bool WallpaperApplication::isProjectLoaded (const uint64_t projectId) const {
+    return std::ranges::any_of (
+	       this->m_backgrounds,
+	       [projectId] (const auto& entry) { return entry.second && entry.second->id == projectId; }
+	   )
+	|| std::ranges::any_of (this->m_staged, [projectId] (const auto& entry) {
+	       return entry.second.project && entry.second.project->id == projectId;
+	   });
 }
 
 ApplicationContext& WallpaperApplication::getContext () const { return this->m_context; }

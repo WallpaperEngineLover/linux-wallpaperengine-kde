@@ -2,6 +2,7 @@
 
 #include <sys/mman.h>
 #include <unistd.h>
+#include <vector>
 
 #include "WallpaperEngine/Render/FrameDmabufExporter.h"
 #include "WallpaperEngine/WebBrowser/IPC/DmabufChannel.h"
@@ -164,4 +165,44 @@ TEST_CASE ("pieces of a split output are blitted into the rows the screenshot bi
 
     below.source.vflip = true;
     CHECK (FrameDmabufExporter::destination (below, 1080) == Rectangle { 0, 980, 960, 0 });
+}
+
+TEST_CASE ("A dma-buf piece past the frame gets the border, the edge pixel or the frame again", "[dmabuf]") {
+    using WallpaperEngine::Render::FrameDmabufExporter;
+    using WallpaperEngine::Render::OutputWrap;
+    using Span = FrameDmabufExporter::Span;
+
+    // inside the frame: one plain span
+    CHECK (
+	FrameDmabufExporter::spans (0.0f, 1.0f, 0, 100, OutputWrap::Border, 50)
+	== std::vector<Span> { { .from = 0.0f, .to = 1.0f, .at0 = 0, .at1 = 100 } }
+    );
+
+    // a frame zoomed out to half the width: bars on both sides
+    const auto bars = FrameDmabufExporter::spans (-0.5f, 1.5f, 0, 200, OutputWrap::Border, 50);
+
+    REQUIRE (bars.size () == 3);
+    CHECK (bars[0] == Span { .at0 = 0, .at1 = 50, .border = true });
+    CHECK (bars[1] == Span { .from = 0.0f, .to = 1.0f, .at0 = 50, .at1 = 150 });
+    CHECK (bars[2] == Span { .at0 = 150, .at1 = 200, .border = true });
+
+    // the same with the edge: the first and the last texel stretched over the bars
+    const auto edge = FrameDmabufExporter::spans (-0.5f, 1.5f, 0, 200, OutputWrap::Edge, 50);
+
+    REQUIRE (edge.size () == 3);
+    CHECK (edge[0] == Span { .from = 0.0f, .to = 0.02f, .at0 = 0, .at1 = 50 });
+    CHECK (edge[2] == Span { .from = 0.98f, .to = 1.0f, .at0 = 150, .at1 = 200 });
+
+    // repeated: the halves on the sides are the frame's other halves
+    const auto repeat = FrameDmabufExporter::spans (-0.5f, 1.5f, 0, 200, OutputWrap::Repeat, 50);
+
+    REQUIRE (repeat.size () == 3);
+    CHECK (repeat[0] == Span { .from = 0.5f, .to = 1.0f, .at0 = 0, .at1 = 50 });
+    CHECK (repeat[2] == Span { .from = 0.0f, .to = 0.5f, .at0 = 150, .at1 = 200 });
+
+    // a flipped axis is cut the same way, back to front
+    const auto flipped = FrameDmabufExporter::spans (1.5f, -0.5f, 0, 200, OutputWrap::Border, 50);
+
+    REQUIRE (flipped.size () == 3);
+    CHECK (flipped[1] == Span { .from = 1.0f, .to = 0.0f, .at0 = 50, .at1 = 150 });
 }

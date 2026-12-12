@@ -39,10 +39,13 @@ using namespace WallpaperEngine::Data::Model;
 
 class CScene final : public CWallpaper {
 public:
+    // muted: its sounds start silent (a wallpaper built hidden by prepare=)
     CScene (
 	const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
-	const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode
+	const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, bool muted = false
     );
+    // what a sound made now plays at: 0 while built hidden, then the screen's audio policy
+    [[nodiscard]] std::optional<int> soundVolumeOverride () const { return this->m_soundVolumeOverride; }
 
     ~CScene () override;
 
@@ -94,6 +97,9 @@ public:
     [[nodiscard]] glm::vec4 getVisibleCanvasRegion () const;
     [[nodiscard]] float getOutputAspect () const;
     [[nodiscard]] bool rendersAtOutputSize () const override { return true; }
+    [[nodiscard]] bool supersamples () const override { return true; }
+    // the camera applies the zoom and offset
+    [[nodiscard]] bool zoomsOutputFrame () const override { return false; }
     [[nodiscard]] glm::ivec2 getOutputSize () const { return this->m_outputSize; }
     [[nodiscard]] int getReductionScale () const { return this->m_reductionScale; }
     [[nodiscard]] const float* getFrameDuration () const { return &this->m_realClock.delta; }
@@ -343,7 +349,6 @@ private:
     [[nodiscard]] std::vector<const Light*> sortedLightingV1Lights () const;
     void updateCamera ();
     void updateCameraPath (float dt, glm::vec3& eye, glm::vec3& center, glm::vec3& up, float& zoom);
-    /** bloom and combine */
     void renderPostProcessing ();
     [[nodiscard]] glm::ivec2 backBufferSize () const;
     void renderCameraFade ();
@@ -396,6 +401,7 @@ private:
 	= {};
     std::map<std::string, std::shared_ptr<Objects::ParsedModel>> m_parsedModels LWE_GUARDED_BY (m_modelFilesMutex) = {};
     bool m_loading = true;
+    std::optional<int> m_soundVolumeOverride;
     StaticCamera m_staticCamera;
     bool m_staticCameraLoaded = false;
     std::map<std::pair<std::string, uint32_t>, ModelData::Error> m_modelDataMaterialChecks = {};

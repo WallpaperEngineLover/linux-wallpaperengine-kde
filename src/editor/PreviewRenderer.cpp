@@ -463,6 +463,16 @@ void PreviewRenderer::launch (QSize size) {
 	}
     }
 
+    // a tiled buffer only imports on the GPU that made it, a linear one also on another: tiled only when the engine
+    // renders on the editor's own GPU
+    if (!environment.contains ("LWE_HEADLESS_DEVICE") && !m_renderNode.isEmpty ()) {
+	environment.insert ("LWE_HEADLESS_DEVICE", m_renderNode);
+
+	if (!environment.contains ("LWE_DMABUF_TILED")) {
+	    environment.insert ("LWE_DMABUF_TILED", "1");
+	}
+    }
+
     // no desktop variables: the engine must not reach the user's display, session bus or sound server
     environment.insert ("XDG_SESSION_TYPE", "headless");
     environment.insert ("LWE_SCREENSHOT_STATS", "1");

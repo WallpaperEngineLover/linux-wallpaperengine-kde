@@ -1,11 +1,13 @@
 #include "DmabufImporter.h"
 
+#include "WallpaperEngine/Render/GpuVendor.h"
+#include "WallpaperEngine/Render/Helpers/EglDevice.h"
 #include "WallpaperEngine/WebBrowser/IPC/DmabufImageAttributes.h"
 
-#include <string_view>
 #include <sys/stat.h>
 
 #include <QImage>
+#include <QOffscreenSurface>
 #include <QOpenGLContext>
 
 #include <iostream>
@@ -13,30 +15,13 @@
 using WallpaperEngine::WebBrowser::IPC::DmabufFrame;
 
 namespace Editor {
+using WallpaperEngine::Render::hasExtension;
+
 namespace {
     // the engine cycles through four buffers
     constexpr size_t MAX_ENTRIES = 8;
 
     using ImageTargetTexture = void (*) (GLenum target, void* image);
-
-    bool hasExtension (const char* list, std::string_view name) {
-	if (list == nullptr) {
-	    return false;
-	}
-
-	const std::string_view all (list);
-
-	for (size_t at = all.find (name); at != std::string_view::npos; at = all.find (name, at + 1)) {
-	    const bool startsWord = at == 0 || all[at - 1] == ' ';
-	    const bool endsWord = at + name.size () == all.size () || all[at + name.size ()] == ' ';
-
-	    if (startsWord && endsWord) {
-		return true;
-	    }
-	}
-
-	return false;
-    }
 
     struct Functions {
 	PFNEGLCREATEIMAGEKHRPROC createImage = nullptr;
@@ -45,11 +30,10 @@ namespace {
 	bool modifiers = false;
     };
 
-    Functions loadFunctions () {
+    Functions queryFunctions (EGLDisplay display) {
 	Functions result;
-	const EGLDisplay display = eglGetCurrentDisplay ();
 
-	if (display == EGL_NO_DISPLAY || QOpenGLContext::currentContext () == nullptr) {
+	if (QOpenGLContext::currentContext () == nullptr) {
 	    return result;
 	}
 
@@ -73,6 +57,24 @@ namespace {
 
 	return result;
     }
+
+    // only the GUI thread previews, so no lock
+    Functions loadFunctions () {
+	static EGLDisplay known = EGL_NO_DISPLAY;
+	static Functions cached;
+	const EGLDisplay display = eglGetCurrentDisplay ();
+
+	if (display == EGL_NO_DISPLAY) {
+	    return {};
+	}
+
+	if (display != known) {
+	    cached = queryFunctions (display);
+	    known = display;
+	}
+
+	return cached;
+    }
 }
 
 struct DmabufImporter::Entry {
@@ -89,6 +91,29 @@ struct DmabufImporter::Entry {
 };
 
 bool DmabufImporter::available () { return loadFunctions ().createImage != nullptr; }
+
+std::optional<QString> DmabufImporter::sharingNode () {
+    QOffscreenSurface surface;
+    QOpenGLContext context;
+
+    surface.create ();
+
+    if (!context.create () || !context.makeCurrent (&surface)) {
+	return QString ();
+    }
+
+    const auto* vendor = reinterpret_cast<const char*> (context.functions ()->glGetString (GL_VENDOR));
+    const bool nvidia = WallpaperEngine::Render::GpuVendor::nvidiaVendor (vendor);
+    const std::string node = WallpaperEngine::Render::renderNodeOf (eglGetCurrentDisplay ());
+
+    context.doneCurrent ();
+
+    if (nvidia || WallpaperEngine::Render::GpuVendor::nvidiaNode (node)) {
+	return std::nullopt;
+    }
+
+    return QString::fromStdString (node);
+}
 
 DmabufImporter::DmabufImporter () : m_display (eglGetCurrentDisplay ()) { initializeOpenGLFunctions (); }
 
@@ -116,8 +141,9 @@ GLuint DmabufImporter::textureFor (const DmabufFrame& frame) {
     const Functions functions = loadFunctions ();
     struct stat info {};
 
-    if (functions.createImage == nullptr || frame.planeCount < 1 || frame.fd[0] < 0
-	|| fstat (frame.fd[0], &info) != 0) {
+    // a tiled buffer read without its modifier would come out scrambled rather than fail
+    if (functions.createImage == nullptr || frame.planeCount < 1 || frame.fd[0] < 0 || fstat (frame.fd[0], &info) != 0
+	|| (!functions.modifiers && frame.modifier != 0)) {
 	return 0;
     }
 

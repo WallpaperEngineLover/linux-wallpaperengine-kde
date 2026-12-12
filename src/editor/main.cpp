@@ -1,5 +1,7 @@
+#include <charconv>
 #include <clocale>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -30,12 +32,14 @@
 #include "EditorHelpers.h"
 #include "EditorTheme.h"
 #include "EditorWindow.h"
+#include "ImportImageDialog.h"
 #include "MaskPaintDialog.h"
 #include "NewWallpaperDialog.h"
 #include "ParticleEditorDialog.h"
 #include "Steam/FileSystem/FileSystem.h"
 #include "UserPropertyDialog.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
+#include "WallpaperEngine/Render/GpuVendor.h"
 #include "WelcomeDialog.h"
 
 using WallpaperEngine::Editor::hasInteger;
@@ -54,9 +58,11 @@ struct Arguments {
     QStringList overlays;
     QString separationPicture;
     QString newPicture;
+    QString importImagePicture;
     bool selectAll = false;
     QString newMaterial;
     QString texturePicture;
+    QString projectSettingsPicture;
     QString userPropertyPicture;
     bool addEffectsWindow = false;
     QString layerMenuPicture;
@@ -101,8 +107,19 @@ ValueSetter addText (QStringList Arguments::* field) {
     return [field] (Arguments& args, const char* value) { args.*field << value; };
 }
 
-ValueSetter setNumber (int Arguments::* field) {
-    return [field] (Arguments& args, const char* value) { args.*field = std::stoi (value); };
+template <typename T> ValueSetter setNumber (T Arguments::* field) {
+    return [field] (Arguments& args, const char* value) {
+	T number = 0;
+	const char* end = value + std::strlen (value);
+	const auto [at, error] = std::from_chars (value, end, number);
+
+	if (error != std::errc () || at != end || at == value) {
+	    std::fprintf (stderr, "lwe-editor: \"%s\" is not a whole number\n", value);
+	    std::exit (2);
+	}
+
+	args.*field = number;
+    };
 }
 
 FlagSetter setFlag (bool Arguments::* field) {
@@ -111,9 +128,8 @@ FlagSetter setFlag (bool Arguments::* field) {
 
 const std::map<std::string, ValueSetter>& valueOptions () {
     static const std::map<std::string, ValueSetter> options = {
-	{ "--stress", [] (Arguments& args, const char* value) { args.stress = std::atoi (value); } },
-	{ "--seed",
-	  [] (Arguments& args, const char* value) { args.stressSeed = static_cast<unsigned> (std::atoi (value)); } },
+	{ "--stress", setNumber (&Arguments::stress) },
+	{ "--seed", setNumber (&Arguments::stressSeed) },
 	{ "--add-image", addText (&Arguments::addImages) },
 	{ "--add-puppet", addText (&Arguments::addPuppets) },
 	{ "--add-model", addText (&Arguments::addModels) },
@@ -129,6 +145,7 @@ const std::map<std::string, ValueSetter>& valueOptions () {
 	{ "--add-asset-picture", setText (&Arguments::addAssetPicture) },
 	{ "--layer-menu-picture", setText (&Arguments::layerMenuPicture) },
 	{ "--new-picture", setText (&Arguments::newPicture) },
+	{ "--import-image-picture", setText (&Arguments::importImagePicture) },
 	{ "--mask-picture", setText (&Arguments::maskPicture) },
 	{ "--warp-picture", setText (&Arguments::warpPicture) },
 	{ "--separation-picture", setText (&Arguments::separationPicture) },
@@ -136,6 +153,7 @@ const std::map<std::string, ValueSetter>& valueOptions () {
 	{ "--welcome-picture", setText (&Arguments::welcomePicture) },
 	{ "--user-property-picture", setText (&Arguments::userPropertyPicture) },
 	{ "--texture-picture", setText (&Arguments::texturePicture) },
+	{ "--project-settings-picture", setText (&Arguments::projectSettingsPicture) },
 	{ "--new-material", setText (&Arguments::newMaterial) },
 	{ "--size", setText (&Arguments::windowSize) },
 	{ "--left-tab", setNumber (&Arguments::leftTab) },
@@ -193,10 +211,11 @@ Arguments parseArguments (const int argc, char** argv) {
 }
 
 bool isScripted (const Arguments& args) {
-    return args.selectAll || !args.texturePicture.isEmpty () || !args.newMaterial.isEmpty () || args.stress > 0
-	|| !args.welcomePicture.isEmpty () || !args.particlePicture.isEmpty () || !args.maskPicture.isEmpty ()
-	|| !args.separationPicture.isEmpty () || !args.warpPicture.isEmpty () || !args.newPicture.isEmpty ()
-	|| !args.userPropertyPicture.isEmpty () || args.smoke || !args.grab.isEmpty () || args.saveAtEnd
+    return args.selectAll || !args.texturePicture.isEmpty () || !args.projectSettingsPicture.isEmpty ()
+	|| !args.newMaterial.isEmpty () || args.stress > 0 || !args.welcomePicture.isEmpty ()
+	|| !args.particlePicture.isEmpty () || !args.maskPicture.isEmpty () || !args.separationPicture.isEmpty ()
+	|| !args.warpPicture.isEmpty () || !args.newPicture.isEmpty () || !args.userPropertyPicture.isEmpty ()
+	|| !args.importImagePicture.isEmpty () || args.smoke || !args.grab.isEmpty () || args.saveAtEnd
 	|| !args.exportTo.isEmpty () || args.listLibrary || !args.newVideo.isEmpty () || !args.newWeb.isEmpty ()
 	|| args.exportPublish || !args.layerMenuPicture.isEmpty () || !args.addAssetPicture.isEmpty ();
 }
@@ -239,6 +258,24 @@ int pictureNewWallpaper (const Arguments& args) {
     dialog.show ();
 
     return dialog.grab ().save (args.newPicture) ? 0 : 3;
+}
+
+int pictureImportImage (const Arguments& args) {
+    QImage drawn (400, 300, QImage::Format_RGBA8888);
+
+    drawn.fill (Qt::transparent);
+
+    for (int y = 100; y < 200; y++) {
+	for (int x = 120; x < 280; x++) {
+	    drawn.setPixelColor (x, y, QColor (220, 90, 40));
+	}
+    }
+
+    Editor::ImportImageDialog dialog ("/pictures/sticker.png", drawn);
+
+    dialog.show ();
+
+    return dialog.grab ().save (args.importImagePicture) ? 0 : 3;
 }
 
 int pictureMaskPaint (const Arguments& args) {
@@ -396,6 +433,10 @@ std::optional<int> showPicture (const Arguments& args) {
 	return pictureNewWallpaper (args);
     }
 
+    if (!args.importImagePicture.isEmpty ()) {
+	return pictureImportImage (args);
+    }
+
     if (!args.maskPicture.isEmpty ()) {
 	return pictureMaskPaint (args);
     }
@@ -430,7 +471,6 @@ void keepSettingsApart (const Arguments& args, QTemporaryDir& settingsFolder) {
     }
 }
 
-// the workspace and the library roots, then what the command line opens or creates
 std::optional<int> openRequested (Editor::EditorWindow& window, const Arguments& args) {
     if (!args.workspace.isEmpty ()) {
 	window.setWorkspace (args.workspace.toStdString ());
@@ -746,6 +786,10 @@ std::optional<int> takeWindowPictures (Editor::EditorWindow& window, const Argum
 	return window.texturePickerPicture ().save (args.texturePicture) ? 0 : 3;
     }
 
+    if (!args.projectSettingsPicture.isEmpty ()) {
+	return window.projectSettingsPicture ().save (args.projectSettingsPicture) ? 0 : 3;
+    }
+
     if (!args.addAssetPicture.isEmpty ()) {
 	return window.addAssetPicture (args.addAssetGallery, args.addEffectsWindow).save (args.addAssetPicture) ? 0 : 3;
     }
@@ -799,7 +843,22 @@ public:
 };
 }
 
+namespace {
+// Qt picks GLX on X11, which cannot take the engine's dma-buf frames: EGL can, so the preview skips the CPU copy. Not
+// with NVIDIA's driver loaded (GPU sharing stays on AMD and Intel) or when the user chose an integration
+void preferEglOnX11 () {
+    if (qEnvironmentVariableIsSet ("QT_XCB_GL_INTEGRATION")
+	|| WallpaperEngine::Render::GpuVendor::nvidiaDriverLoaded ()) {
+	return;
+    }
+
+    qputenv ("QT_XCB_GL_INTEGRATION", "xcb_egl");
+}
+}
+
 int main (int argc, char** argv) {
+    preferEglOnX11 ();
+
     GuardedApplication app (argc, argv);
 
     std::setlocale (LC_NUMERIC, "C");
@@ -831,15 +890,16 @@ int main (int argc, char** argv) {
 
     keepSettingsApart (args, settingsFolder);
 
-    if (const auto done = openRequested (window, args)) {
-	return *done;
-    }
-
+    // before anything is opened: opening schedules the preview, which needs both
     window.setEngine (args.engine);
     if (args.frame > 0) {
 	window.setPreviewFrame (args.frame);
     }
     window.setAssets (args.assets);
+
+    if (const auto done = openRequested (window, args)) {
+	return *done;
+    }
 
     try {
 	if (const auto done = applyScriptedEdits (window, args)) {

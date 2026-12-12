@@ -494,7 +494,6 @@ void CPass::setupRenderTexture () {
 	    animation.rotation.w
 	);
     }
-    // the frame's origin in the atlas
     if (this->g_Texture0Translation != -1) {
 	glUniform2f (this->g_Texture0Translation, animation.translation.x, animation.translation.y);
     }
@@ -1872,6 +1871,9 @@ void CPass::bindShaderTextures () {
 		.next = nullptr,
 	    });
 	} catch (std::runtime_error& ex) {
+	    if (!this->samplesSlot (index)) {
+		continue;
+	    }
 	    sLog.error (
 		"Cannot resolve texture '", textureName, "' (index=", index,
 		", object id=", this->m_renderable.getId (), ") for fragment shader ", ex.what ()
@@ -1883,6 +1885,9 @@ void CPass::bindShaderTextures () {
 	try {
 	    this->bindNamedTexture (index, textureName, false);
 	} catch (std::runtime_error& ex) {
+	    if (!this->samplesSlot (index)) {
+		continue;
+	    }
 	    sLog.error (
 		"Cannot resolve texture '", textureName, "' (index=", index,
 		", object id=", this->m_renderable.getId (), ") for fragment shader ", ex.what ()
@@ -2034,6 +2039,12 @@ void CPass::addTextureResolutionUniforms () {
     this->addUniform ("g_Texture0Resolution", &this->m_texture0Resolution);
 }
 
+// a sampler behind a combo that is off (WE 2.9's SOFTBLENDING depth sampler, default _rt_FullDepthBuffer) still
+// carries its default in the source, but the linked program has no such uniform
+bool CPass::samplesSlot (const int index) const {
+    return glGetUniformLocation (this->m_programID, ("g_Texture" + std::to_string (index)).c_str ()) != -1;
+}
+
 void CPass::registerReflectionReceiver () {
     // WE ORs the requirement of every texture slot the compiled program uses into the pass; a sampled
     // _rt_Reflection turns on the scene's reflection pass and keeps this object out of it (object flag 8)
@@ -2046,7 +2057,7 @@ void CPass::registerReflectionReceiver () {
 	    continue;
 	}
 
-	if (glGetUniformLocation (this->m_programID, ("g_Texture" + std::to_string (index)).c_str ()) != -1) {
+	if (this->samplesSlot (index)) {
 	    scene.addReflectionReceiver (this->m_renderable.getId ());
 	}
     }

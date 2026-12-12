@@ -5,9 +5,11 @@
 #include <QString>
 
 class QApplication;
+class QLabel;
 
 namespace Editor {
 void applyTheme (QApplication& application);
+QLabel* formHeading (const QString& text);
 
 namespace Colours {
     inline const QColor window { 0x1c, 0x1e, 0x24 };

@@ -320,6 +320,17 @@ PulseAudioPlaybackRecorder::PulseAudioPlaybackRecorder (const Input& input) :
     this->m_context = pa_context_new (this->m_mainloopApi, "wallpaperengine-audioprocessing");
 
     pa_context_set_state_callback (this->m_context, &pa_context_notify_cb, &this->m_captureData);
+}
+
+void PulseAudioPlaybackRecorder::start () {
+    if (this->m_started) {
+	return;
+    }
+
+    this->m_started = true;
+    sLog.out ("Starting audio capture");
+    this->m_captureData.wantedInput = this->wantedInput ();
+    this->m_inputChanged.store (false, std::memory_order_relaxed);
 
     if (pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
 	sLog.error ("PulseAudio connection failed! Audio processing is disabled");

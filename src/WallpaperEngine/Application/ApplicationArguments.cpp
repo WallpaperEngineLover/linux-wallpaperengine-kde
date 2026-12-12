@@ -535,7 +535,7 @@ void ApplicationContext::addAlignmentArguments (argparse::ArgumentParser& backgr
 		    sLog.exception (name, " must be between 0 and ", maximum, ": ", value);
 		}
 
-		parsed /= 100.0f;
+		parsed = WallpaperEngine::Render::WallpaperState::alignmentFraction (parsed);
 
 		if (this->settings.render.mode == DESKTOP_BACKGROUND) {
 		    auto& alignment = this->settings.general.screenAlignments
@@ -583,7 +583,8 @@ void ApplicationContext::addAlignmentArguments (argparse::ArgumentParser& backgr
 	.help (
 	    "Color to show outside the wallpaper's bounds (Center/Fit letterboxing, zoomed-out scaling) when "
 	    "--clamp is border, as a hex RGB or RGBA value (e.g. \"000000\" or \"#1a1a1aff\"). Default: opaque "
-	    "black. This applies to the previous --window, --screen-root, or --screen-span output, or the "
+	    "black, for a picture wallpaper its project's scheme color like Wallpaper Engine. This applies to the "
+	    "previous --window, --screen-root, or --screen-span output, or the "
 	    "default background if no other background is specified"
 	)
 	.action ([this, &lastScreen] (const std::string& value) -> void {
@@ -861,6 +862,20 @@ void ApplicationContext::addPlaybackArguments (argparse::ArgumentParser& perform
 	    }
 
 	    this->settings.render.frameLimiter = value;
+	});
+
+    performanceGroup.add_argument ("--jpeg-decoder")
+	.help (
+	    "Which decoder reads JPEG pictures: original (default, IJG libjpeg 9c like Wallpaper Engine, the same "
+	    "pixels as on Windows) or fast (stb_image, about twice as fast; most pixels come out the same or a few "
+	    "levels off, thin colored edges can differ more). Pictures the chosen one cannot read go to the other"
+	)
+	.action ([this] (const std::string& value) -> void {
+	    if (value != "original" && value != "fast") {
+		sLog.exception ("Invalid --jpeg-decoder value: ", value, " (original or fast)");
+	    }
+
+	    this->settings.render.jpegDecoder = value;
 	});
 }
 
@@ -1307,11 +1322,22 @@ void ApplicationContext::addSceneArguments (argparse::ArgumentParser& configurat
 	.help (
 	    "File the SIGUSR1 hotswap request is read from. Give every engine its own when several run at once, "
 	    "otherwise they all read the same one. Default: $XDG_RUNTIME_DIR/lwe-control, /tmp/lwe-control-<uid> "
-	    "without it"
+	    "without it. prepare=<path> builds a wallpaper ahead of a switch to it"
 	)
 	.action ([this] (const std::string& value) -> void {
 	    if (!value.empty ()) {
 		this->settings.general.controlFile = value;
+	    }
+	});
+
+    configurationGroup.add_argument ("--pause-file")
+	.help (
+	    "File holding on or off, the control file's pause as a state of its own: read at startup and again on "
+	    "SIGUSR2, so changing it never replaces a control file request that has not been read yet"
+	)
+	.action ([this] (const std::string& value) -> void {
+	    if (!value.empty ()) {
+		this->settings.general.pauseFile = value;
 	    }
 	});
 

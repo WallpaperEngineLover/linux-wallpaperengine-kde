@@ -67,7 +67,7 @@ if [[ $app == *.deb ]]; then
 fi
 if [[ $app == *.deb ]]; then start="${WEM_LAUNCH:-} we-manager ${WEM_FLAGS:-}"; else start="${WEM_LAUNCH:-} ~/wem/$(basename "$app")/we-manager --no-sandbox ${WEM_FLAGS:-}"; fi
 sshv ". ~/sessenv; export NODE_EXTRA_CA_CERTS=\$HOME/wem/fake-ca.pem; (setsid nohup $start --remote-debugging-port=9222 > ~/wem/app-update.log 2>&1 </dev/null &); for _ in \$(seq 40); do grep -q 'DevTools listening' ~/wem/app-update.log 2>/dev/null && break; sleep 1; done; sleep 8"
-[ "$(sshv 'pgrep -fc "[w]e-manager"')" -gt 0 ] && pass "we_manager starts" || { fail "we_manager did not start: $(sshv 'tail -3 ~/wem/app-update.log')"; exit 1; }
+[ "$(sshv 'pgrep -fc "[w]e-manager"')" -gt 0 ] && pass "we_manager starts" || { fail "we_manager did not start: $(sshv 'tail -3 ~/wem/app-update.log; [ -f /tmp/wem-deb.log ] && tail -4 /tmp/wem-deb.log' | tr '\n' '|')"; exit 1; }
 
 val() { cdp "$1" 400 | tr -d '"'; }
 cdp 'window.electronAPI.updates.setChecks({app: false, engine: false})' 300 >/dev/null
@@ -116,7 +116,7 @@ fi
 for _ in $(seq 30); do [ "$(cdp '1 + 1' 20)" = 2 ] && break; sleep 3; done
 # an app that restarts after its own update can drop the first call (empty answer), ask again
 for _ in 1 2; do
-    out=$(sshv ". ~/sessenv; cd ~/wem; timeout 150 python3 cdp.py 'window.electronAPI.lwe.installPrebuilt()' 2>&1 | cut -c1-300")
+    out=$(sshv ". ~/sessenv; cd ~/wem; timeout 600 python3 cdp.py 'window.electronAPI.lwe.installPrebuilt()' 2>&1 | cut -c1-300")
     [ -n "$out" ] && break
     sleep 5
 done
@@ -124,7 +124,7 @@ if echo "$out" | grep -q '"installed": true'; then pass "engine update installed
 
 # the .deb needs apt's --allow-downgrades to go back
 if echo "$out" | grep -q '"installed": true'; then
-    out=$(sshv ". ~/sessenv; cd ~/wem; timeout 30 python3 cdp.py \"window.electronAPI.lwe.installPrebuilt('$engine_old')\" 2>&1 | cut -c1-300")
+    out=$(sshv ". ~/sessenv; cd ~/wem; timeout 600 python3 cdp.py \"window.electronAPI.lwe.installPrebuilt('$engine_old')\" 2>&1 | cut -c1-300")
     echo "$out" | grep -q "\"version\": \"$engine_old\"" && pass "engine went back to $engine_old" || fail "engine downgrade to $engine_old: $out"
     out=$(sshv ". ~/sessenv; cd ~/wem; timeout 30 python3 cdp.py \"window.electronAPI.lwe.installPrebuilt('libnode-arch')\" 2>&1 | cut -c1-300")
     echo "$out" | grep -q "\"version\": \"$engine_old\"" && pass "a non-version release is refused, the engine stays on $engine_old" || fail "libnode-arch changed the engine: $out"

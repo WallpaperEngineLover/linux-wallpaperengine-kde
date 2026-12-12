@@ -261,6 +261,18 @@ void WallpaperState::setOffset (float offsetX, float offsetY) {
     this->m_uvsDirty = true;
 }
 
+glm::vec4 WallpaperState::zoomedAndOffset (glm::vec4 uvs) const {
+    if (!WallpaperEngine::Data::Utils::sameFloat (this->m_zoom, 1.0f)) {
+	applyZoomToAxis (uvs.x, uvs.y, this->m_zoom);
+	applyZoomToAxis (uvs.z, uvs.w, this->m_zoom);
+    }
+
+    // applied after zoom, a more zoomed-in view has more room to pan
+    applyOffsetToAxis (uvs.x, uvs.y, this->m_offsetX);
+    applyOffsetToAxis (uvs.z, uvs.w, this->m_offsetY);
+    return uvs;
+}
+
 void WallpaperState::setAlignment (const Alignment& alignment) {
     if (this->m_alignment == alignment) {
 	return;
@@ -315,12 +327,11 @@ void WallpaperState::updateState (
 	    break;
     }
 
-    if (!WallpaperEngine::Data::Utils::sameFloat (this->m_zoom, 1.0f)) {
-	applyZoomToAxis (this->m_UVs.ustart, this->m_UVs.uend, this->m_zoom);
-	applyZoomToAxis (this->m_UVs.vstart, this->m_UVs.vend, this->m_zoom);
-    }
+    const glm::vec4 uvs
+	= this->zoomedAndOffset ({ this->m_UVs.ustart, this->m_UVs.uend, this->m_UVs.vstart, this->m_UVs.vend });
 
-    // applied after zoom, a more zoomed-in view has more room to pan
-    applyOffsetToAxis (this->m_UVs.ustart, this->m_UVs.uend, this->m_offsetX);
-    applyOffsetToAxis (this->m_UVs.vstart, this->m_UVs.vend, this->m_offsetY);
+    this->m_UVs.ustart = uvs.x;
+    this->m_UVs.uend = uvs.y;
+    this->m_UVs.vstart = uvs.z;
+    this->m_UVs.vend = uvs.w;
 }

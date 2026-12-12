@@ -684,8 +684,10 @@ void CScene::createBloomBuffers (uint32_t sceneWidth, uint32_t sceneHeight) {
 
 CScene::CScene (
     const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
-    const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode
-) : CWallpaper (wallpaper, context, audioContext, scalingMode, clampMode) {
+    const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, const bool muted
+) :
+    CWallpaper (wallpaper, context, audioContext, scalingMode, clampMode),
+    m_soundVolumeOverride (muted ? std::optional<int> (0) : std::nullopt) {
     LWE_ZONE ("scene construct");
     // the caller checks this, std::bad_cast otherwise
     auto scene = wallpaper.as<Scene> ();

@@ -39,6 +39,7 @@ public:
 private:
     void buildFieldPages (QVBoxLayout* layout);
     void showExisting (const nlohmann::json& existing);
+    void alignForms ();
     void typeChanged (int index);
     void validate ();
 

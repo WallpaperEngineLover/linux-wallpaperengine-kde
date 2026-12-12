@@ -139,12 +139,24 @@ public:
     static QString weManagerProgram ();
     bool newVideoWallpaper (const QString& videoPath, const QString& title, QString* error = nullptr);
     bool openVideoFolder (const std::filesystem::path& folder, QString* error = nullptr);
+    bool openPictureFolder (
+	const std::filesystem::path& folder, const WallpaperEngine::Editor::VideoWallpaper::Settings& settings,
+	QString* error
+    );
     [[nodiscard]] WallpaperEngine::Editor::VideoWallpaper::Settings videoSettings () const;
     bool setVideoSettings (const WallpaperEngine::Editor::VideoWallpaper::Settings& settings);
     bool setVideoPreviewFraction (double fraction);
     bool useVideoFrameAsPreview ();
     // ---- web wallpapers: the video mode with a page (project.json type web) instead of a video
-    [[nodiscard]] bool isWebProject () const { return m_video.has_value () && m_video->type == "web"; }
+    [[nodiscard]] bool isWebProject () const {
+	return m_video.has_value () && m_video->type == WallpaperEngine::Editor::VideoWallpaper::ProjectType::Web;
+    }
+    [[nodiscard]] bool isPictureProject () const {
+	return m_video.has_value () && m_video->type == WallpaperEngine::Editor::VideoWallpaper::ProjectType::Image;
+    }
+    [[nodiscard]] bool isPlainVideoProject () const {
+	return m_video.has_value () && m_video->type == WallpaperEngine::Editor::VideoWallpaper::ProjectType::Video;
+    }
     bool newWebWallpaper (const QString& pagePath, const QString& title, QString* error = nullptr);
     bool useWebPreview (const QString& imagePath, QString* error = nullptr);
     [[nodiscard]] nlohmann::json webProperties () const;
@@ -249,7 +261,6 @@ public:
     void removeSelected ();
     [[nodiscard]] std::vector<int> selectedLayerIds () const;
     void selectLayers (const std::vector<int>& ids);
-    // the effects Wallpaper Engine's assets offer, for the Add > Effect dialog
     [[nodiscard]] std::vector<std::string> availableEffects () const;
     int addEffect (const QString& name, QString* error = nullptr);
     void removeEffect (int effectId);
@@ -279,6 +290,8 @@ public:
     recordCompanion (const std::string& path, std::optional<std::vector<uint8_t>> before, std::vector<uint8_t> bytes);
     [[nodiscard]] std::optional<std::vector<uint8_t>> diskFile (const std::string& path) const;
     [[nodiscard]] std::optional<std::vector<uint8_t>> currentFile (const std::string& path) const;
+    [[nodiscard]] bool hasFile (const std::string& path) const;
+    [[nodiscard]] std::optional<std::string> currentText (const std::string& path) const;
     void hookFiles ();
     void refreshFilePanes ();
     bool setEmitterConnection (int index, int layerId);
@@ -301,7 +314,10 @@ public:
     void editPuppetWarp (int id);
     bool applyPuppetWarp (int id, const PuppetWarpDialog::Settings& settings, QString* error = nullptr);
     void configureModel (int id);
-    bool applyModelEditor (const std::string& modelPath, const nlohmann::json& editor, QString* error = nullptr);
+    bool applyModelEditor (
+	const std::string& modelPath, const nlohmann::json& editor, QString* error = nullptr, bool joinPrevious = false
+    );
+    void applyModelLayers (int id, const nlohmann::json& layers, const nlohmann::json& before);
     void setWarpAnimationLayer (int id, const PuppetWarpDialog::Settings& settings);
     void ensureChannelEffect (int id);
     nlohmann::json applyTextureChannels (
@@ -360,6 +376,8 @@ public:
     bool setMaterialTextureName (int slot, const QString& combo, const QString& name);
     QString importTexture (const QString& picture, QString* error);
     QPixmap texturePickerPicture ();
+    // the Project Settings window as it opens, shown and grabbed instead of run
+    QImage projectSettingsPicture ();
     bool setMaterialTexture (int slot, const QString& combo, const QString& picture, QString* error);
     [[nodiscard]] MaterialPanel* materialPanel () const { return m_materialPanel; }
     [[nodiscard]] QString assetsDir () const { return m_assetsDir; }
@@ -521,7 +539,6 @@ private:
     void chooseWebPreview ();
     void editWebProperties ();
     void showWebPreview ();
-    // the panes of the original's layout, the toolbar and the menus (EditorWindow.cpp, constructor)
     void connectViewportDrag ();
     void viewportPressed (QPointF point);
     bool pressOnSelection (QPointF point, ViewportWidget::Gizmo gizmo, bool locked);
@@ -609,7 +626,9 @@ private:
     // File > Apply Wallpaper: the wallpaper is exported into the editor's library folder and we_manager is asked to
     // show it (`--apply <folder>`)
     void applyWallpaper ();
-    void askProjectDetails ();
+    void finishMediaOpen (const std::filesystem::path& folder, const QString& info, const QString& kind);
+    // with grabInstead the window is only shown and grabbed into it
+    void askProjectDetails (QImage* grabInstead = nullptr);
     void fillRecentMenu ();
     void refreshRowIcons (QTreeWidgetItem* hovered);
     void ensurePreviewFile ();
@@ -753,6 +772,7 @@ private:
     QMap<QString, QString> m_presetTiles;
     QFileSystemWatcher* m_pageWatcher = nullptr;
     QImage m_image;
+    QImage m_picture;
     QString m_assets;
     std::filesystem::path m_workspace;
     std::vector<std::filesystem::path> m_extraLibraryRoots;

@@ -16,6 +16,7 @@ extern "C" {
 #include "FileIo.h"
 #include "PathSafety.h"
 #include "StyledJsonWriter.h"
+#include "WallpaperEngine/Data/Parsers/ProjectParser.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperSource.h"
 
@@ -226,6 +227,30 @@ std::optional<TextureImage> frameAt (const fs::path& file, double seconds, int m
     return image;
 }
 
+const char* typeName (const ProjectType type) {
+    switch (type) {
+	case ProjectType::Web:
+	    return "web";
+	case ProjectType::Image:
+	    return "image";
+	case ProjectType::Video:
+	    break;
+    }
+
+    return "video";
+}
+
+// Wallpaper Engine makes a still image wallpaper of a picture main file whatever "type" says
+std::string projectType (const json& project) {
+    const std::string file = stringField (project, "file", "");
+
+    if (Data::Parsers::ProjectParser::typeOfFile (file) == Data::Model::Project::Type_StillImage) {
+	return "image";
+    }
+
+    return Data::Utils::lowerCase (stringField (project, "type", ""));
+}
+
 json projectJson (const Settings& settings) {
     json project = {
 	{ "contentrating", settings.contentRating },
@@ -240,7 +265,7 @@ json projectJson (const Settings& settings) {
 		    { "value", settings.schemeColor } } } } } } },
 	{ "tags", settings.tags },
 	{ "title", settings.title },
-	{ "type", settings.type },
+	{ "type", typeName (settings.type) },
 	{ "version", 1 },
 	{ "visibility", "public" },
     };
@@ -269,19 +294,18 @@ std::optional<Settings> readSettings (const fs::path& folder) {
 	return std::nullopt;
     }
 
-    if (!hasString (project, "type")) {
-	return std::nullopt;
-    }
+    const std::string name = projectType (project);
+    const auto types = { ProjectType::Video, ProjectType::Web, ProjectType::Image };
+    const auto type = std::ranges::find (types, name, typeName);
 
-    const std::string type = Data::Utils::lowerCase (project["type"].get<std::string> ());
-
-    if (type != "video" && type != "web") {
+    if (type == types.end ()) {
 	return std::nullopt;
     }
 
     Settings settings;
 
-    settings.type = type;
+    settings.type = *type;
+
     settings.title = stringField (project, "title", folder.filename ().string ());
     settings.description = stringField (project, "description", "");
     settings.contentRating = stringField (project, "contentrating", "Everyone");
@@ -327,8 +351,8 @@ void writeSettings (const fs::path& folder, const Settings& settings) {
     {
 	const std::string current = Data::Utils::lowerCase (stringField (project, "type"));
 
-	if (current != settings.type) {
-	    project["type"] = settings.type;
+	if (current != typeName (settings.type)) {
+	    project["type"] = typeName (settings.type);
 	}
     }
 
@@ -418,9 +442,12 @@ void exportFolder (const fs::path& projectFolder, const fs::path& outFolder) {
 
     const auto settings = readSettings (projectFolder);
 
-    if (!settings || settings->type != "video" || !plainName (settings->file)
+    if (!settings || settings->type == ProjectType::Web || !plainName (settings->file)
 	|| !fs::is_regular_file (projectFolder / settings->file, error)) {
-	throw std::runtime_error ("the project has no video file");
+	throw std::runtime_error (
+	    settings && settings->type == ProjectType::Image ? "the project has no picture file"
+							     : "the project has no video file"
+	);
     }
 
     fs::create_directories (outFolder);
@@ -431,7 +458,8 @@ void exportFolder (const fs::path& projectFolder, const fs::path& outFolder) {
 	return std::string (bytes.begin (), bytes.end ());
     }());
 
-    if (!settings->preview.empty () && plainName (settings->preview)
+    // a picture may be its own preview, it is copied already
+    if (!settings->preview.empty () && settings->preview != settings->file && plainName (settings->preview)
 	&& fs::is_regular_file (projectFolder / settings->preview, error)) {
 	fs::copy_file (projectFolder / settings->preview, outFolder / settings->preview);
     }

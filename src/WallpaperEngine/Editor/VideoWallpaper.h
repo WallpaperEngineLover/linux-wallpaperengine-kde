@@ -11,7 +11,7 @@
 
 // Video wallpapers: a folder with the video file, a project.json of type "video" and a preview picture (no package, no
 // scene). The editor makes them from a video file and edits the project.json's values; the video itself is never
-// re-encoded or changed.
+// re-encoded or changed. Still image projects (a picture as the main file, WE project type 5) are edited the same way.
 namespace WallpaperEngine::Editor::VideoWallpaper {
 struct Info {
     bool ok = false;
@@ -21,13 +21,18 @@ struct Info {
     double fps = 0.0;
     bool hasAudio = false;
     std::string codec;
-    // why it is not ok
     std::string error;
 };
 
 Info probe (const std::filesystem::path& file);
 
 std::optional<TextureImage> frameAt (const std::filesystem::path& file, double seconds, int maxWidth = 640);
+
+// the project types the editor opens besides scenes
+enum class ProjectType { Video, Web, Image };
+
+// "video", "web" or "image", how project.json spells it
+const char* typeName (ProjectType type);
 
 struct Settings {
     std::string title;
@@ -39,10 +44,11 @@ struct Settings {
     std::vector<std::string> tags;
     // "r g b" in 0..1, what the interface takes its accent colour from
     std::string schemeColor = "0 0 0";
-    // "video" or "web": both are a folder with a project.json, a file it names and a preview, WebWallpaper.h
-    // handles the pages
-    std::string type = "video";
+    ProjectType type = ProjectType::Video;
 };
+
+// "image" for a picture main file, else the declared type in lower case
+std::string projectType (const nlohmann::json& project);
 
 nlohmann::json projectJson (const Settings& settings);
 

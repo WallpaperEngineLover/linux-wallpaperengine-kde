@@ -207,6 +207,14 @@ add_library(msdfgen-core STATIC ${MSDFGEN_CORE_SOURCES})
 target_include_directories(msdfgen-core PUBLIC src/External/msdfgen)
 # an empty export macro makes base.h skip the msdfgen-config.h its CMake project would generate
 target_compile_definitions(msdfgen-core PUBLIC "MSDFGEN_PUBLIC=")
+# IJG libjpeg 9c's decoder: Wallpaper Engine decodes JPEGs with FreeImage's copy of it, whose chroma upsampling (in the
+# scaled IDCT) neither libjpeg-turbo nor stb have. Its jpeg_* names stay hidden: the system libjpeg that mpv or ffmpeg
+# load into the same process has the same names with another ABI
+file(GLOB LWE_JPEG9_SOURCES src/External/libjpeg9/*.c)
+add_library(lwe-jpeg9 STATIC ${LWE_JPEG9_SOURCES})
+set_target_properties(lwe-jpeg9 PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_include_directories(lwe-jpeg9 PUBLIC src/External/libjpeg9)
+target_compile_options(lwe-jpeg9 PRIVATE -w)
 add_subdirectory(src/External/argparse argparse)
 if(BUILD_TESTING)
     add_subdirectory(src/External/Catch2)
@@ -629,6 +637,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/TexturePatches.cpp
     src/WallpaperEngine/Render/ImageDecoder.h
     src/WallpaperEngine/Render/ImageDecoder.cpp
+    src/WallpaperEngine/Render/JpegDecoder.h
+    src/WallpaperEngine/Render/JpegDecoder.c
     src/WallpaperEngine/Render/GifAnimation.h
     src/WallpaperEngine/Render/GifAnimation.cpp
     src/WallpaperEngine/Render/FBOProvider.cpp
@@ -648,6 +658,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Wallpapers/CSceneScriptApi.cpp
     src/WallpaperEngine/Render/Wallpapers/CStillImage.h
     src/WallpaperEngine/Render/Wallpapers/CStillImage.cpp
+    src/WallpaperEngine/Render/Wallpapers/StillImageFrame.h
+    src/WallpaperEngine/Render/Wallpapers/StillImageFrame.cpp
     src/WallpaperEngine/Render/Wallpapers/CVideo.h
     src/WallpaperEngine/Render/Wallpapers/CVideo.cpp
     src/WallpaperEngine/Render/Wallpapers/CWeb.h
@@ -723,6 +735,10 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Editor/UcrtMath.h
     src/WallpaperEngine/Editor/SkeletalModel.h
     src/WallpaperEngine/Editor/SkeletalModel.cpp
+    src/WallpaperEngine/Editor/SkeletalIkPreview.h
+    src/WallpaperEngine/Editor/SkeletalIkPreview.cpp
+    src/WallpaperEngine/Editor/IkSections.h
+    src/WallpaperEngine/Editor/IkSections.cpp
     src/WallpaperEngine/Editor/AssimpMath.h
     src/WallpaperEngine/Editor/AssimpScene.h
     src/WallpaperEngine/Editor/DxtEncoder.h
@@ -782,6 +798,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Objects/CSound.cpp
     src/WallpaperEngine/Render/FrameDmabufExporter.h
     src/WallpaperEngine/Render/FrameDmabufExporter.cpp
+    src/WallpaperEngine/Render/GpuVendor.cpp
     src/WallpaperEngine/Render/FrameMailbox.h
     src/WallpaperEngine/Render/FrameMailbox.cpp
     src/WallpaperEngine/Render/Objects/CParticle.h
@@ -974,6 +991,7 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/UserShortcut.cpp
         src/WallpaperEngine/Testing/Cases/Localization.cpp
         src/WallpaperEngine/Testing/Cases/ScalingModes.cpp
+        src/WallpaperEngine/Testing/Cases/StillImageFrame.cpp
         src/WallpaperEngine/Testing/Cases/CornerColor.cpp
         src/WallpaperEngine/Testing/Cases/GnomeSession.cpp
         src/WallpaperEngine/Testing/Cases/JsonVectorParsing.cpp
@@ -1085,6 +1103,7 @@ set(LWE_EXACT_FLOAT_SOURCES
     src/WallpaperEngine/Editor/FbxSceneImport.cpp
     src/WallpaperEngine/Editor/AssimpPost.cpp
     src/WallpaperEngine/Editor/SkeletalModel.cpp
+    src/WallpaperEngine/Editor/IkSections.cpp
     src/WallpaperEngine/Editor/ModelCompiler.cpp
 )
 set_source_files_properties(${LWE_EXACT_FLOAT_SOURCES} PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
@@ -1116,6 +1135,7 @@ target_link_libraries (linux-wallpaperengine-lib PUBLIC
     ${X11_LIBRARIES}
     ${DBUS_LIBRARIES}
     kissfft
+    lwe-jpeg9
     glslang
     spirv-cross-core
     spirv-cross-glsl
@@ -1145,6 +1165,7 @@ if (BUILD_TESTING)
         ${X11_LIBRARIES}
         ${DBUS_LIBRARIES}
         kissfft
+        lwe-jpeg9
         glslang
         spirv-cross-core
         spirv-cross-glsl
@@ -1290,6 +1311,7 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/EditorWindowWorkshop.cpp
         src/editor/ExportVideoDialog.cpp
         src/editor/ForegroundSeparationDialog.cpp
+        src/editor/IkConstraintBox.cpp
         src/editor/ImportImageDialog.cpp
         src/editor/ImportModelDialog.cpp
         src/editor/MaskPaintDialog.cpp

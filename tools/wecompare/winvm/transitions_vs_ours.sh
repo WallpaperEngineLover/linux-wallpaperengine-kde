@@ -9,6 +9,10 @@
 # transition_compare.py writes <work dir>/compare.png. The ids false, true and none (any order) run the playlists with that
 # JSON value as settings.transition, only the VM side (the sampler's frames in <work dir>/vm/t<name>), ours has no picture for them. -control nextWallpaper did not switch the playlist in the VM, hence the
 # timer. HEAVY_B="<effect names>" gives scene b seven layers with those effects (a slow load), HEAVY_BOTH=1 does the same for scene a. A new scene without a "bloom" key is bloomed by WE (its default is on), lwe-editor-tool writes the key since 2026-11-25.
+# MOVE_A=1 adds a magenta square to scene a that a script sweeps left and right, SLOW_B_MS=<ms> gives scene b an init
+# script that blocks that long (a long load): whether the old scene keeps moving while the new one loads. FREEZE_TEST=1
+# does both to both scenes (SLOW_MS, default 8000), whichever item the playlist starts on; SAMPLE_SECONDS (default 85)
+# is the sampler's window, a slow load needs about 150.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../../.." && pwd)
@@ -30,6 +34,7 @@ d.rectangle((960, 0, 1919, 1079), fill=(40, 180, 60)); d.rectangle((0, 0, 1919, 
 d.ellipse((800, 450, 1120, 770), fill=(20, 20, 20)); a.save(out + '/a.png')
 b = Image.new('RGB', (1920, 1080), (40, 60, 200)); d = ImageDraw.Draw(b)
 d.rectangle((0, 0, 959, 539), fill=(240, 220, 40)); d.rectangle((1500, 700, 1800, 1000), fill=(250, 250, 250)); b.save(out + '/b.png')
+Image.new('RGB', (160, 160), (250, 0, 250)).save(out + '/mark.png')
 EOF
 for s in a b; do
     rm -rf "$WORK/scenes/trans_$s"
@@ -42,6 +47,29 @@ for s in a b; do
         for obj in $(python3 -I -c "import json, sys; print(*[o['id'] for o in json.load(open(sys.argv[1]))['objects']])" "$WORK/scenes/trans_$s/scene.json"); do
             for fx in $HEAVY_B; do "$LWE/lwe-editor-tool" add-effect "$WORK/scenes/trans_$s" $obj $fx "$ASSETS" > /dev/null || exit 1; done
         done
+    fi
+    mover=; slow=0
+    { [ "$s" = a ] && [ -n "${MOVE_A:-}" ]; } || [ -n "${FREEZE_TEST:-}" ] && mover=1
+    [ "$s" = b ] && slow=${SLOW_B_MS:-0}
+    [ -n "${FREEZE_TEST:-}" ] && slow=${SLOW_MS:-8000}
+    if [ -n "$mover" ] || [ "$slow" != 0 ]; then
+        [ -n "$mover" ] && "$LWE/lwe-editor-tool" add-image "$WORK/scenes/trans_$s" "$WORK/scenes/mark.png" mover > /dev/null
+        python3 -I - "$WORK/scenes/trans_$s/scene.json" "${mover:-0}" "$slow" <<'PYEOF'
+import json, sys
+path, mover, slow = sys.argv[1], sys.argv[2] == '1', int(sys.argv[3])
+scene = json.load(open(path))
+if mover:
+    obj = next(o for o in scene['objects'] if o.get('name') == 'mover')
+    obj['origin'] = {'value': obj.get('origin', '960 540 0'), 'script': "'use strict';\nexport function update(value) {\n"
+                     "\tvalue.x = 960 + 700 * Math.sin(engine.runtime * 0.8);\n\tvalue.y = 540;\n\treturn value;\n}\n",
+                     'scriptproperties': {}}
+if slow:
+    obj = scene['objects'][0]
+    obj['origin'] = {'value': obj.get('origin', '960 540 0'), 'script': "'use strict';\nexport function init(value) {\n"
+                     "\tconst start = Date.now();\n\twhile (Date.now() - start < %d) {}\n\treturn value;\n}\n" % slow,
+                     'scriptproperties': {}}
+json.dump(scene, open(path, 'w'), indent='\t')
+PYEOF
     fi
     ln -sfn "$WORK/scenes/trans_$s" "$WORK/content/trans_$s"
     rm -rf "$WINVM/share/trans_$s"; cp -r "$WORK/scenes/trans_$s" "$WINVM/share/trans_$s"
@@ -67,9 +95,10 @@ EOF
 vm "Copy-Item \\\\10.0.2.4\\qemu\\transitions_config.json C:\\winvm\\we28\\config.json -Force" > /dev/null
 
 for id in "${IDS[@]}"; do
-    vm "Stop-Process -Name wallpaper64,wallpaperui -Force -ErrorAction SilentlyContinue" > /dev/null
+    # a killed WE leaves faultyShutdown 1 and the next start stops at the Safe Start dialog
+    vm "Stop-Process -Name wallpaper64,wallpaperui -Force -ErrorAction SilentlyContinue; Set-ItemProperty HKCU:\\Software\\WallpaperEngine faultyShutdown 0" > /dev/null
     timeout 60 "$HERE/winvm.sh" launch 'C:\winvm\we28\wallpaper64.exe' "-control openPlaylist -playlist t$id -monitor 0" > /dev/null 2>&1
-    python3 -I "$HERE/screen_sampler.py" "$WORK/vm/t$id" 85 0.2 > "$WORK/vm/t$id.log" 2>&1 &
+    python3 -I "$HERE/screen_sampler.py" "$WORK/vm/t$id" "${SAMPLE_SECONDS:-85}" 0.2 > "$WORK/vm/t$id.log" 2>&1 &
     sampler=$!
     for i in $(seq 1 20); do
         vm "if (Get-Process wallpaperui -ErrorAction SilentlyContinue) { Start-Sleep 2; Stop-Process -Name wallpaperui -Force; 'closed' }" 30 | grep -q closed && break

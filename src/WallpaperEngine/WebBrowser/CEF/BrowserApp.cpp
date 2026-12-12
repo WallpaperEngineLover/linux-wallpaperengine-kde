@@ -4,12 +4,12 @@
 #include "WPSchemeHandlerFactory.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/GpuVendor.h"
 
 #include <cstdlib>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unistd.h>
 
 using namespace WallpaperEngine::WebBrowser::CEF;
 
@@ -62,7 +62,7 @@ void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, C
     const char* display = std::getenv ("DISPLAY");
     const bool dmabufFrames = m_application.getContext ().settings.general.webHostFrames == "dmabuf";
 
-    if (dmabufFrames && access ("/proc/driver/nvidia/version", F_OK) == 0) {
+    if (dmabufFrames && WallpaperEngine::Render::GpuVendor::nvidiaDriverLoaded ()) {
 	setenv (PRELOAD_NVIDIA_GBM, "1", 1);
     }
 

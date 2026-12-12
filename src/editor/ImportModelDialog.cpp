@@ -1,4 +1,5 @@
 #include "ImportModelDialog.h"
+#include "EditorTheme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -51,7 +52,7 @@ ImportModelDialog::ImportModelDialog (const QString& file, const std::vector<Mat
     auto* left = new QVBoxLayout;
     auto* right = new QVBoxLayout;
 
-    left->addWidget (new QLabel ("<b>Material name</b>"));
+    left->addWidget (formHeading ("Materials"));
 
     for (size_t i = 0; i < materials.size (); i++) {
 	auto* row = new Row;
@@ -91,7 +92,7 @@ ImportModelDialog::ImportModelDialog (const QString& file, const std::vector<Mat
     }
 
     left->addStretch (1);
-    right->addWidget (new QLabel ("<b>Settings</b>"));
+    right->addWidget (formHeading ("Settings"));
     m_format = new QComboBox;
     m_format->addItem ("Good Performance - Minor Compression (DXT5)", static_cast<int> (TextureEncoding::Dxt5));
     m_format->addItem ("High Performance - Medium Compression (DXT1)", static_cast<int> (TextureEncoding::Dxt1));

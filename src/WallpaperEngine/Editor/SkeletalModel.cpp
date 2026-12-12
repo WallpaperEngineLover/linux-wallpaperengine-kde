@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -19,7 +20,9 @@
 #include "AssetJson.h"
 #include "ByteOut.h"
 #include "FileIo.h"
+#include "IkSections.h"
 #include "ModelParts.h"
+#include "ObjectTemplates.h"
 #include "PathSafety.h"
 #include "PuppetCompiler.h"
 #include "PuppetMath.h"
@@ -341,31 +344,7 @@ namespace {
 	return a;
     }
 
-    std::array<float, 3> eulerOf (const std::array<float, 9>& m) {
-	const auto at = [&m] (int column, int row) { return m[static_cast<size_t> (column) * 3 + row]; };
-	const auto atan2f = [] (float y, float x) { return Ucrt::atan2f (y, x); };
-	const float t1 = atan2f (at (0, 1), at (0, 0));
-	const float c2 = std::sqrt (at (1, 2) * at (1, 2) + at (2, 2) * at (2, 2));
-	const float t2 = atan2f (-at (0, 2), c2);
-	const float s1 = Ucrt::sinf (t1);
-	const float c1 = Ucrt::cosf (t1);
-	const float t3 = atan2f (s1 * at (2, 0) - c1 * at (2, 1), c1 * at (1, 1) - s1 * at (1, 0));
-
-	return { t3, t2, t1 };
-    }
-
-    // the Euler angles of a bone's matrix, for the frames of a bone no channel animates
-    std::array<float, 3> eulerOfMatrix (const mat4& m) {
-	std::array<float, 9> mat3 {};
-
-	for (int c = 0; c < 3; c++) {
-	    for (int r = 0; r < 3; r++) {
-		mat3[static_cast<size_t> (c * 3 + r)] = m[c][r];
-	    }
-	}
-
-	return eulerOf (mat3);
-    }
+    using PuppetMath::eulerOf;
 
     using Quat = std::array<float, 4>;
 
@@ -380,7 +359,6 @@ namespace {
 		 (c0 * c1) * s2 - (s0 * s1) * c2 };
     }
 
-    // a * b
     Quat quatMultiply (const Quat& a, const Quat& b) {
 	const float v3 = b[1], v5 = b[0], v6 = a[1], v7 = b[2], v8 = a[3], v9 = a[0], v10 = b[3], v11 = a[2];
 	const float v12 = (v3 * a[0]) + (v6 * b[0]);
@@ -1081,6 +1059,14 @@ namespace {
 	std::array<float, 16> matrix {};
     };
 
+    struct IkControllerOut {
+	int bone = 0;
+	int type = 0;
+	vec3 origin { 0.0f };
+	int anchor = -1;
+	bool planted = false;
+    };
+
     std::array<float, 16> flat (const mat4& m) {
 	std::array<float, 16> out {};
 
@@ -1268,7 +1254,7 @@ namespace {
 
 	frame.origin = { m[3][0], m[3][1], m[3][2] };
 	frame.scale = { glm::length (vec3 (m[0])), glm::length (vec3 (m[1])), glm::length (vec3 (m[2])) };
-	frame.angles = eulerOfMatrix (m);
+	frame.angles = eulerOf (m);
 
 	return frame;
     }
@@ -1358,6 +1344,7 @@ namespace {
 	    buildCutClips ();
 	    attachEvents ();
 	    buildAttachments ();
+	    buildIk ();
 	    applyConstraints ();
 
 	    Writer w;
@@ -1394,6 +1381,9 @@ namespace {
 	std::vector<Clip> clips;
 	uint64_t nextClipId = 1;
 	std::vector<Attachment> attachments;
+	std::vector<Ik::Set> ikSets;
+	std::vector<IkControllerOut> ikControllers;
+	std::vector<bool> ikJoint;
 	SkeletalModel result;
 
 	void collectNodes () {
@@ -2026,6 +2016,274 @@ namespace {
 	    }
 	}
 
+	// IK on a 3D model, which the original leaves out (its Model Editor offers no IK presets): the puppet window's
+	// chain builder over the bones' bind positions, its sets and controllers written into MDLS like a puppet's, and
+	// per clip one track per controller (a target follows its bone through the animation unless `lweiktarget` is
+	// "rest", a pole follows the parent of its chain's base)
+	void buildIk () {
+	    namespace Templates = WallpaperEngine::Editor::ObjectTemplates;
+
+	    ikJoint.assign (outBones.size (), false);
+
+	    if (!options.fixBugs || options.constraints.empty ()) {
+		return;
+	    }
+
+	    nlohmann::json rigBones = nlohmann::json::array ();
+
+	    for (size_t k = 0; k < outBones.size (); k++) {
+		char origin[96];
+
+		std::snprintf (
+		    origin, sizeof (origin), "%.9g %.9g %.9g", bindGlobal[k][3][0], bindGlobal[k][3][1],
+		    bindGlobal[k][3][2]
+		);
+
+		nlohmann::json bone
+		    = { { "name", outBones[k].name }, { "parent", outBones[k].parent }, { "origin", origin } };
+
+		for (const auto& [name, config] : options.constraints) {
+		    if (name == outBones[k].name) {
+			const nlohmann::json parsed = nlohmann::json::parse (config, nullptr, false);
+
+			if (parsed.is_object ()) {
+			    bone["constraints"] = parsed;
+			}
+		    }
+		}
+
+		rigBones.push_back (std::move (bone));
+	    }
+
+	    // a chain needs length between its joints (the solver divides by it): a bone whose chain has two joints on
+	    // the same spot in the bind pose stays without IK
+	    for (size_t k = 0; k < outBones.size (); k++) {
+		nlohmann::json& bone = rigBones[k];
+
+		if (!bone.contains ("constraints") || !boolField (bone["constraints"], "ik")) {
+		    continue;
+		}
+
+		int levels = ObjectTemplates::ikDepth (bone["constraints"]);
+
+		for (int at = static_cast<int> (k);
+		     at >= 0 && outBones[static_cast<size_t> (at)].parent >= 0 && levels > 0;
+		     at = outBones[static_cast<size_t> (at)].parent, levels--) {
+		    const auto up = static_cast<size_t> (outBones[static_cast<size_t> (at)].parent);
+
+		    if (glm::length (bindPosition (static_cast<size_t> (at)) - bindPosition (up)) < 1e-4f) {
+			bone["constraints"]["ik"] = false;
+
+			break;
+		    }
+		}
+	    }
+
+	    nlohmann::json rig = { { "bones", rigBones } };
+
+	    Templates::addIkData (rig);
+
+	    if (!rig.contains ("iksets")) {
+		return;
+	    }
+
+	    ikSets = Ik::readSets (
+		rig["iksets"],
+		[] (const nlohmann::json& value, const char*) {
+		    return value.is_number_integer () ? value.get<uint32_t> () : 0u;
+		},
+		[&rigBones] (uint32_t endBone) {
+		    return stringField (rigBones[endBone].value ("constraints", nlohmann::json::object ()), "ikm")
+			== "rope";
+		}
+	    );
+
+	    for (const Ik::Set& set : ikSets) {
+		for (const Ik::Subbase& sub : set.subbases) {
+		    for (const Ik::Chain& chain : sub.chains) {
+			for (const uint32_t joint : chain.joints) {
+			    ikJoint[joint] = true;
+			}
+		    }
+		}
+	    }
+
+	    for (const auto& entry : rig.value ("controllers", nlohmann::json::array ())) {
+		IkControllerOut controller;
+		const auto origin = spacedFloats<3> (entry.value ("origin", std::string ()));
+
+		controller.bone = entry.value ("id", 0);
+		controller.type = entry.value ("type", 0);
+		controller.origin = { origin[0], origin[1], origin[2] };
+
+		if (controller.type == 0) {
+		    const nlohmann::json& constraints = rigBones[static_cast<size_t> (controller.bone)];
+
+		    controller.planted = constraints.contains ("constraints")
+			&& stringField (constraints["constraints"], "lweiktarget") == "rest";
+		    controller.anchor = controller.bone;
+		} else {
+		    controller.anchor = poleAnchor (controller.bone);
+		}
+
+		ikControllers.push_back (controller);
+	    }
+	}
+
+	// the editor's own `lweiktarget` stays out of a model without IK too
+	[[nodiscard]] static std::string withoutEditorKeys (const std::string& text) {
+	    nlohmann::json value = nlohmann::json::parse (text, nullptr, false);
+
+	    if (!value.is_object () || !value.contains ("lweiktarget")) {
+		return text;
+	    }
+
+	    value.erase ("lweiktarget");
+
+	    return value.dump ();
+	}
+
+	// an `ikce` joint's limits as the puppet compiler stores them (ikrminl / ikrmaxl, turned by pi around the
+	// direction the parent points at it, the side from the parent's z axis); the editor's own `lweiktarget` stays
+	// out
+	[[nodiscard]] std::string withIkLimits (size_t k, const std::string& text) const {
+	    nlohmann::json value = nlohmann::json::parse (text, nullptr, false);
+
+	    if (!value.is_object ()) {
+		return text;
+	    }
+
+	    value.erase ("lweiktarget");
+
+	    int child = -1;
+
+	    for (size_t c = 0; c < outBones.size (); c++) {
+		if (outBones[c].parent == static_cast<int> (k)) {
+		    child = static_cast<int> (c);
+		}
+	    }
+
+	    const int parent = outBones[k].parent;
+
+	    if (boolField (value, "ikce") && parent >= 0 && child >= 0
+		&& glm::length (bindPosition (k) - bindPosition (static_cast<size_t> (parent))) > 1e-6f) {
+		const float low = numberField (value, "ikrmin", 0.0f);
+		const float high = numberField (value, "ikrmax", 0.0f);
+		const vec3 origin = bindPosition (k);
+		const vec3 along = glm::normalize (origin - bindPosition (static_cast<size_t> (parent)));
+		const vec3 z = vec3 (bindGlobal[static_cast<size_t> (parent)][2]);
+		const float side
+		    = glm::dot (glm::cross (z, along), bindPosition (static_cast<size_t> (child)) - origin);
+		const auto [min, max] = Ik::ikceLimits (low, high, side);
+
+		value["ikrminl"] = min;
+		value["ikrmaxl"] = max;
+	    }
+
+	    return value.dump ();
+	}
+
+	[[nodiscard]] int poleAnchor (int endBone) const {
+	    for (const Ik::Set& set : ikSets) {
+		for (const Ik::Subbase& sub : set.subbases) {
+		    for (const Ik::Chain& chain : sub.chains) {
+			if (static_cast<int> (chain.endBone) == endBone) {
+			    return outBones[sub.bone].parent;
+			}
+		    }
+		}
+	    }
+
+	    return -1;
+	}
+
+	[[nodiscard]] vec3 bindPosition (size_t bone) const {
+	    return { bindGlobal[bone][3][0], bindGlobal[bone][3][1], bindGlobal[bone][3][2] };
+	}
+
+	void writeIkControllers (Writer& w) const {
+	    w.u16 (static_cast<uint16_t> (ikControllers.size ()));
+
+	    for (const IkControllerOut& controller : ikControllers) {
+		mat4 matrix (1.0f);
+
+		matrix[3] = vec4 (controller.origin, 1.0f);
+		w.u8 (0);
+		w.u32 (static_cast<uint32_t> (controller.bone));
+		w.u32 (static_cast<uint32_t> (controller.type));
+		writeMatrix (w, matrix);
+	    }
+	}
+
+	void writeIkSections (Writer& w) const {
+	    std::vector<int> parents (outBones.size ());
+	    std::vector<float> lengths (outBones.size (), 0.0f);
+	    std::vector<Ik::Controller> controllers;
+
+	    for (size_t k = 0; k < outBones.size (); k++) {
+		parents[k] = outBones[k].parent;
+
+		if (outBones[k].parent >= 0) {
+		    lengths[k]
+			= glm::length (bindPosition (k) - bindPosition (static_cast<size_t> (outBones[k].parent)));
+		}
+	    }
+
+	    for (const IkControllerOut& controller : ikControllers) {
+		controllers.push_back (
+		    { static_cast<uint32_t> (controller.bone), static_cast<uint32_t> (controller.type) }
+		);
+	    }
+
+	    Ik::writeSections (
+		w.out, parents, lengths,
+		[this] (size_t bone, size_t child) {
+		    const vec3 delta = bindPosition (child) - bindPosition (bone);
+		    const float distance = glm::length (delta);
+		    // a child on top of its bone has no direction, the x axis keeps the solver's arcs finite
+		    const vec3 direction = distance > 1e-6f ? delta / distance : vec3 (1.0f, 0.0f, 0.0f);
+
+		    return std::array<float, 3> { direction.x, direction.y, direction.z };
+		},
+		ikSets, controllers
+	    );
+	}
+
+	void writeIkTracks (Writer& w, const Clip& clip) const {
+	    const bool borrowed = clip.cut && clip.tracks.empty ();
+	    const Clip& frames = borrowed ? clips[clip.source] : clip;
+	    const int from = borrowed ? static_cast<int> (clip.start) : 0;
+	    const size_t available = frames.tracks.empty () ? 0 : frames.tracks.front ().size ();
+	    std::vector<std::vector<mat4>> worlds;
+
+	    for (int f = 0; f <= clip.length; f++) {
+		const int at = std::min (from + f, static_cast<int> (available) - 1);
+
+		worlds.push_back (at >= 0 ? worldsAt (outBones, frames, at) : bindGlobal);
+	    }
+
+	    for (const IkControllerOut& controller : ikControllers) {
+		w.u32 (controller.planted ? 1u : 0u);
+		w.u32 (static_cast<uint32_t> (worlds.size () * 36));
+
+		for (const std::vector<mat4>& world : worlds) {
+		    vec3 place = controller.origin;
+
+		    if (!controller.planted && controller.anchor >= 0) {
+			const auto anchor = static_cast<size_t> (controller.anchor);
+			const mat4 moved
+			    = PuppetMath::multiply (world[anchor], PuppetMath::inverse (bindGlobal[anchor]));
+
+			place = vec3 (PuppetMath::transform (moved, vec4 (controller.origin, 1.0f)));
+		    }
+
+		    for (const float value : { place.x, place.y, place.z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f }) {
+			w.f32 (value);
+		    }
+		}
+	    }
+	}
+
 	// the json `constraints`: the text of a bone's physics settings, then the defaults every bone
 	// with settings gets, `tp` from the direction to its farthest child in the bone's own frame
 	void applyConstraints () {
@@ -2056,7 +2314,7 @@ namespace {
 		);
 
 		if (!text.empty ()) {
-		    outBones[k].constraints = text;
+		    outBones[k].constraints = ikSets.empty () ? withoutEditorKeys (text) : withIkLimits (k, text);
 		}
 	    }
 	}
@@ -2151,20 +2409,21 @@ namespace {
 	    w.u32 (0);
 	    w.u32 (static_cast<uint32_t> (outBones.size ()));
 
-	    for (const OutBone& bone : outBones) {
+	    for (size_t k = 0; k < outBones.size (); k++) {
+		const OutBone& bone = outBones[k];
+
 		w.text (bone.name);
-		w.u32 (bone.skinned ? 1u : 0u);
+		w.u32 ((bone.skinned ? 1u : 0u) | (ikJoint[k] ? 2u : 0u));
 		w.u32 (static_cast<uint32_t> (bone.parent));
 		w.u32 (64);
 		writeMatrix (w, bone.matrix);
 		w.text (bone.constraints);
 	    }
 
-	    w.u16 (0);
+	    writeIkControllers (w);
 	    w.u8 (0);
 	    w.u32 (0);
-	    w.u16 (0);
-	    w.u16 (0);
+	    writeIkSections (w);
 	    w.u8 (1);
 
 	    for (const Capsule& capsule : capsules) {
@@ -2243,6 +2502,7 @@ namespace {
 		writeTrack (w, frames);
 	    }
 
+	    writeIkTracks (w, clip);
 	    w.u32 (0);
 	    w.u8 (0);
 	    writeClipMorph (w, clip);
@@ -2401,7 +2661,7 @@ namespace {
 		static_cast<uint32_t> (clip.id), clip.name, clip.length, clip.cut, clip.fps, clip.events, {}
 	    };
 	    const bool borrowed = clip.cut && clip.tracks.empty ();
-	    const Clip& frames = clip.cut && !clip.tracks.empty () ? clip : (clip.cut ? clips[clip.source] : clip);
+	    const Clip& frames = borrowed ? clips[clip.source] : clip;
 	    const int from = borrowed ? static_cast<int> (clip.start) : 0;
 	    const int to = borrowed ? static_cast<int> (clip.end) : clip.length;
 

@@ -12,6 +12,13 @@ stbi_uc* decodeImageRGBA (const void* data, size_t size, int& width, int& height
 
 bool decodedImageSize (const void* data, size_t size, int& width, int& height);
 
+/**
+ * Fast decodes JPEGs with stb_image (about twice as fast, slightly different pixels); Original with IJG libjpeg 9c
+ * like WE's FreeImage. Either falls back to the other for a file it cannot read
+ */
+enum class JpegDecoder { Original, Fast };
+void setJpegDecoder (JpegDecoder decoder);
+
 /** GL_MAX_TEXTURE_SIZE, checked before decoding so a bogus header can't allocate gigabytes. 0 = no limit */
 void setMaxImageSide (int side);
 [[nodiscard]] int maxImageSide ();

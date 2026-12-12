@@ -62,9 +62,9 @@ bool uploadThreadDisabled () {
     return disabled;
 }
 
-bool skipsTopMipOf (const std::map<const Project*, int>& reduction, const Project& project) {
+bool skipsTopMipOf (const std::map<uint64_t, int>& reduction, const Project& project) {
     static const bool keep = std::getenv ("LWE_KEEP_TOP_MIP") != nullptr;
-    const auto found = reduction.find (&project);
+    const auto found = reduction.find (project.id);
 
     return !keep && found != reduction.end () && found->second > 1;
 }
@@ -419,7 +419,7 @@ bool TextureCache::prefetchNames (
 		return false;
 	    }
 
-	    if (!this->m_prefetchRequested.emplace (&project, name).second) {
+	    if (!this->m_prefetchRequested.emplace (project.id, name).second) {
 		continue;
 	    }
 	}
@@ -440,7 +440,7 @@ bool TextureCache::prefetchNames (
 	    }
 
 	    job->skipTopMip = skipsTopMipOf (this->m_reduction, project);
-	    this->m_prefetched.emplace (std::make_pair (&project, name), job);
+	    this->m_prefetched.emplace (std::make_pair (project.id, name), job);
 	    this->m_prefetchJobs.push_back ({ .run = [this, job] { this->runPrefetch (job); } });
 	}
 
@@ -731,7 +731,7 @@ TextureCache::PrefetchResult TextureCache::takePrefetched (const Project& projec
 
     {
 	const Debugging::LockGuard lock (this->m_prefetchMutex);
-	const auto found = this->m_prefetched.find (std::make_pair (&project, filename));
+	const auto found = this->m_prefetched.find (std::make_pair (project.id, filename));
 
 	if (found == this->m_prefetched.end ()) {
 	    return {};
@@ -760,7 +760,7 @@ TextureCache::findLoaded (const std::string& filename, const Project& project) c
 	return shared->second;
     }
 
-    const auto found = this->m_textureCache.find (std::make_pair (&project, filename));
+    const auto found = this->m_textureCache.find (std::make_pair (project.id, filename));
     return found != this->m_textureCache.end () ? found->second : nullptr;
 }
 
@@ -784,7 +784,7 @@ std::shared_ptr<const TextureProvider> TextureCache::resolve (const std::string&
 	return texture;
     }
 
-    const auto key = std::make_pair (&requester, filename);
+    const auto key = std::make_pair (requester.id, filename);
     const bool skipTopMip = this->skipsTopMip (requester);
 
     if (const auto found = this->m_textureCache.find (key); found != this->m_textureCache.end ()) {
@@ -880,6 +880,7 @@ void TextureCache::followConditions (
     auto entry = std::make_unique<ConditionalTexture> (ConditionalTexture {
 	.texture = texture,
 	.project = &project,
+	.projectId = project.id,
 	.filename = filename,
     });
 
@@ -897,7 +898,7 @@ void TextureCache::followConditions (
 }
 
 void TextureCache::repaintConditionalTextures () {
-    const auto& backgrounds = this->getContext ().getApp ().getBackgrounds ();
+    const auto& app = this->getContext ().getApp ();
 
     for (const auto& entry : this->m_conditionalTextures) {
 	if (!entry->dirty) {
@@ -906,11 +907,7 @@ void TextureCache::repaintConditionalTextures () {
 
 	entry->dirty = false;
 	const auto texture = entry->texture.lock ();
-	const bool alive = std::ranges::any_of (backgrounds, [&entry] (const auto& background) {
-	    return background.second.get () == entry->project;
-	});
-
-	if (texture == nullptr || !alive) {
+	if (texture == nullptr || !app.isProjectLoaded (entry->projectId)) {
 	    continue;
 	}
 
@@ -934,7 +931,7 @@ void TextureCache::repaintConditionalTextures () {
 void TextureCache::setReduction (const Project& project, const int scale) {
     const Debugging::LockGuard lock (this->m_prefetchMutex);
 
-    this->m_reduction.insert_or_assign (&project, scale);
+    this->m_reduction.insert_or_assign (project.id, scale);
 }
 
 bool TextureCache::skipsTopMip (const Project& project) {
@@ -948,32 +945,19 @@ void TextureCache::store (const std::string& name, std::shared_ptr<const Texture
 }
 
 void TextureCache::prune () {
-    const auto& backgrounds = this->getContext ().getApp ().getBackgrounds ();
+    const auto& app = this->getContext ().getApp ();
 
-    // entries of a gone project must not be inherited by a new one allocated at the same address
-    std::erase_if (this->m_textureCache, [&backgrounds] (const auto& entry) {
-	const auto alive = std::ranges::any_of (backgrounds, [&entry] (const auto& background) {
-	    return background.second.get () == entry.first.first;
-	});
-
-	return !alive || entry.second.use_count () == 1;
+    std::erase_if (this->m_textureCache, [&app] (const auto& entry) {
+	return !app.isProjectLoaded (entry.first.first) || entry.second.use_count () == 1;
     });
 
     {
 	const Debugging::LockGuard lock (this->m_prefetchMutex);
 
-	std::erase_if (this->m_reduction, [&backgrounds] (const auto& entry) {
-	    return std::ranges::none_of (backgrounds, [&entry] (const auto& background) {
-		return background.second.get () == entry.first;
-	    });
-	});
+	std::erase_if (this->m_reduction, [&app] (const auto& entry) { return !app.isProjectLoaded (entry.first); });
     }
 
-    std::erase_if (this->m_conditionalTextures, [&backgrounds] (const auto& entry) {
-	const bool alive = std::ranges::any_of (backgrounds, [&entry] (const auto& background) {
-	    return background.second.get () == entry->project;
-	});
-
-	return !alive || entry->texture.expired ();
+    std::erase_if (this->m_conditionalTextures, [&app] (const auto& entry) {
+	return !app.isProjectLoaded (entry->projectId) || entry->texture.expired ();
     });
 }

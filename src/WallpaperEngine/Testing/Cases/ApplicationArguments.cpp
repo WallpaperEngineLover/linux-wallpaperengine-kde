@@ -67,6 +67,7 @@ TEST_CASE ("A background path is taken as it is and the defaults stay") {
     CHECK (parsed.render ().hwdec == "auto");
     CHECK (parsed.render ().webFrames == "auto");
     CHECK (parsed.render ().frameLimiter == "budget");
+    CHECK (parsed.render ().jpegDecoder == "original");
     CHECK (parsed.render ().transition == "none");
     CHECK (parsed.render ().pauseOnFullscreen);
     CHECK (parsed.render ().pauseOnLock);
@@ -247,8 +248,8 @@ TEST_CASE ("Alignment and corner color and color options go to the screen they f
     CHECK (general.screenAlignments.at ("DP-1").x == Approx (0.25f));
     CHECK (general.screenAlignments.at ("DP-1").zoom == Approx (1.5f));
     CHECK_FALSE (general.screenAlignments.contains ("DP-2"));
-    CHECK (general.screenCornerColors.at ("DP-1").r == Approx (1.0f));
-    CHECK (general.screenCornerColors.at ("DP-1").g == Approx (0.0f));
+    CHECK (general.screenCornerColors.at ("DP-1")->r == Approx (1.0f));
+    CHECK (general.screenCornerColors.at ("DP-1")->g == Approx (0.0f));
 
     const auto& first = general.screenImageAdjustments.at ("DP-1");
 
@@ -294,6 +295,8 @@ TEST_CASE ("Performance options are read and checked") {
 	  "shm",
 	  "--frame-limiter",
 	  "fixed",
+	  "--jpeg-decoder",
+	  "fast",
 	  "--transition",
 	  "fade",
 	  "--transition-duration",
@@ -325,6 +328,7 @@ TEST_CASE ("Performance options are read and checked") {
     CHECK (render.hwdec == "no");
     CHECK (render.webFrames == "shm");
     CHECK (render.frameLimiter == "fixed");
+    CHECK (render.jpegDecoder == "fast");
     CHECK (render.transition == "fade");
     CHECK (render.transitionMs == 900);
     CHECK_FALSE (render.pauseOnFullscreen);
@@ -359,6 +363,7 @@ TEST_CASE ("Performance options refuse bad values") {
     refuses ({ "--hwdec", "bogus!", "/lwe/a" }, "Invalid --hwdec value: bogus!");
     refuses ({ "--web-frames", "gpu", "/lwe/a" }, "Invalid --web-frames value: gpu");
     refuses ({ "--frame-limiter", "vsync", "/lwe/a" }, "Invalid --frame-limiter value: vsync");
+    refuses ({ "--jpeg-decoder", "turbo", "/lwe/a" }, "Invalid --jpeg-decoder value: turbo");
     refuses ({ "--transition-duration", "soon", "/lwe/a" }, "Invalid --transition-duration value: soon");
     refuses ({ "--layer", "middle", "/lwe/a" }, "Invalid wlr-layer-shell layer");
 }

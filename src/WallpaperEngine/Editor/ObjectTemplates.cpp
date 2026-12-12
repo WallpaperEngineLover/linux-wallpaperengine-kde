@@ -251,6 +251,12 @@ json particleSystem (const std::string& name, float x, float y) {
 	     { "solid", true } };
 }
 
+json animationLayer (int id, int64_t animation, const std::string& name) {
+    return { { "additive", false }, { "animation", animation }, { "blend", 1.0 }, { "blendin", false },
+	     { "blendout", false }, { "blendtime", 0.5 },       { "id", id },     { "name", name },
+	     { "rate", 1.0 },       { "visible", true } };
+}
+
 json swayPuppet (int height, int subdivision, double swayRadians) {
     const std::string bottom = vector3 (0.0f, -static_cast<float> (height) / 2.0f, 0.0f);
     json bones = json::array ();
@@ -640,6 +646,10 @@ json physicsConstraints (const std::string& preset, int responsiveness) {
 
     return out;
 }
+
+// the window's default depth when a bone carries none; a stored one is at least 1
+int ikDepth (const json& constraints) { return std::max (intField (constraints, "ikd", 2), 1); }
+
 namespace {
     struct IkChain {
 	int endBone = -1;
@@ -685,17 +695,10 @@ namespace {
 	return value != found->end () && value->is_boolean () && value->get<bool> ();
     }
 
-    // the window's default depth when a bone carries none; a stored one is at least 1
     int limbDepth (const json& bone) {
 	const auto found = bone.find ("constraints");
 
-	if (found == bone.end () || !found->is_object ()) {
-	    return 2;
-	}
-
-	const auto value = found->find ("ikd");
-
-	return value != found->end () && value->is_number_integer () ? std::max (value->get<int> (), 1) : 2;
+	return found != bone.end () && found->is_object () ? ikDepth (*found) : 2;
     }
 }
 

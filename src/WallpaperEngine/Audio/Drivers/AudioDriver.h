@@ -66,7 +66,6 @@ namespace Audio {
 	    [[nodiscard]] Application::ApplicationContext& getApplicationContext () const;
 	    [[nodiscard]] Detectors::AudioPlayingDetector& getAudioDetector () const;
 	    [[nodiscard]] Recorders::PlaybackRecorder& getRecorder () const;
-	    void setRecorder (Recorders::PlaybackRecorder& recorder);
 
 	private:
 	    Application::ApplicationContext& m_applicationContext;

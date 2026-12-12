@@ -8,6 +8,7 @@
 #include "WallpaperEngine/FileSystem/SelfPath.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/GpuVendor.h"
 
 #include "WallpaperEngine/Media/ThumbnailPalette.h"
 #include "WallpaperEngine/Render/RenderContext.h"
@@ -167,11 +168,8 @@ CWeb::FrameMode CWeb::chooseFrameMode () const {
     }
 
     if (!forced) {
-	// auto stays on shared memory where dmabufs are known to be a gamble: the NVIDIA proprietary driver is picky
-	// about modifiers and EGL imports. --web-frames dmabuf tries anyway
-	const auto* vendor = reinterpret_cast<const char*> (glGetString (GL_VENDOR));
-
-	if (vendor != nullptr && std::string_view (vendor).find ("NVIDIA") != std::string_view::npos) {
+	// auto stays on shared memory where dmabufs are known to be a gamble, --web-frames dmabuf tries anyway
+	if (GpuVendor::nvidiaContext ()) {
 	    return FrameMode::Shm;
 	}
     }

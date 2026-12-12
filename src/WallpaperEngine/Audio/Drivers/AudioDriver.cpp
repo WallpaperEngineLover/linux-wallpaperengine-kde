@@ -19,6 +19,4 @@ Application::ApplicationContext& AudioDriver::getApplicationContext () const { r
 Detectors::AudioPlayingDetector& AudioDriver::getAudioDetector () const { return this->m_detector; }
 
 Recorders::PlaybackRecorder& AudioDriver::getRecorder () const { return *this->m_recorder; }
-
-void AudioDriver::setRecorder (Recorders::PlaybackRecorder& recorder) { this->m_recorder = &recorder; }
 }

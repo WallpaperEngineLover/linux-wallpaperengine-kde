@@ -84,7 +84,34 @@ int main (int argc, char** argv) {
 
     EGLDisplay display = EGL_NO_DISPLAY;
 
+    const auto deviceString
+	= reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC> (eglGetProcAddress ("eglQueryDeviceStringEXT"));
+    const char* wanted = std::getenv ("LWE_HEADLESS_DEVICE");
+
+    // the engine's GPU (LWE_HEADLESS_DEVICE, else the card of the boot display, as the engine picks): a tiled buffer only
+    // imports there
+    const auto bootVga = [] (const char* node) {
+	const std::string name = std::string (node).substr (std::string (node).rfind ('/') + 1);
+	std::FILE* file = std::fopen (("/sys/class/drm/" + name + "/device/boot_vga").c_str (), "r");
+	int value = 0;
+
+	if (file != nullptr) {
+	    value = std::fgetc (file) == '1';
+	    std::fclose (file);
+	}
+
+	return value != 0;
+    };
+
+    for (int pass = 0; pass < 2 && display == EGL_NO_DISPLAY; pass++)
     for (EGLint i = 0; i < deviceCount && display == EGL_NO_DISPLAY; i++) {
+	const char* node = deviceString != nullptr ? deviceString (devices[i], EGL_DRM_RENDER_NODE_FILE_EXT) : nullptr;
+
+	if (node == nullptr || (wanted != nullptr && *wanted != 0 && std::strcmp (node, wanted) != 0)
+	    || ((wanted == nullptr || *wanted == 0) && pass == 0 && !bootVga (node))) {
+	    continue;
+	}
+
 	display = getPlatformDisplay (EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
 
 	if (display != EGL_NO_DISPLAY && !eglInitialize (display, nullptr, nullptr)) {

@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 
+#include "WallpaperEngine/Audio/AudioInput.h"
 #include "WallpaperEngine/Audio/SpectrumProcessor.h"
 #include "WallpaperEngine/Debugging/ThreadSafety.h"
 
@@ -18,6 +19,10 @@ public:
     virtual ~PlaybackRecorder () = default;
 
     virtual void update (float dt);
+
+    // capture starts once, with the first wallpaper that processes audio; the silent recorder ignores both
+    virtual void start () { }
+    virtual void setInput (const AudioInput& /*input*/) { }
 
     virtual void lock () const { }
     virtual void unlock () const { }
