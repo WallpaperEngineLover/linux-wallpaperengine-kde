@@ -1,5 +1,7 @@
 #include "X11DesktopIcons.h"
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
+#include "WallpaperEngine/FileSystem/StateDirectory.h"
 #include "WallpaperEngine/Logging/Log.h"
 
 #include <algorithm>
@@ -121,11 +123,22 @@ int number (const std::string& text, size_t from) {
     return static_cast<int> (std::strtol (text.c_str () + from, nullptr, 10));
 }
 
+/** run as a script, so never in a directory other users can write to; empty without a place for it */
 std::string restoreFilePath (const char* kind) {
     const char* runtime = std::getenv ("XDG_RUNTIME_DIR");
-    std::string path = runtime != nullptr && *runtime != '\0' ? runtime : "/tmp";
-    path += std::string ("/lwe-") + kind + "-restore." + std::to_string (getuid ()) + ".sh";
-    return path;
+    std::filesystem::path directory = runtime != nullptr ? runtime : "";
+
+    if (directory.empty ()) {
+	directory = WallpaperEngine::FileSystem::stateRoot ();
+	std::error_code error;
+	std::filesystem::create_directories (directory, error);
+
+	if (error) {
+	    return {};
+	}
+    }
+
+    return directory / (std::string ("lwe-") + kind + "-restore." + std::to_string (getuid ()) + ".sh");
 }
 
 /** a zombie that nobody reaped is dead for our purposes */
@@ -147,6 +160,12 @@ bool alive (pid_t pid) {
 }
 
 pid_t restoreOwner (const std::string& path) {
+    struct stat info {};
+
+    if (lstat (path.c_str (), &info) != 0 || !S_ISREG (info.st_mode) || info.st_uid != getuid ()) {
+	return 0;
+    }
+
     std::ifstream file (path);
     std::string first;
 
@@ -187,6 +206,11 @@ public:
     bool apply (const std::vector<std::string>& outputNames) {
 	const std::string path = restoreFilePath (this->kind ());
 
+	if (path.empty ()) {
+	    sLog.error ("No directory for the file that puts the desktop's background back");
+	    return false;
+	}
+
 	if (const pid_t owner = restoreOwner (path); owner != 0) {
 	    if (alive (owner) && owner != getpid ()) {
 		sLog.out ("Another engine already keys the desktop's background, sharing it");
@@ -203,9 +227,10 @@ public:
 	    return false;
 	}
 
-	{
-	    std::ofstream file (path, std::ios::trunc);
-	    file << restore.str ();
+	if (!WallpaperEngine::Data::Utils::writeFileAtomic (path, restore.str ())) {
+	    sLog.error ("Could not write ", path, ", putting the desktop's background back");
+	    runCapture ({ "sh", "-c", restore.str () });
+	    return false;
 	}
 
 	chmod (path.c_str (), 0600);

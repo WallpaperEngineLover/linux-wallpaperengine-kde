@@ -2,6 +2,8 @@
 
 Run [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine/) live wallpapers on Linux: scene, video and web wallpapers from the Steam Workshop, on KDE Plasma, GNOME, Hyprland, COSMIC, XFCE, Cinnamon and more, on Wayland and X11.
 
+**[Website](https://wallpaperenginelover.github.io/)** | [KDE Plasma guide](https://wallpaperenginelover.github.io/kde.html) | [Steam Deck and Bazzite guide](https://wallpaperenginelover.github.io/steam-deck.html) | [Downloads](https://github.com/WallpaperEngineLover/linux-wallpaperengine-kde/releases/latest)
+
 ![A Wallpaper Engine scene on KDE Plasma, with WE Manager in front of it](docs/images/desktop.webp)
 
 - **Looks like the original**: the renderer follows Wallpaper Engine 2.9 and was compared with the real one on close to 300 Workshop wallpapers.

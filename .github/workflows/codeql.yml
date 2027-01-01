@@ -22,11 +22,6 @@ jobs:
         with:
           submodules: true
 
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
-        with:
-          key: ${{ github.job }}
-
       - name: Retry stalled apt downloads
         run: |
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80retries
@@ -41,9 +36,10 @@ jobs:
           build-mode: manual
           queries: security-extended
 
+      # without ccache: CodeQL only sees files that are really compiled
       - name: Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLWE_DISABLE_EDITOR=ON -DBUILD_TESTING=1 -D CMAKE_C_COMPILER_LAUNCHER=ccache -D CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLWE_DISABLE_EDITOR=ON -DBUILD_TESTING=1
           cmake --build build --target linux-wallpaperengine -j"$(nproc)"
 
       - name: Perform CodeQL analysis
