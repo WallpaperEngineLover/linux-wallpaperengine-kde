@@ -58,6 +58,8 @@ namespace {
 
 	if (style == DoubleStyle::Digits17) {
 	    std::snprintf (buffer, sizeof (buffer), "%.17g", value);
+	} else if (style == DoubleStyle::Digits8) {
+	    std::snprintf (buffer, sizeof (buffer), "%.8g", value);
 	} else {
 	    // %g's own default of 6 digits, as many more as it takes to read back (library: farz 1e+08 next to 0.01 and
 	    // 100.0)
@@ -190,6 +192,29 @@ namespace {
 	tabs (out, depth);
 	out += value.is_object () ? '}' : ']';
     }
+
+    void writeCompact (const nlohmann::json& value, std::string& out) {
+	if (!isContainer (value) || value.empty ()) {
+	    out += plain (value, DoubleStyle::Digits8);
+	    return;
+	}
+
+	char separator = value.is_object () ? '{' : '[';
+
+	for (const auto& [key, member] : value.items ()) {
+	    out += separator;
+	    separator = ',';
+
+	    if (value.is_object ()) {
+		quote (key, out);
+		out += ':';
+	    }
+
+	    writeCompact (member, out);
+	}
+
+	out += value.is_object () ? '}' : ']';
+    }
 }
 
 std::string writeStyled (const nlohmann::json& document, DoubleStyle doubles, LineEnding lines) {
@@ -215,5 +240,13 @@ std::string writeStyled (const nlohmann::json& document, DoubleStyle doubles, Li
     }
 
     return converted;
+}
+
+std::string writeCompact (const nlohmann::json& document) {
+    std::string out;
+
+    writeCompact (document, out);
+
+    return out;
 }
 }

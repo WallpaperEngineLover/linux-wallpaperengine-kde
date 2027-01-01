@@ -4,6 +4,7 @@
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Render/DepthRange.h"
 #include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/RenderTarget.h"
 #include <atomic>
 
 #include <algorithm>
@@ -40,6 +41,7 @@
 #include "WallpaperEngine/Render/Shaders/Variables/ShaderVariableVector4.h"
 
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
@@ -48,7 +50,6 @@ using namespace WallpaperEngine::Render::Objects;
 using namespace WallpaperEngine::Render::Shaders::Variables;
 using namespace WallpaperEngine::Render::Objects::Effects;
 
-extern float g_Time;
 extern float g_Daytime;
 
 CPass::UniformEntry::~UniformEntry () {
@@ -90,6 +91,66 @@ const glm::mat4 IDENTITY_MATRIX = glm::mat4 (1.0);
 const glm::mat3 IDENTITY_MATRIX3 = glm::mat3 (1.0);
 
 namespace {
+constexpr std::string_view LIGHT_COOKIE = "_alias_lightCookie";
+
+// pictures of the scene that WE's lighting code samples, in the order of CPass::SceneSampler
+constexpr std::pair<const char*, GLint> kSceneSamplers[] = {
+    { "g_TextureShadowAtlasRaw", 15 },
+    { "g_TextureSSAO", 14 },
+    { "g_LweShadowAtlas", 13 },
+    { "g_LweLightCookie", 12 },
+};
+
+// the atlas's depth as a plain value: no compare, nearest, clamped
+GLuint rawShadowAtlasSampler () {
+    static GLuint sampler = 0;
+
+    if (sampler == 0) {
+	glGenSamplers (1, &sampler);
+	glSamplerParameteri (sampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+	glSamplerParameteri (sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glSamplerParameteri (sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glSamplerParameteri (sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glSamplerParameteri (sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    return sampler;
+}
+
+struct BlendFactors {
+    GLenum source;
+    GLenum destination;
+    GLenum equation;
+};
+
+// the modes WE 2.9 added
+std::optional<BlendFactors> blendFactorsOf (BlendingMode mode) {
+    switch (mode) {
+	case BlendingMode_Screen:
+	    return BlendFactors { GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_FUNC_ADD };
+	case BlendingMode_Multiply:
+	    return BlendFactors { GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_FUNC_ADD };
+	case BlendingMode_Subtractive:
+	    return BlendFactors { GL_SRC_ALPHA, GL_ONE, GL_FUNC_REVERSE_SUBTRACT };
+	case BlendingMode_Exclusion:
+	    return BlendFactors { GL_ONE_MINUS_DST_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_FUNC_ADD };
+	case BlendingMode_Lighten:
+	    return BlendFactors { GL_ONE, GL_ONE, GL_MAX };
+	case BlendingMode_Darken:
+	    return BlendFactors { GL_ONE, GL_ONE, GL_MIN };
+	case BlendingMode_Modulate2x:
+	    return BlendFactors { GL_DST_COLOR, GL_SRC_COLOR, GL_FUNC_ADD };
+	case BlendingMode_NegativeTint:
+	    return BlendFactors { GL_ONE_MINUS_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_FUNC_ADD };
+	case BlendingMode_InverseMultiply:
+	    return BlendFactors { GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_FUNC_ADD };
+	case BlendingMode_ModulatedAdditive:
+	    return BlendFactors { GL_DST_COLOR, GL_ONE, GL_FUNC_ADD };
+	default:
+	    return std::nullopt;
+    }
+}
+
 std::string textureSizeLabel (const std::shared_ptr<const TextureProvider>& texture) {
     if (texture == nullptr) {
 	return "<null>";
@@ -225,8 +286,11 @@ std::shared_ptr<const TextureProvider> CPass::resolveTexture (
 }
 
 void CPass::trackPlayback (const std::shared_ptr<const TextureProvider>& texture) {
-    // the renderable already counts its own texture, and frame buffers have nothing to play back
-    if (texture == nullptr || texture == this->m_renderable.getTexture ()
+    // an image layer counts and steps its own texture, and frame buffers have nothing to play back
+    const bool ownOfImage
+	= texture == this->m_renderable.getTexture () && dynamic_cast<const CImage*> (&this->m_renderable) != nullptr;
+
+    if (texture == nullptr || ownOfImage
 	|| std::ranges::find (this->m_playbackTextures, texture) != this->m_playbackTextures.end ()) {
 	return;
     }
@@ -238,6 +302,14 @@ void CPass::trackPlayback (const std::shared_ptr<const TextureProvider>& texture
 void CPass::updatePlaybackTextures () const {
     for (const auto& texture : this->m_playbackTextures) {
 	texture->update ();
+    }
+}
+
+void CPass::idlePlaybackTextures () const {
+    for (const auto& texture : this->m_playbackTextures) {
+	if (const auto* player = texture->getPlayer (); player != nullptr) {
+	    player->setIdle ();
+	}
     }
 }
 
@@ -274,12 +346,12 @@ std::optional<std::string> CPass::resolveUserTextureName (const std::string& pro
 
 std::shared_ptr<const TextureProvider> CPass::resolveNamedTexture (const std::string& name) const {
     // lit materials sample every cookie spot through one alias, the scene's light cookie
-    if (name == "_alias_lightCookie") {
+    if (name == LIGHT_COOKIE) {
 	return this->m_renderable.getScene ().getLightCookie ();
     }
 
-    // WE finds only _a of a named layer buffer by name, anything else binds the checker
-    // . A layer's own buffers stay reachable
+    // WE finds only _a of a named layer buffer by name, anything else binds the checker. A layer's own buffers stay
+    // reachable
     constexpr std::string_view compositePrefix = "_rt_imageLayerComposite_";
 
     if (name.starts_with (compositePrefix)) {
@@ -323,6 +395,7 @@ void CPass::bindNamedTexture (int index, const std::string& textureName, bool tr
     auto texture = this->resolveNamedTexture (textureName);
 
     this->chainTexture (index, texture);
+    this->m_textures[index]->lightCookie = textureName == LIGHT_COOKIE;
 
     if (track && !isFramebufferName (textureName)) {
 	this->trackPlayback (texture);
@@ -335,7 +408,7 @@ bool CPass::bindsPrevious (const std::string& name) const {
     }
 
     // a bind WE finds no buffer for leaves the slot as it was (the blur effect's own preview names it "prev")
-    return name != "_rt_MipMappedFrameBuffer" && name != "_rt_Reflection"
+    return name != "_rt_MipMappedFrameBuffer" && name != "_rt_Reflection" && name != "_rt_FullDepthBuffer"
 	&& this->m_fboProvider->find (name) == nullptr;
 }
 
@@ -350,8 +423,12 @@ std::shared_ptr<const CFBO> CPass::resolveFBO (const std::string& name) const {
 	fbo = this->m_renderable.getScene ().requireReflectionFrameBuffer ();
     }
 
+    if (fbo == nullptr && name == "_rt_FullDepthBuffer") {
+	fbo = this->m_renderable.getScene ().requireFullDepthBuffer ();
+    }
+
     if (fbo == nullptr) {
-	sLog.exception ("Tried to resolve and FBO without any luck: ", name);
+	throw std::runtime_error ("Tried to resolve an FBO without any luck: " + name);
     }
 
     return fbo;
@@ -372,16 +449,8 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
     // private FBOs aren't cleared elsewhere, blending would accumulate stale alpha; the scene FBO collects every object
     // so it stays
     if (this->m_drawTo != this->m_renderable.getScene ().getFBO () && !this->m_keepDestination && scissors == nullptr) {
-	GLfloat previousClearColor[4] = {};
-	glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
-	if (this->m_clearColor != nullptr) {
-	    glClearColor (this->m_clearColor->r, this->m_clearColor->g, this->m_clearColor->b, this->m_clearColor->a);
-	} else {
-	    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-	}
 	glColorMask (true, true, true, true);
-	glClear (GL_COLOR_BUFFER_BIT);
-	glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+	clearColor (this->m_clearColor != nullptr ? *this->m_clearColor : glm::vec4 (0.0f));
     }
 
     glViewport (0, 0, static_cast<GLsizei> (target->getRealWidth ()), static_cast<GLsizei> (target->getRealHeight ()));
@@ -391,12 +460,14 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
     this->m_boundTargetTexture
 	= target == this->m_renderable.getScene ().getFBO () ? GL_NONE : target->getTextureID (0);
 
-    const BlendingMode blending = this->m_scriptBlending.value_or (this->m_blendingmode);
-    const auto depth = this->m_scriptDepth.value_or (
-	this->m_depthState.value_or (std::make_pair (this->m_pass.depthtest, this->m_pass.depthwrite))
-    );
+    const BlendingMode blending = this->m_scriptMaterial.blending.value_or (this->m_blendingmode);
+    auto depth = this->m_depthState.value_or (std::make_pair (this->m_pass.depthtest, this->m_pass.depthwrite));
+    depth.first = this->m_scriptMaterial.depthtest.value_or (depth.first);
+    depth.second = this->m_scriptMaterial.depthwrite.value_or (depth.second);
 
     // WE's blend desc uses the colour factors for alpha too, so translucent leaves alpha squared
+    GLenum equation = GL_FUNC_ADD;
+    glBlendEquation (equation);
     switch (blending) {
 	case BlendingMode_Translucent:
 	    glEnable (GL_BLEND);
@@ -406,11 +477,22 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    glEnable (GL_BLEND);
 	    glBlendFunc (GL_SRC_ALPHA, GL_ONE);
 	    break;
-	// WE's blend state builder turns blending off for normal on every target, the scene's
-	// alpha is masked off anyway, so the pass's RGB replaces what's below regardless of its alpha
-	case BlendingMode_Normal:
+	case BlendingMode_AlphaOver:
+	    glEnable (GL_BLEND);
+	    glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	    break;
 	default:
-	    glDisable (GL_BLEND);
+	    // the 2.9 modes keep alpha at SRC_ALPHA / INV_SRC_ALPHA, add
+	    if (const auto factors = blendFactorsOf (blending); factors.has_value ()) {
+		glEnable (GL_BLEND);
+		glBlendFuncSeparate (factors->source, factors->destination, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		equation = factors->equation;
+		glBlendEquationSeparate (equation, GL_FUNC_ADD);
+	    } else {
+		// WE's blend state builder turns blending off for normal on every target, the scene's
+		// alpha is masked off anyway, so the pass's RGB replaces what's below regardless of its alpha
+		glDisable (GL_BLEND);
+	    }
 	    break;
     }
 
@@ -429,8 +511,12 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 
     // WE with renderer state flag 0x10: alpha op MAX and all four channels written, the color blend stays
     if (layerTarget != nullptr && layerTarget->alphaMax) {
-	glBlendEquationSeparate (GL_FUNC_ADD, GL_MAX);
+	glBlendEquationSeparate (equation, GL_MAX);
 	glColorMask (true, true, true, true);
+    }
+
+    if (!this->writesColor ()) {
+	glColorMask (false, false, false, false);
     }
 
     switch (depth.first) {
@@ -444,7 +530,7 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    break;
     }
 
-    switch (this->m_scriptCulling.value_or (this->m_pass.cullmode)) {
+    switch (this->getCulling ()) {
 	case CullingMode_Normal:
 	    glEnable (GL_CULL_FACE);
 	    // the mirrored reflection pass flips every triangle's winding
@@ -468,8 +554,8 @@ void CPass::setupRenderFramebuffer (const std::vector<EffectBounds::Rect>* sciss
 	    break;
     }
 
-    // WE picks the no-write depth state for translucent and additive blending whatever the material says
-    if (blending == BlendingMode_Translucent || blending == BlendingMode_Additive) {
+    // WE picks the no-write depth state for every blended mode whatever the material says
+    if (isBlended (blending)) {
 	glDepthMask (false);
     }
 }
@@ -487,6 +573,21 @@ void CPass::setupRenderTexture () {
 	this->m_texture0Resolution = *texture0->getResolution ();
     }
 
+    if (const auto& previous
+	= this->m_previousInput != nullptr && this->m_previousInput->isReady () ? this->m_previousInput : this->m_input;
+	previous != nullptr) {
+	this->m_previousResolution = *previous->getResolution ();
+    }
+
+    // alpha to coverage only works on a multisampled target; on a single sampled one live WE (D3D11 through DXVK on
+    // an AMD GPU) dithers it 2x2, which the shader does itself then
+    if (this->m_coverageDither != -1) {
+	GLint sampleBuffers = 0;
+	glGetIntegerv (GL_SAMPLE_BUFFERS, &sampleBuffers);
+	glUniform1i (this->m_coverageDither, sampleBuffers == 0 ? 1 : 0);
+    }
+    this->bindSceneSamplers ();
+
     // sprite frames stored rotated: rotation and translation give the origin and end of the image
     if (this->g_Texture0Rotation != -1) {
 	glUniform4f (
@@ -499,6 +600,58 @@ void CPass::setupRenderTexture () {
     }
 }
 
+GLuint CPass::sceneTexture (const SceneSampler sampler) const {
+    const auto& scene = this->m_renderable.getScene ();
+
+    switch (sampler) {
+	case SceneSampler::Ssao:
+	    return scene.getSsao ().texture ();
+	case SceneSampler::LightCookie:
+	    {
+		const auto cookie = scene.getDrawnLightCookie ();
+
+		return cookie != nullptr ? cookie->getTextureID (0) : 0;
+	    }
+	default:
+	    return scene.getShadowAtlas ()->getTextureID (0);
+    }
+}
+
+void CPass::bindSceneSamplers () const {
+    for (size_t i = 0; i < this->m_sceneSamplers.size (); i++) {
+	if (this->m_sceneSamplers[i]) {
+	    glActiveTexture (GL_TEXTURE0 + kSceneSamplers[i].second);
+	    glBindTexture (GL_TEXTURE_2D, this->sceneTexture (static_cast<SceneSampler> (i)));
+	}
+    }
+
+    glActiveTexture (GL_TEXTURE0);
+
+    if (this->samples (SceneSampler::RawShadowAtlas)) {
+	glBindSampler (kSceneSamplers[0].second, rawShadowAtlasSampler ());
+    }
+
+    if (this->m_shadowAtlasTexel != -1) {
+	const glm::vec4 size = *this->m_renderable.getScene ().getShadowAtlas ()->getResolution ();
+
+	glUniform4f (this->m_shadowAtlasTexel, 1.0f / size.x, 1.0f / size.y, size.x, size.y);
+    }
+}
+
+void CPass::unbindSceneSamplers () const {
+    for (size_t i = 0; i < this->m_sceneSamplers.size (); i++) {
+	if (this->m_sceneSamplers[i]) {
+	    glActiveTexture (GL_TEXTURE0 + kSceneSamplers[i].second);
+	    glBindTexture (GL_TEXTURE_2D, 0);
+	    glActiveTexture (GL_TEXTURE0);
+	}
+    }
+
+    if (this->samples (SceneSampler::RawShadowAtlas)) {
+	glBindSampler (kSceneSamplers[0].second, 0);
+    }
+}
+
 std::shared_ptr<const TextureProvider> CPass::resolveTexture0 () {
     auto texture0 = this->resolveTexture (this->m_input, 0, this->m_input);
     const auto it = this->m_textures.find (0);
@@ -507,7 +660,7 @@ std::shared_ptr<const TextureProvider> CPass::resolveTexture0 () {
 	return texture0;
     }
 
-    auto& chain = it->second;
+    auto chain = it->second;
 
     do {
 	texture0 = chain->texture;
@@ -569,8 +722,10 @@ CPass::resolveTextureAnimationState (const std::shared_ptr<const TextureProvider
 	return state;
     }
 
-    // scene time like every other animation, so --speed, --disable-animations and pausing apply
-    double currentRenderTime = fmod (static_cast<double> (g_Time), this->m_renderable.getAnimationTime ());
+    // scene time like every other animation, so --speed, --disable-animations and pausing apply; a scene switched to
+    // starts with the first frame
+    double currentRenderTime
+	= fmod (this->m_renderable.getScene ().getSceneSeconds (), this->m_renderable.getAnimationTime ());
 
     for (const auto& frameCur : frames) {
 	currentRenderTime -= frameCur->frametime;
@@ -608,7 +763,8 @@ void CPass::bindTextureUnit (int index, const std::shared_ptr<const TextureProvi
 
 void CPass::bindTextureOverrides (uint32_t currentTexture, std::shared_ptr<const TextureProvider>& texture0) const {
     for (auto [slot, chain] : this->m_textures) {
-	auto expectedTexture = chain->texture;
+	auto expectedTexture
+	    = chain->lightCookie ? this->m_renderable.getScene ().getDrawnLightCookie () : chain->texture;
 
 	do {
 	    if (expectedTexture == nullptr) {
@@ -681,7 +837,15 @@ void CPass::setupRenderReferenceUniforms () {
 }
 
 void CPass::setupRenderUniforms () {
+    // passes of one program share its uniforms: the scene's lights go up once until they change
+    const uint64_t lights = this->m_renderable.getScene ().getLightingSerial ();
+    const bool lightsKnown = this->m_shared != nullptr && std::exchange (this->m_shared->lights, lights) == lights;
+
     for (const auto& value : this->m_uniforms | std::views::values) {
+	if (value->sceneLights && lightsKnown) {
+	    continue;
+	}
+
 	switch (value->type) {
 	    case Double:
 		glUniform1dv (value->id, value->count, static_cast<const double*> (value->value));
@@ -748,6 +912,11 @@ void CPass::renderGeometry () const {
 
 void CPass::cleanupRenderSetup () {
     glDisable (GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glBlendEquation (GL_FUNC_ADD);
+
+    if (!this->writesColor ()) {
+	glColorMask (true, true, true, true);
+    }
 
     if (this->m_cleanupAttribsCallback) {
 	this->m_cleanupAttribsCallback ();
@@ -764,6 +933,8 @@ void CPass::cleanupRenderSetup () {
 	glActiveTexture (GL_TEXTURE0 + index);
 	glBindTexture (GL_TEXTURE_2D, 0);
     }
+
+    this->unbindSceneSamplers ();
 }
 
 bool CPass::imageAlphaIsMaterialConstant (
@@ -790,7 +961,7 @@ bool CPass::imageAlphaIsMaterialConstant (
     return true;
 }
 
-int CPass::getComboValue (const std::string& name) const {
+std::optional<int> CPass::findComboValue (const std::string& name) const {
     for (const ComboMap* combos : { &this->m_override.combos, &this->m_combos }) {
 	if (const auto it = combos->find (name); it != combos->end ()) {
 	    return it->second;
@@ -805,8 +976,10 @@ int CPass::getComboValue (const std::string& name) const {
 	}
     }
 
-    return 0;
+    return std::nullopt;
 }
+
+int CPass::getComboValue (const std::string& name) const { return this->findComboValue (name).value_or (0); }
 
 int CPass::getInstanceCount () const {
     const int count = this->getComboValue ("INSTANCECOUNT");
@@ -1019,7 +1192,7 @@ const EffectBounds::Rule* CPass::regionRule () const {
 
     if (rule == nullptr || this->m_target.has_value () || this->m_keepDestination || this->m_followLayerTarget
 	|| this->m_clearColor != nullptr || this->m_previousInput != nullptr || this->m_drawGeometryCallback
-	|| this->m_scriptBlending.value_or (this->m_blendingmode) != BlendingMode_Normal) {
+	|| this->m_scriptMaterial.blending.value_or (this->m_blendingmode) != BlendingMode_Normal) {
 	return nullptr;
     }
 
@@ -1133,17 +1306,13 @@ void CPass::clearDestination () const {
 	return;
     }
 
-    GLfloat previousClearColor[4] = {};
-    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_drawTo->getFramebuffer ());
     glViewport (
 	0, 0, static_cast<GLsizei> (this->m_drawTo->getRealWidth ()),
 	static_cast<GLsizei> (this->m_drawTo->getRealHeight ())
     );
-    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
     glColorMask (true, true, true, true);
-    glClear (GL_COLOR_BUFFER_BIT);
-    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+    clearColor ();
 }
 
 std::shared_ptr<const FBOProvider> CPass::getFBOProvider () const { return this->m_fboProvider; }
@@ -1344,6 +1513,7 @@ GLuint CPass::compileShader (const char* shader, GLuint type) {
 	delete[] logBuffer;
 
 	if (result == GL_FALSE) {
+	    glDeleteShader (shaderID);
 	    sLog.exception (buffer.str ());
 	} else {
 	    sLog.error (buffer.str ());
@@ -1376,17 +1546,11 @@ void CPass::addSceneCombos () {
 	this->m_combos.insert_or_assign ("HDR", 1);
     }
 
-    // an alphatocoverage pass gets ALPHATOCOVERAGE, the shaders' GLSL path discards below 0.5 alpha
-    // there (3734636606's invisible "alpha": 0 collider boxes)
-    if (this->m_pass.blending == BlendingMode_AlphaToCoverage) {
-	this->m_combos.insert_or_assign ("ALPHATOCOVERAGE", 1);
-    }
-
-    // an additive pass gets ADDITIVE: fur4, foliage4 and chroma4 fade their
-    // alpha with the fog only then
-    if (this->m_pass.blending == BlendingMode_Additive) {
-	this->m_combos.insert_or_assign ("ADDITIVE", 1);
-    }
+    // alphatocoverage also dithers its alpha on a single sampled target (3734636606's invisible "alpha": 0 collider
+    // boxes)
+    Wallpapers::CScene::addBlendingCombos (
+	this->m_combos, this->m_pass.blending, this->m_renderable.getScene ().getLightingV1 ().clustered
+    );
 
     // particle shaders read TEX0FORMAT without a formatcombo sampler, the other slots are handled below
     if (texture0 != nullptr) {
@@ -1425,8 +1589,8 @@ void CPass::compileRequest (const ShaderRequest& request, const bool fresh) {
 }
 
 bool CPass::addLightingCombos () {
-    // same for LIGHTING: the light counts of the scene's lightconfig, which the LightingV1 module is generated from
-    // . The shadow counts are 0 with WE's shadow setting off
+    // same for LIGHTING: the light counts of the scene's lightconfig, which the LightingV1 module is generated from.
+    // The shadow counts are 0 with WE's shadow setting off
     if (this->getComboValue ("LIGHTING") == 0) {
 	return false;
     }
@@ -1434,10 +1598,33 @@ bool CPass::addLightingCombos () {
     const auto& scene = this->m_renderable.getScene ();
     const auto& lighting = scene.getLightingV1 ();
 
+    // clustered or not: the version 3 shaders (common_pbr_legacy.h) below SHADERVERSION 70 read the per type arrays
     this->m_combos.insert_or_assign ("LIGHTS_POINT", lighting.points);
     this->m_combos.insert_or_assign ("LIGHTS_SPOT", lighting.spots);
     this->m_combos.insert_or_assign ("LIGHTS_TUBE", lighting.tubes);
     this->m_combos.insert_or_assign ("LIGHTS_DIRECTIONAL", lighting.directionals);
+
+    // WE 2.9: a pass receives shadows unless its RECEIVESHADOWS is 0, then it gets the shadow setting even without a
+    // shadowed light. LIGHTS_SHADOW_MAPPING and LIGHTS_COOKIE pick the samplers its header names below
+    // SHADERVERSION 70, the loop reads both whenever a light asks for them
+    if (lighting.clustered) {
+	const bool receives = this->findComboValue ("RECEIVESHADOWS").value_or (1) != 0;
+	const int quality = receives ? scene.getShadowQuality () : 0;
+
+	this->m_combos.insert_or_assign ("LWE_CLUSTERED_LIGHTING", lighting.clusterCapacity);
+	this->m_combos.insert_or_assign ("LIGHTS_DIRECTIONAL_SHADOW", quality > 0 ? lighting.directionalShadows : 0);
+	this->m_combos.insert_or_assign ("LIGHTS_SHADOW_MAPPING_QUALITY", quality);
+	this->m_combos.insert_or_assign ("LIGHTS_SHADOW_MAPPING", quality > 0 ? 1 : 0);
+	this->m_combos.insert_or_assign ("LIGHTS_COOKIE", 1);
+	this->m_combos.insert_or_assign ("SHADOW_PCSS_ENABLED", receives && scene.usesPcss () ? 1 : 0);
+	// WE 2.9's ambient occlusion: unless the material's RECEIVESSAO is 0
+	if (scene.getSsao ().active () && this->findComboValue ("RECEIVESSAO").value_or (1) != 0) {
+	    this->m_combos.insert_or_assign ("SCENESSAO", 1);
+	}
+	this->m_combos.insert_or_assign ("REVERSEDEPTH", 1);
+	return true;
+    }
+
     this->m_combos.insert_or_assign ("LIGHTS_SPOT_SHADOW_COOKIE", lighting.spotShadowCookies);
     this->m_combos.insert_or_assign ("LIGHTS_SPOT_SHADOW", lighting.spotShadows);
     this->m_combos.insert_or_assign ("LIGHTS_SPOT_COOKIE", lighting.spotCookies);
@@ -1465,7 +1652,7 @@ bool CPass::addFogCombos () {
     // default is only known once the shader is parsed
     const auto& scene = this->m_renderable.getScene ();
 
-    if (!(scene.hasDistanceFog () || scene.hasHeightFog ()) || this->getComboValue ("FOG") == 0) {
+    if (!scene.hasFog () || this->getComboValue ("FOG") == 0) {
 	return false;
     }
 
@@ -1533,16 +1720,29 @@ void CPass::acquireProgram (const std::string& shaderName) {
 	this->m_programID = cached->second.program;
 	cached->second.users++;
     }
+
+    const auto shared = sharedPrograms ().find (this->m_programKey);
+    this->m_shared = shared != sharedPrograms ().end () ? &shared->second : nullptr;
 }
 
 // bind each g_TextureN sampler to unit N explicitly, the translated GLSL collapses every layout(binding) to 0
-void CPass::bindTextureUnits () const {
+void CPass::bindTextureUnits () {
     DrawStats::useProgram (this->m_programID);
     for (int index = 0; index <= 9; index++) {
 	const std::string name = "g_Texture" + std::to_string (index);
 	const GLint loc = glGetUniformLocation (this->m_programID, name.c_str ());
 	if (loc != -1) {
 	    glUniform1i (loc, index);
+	}
+    }
+
+    for (size_t i = 0; i < this->m_sceneSamplers.size (); i++) {
+	const GLint location = glGetUniformLocation (this->m_programID, kSceneSamplers[i].first);
+
+	this->m_sceneSamplers[i] = location != -1;
+
+	if (location != -1) {
+	    glUniform1i (location, kSceneSamplers[i].second);
 	}
     }
 }
@@ -1563,8 +1763,8 @@ void CPass::setupShaders () {
 
     this->compileRequest (request);
 
-    // samplers marked "formatcombo" get TEX<slot>FORMAT set to their texture's format, like wallpaper64.exe
-    // . Which slots those are is only known once the shader is parsed, so rebuild it when one changed
+    // samplers marked "formatcombo" get TEX<slot>FORMAT set to their texture's format, like wallpaper64.exe does. Which
+    // slots those are is only known once the shader is parsed, so rebuild it when one changed
     if (this->applyFormatCombos (request.passTextures, request.overrideTextures)) {
 	this->compileRequest (request);
     }
@@ -1593,6 +1793,8 @@ void CPass::setupShaders () {
 	this->setupAttributes ();
 	this->g_Texture0Rotation = glGetUniformLocation (this->m_programID, "g_Texture0Rotation");
 	this->g_Texture0Translation = glGetUniformLocation (this->m_programID, "g_Texture0Translation");
+	this->m_shadowAtlasTexel = glGetUniformLocation (this->m_programID, "g_LweShadowAtlasTexel");
+	this->m_coverageDither = glGetUniformLocation (this->m_programID, "g_LweCoverageDither");
     }
 }
 
@@ -1620,7 +1822,7 @@ std::shared_ptr<CPass::CompiledShader> CPass::compileShaderSources (
 
     if (shareable) {
 	std::ostringstream stream;
-	stream << shaderName << '\0' << &this->m_renderable.getAssetLocator ();
+	stream << shaderName << '\0' << &this->m_renderable.getAssetLocator () << this->m_renderable.isModel ();
 	const ComboMap* comboMaps[] = { &this->m_combos, &this->m_override.combos };
 	for (const ComboMap* combos : comboMaps) {
 	    stream << '\1';
@@ -1644,7 +1846,6 @@ std::shared_ptr<CPass::CompiledShader> CPass::compileShaderSources (
 	}
     }
 
-    static const ShaderConstantMap noConstants;
     auto compiled = std::make_shared<CompiledShader> ();
     compiled->combos = this->m_combos;
     compiled->overrideCombos = this->m_override.combos;
@@ -1654,8 +1855,12 @@ std::shared_ptr<CPass::CompiledShader> CPass::compileShaderSources (
 	LWE_ZONE_TEXT ("shader parse", shaderName);
 	compiled->shader = std::make_unique<Render::Shaders::Shader> (
 	    this->m_renderable.getAssetLocator (), shaderName, compiled->combos, compiled->overrideCombos,
-	    compiled->passTextures, compiled->overrideTextures, shareable ? noConstants : this->m_override.constants
+	    compiled->passTextures, compiled->overrideTextures
 	);
+
+	if (this->m_renderable.isModel ()) {
+	    compiled->shader->drawModel ();
+	}
     }
 
     LWE_ZONE_TEXT ("shader translate", shaderName);
@@ -1690,6 +1895,8 @@ std::unordered_map<std::string, CPass::SharedProgram>& CPass::sharedPrograms () 
 }
 
 bool CPass::releaseSharedProgram () {
+    this->m_shared = nullptr;
+
     const auto it = sharedPrograms ().find (this->m_programKey);
     if (this->m_programKey.empty () || it == sharedPrograms ().end ()) {
 	return false;
@@ -1701,6 +1908,25 @@ bool CPass::releaseSharedProgram () {
     }
     this->m_programID = 0;
     return true;
+}
+
+namespace {
+// a shader that does not compile or link ends in an exception, and a layer that keeps being rebuilt tries again and
+// again
+struct ProgramParts {
+    std::vector<GLuint> shaders = {};
+    GLuint program = GL_NONE;
+
+    ~ProgramParts () {
+	for (const GLuint shader : this->shaders) {
+	    glDeleteShader (shader);
+	}
+
+	if (this->program != GL_NONE) {
+	    glDeleteProgram (this->program);
+	}
+    }
+};
 }
 
 GLuint CPass::linkProgram (
@@ -1719,15 +1945,20 @@ GLuint CPass::linkProgram (
 	return cached;
     }
 
-    const GLuint vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
-    const GLuint fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
-    const GLuint geometryShaderID = geometry.empty () ? 0 : compileShader (geometry.c_str (), GL_GEOMETRY_SHADER);
-    const GLuint program = glCreateProgram ();
-    glAttachShader (program, vertexShaderID);
-    glAttachShader (program, fragmentShaderID);
-    if (geometryShaderID != 0) {
-	glAttachShader (program, geometryShaderID);
+    ProgramParts parts;
+    parts.shaders.push_back (compileShader (vertex.c_str (), GL_VERTEX_SHADER));
+    parts.shaders.push_back (compileShader (fragment.c_str (), GL_FRAGMENT_SHADER));
+
+    if (!geometry.empty ()) {
+	parts.shaders.push_back (compileShader (geometry.c_str (), GL_GEOMETRY_SHADER));
     }
+
+    const GLuint program = parts.program = glCreateProgram ();
+
+    for (const GLuint shader : parts.shaders) {
+	glAttachShader (program, shader);
+    }
+
     if (cache.programsSupported ()) {
 	glProgramParameteri (program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     }
@@ -1756,21 +1987,16 @@ GLuint CPass::linkProgram (
 
 #if !NDEBUG
     glObjectLabel (GL_PROGRAM, program, -1, shaderName.c_str ());
-    glObjectLabel (GL_SHADER, vertexShaderID, -1, (shaderName + ".vert").c_str ());
-    glObjectLabel (GL_SHADER, fragmentShaderID, -1, (shaderName + ".frag").c_str ());
+    glObjectLabel (GL_SHADER, parts.shaders[0], -1, (shaderName + ".vert").c_str ());
+    glObjectLabel (GL_SHADER, parts.shaders[1], -1, (shaderName + ".frag").c_str ());
 #endif
 
-    glDetachShader (program, vertexShaderID);
-    glDetachShader (program, fragmentShaderID);
-
-    glDeleteShader (vertexShaderID);
-    glDeleteShader (fragmentShaderID);
-    if (geometryShaderID != 0) {
-	glDetachShader (program, geometryShaderID);
-	glDeleteShader (geometryShaderID);
+    for (const GLuint shader : parts.shaders) {
+	glDetachShader (program, shader);
     }
 
     cache.storeProgram (cacheKey, program);
+    parts.program = GL_NONE;
 
     return program;
 }
@@ -2016,6 +2242,13 @@ void CPass::addTextureResolutionUniforms () {
 
 	namestream << "g_Texture" << textureIndex << "Resolution";
 
+	if (const auto bind = this->m_binds.find (textureIndex);
+	    textureIndex != 0 && bind != this->m_binds.end () && this->bindsPrevious (bind->second)) {
+	    this->addUniform (namestream.str (), &this->m_previousResolution);
+	    this->m_texelSources[textureIndex] = &this->m_previousResolution;
+	    continue;
+	}
+
 	texture = this->resolveTexture (expectedTexture->texture, textureIndex, texture);
 	if (texture == nullptr) {
 	    continue;
@@ -2049,17 +2282,23 @@ void CPass::registerReflectionReceiver () {
     // WE ORs the requirement of every texture slot the compiled program uses into the pass; a sampled
     // _rt_Reflection turns on the scene's reflection pass and keeps this object out of it (object flag 8)
     auto& scene = this->m_renderable.getScene ();
-    const auto reflection = scene.find ("_rt_Reflection");
+    const auto reads = [this, &scene] (const char* name) {
+	const auto buffer = scene.find (name);
 
-    for (const auto& [index, chain] : this->m_textures) {
-	if (reflection == nullptr || chain == nullptr
-	    || chain->texture.get () != static_cast<const TextureProvider*> (reflection.get ())) {
-	    continue;
-	}
+	return buffer != nullptr && std::ranges::any_of (this->m_textures, [&] (const auto& entry) {
+		   return entry.second != nullptr
+		       && entry.second->texture.get () == static_cast<const TextureProvider*> (buffer.get ())
+		       && this->samplesSlot (entry.first);
+	       });
+    };
 
-	if (this->samplesSlot (index)) {
-	    scene.addReflectionReceiver (this->m_renderable.getId ());
-	}
+    // a program reading _rt_FullDepthBuffer (soft blending) needs the scene's depth copied before it draws
+    if (reads ("_rt_FullDepthBuffer")) {
+	scene.addDepthReader (this->m_renderable.getId ());
+    }
+
+    if (reads ("_rt_Reflection")) {
+	scene.addReflectionReceiver (this->m_renderable.getId ());
     }
 }
 
@@ -2094,6 +2333,21 @@ void CPass::setupUniforms () {
     addLights ("g_LTube_OriginB", lighting.tubeOriginB, lighting.tubes);
     addLights ("g_LDirectional_Color", lighting.directionalColor, lighting.directionals);
     addLights ("g_LDirectional_Direction", lighting.directionalDirection, lighting.directionals);
+    if (lighting.clustered) {
+	addLights ("g_LCluster_Origin", lighting.clusterOrigin, lighting.clusterCapacity);
+	addLights ("g_LCluster_Color", lighting.clusterColor, lighting.clusterCapacity);
+	addLights ("g_LCluster_Direction", lighting.clusterDirection, lighting.clusterCapacity);
+	addLights ("g_LCluster_Extra", lighting.clusterExtra, lighting.clusterCapacity);
+	this->addUniform (
+	    "g_LCluster_Projection", UniformType::Matrix4, lighting.clusterProjection, Shaders::kClusterProjections
+	);
+	addLights ("g_LCluster_ProjectionTransform", lighting.clusterProjectionTransform, Shaders::kClusterProjections);
+	addLights ("g_LCluster_PointProjection", lighting.clusterPointProjection, Shaders::kClusterProjections);
+	this->addUniform ("g_LCluster_Counts", &lighting.clusterCounts);
+	addLights ("g_LFeature_ShadowParams", lighting.featureShadowParams, lighting.features ());
+	this->addUniform ("g_TextureSSAOTexel", scene.getSsao ().texel ());
+    }
+    this->addUniform ("g_DepthLinearizeParams", &scene.getDepthLinearizeParams ());
     // WE binds the renderer's eye (+104) and camera axes (+352, +364, +376) for every pass, in the world their
     // lighting works in (models, particles and text set their own eye afterwards): without them a shader that builds a
     // view ray from them (2839476907's atmosphere) normalizes a zero vector
@@ -2109,6 +2363,14 @@ void CPass::setupUniforms () {
     addLights (
 	"g_LFeature_ShadowPointProjectionTransform", lighting.pointShadowProjectionTransform, lighting.pointShadows
     );
+
+    for (const auto& value : this->m_uniforms | std::views::values) {
+	const auto* at = static_cast<const std::byte*> (value->value);
+	const auto* from = reinterpret_cast<const std::byte*> (&lighting);
+
+	value->sceneLights = std::greater_equal<> {}(at, from) && std::less<> {}(at, from + sizeof (lighting));
+    }
+
     this->addUniform ("g_FogDistanceColor", &scene.getFog ().distanceColor);
     this->addUniform ("g_FogDistanceParams", &scene.getFog ().distanceParams);
     this->addUniform ("g_FogHeightColor", &scene.getFog ().heightColor);
@@ -2143,7 +2405,7 @@ void CPass::setupUniforms () {
     if (!this->m_uniforms.contains ("g_CompositeColor")) {
 	this->addUniform ("g_CompositeColor", renderable.getCompositeColor ());
     }
-    this->addUniform ("g_Time", &g_Time);
+    this->addUniform ("g_Time", scene.getFrameTime ());
     this->addUniform ("g_Daytime", &g_Daytime);
     // the last frame's duration (renderer +332), cursorripple and fluidsimulation scale by it
     this->addUniform ("g_Frametime", scene.getFrameDuration ());
@@ -2222,6 +2484,7 @@ template <typename T> void CPass::addUniform (const std::string& name, UniformTy
 
     if (const auto it = this->m_uniforms.find (name); it != this->m_uniforms.end ()) {
 	delete it->second;
+	this->m_uniforms.erase (it);
     }
 
     this->m_referenceUniforms.insert_or_assign (
@@ -2386,20 +2649,8 @@ DynamicValue* CPass::getScriptConstant (const std::string& name) {
     return result;
 }
 
-void CPass::setScriptMaterialState (
-    const BlendingMode blending, const std::pair<DepthtestMode, DepthwriteMode> depth, const CullingMode culling
-) {
-    this->m_scriptBlending = blending;
-    this->m_scriptDepth = depth;
-    this->m_scriptCulling = culling;
-}
-
 CPass::ScriptState CPass::getScriptState () const {
-    ScriptState state {
-	.blending = this->m_scriptBlending,
-	.depth = this->m_scriptDepth,
-	.culling = this->m_scriptCulling,
-    };
+    ScriptState state { .material = this->m_scriptMaterial };
 
     for (const auto& [name, value] : this->m_scriptConstants) {
 	state.constants.emplace (name, *value);
@@ -2409,9 +2660,7 @@ CPass::ScriptState CPass::getScriptState () const {
 }
 
 void CPass::restoreScriptState (const ScriptState& state) {
-    this->m_scriptBlending = state.blending;
-    this->m_scriptDepth = state.depth;
-    this->m_scriptCulling = state.culling;
+    this->m_scriptMaterial = state.material;
 
     for (const auto& [name, value] : state.constants) {
 	if (auto* target = this->getScriptConstant (name)) {
@@ -2437,7 +2686,7 @@ void CPass::addConstantUniform (ShaderVariable* var, const UserSetting& setting)
     const bool scalar = value.getType () == DynamicValue::UnderlyingType::Float
 	|| value.getType () == DynamicValue::UnderlyingType::Int;
 
-    // WE zero-pads constants ("0.7" on a vec4 is 0.7 0 0 0, tests/vecpad); bound user properties still spread
+    // WE zero-pads constants ("0.7" on a vec4 is 0.7 0 0 0); bound user properties still spread
     if (scalar && componentCount (*var) > 1 && setting.property == nullptr && value.getAnimation () == nullptr) {
 	auto& padded = this->m_paddedConstants.emplace_back (value.getFloat (), 0.0f, 0.0f, 0.0f);
 

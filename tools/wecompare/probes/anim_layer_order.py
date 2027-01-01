@@ -12,6 +12,7 @@ tells the order PuppetRig::addLayer produced (sub_1401FCC20: autosort goes after
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 
@@ -45,7 +46,7 @@ def source():
         keys = [{'frame': 0, 'value': angle}, {'frame': 1, 'value': angle}]
         animations.append({'id': clip_id, 'name': name, 'mode': 'loop', 'wraploop': True, 'fps': 30, 'length': 2,
                            'bones': [{'id': 1, 'angles': {'c2': keys}}]})
-    return {'version': 'PUED0002', 'skinning': True,
+    return {'version': 'PUED0003', 'skinning': True,
             'puppet': {'bones': bones, 'vertices': vertices, 'faces': [[0, 1, 2], [1, 3, 2]]}, 'animations': animations}
 
 
@@ -63,6 +64,7 @@ def make(out, variant):
     os.makedirs(out, exist_ok=True)
     run = lambda *args: subprocess.run([TOOL, *args], check=True)
     project = os.path.join(out, 'project')
+    shutil.rmtree(project, ignore_errors=True)
     run('new', project, 'anim layer order ' + variant, '512', '512')
     picture(os.path.join(out, 'bar.png'))
     json.dump(source(), open(os.path.join(out, 'bar_source.json'), 'w'))

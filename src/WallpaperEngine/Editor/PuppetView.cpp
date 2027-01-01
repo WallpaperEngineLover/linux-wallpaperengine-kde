@@ -110,6 +110,58 @@ Vec3 transformPoint (const Mat4& matrix, const Vec3& point) {
     return out;
 }
 
+void PuppetView::lookFrom (const Mat4& layer, const Vec3& cameraEye, const Vec3& cameraCentre, const Vec3& cameraUp) {
+    const Mat4 back = inverse (layer);
+    const Vec3 at = transformPoint (back, cameraEye);
+    const Vec3 to = transformPoint (back, cameraCentre);
+    const Vec3 raised
+	= transformPoint (back, { cameraEye[0] + cameraUp[0], cameraEye[1] + cameraUp[1], cameraEye[2] + cameraUp[2] });
+    const auto unit = [] (const Vec3& v) {
+	const float length = std::sqrt (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+	return length > 0.0f ? Vec3 { v[0] / length, v[1] / length, v[2] / length } : Vec3 { 0, 0, 0 };
+    };
+    const auto cross = [] (const Vec3& a, const Vec3& b) {
+	return Vec3 { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    };
+    const Vec3 ahead = unit ({ to[0] - at[0], to[1] - at[1], to[2] - at[2] });
+    const Vec3 side = unit (cross (ahead, { raised[0] - at[0], raised[1] - at[1], raised[2] - at[2] }));
+
+    if (at[2] <= 1.0f || side == Vec3 { 0, 0, 0 }) {
+	return;
+    }
+
+    eye = at;
+    forward = ahead;
+    right = side;
+    up = cross (side, ahead);
+}
+
+std::optional<Vec3> PuppetView::seen (const Vec3& point) const {
+    if (!eye) {
+	return point;
+    }
+
+    const float distance = (*eye)[2] - point[2];
+
+    if (distance <= (*eye)[2] * 0.001f) {
+	return std::nullopt;
+    }
+
+    const float grown = (*eye)[2] / distance;
+
+    return Vec3 { (*eye)[0] + (point[0] - (*eye)[0]) * grown, (*eye)[1] + (point[1] - (*eye)[1]) * grown, grown };
+}
+
+Vec3 PuppetView::unseen (const Vec3& place) const {
+    if (!eye) {
+	return place;
+    }
+
+    return { (*eye)[0] + (place[0] - (*eye)[0]) / place[2], (*eye)[1] + (place[1] - (*eye)[1]) / place[2],
+	     (*eye)[2] - (*eye)[2] / place[2] };
+}
+
 bool PuppetView::turned () const {
     const Mat4 flat;
 
@@ -198,6 +250,15 @@ std::vector<Vec3> vertexNormals (
 	const Vec3 u = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
 	const Vec3 v = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
 	Vec3 n = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+	// every face counts the same whatever its size, as in the original
+	const float size = std::sqrt (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+
+	if (size <= 0.0f) {
+	    continue;
+	}
+
+	n = { n[0] / size, n[1] / size, n[2] / size };
+
 	// the winding of the triangle in the mesh's plane decides which side is the front
 	const float winding = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
 

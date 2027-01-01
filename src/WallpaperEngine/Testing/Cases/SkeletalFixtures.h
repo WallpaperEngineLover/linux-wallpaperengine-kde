@@ -6929,420 +6929,6 @@ Connections:  {
 inline const char* const json_clip_cut
     = R"JSON({"editor": {"clips": [{"id": 5, "name": "cut", "animation": "idle", "start": 4, "end": 12}]}})JSON";
 
-inline const char* const fbx_clip_two = R"FBX(; FBX 7.4.0 project file
-FBXHeaderExtension:  {
-	FBXHeaderVersion: 1003
-	FBXVersion: 7400
-}
-GlobalSettings:  {
-	Version: 1000
-	Properties70:  {
-		P: "UpAxis", "int", "Integer", "", 1
-		P: "UpAxisSign", "int", "Integer", "", 1
-		P: "FrontAxis", "int", "Integer", "", 2
-		P: "FrontAxisSign", "int", "Integer", "", 1
-		P: "CoordAxis", "int", "Integer", "", 0
-		P: "CoordAxisSign", "int", "Integer", "", 1
-		P: "UnitScaleFactor", "double", "Number", "", 1
-		P: "TimeMode", "enum", "", "", 11
-		P: "TimeProtocol", "enum", "", "", 2
-		P: "CustomFrameRate", "double", "Number", "", -1
-	}
-}
-Objects:  {
-	Model: 1001, "Model::b0", "LimbNode" {
-		Version: 232
-		Properties70:  {
-			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
-		}
-		Shading: T
-		Culling: "CullingOff"
-	}
-	Model: 1002, "Model::b1", "LimbNode" {
-		Version: 232
-		Properties70:  {
-			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
-		}
-		Shading: T
-		Culling: "CullingOff"
-	}
-	Model: 1003, "Model::b2", "LimbNode" {
-		Version: 232
-		Properties70:  {
-			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
-		}
-		Shading: T
-		Culling: "CullingOff"
-	}
-	Model: 1004, "Model::body", "Mesh" {
-		Version: 232
-		Properties70: 
-		Shading: T
-		Culling: "CullingOff"
-	}
-	Geometry: 1005, "Geometry::body", "Mesh" {
-		Vertices: *24 {
-			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
-		}
-		PolygonVertexIndex: *12 {
-			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
-		}
-		GeometryVersion: 124
-		LayerElementNormal: 0 {
-			Version: 101
-			Name: ""
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "Direct"
-			Normals: *36 {
-				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
-			}
-		}
-		LayerElementUV: 0 {
-			Version: 101
-			Name: ""
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "IndexToDirect"
-			UV: *24 {
-				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
-			}
-			UVIndex: *12 {
-				a: 0,1,2,3,4,5,6,7,8,9,10,11
-			}
-		}
-		LayerElementMaterial: 0 {
-			Version: 101
-			Name: ""
-			MappingInformationType: "AllSame"
-			ReferenceInformationType: "IndexToDirect"
-			Materials: *1 {
-				a: 0
-			}
-		}
-		Layer: 0 {
-			Version: 100
-			LayerElement:  {
-				Type: "LayerElementNormal"
-				TypedIndex: 0
-			}
-			LayerElement:  {
-				Type: "LayerElementUV"
-				TypedIndex: 0
-			}
-			LayerElement:  {
-				Type: "LayerElementMaterial"
-				TypedIndex: 0
-			}
-		}
-	}
-	Deformer: 1007, "Deformer::", "Skin" {
-		Version: 101
-		Link_DeformAcuracy: 50
-		SkinningType: "Linear"
-	}
-	Deformer: 1008, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *4 {
-			a: 0,1,2,3
-		}
-		Weights: *4 {
-			a: 1,1,0.33333333333333337,0.33333333333333337
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
-	Deformer: 1009, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *8 {
-			a: 0,1,2,3,4,5,6,7
-		}
-		Weights: *8 {
-			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
-	Deformer: 1010, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *4 {
-			a: 4,5,6,7
-		}
-		Weights: *4 {
-			a: 0.33333333333333326,0.33333333333333326,1,1
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
-	Material: 1006, "Material::mat", "" {
-		Version: 102
-		ShadingModel: "lambert"
-		MultiLayer: 0
-		Properties70:  {
-			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
-		}
-	}
-	AnimationStack: 1011, "AnimationStack::run", "" {
-		Properties70:  {
-			P: "LocalStart", "KTime", "Time", "", 0
-			P: "LocalStop", "KTime", "Time", "", 46186158000
-		}
-	}
-	AnimationLayer: 1012, "AnimationLayer::base", "" {
-		Version: 100
-	}
-	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
-		Properties70:  {
-			P: "d|X", "Number", "", "A", 0
-			P: "d|Y", "Number", "", "A", 0
-			P: "d|Z", "Number", "", "A", 0
-		}
-	}
-	AnimationCurve: 1014, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *3 {
-			a: 0,23093079000,46186158000
-		}
-		KeyValueFloat: *3 {
-			a: 0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 3
-		}
-	}
-	AnimationCurve: 1015, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *3 {
-			a: 0,23093079000,46186158000
-		}
-		KeyValueFloat: *3 {
-			a: 0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 3
-		}
-	}
-	AnimationCurve: 1016, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *3 {
-			a: 0,23093079000,46186158000
-		}
-		KeyValueFloat: *3 {
-			a: 0,10,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 3
-		}
-	}
-	AnimationStack: 1017, "AnimationStack::idle", "" {
-		Properties70:  {
-			P: "LocalStart", "KTime", "Time", "", 0
-			P: "LocalStop", "KTime", "Time", "", 46186158000
-		}
-	}
-	AnimationLayer: 1018, "AnimationLayer::base", "" {
-		Version: 100
-	}
-	AnimationCurveNode: 1019, "AnimationCurveNode::R", "" {
-		Properties70:  {
-			P: "d|X", "Number", "", "A", 0
-			P: "d|Y", "Number", "", "A", 0
-			P: "d|Z", "Number", "", "A", 0
-		}
-	}
-	AnimationCurve: 1020, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
-		}
-		KeyValueFloat: *5 {
-			a: 0,0,0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 5
-		}
-	}
-	AnimationCurve: 1021, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
-		}
-		KeyValueFloat: *5 {
-			a: 0,20,0,20,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 5
-		}
-	}
-	AnimationCurve: 1022, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
-		}
-		KeyValueFloat: *5 {
-			a: 0,0,0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 5
-		}
-	}
-	AnimationCurveNode: 1023, "AnimationCurveNode::T", "" {
-		Properties70:  {
-			P: "d|X", "Number", "", "A", 0
-			P: "d|Y", "Number", "", "A", 1
-			P: "d|Z", "Number", "", "A", 0
-		}
-	}
-	AnimationCurve: 1024, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *2 {
-			a: 0,46186158000
-		}
-		KeyValueFloat: *2 {
-			a: 0,1
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 2
-		}
-	}
-	AnimationCurve: 1025, "AnimationCurve::", "" {
-		Default: 1
-		KeyVer: 4009
-		KeyTime: *2 {
-			a: 0,46186158000
-		}
-		KeyValueFloat: *2 {
-			a: 1,1
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 2
-		}
-	}
-	AnimationCurve: 1026, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *2 {
-			a: 0,46186158000
-		}
-		KeyValueFloat: *2 {
-			a: 0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 2
-		}
-	}
-}
-Connections:  {
-	C: "OO", 1001, 0
-	C: "OO", 1002, 1001
-	C: "OO", 1003, 1002
-	C: "OO", 1004, 0
-	C: "OO", 1005, 1004
-	C: "OO", 1006, 1004
-	C: "OO", 1007, 1005
-	C: "OO", 1008, 1007
-	C: "OO", 1001, 1008
-	C: "OO", 1009, 1007
-	C: "OO", 1002, 1009
-	C: "OO", 1010, 1007
-	C: "OO", 1003, 1010
-	C: "OO", 1012, 1011
-	C: "OO", 1013, 1012
-	C: "OP", 1013, 1002, "Lcl Rotation"
-	C: "OP", 1014, 1013, "d|X"
-	C: "OP", 1015, 1013, "d|Y"
-	C: "OP", 1016, 1013, "d|Z"
-	C: "OO", 1018, 1017
-	C: "OO", 1019, 1018
-	C: "OP", 1019, 1002, "Lcl Rotation"
-	C: "OP", 1020, 1019, "d|X"
-	C: "OP", 1021, 1019, "d|Y"
-	C: "OP", 1022, 1019, "d|Z"
-	C: "OO", 1023, 1018
-	C: "OP", 1023, 1003, "Lcl Translation"
-	C: "OP", 1024, 1023, "d|X"
-	C: "OP", 1025, 1023, "d|Y"
-	C: "OP", 1026, 1023, "d|Z"
-}
-)FBX";
-
-inline const char* const json_clip_two
-    = R"JSON({"editor": {"clips": [{"id": 5, "name": "a", "animation": "idle", "start": 0, "end": 6}, {"id": 6, "name": "b", "animation": "run", "start": 10, "end": 30}]}})JSON";
-
 inline const char* const fbx_clip_root = R"FBX(; FBX 7.4.0 project file
 FBXHeaderExtension:  {
 	FBXHeaderVersion: 1003
@@ -7756,6 +7342,991 @@ Connections:  {
 
 inline const char* const json_clip_root
     = R"JSON({"editor": {"clips": [{"id": 5, "name": "cut", "animation": "idle", "start": 4, "end": 12, "rootmotion": "b2", "motionflags": 4294967295}, {"id": 6, "name": "x", "animation": "run", "start": 1, "end": 5, "rootmotion": "nobone", "motionflags": 4096}]}})JSON";
+
+inline const char* const fbx_att = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "CoordAxis", "int", "Integer", "", 0
+		P: "CoordAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1
+		P: "TimeMode", "enum", "", "", 11
+		P: "TimeProtocol", "enum", "", "", 2
+		P: "CustomFrameRate", "double", "Number", "", -1
+	}
+}
+Objects:  {
+	Model: 1001, "Model::b0", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1002, "Model::b1", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1003, "Model::b2", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1004, "Model::body", "Mesh" {
+		Version: 232
+		Properties70: 
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1005, "Geometry::body", "Mesh" {
+		Vertices: *24 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
+		}
+		PolygonVertexIndex: *12 {
+			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *36 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *24 {
+				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
+			}
+			UVIndex: *12 {
+				a: 0,1,2,3,4,5,6,7,8,9,10,11
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+				a: 0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Deformer: 1007, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 1008, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 0,1,2,3
+		}
+		Weights: *4 {
+			a: 1,1,0.33333333333333337,0.33333333333333337
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1009, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *8 {
+			a: 0,1,2,3,4,5,6,7
+		}
+		Weights: *8 {
+			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1010, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 4,5,6,7
+		}
+		Weights: *4 {
+			a: 0.33333333333333326,0.33333333333333326,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1006, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		MultiLayer: 0
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
+		}
+	}
+	AnimationStack: 1011, "AnimationStack::run", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1012, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1015, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1016, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,10,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationStack: 1017, "AnimationStack::idle", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1018, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1019, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1020, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,0,0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+	AnimationCurve: 1021, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,20,0,20,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+	AnimationCurve: 1022, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,0,0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+}
+Connections:  {
+	C: "OO", 1001, 0
+	C: "OO", 1002, 1001
+	C: "OO", 1003, 1002
+	C: "OO", 1004, 0
+	C: "OO", 1005, 1004
+	C: "OO", 1006, 1004
+	C: "OO", 1007, 1005
+	C: "OO", 1008, 1007
+	C: "OO", 1001, 1008
+	C: "OO", 1009, 1007
+	C: "OO", 1002, 1009
+	C: "OO", 1010, 1007
+	C: "OO", 1003, 1010
+	C: "OO", 1012, 1011
+	C: "OO", 1013, 1012
+	C: "OP", 1013, 1002, "Lcl Rotation"
+	C: "OP", 1014, 1013, "d|X"
+	C: "OP", 1015, 1013, "d|Y"
+	C: "OP", 1016, 1013, "d|Z"
+	C: "OO", 1018, 1017
+	C: "OO", 1019, 1018
+	C: "OP", 1019, 1002, "Lcl Rotation"
+	C: "OP", 1020, 1019, "d|X"
+	C: "OP", 1021, 1019, "d|Y"
+	C: "OP", 1022, 1019, "d|Z"
+}
+)FBX";
+
+inline const char* const json_att
+    = R"JSON({"editor": {"attachments": [{"name": "hand", "bone": "b2", "transform": "1 0 0 0 0 1 0 0 0 0 1 0 5 6 7 1"}, {"name": "far", "bone": "nobone", "transform": "1 2"}, {"name": "short", "bone": "b1", "transform": "1 2 3"}, {"name": "num", "bone": "b1", "transform": 5}, {"name": "spaced", "bone": "b1", "transform": "  2.5   0 0 0 0 2.5 0 0 0 0 2.5 0 1e1 -3 0.5 1  "}]}})JSON";
+
+inline const char* const fbx_mesh_rot = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "CoordAxis", "int", "Integer", "", 0
+		P: "CoordAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1
+		P: "TimeMode", "enum", "", "", 11
+		P: "TimeProtocol", "enum", "", "", 2
+		P: "CustomFrameRate", "double", "Number", "", -1
+	}
+}
+Objects:  {
+	Model: 1001, "Model::b0", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1002, "Model::b1", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1003, "Model::body", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 1, 2, 3
+			P: "Lcl Rotation", "Lcl Rotation", "", "A", 10, 30, 50
+			P: "Lcl Scaling", "Lcl Scaling", "", "A", 2, 2, 2
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1004, "Geometry::body", "Mesh" {
+		Vertices: *18 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0
+		}
+		PolygonVertexIndex: *8 {
+			a: 0,1,3,-3,2,3,5,-5
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *24 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+				a: 0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Deformer: 1006, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 1007, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *6 {
+			a: 0,1,2,3,4,5
+		}
+		Weights: *6 {
+			a: 1,1,0.5,0.5,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1008, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *6 {
+			a: 0,1,2,3,4,5
+		}
+		Weights: *6 {
+			a: 0,0,0.5,0.5,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1005, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		MultiLayer: 0
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
+		}
+	}
+	AnimationStack: 1009, "AnimationStack::wave", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1010, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1011, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1012, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1013, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,40,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+}
+Connections:  {
+	C: "OO", 1001, 0
+	C: "OO", 1002, 1001
+	C: "OO", 1003, 0
+	C: "OO", 1004, 1003
+	C: "OO", 1005, 1003
+	C: "OO", 1006, 1004
+	C: "OO", 1007, 1006
+	C: "OO", 1001, 1007
+	C: "OO", 1008, 1006
+	C: "OO", 1002, 1008
+	C: "OO", 1010, 1009
+	C: "OO", 1011, 1010
+	C: "OP", 1011, 1002, "Lcl Rotation"
+	C: "OP", 1012, 1011, "d|X"
+	C: "OP", 1013, 1011, "d|Y"
+	C: "OP", 1014, 1011, "d|Z"
+}
+)FBX";
+
+inline const char* const json_mesh_rot = R"JSON()JSON";
+
+inline const char* const fbx_clip_two = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "CoordAxis", "int", "Integer", "", 0
+		P: "CoordAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1
+		P: "TimeMode", "enum", "", "", 11
+		P: "TimeProtocol", "enum", "", "", 2
+		P: "CustomFrameRate", "double", "Number", "", -1
+	}
+}
+Objects:  {
+	Model: 1001, "Model::b0", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1002, "Model::b1", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1003, "Model::b2", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1004, "Model::body", "Mesh" {
+		Version: 232
+		Properties70: 
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1005, "Geometry::body", "Mesh" {
+		Vertices: *24 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
+		}
+		PolygonVertexIndex: *12 {
+			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *36 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *24 {
+				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
+			}
+			UVIndex: *12 {
+				a: 0,1,2,3,4,5,6,7,8,9,10,11
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+				a: 0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Deformer: 1007, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 1008, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 0,1,2,3
+		}
+		Weights: *4 {
+			a: 1,1,0.33333333333333337,0.33333333333333337
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1009, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *8 {
+			a: 0,1,2,3,4,5,6,7
+		}
+		Weights: *8 {
+			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1010, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 4,5,6,7
+		}
+		Weights: *4 {
+			a: 0.33333333333333326,0.33333333333333326,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1006, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		MultiLayer: 0
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
+		}
+	}
+	AnimationStack: 1011, "AnimationStack::run", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1012, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1015, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1016, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,10,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationStack: 1017, "AnimationStack::idle", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1018, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1019, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1020, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,0,0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+	AnimationCurve: 1021, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,20,0,20,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+	AnimationCurve: 1022, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *5 {
+			a: 0,11546539500,23093079000,34639618500,46186158000
+		}
+		KeyValueFloat: *5 {
+			a: 0,0,0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 5
+		}
+	}
+	AnimationCurveNode: 1023, "AnimationCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 1
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1024, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 0,1
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+	AnimationCurve: 1025, "AnimationCurve::", "" {
+		Default: 1
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 1,1
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+	AnimationCurve: 1026, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+}
+Connections:  {
+	C: "OO", 1001, 0
+	C: "OO", 1002, 1001
+	C: "OO", 1003, 1002
+	C: "OO", 1004, 0
+	C: "OO", 1005, 1004
+	C: "OO", 1006, 1004
+	C: "OO", 1007, 1005
+	C: "OO", 1008, 1007
+	C: "OO", 1001, 1008
+	C: "OO", 1009, 1007
+	C: "OO", 1002, 1009
+	C: "OO", 1010, 1007
+	C: "OO", 1003, 1010
+	C: "OO", 1012, 1011
+	C: "OO", 1013, 1012
+	C: "OP", 1013, 1002, "Lcl Rotation"
+	C: "OP", 1014, 1013, "d|X"
+	C: "OP", 1015, 1013, "d|Y"
+	C: "OP", 1016, 1013, "d|Z"
+	C: "OO", 1018, 1017
+	C: "OO", 1019, 1018
+	C: "OP", 1019, 1002, "Lcl Rotation"
+	C: "OP", 1020, 1019, "d|X"
+	C: "OP", 1021, 1019, "d|Y"
+	C: "OP", 1022, 1019, "d|Z"
+	C: "OO", 1023, 1018
+	C: "OP", 1023, 1003, "Lcl Translation"
+	C: "OP", 1024, 1023, "d|X"
+	C: "OP", 1025, 1023, "d|Y"
+	C: "OP", 1026, 1023, "d|Z"
+}
+)FBX";
+
+inline const char* const json_clip_two
+    = R"JSON({"editor": {"clips": [{"id": 5, "name": "a", "animation": "idle", "start": 0, "end": 6}, {"id": 6, "name": "b", "animation": "run", "start": 10, "end": 30}]}})JSON";
 
 inline const char* const fbx_clip_loop = R"FBX(; FBX 7.4.0 project file
 FBXHeaderExtension:  {
@@ -9842,7 +10413,7 @@ Connections:  {
 inline const char* const json_loop_morph
     = R"JSON({"editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 2, "end": 20, "matchloop": true}]}})JSON";
 
-inline const char* const fbx_att = R"FBX(; FBX 7.4.0 project file
+inline const char* const fbx_loop_morph_end = R"FBX(; FBX 7.4.0 project file
 FBXHeaderExtension:  {
 	FBXHeaderVersion: 1003
 	FBXVersion: 7400
@@ -9879,26 +10450,18 @@ Objects:  {
 		Shading: T
 		Culling: "CullingOff"
 	}
-	Model: 1003, "Model::b2", "LimbNode" {
-		Version: 232
-		Properties70:  {
-			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
-		}
-		Shading: T
-		Culling: "CullingOff"
-	}
-	Model: 1004, "Model::body", "Mesh" {
+	Model: 1003, "Model::body", "Mesh" {
 		Version: 232
 		Properties70: 
 		Shading: T
 		Culling: "CullingOff"
 	}
-	Geometry: 1005, "Geometry::body", "Mesh" {
-		Vertices: *24 {
-			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
+	Geometry: 1004, "Geometry::body", "Mesh" {
+		Vertices: *1806 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0,-0.5,4,0,0.5,4,0,-0.5,5,0,0.5,5,0,-0.5,6,0,0.5,6,0,-0.5,7,0,0.5,7,0,-0.5,8,0,0.5,8,0,-0.5,9,0,0.5,9,0,-0.5,10,0,0.5,10,0,-0.5,11,0,0.5,11,0,-0.5,12,0,0.5,12,0,-0.5,13,0,0.5,13,0,-0.5,14,0,0.5,14,0,-0.5,15,0,0.5,15,0,-0.5,16,0,0.5,16,0,-0.5,17,0,0.5,17,0,-0.5,18,0,0.5,18,0,-0.5,19,0,0.5,19,0,-0.5,20,0,0.5,20,0,-0.5,21,0,0.5,21,0,-0.5,22,0,0.5,22,0,-0.5,23,0,0.5,23,0,-0.5,24,0,0.5,24,0,-0.5,25,0,0.5,25,0,-0.5,26,0,0.5,26,0,-0.5,27,0,0.5,27,0,-0.5,28,0,0.5,28,0,-0.5,29,0,0.5,29,0,-0.5,30,0,0.5,30,0,-0.5,31,0,0.5,31,0,-0.5,32,0,0.5,32,0,-0.5,33,0,0.5,33,0,-0.5,34,0,0.5,34,0,-0.5,35,0,0.5,35,0,-0.5,36,0,0.5,36,0,-0.5,37,0,0.5,37,0,-0.5,38,0,0.5,38,0,-0.5,39,0,0.5,39,0,-0.5,40,0,0.5,40,0,-0.5,41,0,0.5,41,0,-0.5,42,0,0.5,42,0,-0.5,43,0,0.5,43,0,-0.5,44,0,0.5,44,0,-0.5,45,0,0.5,45,0,-0.5,46,0,0.5,46,0,-0.5,47,0,0.5,47,0,-0.5,48,0,0.5,48,0,-0.5,49,0,0.5,49,0,-0.5,50,0,0.5,50,0,-0.5,51,0,0.5,51,0,-0.5,52,0,0.5,52,0,-0.5,53,0,0.5,53,0,-0.5,54,0,0.5,54,0,-0.5,55,0,0.5,55,0,-0.5,56,0,0.5,56,0,-0.5,57,0,0.5,57,0,-0.5,58,0,0.5,58,0,-0.5,59,0,0.5,59,0,-0.5,60,0,0.5,60,0,-0.5,61,0,0.5,61,0,-0.5,62,0,0.5,62,0,-0.5,63,0,0.5,63,0,-0.5,64,0,0.5,64,0,-0.5,65,0,0.5,65,0,-0.5,66,0,0.5,66,0,-0.5,67,0,0.5,67,0,-0.5,68,0,0.5,68,0,-0.5,69,0,0.5,69,0,-0.5,70,0,0.5,70,0,-0.5,71,0,0.5,71,0,-0.5,72,0,0.5,72,0,-0.5,73,0,0.5,73,0,-0.5,74,0,0.5,74,0,-0.5,75,0,0.5,75,0,-0.5,76,0,0.5,76,0,-0.5,77,0,0.5,77,0,-0.5,78,0,0.5,78,0,-0.5,79,0,0.5,79,0,-0.5,80,0,0.5,80,0,-0.5,81,0,0.5,81,0,-0.5,82,0,0.5,82,0,-0.5,83,0,0.5,83,0,-0.5,84,0,0.5,84,0,-0.5,85,0,0.5,85,0,-0.5,86,0,0.5,86,0,-0.5,87,0,0.5,87,0,-0.5,88,0,0.5,88,0,-0.5,89,0,0.5,89,0,-0.5,90,0,0.5,90,0,-0.5,91,0,0.5,91,0,-0.5,92,0,0.5,92,0,-0.5,93,0,0.5,93,0,-0.5,94,0,0.5,94,0,-0.5,95,0,0.5,95,0,-0.5,96,0,0.5,96,0,-0.5,97,0,0.5,97,0,-0.5,98,0,0.5,98,0,-0.5,99,0,0.5,99,0,-0.5,100,0,0.5,100,0,-0.5,101,0,0.5,101,0,-0.5,102,0,0.5,102,0,-0.5,103,0,0.5,103,0,-0.5,104,0,0.5,104,0,-0.5,105,0,0.5,105,0,-0.5,106,0,0.5,106,0,-0.5,107,0,0.5,107,0,-0.5,108,0,0.5,108,0,-0.5,109,0,0.5,109,0,-0.5,110,0,0.5,110,0,-0.5,111,0,0.5,111,0,-0.5,112,0,0.5,112,0,-0.5,113,0,0.5,113,0,-0.5,114,0,0.5,114,0,-0.5,115,0,0.5,115,0,-0.5,116,0,0.5,116,0,-0.5,117,0,0.5,117,0,-0.5,118,0,0.5,118,0,-0.5,119,0,0.5,119,0,-0.5,120,0,0.5,120,0,-0.5,121,0,0.5,121,0,-0.5,122,0,0.5,122,0,-0.5,123,0,0.5,123,0,-0.5,124,0,0.5,124,0,-0.5,125,0,0.5,125,0,-0.5,126,0,0.5,126,0,-0.5,127,0,0.5,127,0,-0.5,128,0,0.5,128,0,-0.5,129,0,0.5,129,0,-0.5,130,0,0.5,130,0,-0.5,131,0,0.5,131,0,-0.5,132,0,0.5,132,0,-0.5,133,0,0.5,133,0,-0.5,134,0,0.5,134,0,-0.5,135,0,0.5,135,0,-0.5,136,0,0.5,136,0,-0.5,137,0,0.5,137,0,-0.5,138,0,0.5,138,0,-0.5,139,0,0.5,139,0,-0.5,140,0,0.5,140,0,-0.5,141,0,0.5,141,0,-0.5,142,0,0.5,142,0,-0.5,143,0,0.5,143,0,-0.5,144,0,0.5,144,0,-0.5,145,0,0.5,145,0,-0.5,146,0,0.5,146,0,-0.5,147,0,0.5,147,0,-0.5,148,0,0.5,148,0,-0.5,149,0,0.5,149,0,-0.5,150,0,0.5,150,0,-0.5,151,0,0.5,151,0,-0.5,152,0,0.5,152,0,-0.5,153,0,0.5,153,0,-0.5,154,0,0.5,154,0,-0.5,155,0,0.5,155,0,-0.5,156,0,0.5,156,0,-0.5,157,0,0.5,157,0,-0.5,158,0,0.5,158,0,-0.5,159,0,0.5,159,0,-0.5,160,0,0.5,160,0,-0.5,161,0,0.5,161,0,-0.5,162,0,0.5,162,0,-0.5,163,0,0.5,163,0,-0.5,164,0,0.5,164,0,-0.5,165,0,0.5,165,0,-0.5,166,0,0.5,166,0,-0.5,167,0,0.5,167,0,-0.5,168,0,0.5,168,0,-0.5,169,0,0.5,169,0,-0.5,170,0,0.5,170,0,-0.5,171,0,0.5,171,0,-0.5,172,0,0.5,172,0,-0.5,173,0,0.5,173,0,-0.5,174,0,0.5,174,0,-0.5,175,0,0.5,175,0,-0.5,176,0,0.5,176,0,-0.5,177,0,0.5,177,0,-0.5,178,0,0.5,178,0,-0.5,179,0,0.5,179,0,-0.5,180,0,0.5,180,0,-0.5,181,0,0.5,181,0,-0.5,182,0,0.5,182,0,-0.5,183,0,0.5,183,0,-0.5,184,0,0.5,184,0,-0.5,185,0,0.5,185,0,-0.5,186,0,0.5,186,0,-0.5,187,0,0.5,187,0,-0.5,188,0,0.5,188,0,-0.5,189,0,0.5,189,0,-0.5,190,0,0.5,190,0,-0.5,191,0,0.5,191,0,-0.5,192,0,0.5,192,0,-0.5,193,0,0.5,193,0,-0.5,194,0,0.5,194,0,-0.5,195,0,0.5,195,0,-0.5,196,0,0.5,196,0,-0.5,197,0,0.5,197,0,-0.5,198,0,0.5,198,0,-0.5,199,0,0.5,199,0,-0.5,200,0,0.5,200,0,-0.5,201,0,0.5,201,0,-0.5,202,0,0.5,202,0,-0.5,203,0,0.5,203,0,-0.5,204,0,0.5,204,0,-0.5,205,0,0.5,205,0,-0.5,206,0,0.5,206,0,-0.5,207,0,0.5,207,0,-0.5,208,0,0.5,208,0,-0.5,209,0,0.5,209,0,-0.5,210,0,0.5,210,0,-0.5,211,0,0.5,211,0,-0.5,212,0,0.5,212,0,-0.5,213,0,0.5,213,0,-0.5,214,0,0.5,214,0,-0.5,215,0,0.5,215,0,-0.5,216,0,0.5,216,0,-0.5,217,0,0.5,217,0,-0.5,218,0,0.5,218,0,-0.5,219,0,0.5,219,0,-0.5,220,0,0.5,220,0,-0.5,221,0,0.5,221,0,-0.5,222,0,0.5,222,0,-0.5,223,0,0.5,223,0,-0.5,224,0,0.5,224,0,-0.5,225,0,0.5,225,0,-0.5,226,0,0.5,226,0,-0.5,227,0,0.5,227,0,-0.5,228,0,0.5,228,0,-0.5,229,0,0.5,229,0,-0.5,230,0,0.5,230,0,-0.5,231,0,0.5,231,0,-0.5,232,0,0.5,232,0,-0.5,233,0,0.5,233,0,-0.5,234,0,0.5,234,0,-0.5,235,0,0.5,235,0,-0.5,236,0,0.5,236,0,-0.5,237,0,0.5,237,0,-0.5,238,0,0.5,238,0,-0.5,239,0,0.5,239,0,-0.5,240,0,0.5,240,0,-0.5,241,0,0.5,241,0,-0.5,242,0,0.5,242,0,-0.5,243,0,0.5,243,0,-0.5,244,0,0.5,244,0,-0.5,245,0,0.5,245,0,-0.5,246,0,0.5,246,0,-0.5,247,0,0.5,247,0,-0.5,248,0,0.5,248,0,-0.5,249,0,0.5,249,0,-0.5,250,0,0.5,250,0,-0.5,251,0,0.5,251,0,-0.5,252,0,0.5,252,0,-0.5,253,0,0.5,253,0,-0.5,254,0,0.5,254,0,-0.5,255,0,0.5,255,0,-0.5,256,0,0.5,256,0,-0.5,257,0,0.5,257,0,-0.5,258,0,0.5,258,0,-0.5,259,0,0.5,259,0,-0.5,260,0,0.5,260,0,-0.5,261,0,0.5,261,0,-0.5,262,0,0.5,262,0,-0.5,263,0,0.5,263,0,-0.5,264,0,0.5,264,0,-0.5,265,0,0.5,265,0,-0.5,266,0,0.5,266,0,-0.5,267,0,0.5,267,0,-0.5,268,0,0.5,268,0,-0.5,269,0,0.5,269,0,-0.5,270,0,0.5,270,0,-0.5,271,0,0.5,271,0,-0.5,272,0,0.5,272,0,-0.5,273,0,0.5,273,0,-0.5,274,0,0.5,274,0,-0.5,275,0,0.5,275,0,-0.5,276,0,0.5,276,0,-0.5,277,0,0.5,277,0,-0.5,278,0,0.5,278,0,-0.5,279,0,0.5,279,0,-0.5,280,0,0.5,280,0,-0.5,281,0,0.5,281,0,-0.5,282,0,0.5,282,0,-0.5,283,0,0.5,283,0,-0.5,284,0,0.5,284,0,-0.5,285,0,0.5,285,0,-0.5,286,0,0.5,286,0,-0.5,287,0,0.5,287,0,-0.5,288,0,0.5,288,0,-0.5,289,0,0.5,289,0,-0.5,290,0,0.5,290,0,-0.5,291,0,0.5,291,0,-0.5,292,0,0.5,292,0,-0.5,293,0,0.5,293,0,-0.5,294,0,0.5,294,0,-0.5,295,0,0.5,295,0,-0.5,296,0,0.5,296,0,-0.5,297,0,0.5,297,0,-0.5,298,0,0.5,298,0,-0.5,299,0,0.5,299,0,-0.5,300,0,0.5,300,0
 		}
-		PolygonVertexIndex: *12 {
-			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
+		PolygonVertexIndex: *1200 {
+			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7,6,7,9,-9,8,9,11,-11,10,11,13,-13,12,13,15,-15,14,15,17,-17,16,17,19,-19,18,19,21,-21,20,21,23,-23,22,23,25,-25,24,25,27,-27,26,27,29,-29,28,29,31,-31,30,31,33,-33,32,33,35,-35,34,35,37,-37,36,37,39,-39,38,39,41,-41,40,41,43,-43,42,43,45,-45,44,45,47,-47,46,47,49,-49,48,49,51,-51,50,51,53,-53,52,53,55,-55,54,55,57,-57,56,57,59,-59,58,59,61,-61,60,61,63,-63,62,63,65,-65,64,65,67,-67,66,67,69,-69,68,69,71,-71,70,71,73,-73,72,73,75,-75,74,75,77,-77,76,77,79,-79,78,79,81,-81,80,81,83,-83,82,83,85,-85,84,85,87,-87,86,87,89,-89,88,89,91,-91,90,91,93,-93,92,93,95,-95,94,95,97,-97,96,97,99,-99,98,99,101,-101,100,101,103,-103,102,103,105,-105,104,105,107,-107,106,107,109,-109,108,109,111,-111,110,111,113,-113,112,113,115,-115,114,115,117,-117,116,117,119,-119,118,119,121,-121,120,121,123,-123,122,123,125,-125,124,125,127,-127,126,127,129,-129,128,129,131,-131,130,131,133,-133,132,133,135,-135,134,135,137,-137,136,137,139,-139,138,139,141,-141,140,141,143,-143,142,143,145,-145,144,145,147,-147,146,147,149,-149,148,149,151,-151,150,151,153,-153,152,153,155,-155,154,155,157,-157,156,157,159,-159,158,159,161,-161,160,161,163,-163,162,163,165,-165,164,165,167,-167,166,167,169,-169,168,169,171,-171,170,171,173,-173,172,173,175,-175,174,175,177,-177,176,177,179,-179,178,179,181,-181,180,181,183,-183,182,183,185,-185,184,185,187,-187,186,187,189,-189,188,189,191,-191,190,191,193,-193,192,193,195,-195,194,195,197,-197,196,197,199,-199,198,199,201,-201,200,201,203,-203,202,203,205,-205,204,205,207,-207,206,207,209,-209,208,209,211,-211,210,211,213,-213,212,213,215,-215,214,215,217,-217,216,217,219,-219,218,219,221,-221,220,221,223,-223,222,223,225,-225,224,225,227,-227,226,227,229,-229,228,229,231,-231,230,231,233,-233,232,233,235,-235,234,235,237,-237,236,237,239,-239,238,239,241,-241,240,241,243,-243,242,243,245,-245,244,245,247,-247,246,247,249,-249,248,249,251,-251,250,251,253,-253,252,253,255,-255,254,255,257,-257,256,257,259,-259,258,259,261,-261,260,261,263,-263,262,263,265,-265,264,265,267,-267,266,267,269,-269,268,269,271,-271,270,271,273,-273,272,273,275,-275,274,275,277,-277,276,277,279,-279,278,279,281,-281,280,281,283,-283,282,283,285,-285,284,285,287,-287,286,287,289,-289,288,289,291,-291,290,291,293,-293,292,293,295,-295,294,295,297,-297,296,297,299,-299,298,299,301,-301,300,301,303,-303,302,303,305,-305,304,305,307,-307,306,307,309,-309,308,309,311,-311,310,311,313,-313,312,313,315,-315,314,315,317,-317,316,317,319,-319,318,319,321,-321,320,321,323,-323,322,323,325,-325,324,325,327,-327,326,327,329,-329,328,329,331,-331,330,331,333,-333,332,333,335,-335,334,335,337,-337,336,337,339,-339,338,339,341,-341,340,341,343,-343,342,343,345,-345,344,345,347,-347,346,347,349,-349,348,349,351,-351,350,351,353,-353,352,353,355,-355,354,355,357,-357,356,357,359,-359,358,359,361,-361,360,361,363,-363,362,363,365,-365,364,365,367,-367,366,367,369,-369,368,369,371,-371,370,371,373,-373,372,373,375,-375,374,375,377,-377,376,377,379,-379,378,379,381,-381,380,381,383,-383,382,383,385,-385,384,385,387,-387,386,387,389,-389,388,389,391,-391,390,391,393,-393,392,393,395,-395,394,395,397,-397,396,397,399,-399,398,399,401,-401,400,401,403,-403,402,403,405,-405,404,405,407,-407,406,407,409,-409,408,409,411,-411,410,411,413,-413,412,413,415,-415,414,415,417,-417,416,417,419,-419,418,419,421,-421,420,421,423,-423,422,423,425,-425,424,425,427,-427,426,427,429,-429,428,429,431,-431,430,431,433,-433,432,433,435,-435,434,435,437,-437,436,437,439,-439,438,439,441,-441,440,441,443,-443,442,443,445,-445,444,445,447,-447,446,447,449,-449,448,449,451,-451,450,451,453,-453,452,453,455,-455,454,455,457,-457,456,457,459,-459,458,459,461,-461,460,461,463,-463,462,463,465,-465,464,465,467,-467,466,467,469,-469,468,469,471,-471,470,471,473,-473,472,473,475,-475,474,475,477,-477,476,477,479,-479,478,479,481,-481,480,481,483,-483,482,483,485,-485,484,485,487,-487,486,487,489,-489,488,489,491,-491,490,491,493,-493,492,493,495,-495,494,495,497,-497,496,497,499,-499,498,499,501,-501,500,501,503,-503,502,503,505,-505,504,505,507,-507,506,507,509,-509,508,509,511,-511,510,511,513,-513,512,513,515,-515,514,515,517,-517,516,517,519,-519,518,519,521,-521,520,521,523,-523,522,523,525,-525,524,525,527,-527,526,527,529,-529,528,529,531,-531,530,531,533,-533,532,533,535,-535,534,535,537,-537,536,537,539,-539,538,539,541,-541,540,541,543,-543,542,543,545,-545,544,545,547,-547,546,547,549,-549,548,549,551,-551,550,551,553,-553,552,553,555,-555,554,555,557,-557,556,557,559,-559,558,559,561,-561,560,561,563,-563,562,563,565,-565,564,565,567,-567,566,567,569,-569,568,569,571,-571,570,571,573,-573,572,573,575,-575,574,575,577,-577,576,577,579,-579,578,579,581,-581,580,581,583,-583,582,583,585,-585,584,585,587,-587,586,587,589,-589,588,589,591,-591,590,591,593,-593,592,593,595,-595,594,595,597,-597,596,597,599,-599,598,599,601,-601
 		}
 		GeometryVersion: 124
 		LayerElementNormal: 0 {
@@ -9906,8 +10469,8 @@ Objects:  {
 			Name: ""
 			MappingInformationType: "ByPolygonVertex"
 			ReferenceInformationType: "Direct"
-			Normals: *36 {
-				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			Normals: *3600 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
 			}
 		}
 		LayerElementUV: 0 {
@@ -9915,11 +10478,11 @@ Objects:  {
 			Name: ""
 			MappingInformationType: "ByPolygonVertex"
 			ReferenceInformationType: "IndexToDirect"
-			UV: *24 {
-				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
+			UV: *2400 {
+				a: 0,0,1,0,1,0.0033333333333333335,0,0.0033333333333333335,0,0.0033333333333333335,1,0.0033333333333333335,1,0.006666666666666667,0,0.006666666666666667,0,0.006666666666666667,1,0.006666666666666667,1,0.01,0,0.01,0,0.01,1,0.01,1,0.013333333333333334,0,0.013333333333333334,0,0.013333333333333334,1,0.013333333333333334,1,0.016666666666666666,0,0.016666666666666666,0,0.016666666666666666,1,0.016666666666666666,1,0.02,0,0.02,0,0.02,1,0.02,1,0.023333333333333334,0,0.023333333333333334,0,0.023333333333333334,1,0.023333333333333334,1,0.02666666666666667,0,0.02666666666666667,0,0.02666666666666667,1,0.02666666666666667,1,0.03,0,0.03,0,0.03,1,0.03,1,0.03333333333333333,0,0.03333333333333333,0,0.03333333333333333,1,0.03333333333333333,1,0.03666666666666667,0,0.03666666666666667,0,0.03666666666666667,1,0.03666666666666667,1,0.04,0,0.04,0,0.04,1,0.04,1,0.043333333333333335,0,0.043333333333333335,0,0.043333333333333335,1,0.043333333333333335,1,0.04666666666666667,0,0.04666666666666667,0,0.04666666666666667,1,0.04666666666666667,1,0.05,0,0.05,0,0.05,1,0.05,1,0.05333333333333334,0,0.05333333333333334,0,0.05333333333333334,1,0.05333333333333334,1,0.056666666666666664,0,0.056666666666666664,0,0.056666666666666664,1,0.056666666666666664,1,0.06,0,0.06,0,0.06,1,0.06,1,0.06333333333333334,0,0.06333333333333334,0,0.06333333333333334,1,0.06333333333333334,1,0.06666666666666667,0,0.06666666666666667,0,0.06666666666666667,1,0.06666666666666667,1,0.07,0,0.07,0,0.07,1,0.07,1,0.07333333333333333,0,0.07333333333333333,0,0.07333333333333333,1,0.07333333333333333,1,0.07666666666666666,0,0.07666666666666666,0,0.07666666666666666,1,0.07666666666666666,1,0.08,0,0.08,0,0.08,1,0.08,1,0.08333333333333333,0,0.08333333333333333,0,0.08333333333333333,1,0.08333333333333333,1,0.08666666666666667,0,0.08666666666666667,0,0.08666666666666667,1,0.08666666666666667,1,0.09,0,0.09,0,0.09,1,0.09,1,0.09333333333333334,0,0.09333333333333334,0,0.09333333333333334,1,0.09333333333333334,1,0.09666666666666666,0,0.09666666666666666,0,0.09666666666666666,1,0.09666666666666666,1,0.1,0,0.1,0,0.1,1,0.1,1,0.10333333333333333,0,0.10333333333333333,0,0.10333333333333333,1,0.10333333333333333,1,0.10666666666666667,0,0.10666666666666667,0,0.10666666666666667,1,0.10666666666666667,1,0.11,0,0.11,0,0.11,1,0.11,1,0.11333333333333333,0,0.11333333333333333,0,0.11333333333333333,1,0.11333333333333333,1,0.11666666666666667,0,0.11666666666666667,0,0.11666666666666667,1,0.11666666666666667,1,0.12,0,0.12,0,0.12,1,0.12,1,0.12333333333333334,0,0.12333333333333334,0,0.12333333333333334,1,0.12333333333333334,1,0.12666666666666668,0,0.12666666666666668,0,0.12666666666666668,1,0.12666666666666668,1,0.13,0,0.13,0,0.13,1,0.13,1,0.13333333333333333,0,0.13333333333333333,0,0.13333333333333333,1,0.13333333333333333,1,0.13666666666666666,0,0.13666666666666666,0,0.13666666666666666,1,0.13666666666666666,1,0.14,0,0.14,0,0.14,1,0.14,1,0.14333333333333334,0,0.14333333333333334,0,0.14333333333333334,1,0.14333333333333334,1,0.14666666666666667,0,0.14666666666666667,0,0.14666666666666667,1,0.14666666666666667,1,0.15,0,0.15,0,0.15,1,0.15,1,0.15333333333333332,0,0.15333333333333332,0,0.15333333333333332,1,0.15333333333333332,1,0.15666666666666668,0,0.15666666666666668,0,0.15666666666666668,1,0.15666666666666668,1,0.16,0,0.16,0,0.16,1,0.16,1,0.16333333333333333,0,0.16333333333333333,0,0.16333333333333333,1,0.16333333333333333,1,0.16666666666666666,0,0.16666666666666666,0,0.16666666666666666,1,0.16666666666666666,1,0.17,0,0.17,0,0.17,1,0.17,1,0.17333333333333334,0,0.17333333333333334,0,0.17333333333333334,1,0.17333333333333334,1,0.17666666666666667,0,0.17666666666666667,0,0.17666666666666667,1,0.17666666666666667,1,0.18,0,0.18,0,0.18,1,0.18,1,0.18333333333333332,0,0.18333333333333332,0,0.18333333333333332,1,0.18333333333333332,1,0.18666666666666668,0,0.18666666666666668,0,0.18666666666666668,1,0.18666666666666668,1,0.19,0,0.19,0,0.19,1,0.19,1,0.19333333333333333,0,0.19333333333333333,0,0.19333333333333333,1,0.19333333333333333,1,0.19666666666666666,0,0.19666666666666666,0,0.19666666666666666,1,0.19666666666666666,1,0.2,0,0.2,0,0.2,1,0.2,1,0.20333333333333334,0,0.20333333333333334,0,0.20333333333333334,1,0.20333333333333334,1,0.20666666666666667,0,0.20666666666666667,0,0.20666666666666667,1,0.20666666666666667,1,0.21,0,0.21,0,0.21,1,0.21,1,0.21333333333333335,0,0.21333333333333335,0,0.21333333333333335,1,0.21333333333333335,1,0.21666666666666667,0,0.21666666666666667,0,0.21666666666666667,1,0.21666666666666667,1,0.22,0,0.22,0,0.22,1,0.22,1,0.22333333333333333,0,0.22333333333333333,0,0.22333333333333333,1,0.22333333333333333,1,0.22666666666666666,0,0.22666666666666666,0,0.22666666666666666,1,0.22666666666666666,1,0.23,0,0.23,0,0.23,1,0.23,1,0.23333333333333334,0,0.23333333333333334,0,0.23333333333333334,1,0.23333333333333334,1,0.23666666666666666,0,0.23666666666666666,0,0.23666666666666666,1,0.23666666666666666,1,0.24,0,0.24,0,0.24,1,0.24,1,0.24333333333333335,0,0.24333333333333335,0,0.24333333333333335,1,0.24333333333333335,1,0.24666666666666667,0,0.24666666666666667,0,0.24666666666666667,1,0.24666666666666667,1,0.25,0,0.25,0,0.25,1,0.25,1,0.25333333333333335,0,0.25333333333333335,0,0.25333333333333335,1,0.25333333333333335,1,0.25666666666666665,0,0.25666666666666665,0,0.25666666666666665,1,0.25666666666666665,1,0.26,0,0.26,0,0.26,1,0.26,1,0.2633333333333333,0,0.2633333333333333,0,0.2633333333333333,1,0.2633333333333333,1,0.26666666666666666,0,0.26666666666666666,0,0.26666666666666666,1,0.26666666666666666,1,0.27,0,0.27,0,0.27,1,0.27,1,0.2733333333333333,0,0.2733333333333333,0,0.2733333333333333,1,0.2733333333333333,1,0.27666666666666667,0,0.27666666666666667,0,0.27666666666666667,1,0.27666666666666667,1,0.28,0,0.28,0,0.28,1,0.28,1,0.2833333333333333,0,0.2833333333333333,0,0.2833333333333333,1,0.2833333333333333,1,0.2866666666666667,0,0.2866666666666667,0,0.2866666666666667,1,0.2866666666666667,1,0.29,0,0.29,0,0.29,1,0.29,1,0.29333333333333333,0,0.29333333333333333,0,0.29333333333333333,1,0.29333333333333333,1,0.2966666666666667,0,0.2966666666666667,0,0.2966666666666667,1,0.2966666666666667,1,0.3,0,0.3,0,0.3,1,0.3,1,0.30333333333333334,0,0.30333333333333334,0,0.30333333333333334,1,0.30333333333333334,1,0.30666666666666664,0,0.30666666666666664,0,0.30666666666666664,1,0.30666666666666664,1,0.31,0,0.31,0,0.31,1,0.31,1,0.31333333333333335,0,0.31333333333333335,0,0.31333333333333335,1,0.31333333333333335,1,0.31666666666666665,0,0.31666666666666665,0,0.31666666666666665,1,0.31666666666666665,1,0.32,0,0.32,0,0.32,1,0.32,1,0.3233333333333333,0,0.3233333333333333,0,0.3233333333333333,1,0.3233333333333333,1,0.32666666666666666,0,0.32666666666666666,0,0.32666666666666666,1,0.32666666666666666,1,0.33,0,0.33,0,0.33,1,0.33,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.33666666666666667,0,0.33666666666666667,0,0.33666666666666667,1,0.33666666666666667,1,0.34,0,0.34,0,0.34,1,0.34,1,0.3433333333333333,0,0.3433333333333333,0,0.3433333333333333,1,0.3433333333333333,1,0.3466666666666667,0,0.3466666666666667,0,0.3466666666666667,1,0.3466666666666667,1,0.35,0,0.35,0,0.35,1,0.35,1,0.35333333333333333,0,0.35333333333333333,0,0.35333333333333333,1,0.35333333333333333,1,0.3566666666666667,0,0.3566666666666667,0,0.3566666666666667,1,0.3566666666666667,1,0.36,0,0.36,0,0.36,1,0.36,1,0.36333333333333334,0,0.36333333333333334,0,0.36333333333333334,1,0.36333333333333334,1,0.36666666666666664,0,0.36666666666666664,0,0.36666666666666664,1,0.36666666666666664,1,0.37,0,0.37,0,0.37,1,0.37,1,0.37333333333333335,0,0.37333333333333335,0,0.37333333333333335,1,0.37333333333333335,1,0.37666666666666665,0,0.37666666666666665,0,0.37666666666666665,1,0.37666666666666665,1,0.38,0,0.38,0,0.38,1,0.38,1,0.38333333333333336,0,0.38333333333333336,0,0.38333333333333336,1,0.38333333333333336,1,0.38666666666666666,0,0.38666666666666666,0,0.38666666666666666,1,0.38666666666666666,1,0.39,0,0.39,0,0.39,1,0.39,1,0.3933333333333333,0,0.3933333333333333,0,0.3933333333333333,1,0.3933333333333333,1,0.39666666666666667,0,0.39666666666666667,0,0.39666666666666667,1,0.39666666666666667,1,0.4,0,0.4,0,0.4,1,0.4,1,0.4033333333333333,0,0.4033333333333333,0,0.4033333333333333,1,0.4033333333333333,1,0.4066666666666667,0,0.4066666666666667,0,0.4066666666666667,1,0.4066666666666667,1,0.41,0,0.41,0,0.41,1,0.41,1,0.41333333333333333,0,0.41333333333333333,0,0.41333333333333333,1,0.41333333333333333,1,0.4166666666666667,0,0.4166666666666667,0,0.4166666666666667,1,0.4166666666666667,1,0.42,0,0.42,0,0.42,1,0.42,1,0.42333333333333334,0,0.42333333333333334,0,0.42333333333333334,1,0.42333333333333334,1,0.4266666666666667,0,0.4266666666666667,0,0.4266666666666667,1,0.4266666666666667,1,0.43,0,0.43,0,0.43,1,0.43,1,0.43333333333333335,0,0.43333333333333335,0,0.43333333333333335,1,0.43333333333333335,1,0.43666666666666665,0,0.43666666666666665,0,0.43666666666666665,1,0.43666666666666665,1,0.44,0,0.44,0,0.44,1,0.44,1,0.44333333333333336,0,0.44333333333333336,0,0.44333333333333336,1,0.44333333333333336,1,0.44666666666666666,0,0.44666666666666666,0,0.44666666666666666,1,0.44666666666666666,1,0.45,0,0.45,0,0.45,1,0.45,1,0.4533333333333333,0,0.4533333333333333,0,0.4533333333333333,1,0.4533333333333333,1,0.45666666666666667,0,0.45666666666666667,0,0.45666666666666667,1,0.45666666666666667,1,0.46,0,0.46,0,0.46,1,0.46,1,0.4633333333333333,0,0.4633333333333333,0,0.4633333333333333,1,0.4633333333333333,1,0.4666666666666667,0,0.4666666666666667,0,0.4666666666666667,1,0.4666666666666667,1,0.47,0,0.47,0,0.47,1,0.47,1,0.47333333333333333,0,0.47333333333333333,0,0.47333333333333333,1,0.47333333333333333,1,0.4766666666666667,0,0.4766666666666667,0,0.4766666666666667,1,0.4766666666666667,1,0.48,0,0.48,0,0.48,1,0.48,1,0.48333333333333334,0,0.48333333333333334,0,0.48333333333333334,1,0.48333333333333334,1,0.4866666666666667,0,0.4866666666666667,0,0.4866666666666667,1,0.4866666666666667,1,0.49,0,0.49,0,0.49,1,0.49,1,0.49333333333333335,0,0.49333333333333335,0,0.49333333333333335,1,0.49333333333333335,1,0.49666666666666665,0,0.49666666666666665,0,0.49666666666666665,1,0.49666666666666665,1,0.5,0,0.5,0,0.5,1,0.5,1,0.5033333333333333,0,0.5033333333333333,0,0.5033333333333333,1,0.5033333333333333,1,0.5066666666666667,0,0.5066666666666667,0,0.5066666666666667,1,0.5066666666666667,1,0.51,0,0.51,0,0.51,1,0.51,1,0.5133333333333333,0,0.5133333333333333,0,0.5133333333333333,1,0.5133333333333333,1,0.5166666666666667,0,0.5166666666666667,0,0.5166666666666667,1,0.5166666666666667,1,0.52,0,0.52,0,0.52,1,0.52,1,0.5233333333333333,0,0.5233333333333333,0,0.5233333333333333,1,0.5233333333333333,1,0.5266666666666666,0,0.5266666666666666,0,0.5266666666666666,1,0.5266666666666666,1,0.53,0,0.53,0,0.53,1,0.53,1,0.5333333333333333,0,0.5333333333333333,0,0.5333333333333333,1,0.5333333333333333,1,0.5366666666666666,0,0.5366666666666666,0,0.5366666666666666,1,0.5366666666666666,1,0.54,0,0.54,0,0.54,1,0.54,1,0.5433333333333333,0,0.5433333333333333,0,0.5433333333333333,1,0.5433333333333333,1,0.5466666666666666,0,0.5466666666666666,0,0.5466666666666666,1,0.5466666666666666,1,0.55,0,0.55,0,0.55,1,0.55,1,0.5533333333333333,0,0.5533333333333333,0,0.5533333333333333,1,0.5533333333333333,1,0.5566666666666666,0,0.5566666666666666,0,0.5566666666666666,1,0.5566666666666666,1,0.56,0,0.56,0,0.56,1,0.56,1,0.5633333333333334,0,0.5633333333333334,0,0.5633333333333334,1,0.5633333333333334,1,0.5666666666666667,0,0.5666666666666667,0,0.5666666666666667,1,0.5666666666666667,1,0.57,0,0.57,0,0.57,1,0.57,1,0.5733333333333334,0,0.5733333333333334,0,0.5733333333333334,1,0.5733333333333334,1,0.5766666666666667,0,0.5766666666666667,0,0.5766666666666667,1,0.5766666666666667,1,0.58,0,0.58,0,0.58,1,0.58,1,0.5833333333333334,0,0.5833333333333334,0,0.5833333333333334,1,0.5833333333333334,1,0.5866666666666667,0,0.5866666666666667,0,0.5866666666666667,1,0.5866666666666667,1,0.59,0,0.59,0,0.59,1,0.59,1,0.5933333333333334,0,0.5933333333333334,0,0.5933333333333334,1,0.5933333333333334,1,0.5966666666666667,0,0.5966666666666667,0,0.5966666666666667,1,0.5966666666666667,1,0.6,0,0.6,0,0.6,1,0.6,1,0.6033333333333334,0,0.6033333333333334,0,0.6033333333333334,1,0.6033333333333334,1,0.6066666666666667,0,0.6066666666666667,0,0.6066666666666667,1,0.6066666666666667,1,0.61,0,0.61,0,0.61,1,0.61,1,0.6133333333333333,0,0.6133333333333333,0,0.6133333333333333,1,0.6133333333333333,1,0.6166666666666667,0,0.6166666666666667,0,0.6166666666666667,1,0.6166666666666667,1,0.62,0,0.62,0,0.62,1,0.62,1,0.6233333333333333,0,0.6233333333333333,0,0.6233333333333333,1,0.6233333333333333,1,0.6266666666666667,0,0.6266666666666667,0,0.6266666666666667,1,0.6266666666666667,1,0.63,0,0.63,0,0.63,1,0.63,1,0.6333333333333333,0,0.6333333333333333,0,0.6333333333333333,1,0.6333333333333333,1,0.6366666666666667,0,0.6366666666666667,0,0.6366666666666667,1,0.6366666666666667,1,0.64,0,0.64,0,0.64,1,0.64,1,0.6433333333333333,0,0.6433333333333333,0,0.6433333333333333,1,0.6433333333333333,1,0.6466666666666666,0,0.6466666666666666,0,0.6466666666666666,1,0.6466666666666666,1,0.65,0,0.65,0,0.65,1,0.65,1,0.6533333333333333,0,0.6533333333333333,0,0.6533333333333333,1,0.6533333333333333,1,0.6566666666666666,0,0.6566666666666666,0,0.6566666666666666,1,0.6566666666666666,1,0.66,0,0.66,0,0.66,1,0.66,1,0.6633333333333333,0,0.6633333333333333,0,0.6633333333333333,1,0.6633333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,0.67,0,0.67,0,0.67,1,0.67,1,0.6733333333333333,0,0.6733333333333333,0,0.6733333333333333,1,0.6733333333333333,1,0.6766666666666666,0,0.6766666666666666,0,0.6766666666666666,1,0.6766666666666666,1,0.68,0,0.68,0,0.68,1,0.68,1,0.6833333333333333,0,0.6833333333333333,0,0.6833333333333333,1,0.6833333333333333,1,0.6866666666666666,0,0.6866666666666666,0,0.6866666666666666,1,0.6866666666666666,1,0.69,0,0.69,0,0.69,1,0.69,1,0.6933333333333334,0,0.6933333333333334,0,0.6933333333333334,1,0.6933333333333334,1,0.6966666666666667,0,0.6966666666666667,0,0.6966666666666667,1,0.6966666666666667,1,0.7,0,0.7,0,0.7,1,0.7,1,0.7033333333333334,0,0.7033333333333334,0,0.7033333333333334,1,0.7033333333333334,1,0.7066666666666667,0,0.7066666666666667,0,0.7066666666666667,1,0.7066666666666667,1,0.71,0,0.71,0,0.71,1,0.71,1,0.7133333333333334,0,0.7133333333333334,0,0.7133333333333334,1,0.7133333333333334,1,0.7166666666666667,0,0.7166666666666667,0,0.7166666666666667,1,0.7166666666666667,1,0.72,0,0.72,0,0.72,1,0.72,1,0.7233333333333334,0,0.7233333333333334,0,0.7233333333333334,1,0.7233333333333334,1,0.7266666666666667,0,0.7266666666666667,0,0.7266666666666667,1,0.7266666666666667,1,0.73,0,0.73,0,0.73,1,0.73,1,0.7333333333333333,0,0.7333333333333333,0,0.7333333333333333,1,0.7333333333333333,1,0.7366666666666667,0,0.7366666666666667,0,0.7366666666666667,1,0.7366666666666667,1,0.74,0,0.74,0,0.74,1,0.74,1,0.7433333333333333,0,0.7433333333333333,0,0.7433333333333333,1,0.7433333333333333,1,0.7466666666666667,0,0.7466666666666667,0,0.7466666666666667,1,0.7466666666666667,1,0.75,0,0.75,0,0.75,1,0.75,1,0.7533333333333333,0,0.7533333333333333,0,0.7533333333333333,1,0.7533333333333333,1,0.7566666666666667,0,0.7566666666666667,0,0.7566666666666667,1,0.7566666666666667,1,0.76,0,0.76,0,0.76,1,0.76,1,0.7633333333333333,0,0.7633333333333333,0,0.7633333333333333,1,0.7633333333333333,1,0.7666666666666667,0,0.7666666666666667,0,0.7666666666666667,1,0.7666666666666667,1,0.77,0,0.77,0,0.77,1,0.77,1,0.7733333333333333,0,0.7733333333333333,0,0.7733333333333333,1,0.7733333333333333,1,0.7766666666666666,0,0.7766666666666666,0,0.7766666666666666,1,0.7766666666666666,1,0.78,0,0.78,0,0.78,1,0.78,1,0.7833333333333333,0,0.7833333333333333,0,0.7833333333333333,1,0.7833333333333333,1,0.7866666666666666,0,0.7866666666666666,0,0.7866666666666666,1,0.7866666666666666,1,0.79,0,0.79,0,0.79,1,0.79,1,0.7933333333333333,0,0.7933333333333333,0,0.7933333333333333,1,0.7933333333333333,1,0.7966666666666666,0,0.7966666666666666,0,0.7966666666666666,1,0.7966666666666666,1,0.8,0,0.8,0,0.8,1,0.8,1,0.8033333333333333,0,0.8033333333333333,0,0.8033333333333333,1,0.8033333333333333,1,0.8066666666666666,0,0.8066666666666666,0,0.8066666666666666,1,0.8066666666666666,1,0.81,0,0.81,0,0.81,1,0.81,1,0.8133333333333334,0,0.8133333333333334,0,0.8133333333333334,1,0.8133333333333334,1,0.8166666666666667,0,0.8166666666666667,0,0.8166666666666667,1,0.8166666666666667,1,0.82,0,0.82,0,0.82,1,0.82,1,0.8233333333333334,0,0.8233333333333334,0,0.8233333333333334,1,0.8233333333333334,1,0.8266666666666667,0,0.8266666666666667,0,0.8266666666666667,1,0.8266666666666667,1,0.83,0,0.83,0,0.83,1,0.83,1,0.8333333333333334,0,0.8333333333333334,0,0.8333333333333334,1,0.8333333333333334,1,0.8366666666666667,0,0.8366666666666667,0,0.8366666666666667,1,0.8366666666666667,1,0.84,0,0.84,0,0.84,1,0.84,1,0.8433333333333334,0,0.8433333333333334,0,0.8433333333333334,1,0.8433333333333334,1,0.8466666666666667,0,0.8466666666666667,0,0.8466666666666667,1,0.8466666666666667,1,0.85,0,0.85,0,0.85,1,0.85,1,0.8533333333333334,0,0.8533333333333334,0,0.8533333333333334,1,0.8533333333333334,1,0.8566666666666667,0,0.8566666666666667,0,0.8566666666666667,1,0.8566666666666667,1,0.86,0,0.86,0,0.86,1,0.86,1,0.8633333333333333,0,0.8633333333333333,0,0.8633333333333333,1,0.8633333333333333,1,0.8666666666666667,0,0.8666666666666667,0,0.8666666666666667,1,0.8666666666666667,1,0.87,0,0.87,0,0.87,1,0.87,1,0.8733333333333333,0,0.8733333333333333,0,0.8733333333333333,1,0.8733333333333333,1,0.8766666666666667,0,0.8766666666666667,0,0.8766666666666667,1,0.8766666666666667,1,0.88,0,0.88,0,0.88,1,0.88,1,0.8833333333333333,0,0.8833333333333333,0,0.8833333333333333,1,0.8833333333333333,1,0.8866666666666667,0,0.8866666666666667,0,0.8866666666666667,1,0.8866666666666667,1,0.89,0,0.89,0,0.89,1,0.89,1,0.8933333333333333,0,0.8933333333333333,0,0.8933333333333333,1,0.8933333333333333,1,0.8966666666666666,0,0.8966666666666666,0,0.8966666666666666,1,0.8966666666666666,1,0.9,0,0.9,0,0.9,1,0.9,1,0.9033333333333333,0,0.9033333333333333,0,0.9033333333333333,1,0.9033333333333333,1,0.9066666666666666,0,0.9066666666666666,0,0.9066666666666666,1,0.9066666666666666,1,0.91,0,0.91,0,0.91,1,0.91,1,0.9133333333333333,0,0.9133333333333333,0,0.9133333333333333,1,0.9133333333333333,1,0.9166666666666666,0,0.9166666666666666,0,0.9166666666666666,1,0.9166666666666666,1,0.92,0,0.92,0,0.92,1,0.92,1,0.9233333333333333,0,0.9233333333333333,0,0.9233333333333333,1,0.9233333333333333,1,0.9266666666666666,0,0.9266666666666666,0,0.9266666666666666,1,0.9266666666666666,1,0.93,0,0.93,0,0.93,1,0.93,1,0.9333333333333333,0,0.9333333333333333,0,0.9333333333333333,1,0.9333333333333333,1,0.9366666666666666,0,0.9366666666666666,0,0.9366666666666666,1,0.9366666666666666,1,0.94,0,0.94,0,0.94,1,0.94,1,0.9433333333333334,0,0.9433333333333334,0,0.9433333333333334,1,0.9433333333333334,1,0.9466666666666667,0,0.9466666666666667,0,0.9466666666666667,1,0.9466666666666667,1,0.95,0,0.95,0,0.95,1,0.95,1,0.9533333333333334,0,0.9533333333333334,0,0.9533333333333334,1,0.9533333333333334,1,0.9566666666666667,0,0.9566666666666667,0,0.9566666666666667,1,0.9566666666666667,1,0.96,0,0.96,0,0.96,1,0.96,1,0.9633333333333334,0,0.9633333333333334,0,0.9633333333333334,1,0.9633333333333334,1,0.9666666666666667,0,0.9666666666666667,0,0.9666666666666667,1,0.9666666666666667,1,0.97,0,0.97,0,0.97,1,0.97,1,0.9733333333333334,0,0.9733333333333334,0,0.9733333333333334,1,0.9733333333333334,1,0.9766666666666667,0,0.9766666666666667,0,0.9766666666666667,1,0.9766666666666667,1,0.98,0,0.98,0,0.98,1,0.98,1,0.9833333333333333,0,0.9833333333333333,0,0.9833333333333333,1,0.9833333333333333,1,0.9866666666666667,0,0.9866666666666667,0,0.9866666666666667,1,0.9866666666666667,1,0.99,0,0.99,0,0.99,1,0.99,1,0.9933333333333333,0,0.9933333333333333,0,0.9933333333333333,1,0.9933333333333333,1,0.9966666666666667,0,0.9966666666666667,0,0.9966666666666667,1,0.9966666666666667,1,1,0,1
 			}
-			UVIndex: *12 {
-				a: 0,1,2,3,4,5,6,7,8,9,10,11
+			UVIndex: *1200 {
+				a: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,267,268,269,270,271,272,273,274,275,276,277,278,279,280,281,282,283,284,285,286,287,288,289,290,291,292,293,294,295,296,297,298,299,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,315,316,317,318,319,320,321,322,323,324,325,326,327,328,329,330,331,332,333,334,335,336,337,338,339,340,341,342,343,344,345,346,347,348,349,350,351,352,353,354,355,356,357,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390,391,392,393,394,395,396,397,398,399,400,401,402,403,404,405,406,407,408,409,410,411,412,413,414,415,416,417,418,419,420,421,422,423,424,425,426,427,428,429,430,431,432,433,434,435,436,437,438,439,440,441,442,443,444,445,446,447,448,449,450,451,452,453,454,455,456,457,458,459,460,461,462,463,464,465,466,467,468,469,470,471,472,473,474,475,476,477,478,479,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,495,496,497,498,499,500,501,502,503,504,505,506,507,508,509,510,511,512,513,514,515,516,517,518,519,520,521,522,523,524,525,526,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,542,543,544,545,546,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,562,563,564,565,566,567,568,569,570,571,572,573,574,575,576,577,578,579,580,581,582,583,584,585,586,587,588,589,590,591,592,593,594,595,596,597,598,599,600,601,602,603,604,605,606,607,608,609,610,611,612,613,614,615,616,617,618,619,620,621,622,623,624,625,626,627,628,629,630,631,632,633,634,635,636,637,638,639,640,641,642,643,644,645,646,647,648,649,650,651,652,653,654,655,656,657,658,659,660,661,662,663,664,665,666,667,668,669,670,671,672,673,674,675,676,677,678,679,680,681,682,683,684,685,686,687,688,689,690,691,692,693,694,695,696,697,698,699,700,701,702,703,704,705,706,707,708,709,710,711,712,713,714,715,716,717,718,719,720,721,722,723,724,725,726,727,728,729,730,731,732,733,734,735,736,737,738,739,740,741,742,743,744,745,746,747,748,749,750,751,752,753,754,755,756,757,758,759,760,761,762,763,764,765,766,767,768,769,770,771,772,773,774,775,776,777,778,779,780,781,782,783,784,785,786,787,788,789,790,791,792,793,794,795,796,797,798,799,800,801,802,803,804,805,806,807,808,809,810,811,812,813,814,815,816,817,818,819,820,821,822,823,824,825,826,827,828,829,830,831,832,833,834,835,836,837,838,839,840,841,842,843,844,845,846,847,848,849,850,851,852,853,854,855,856,857,858,859,860,861,862,863,864,865,866,867,868,869,870,871,872,873,874,875,876,877,878,879,880,881,882,883,884,885,886,887,888,889,890,891,892,893,894,895,896,897,898,899,900,901,902,903,904,905,906,907,908,909,910,911,912,913,914,915,916,917,918,919,920,921,922,923,924,925,926,927,928,929,930,931,932,933,934,935,936,937,938,939,940,941,942,943,944,945,946,947,948,949,950,951,952,953,954,955,956,957,958,959,960,961,962,963,964,965,966,967,968,969,970,971,972,973,974,975,976,977,978,979,980,981,982,983,984,985,986,987,988,989,990,991,992,993,994,995,996,997,998,999,1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,1014,1015,1016,1017,1018,1019,1020,1021,1022,1023,1024,1025,1026,1027,1028,1029,1030,1031,1032,1033,1034,1035,1036,1037,1038,1039,1040,1041,1042,1043,1044,1045,1046,1047,1048,1049,1050,1051,1052,1053,1054,1055,1056,1057,1058,1059,1060,1061,1062,1063,1064,1065,1066,1067,1068,1069,1070,1071,1072,1073,1074,1075,1076,1077,1078,1079,1080,1081,1082,1083,1084,1085,1086,1087,1088,1089,1090,1091,1092,1093,1094,1095,1096,1097,1098,1099,1100,1101,1102,1103,1104,1105,1106,1107,1108,1109,1110,1111,1112,1113,1114,1115,1116,1117,1118,1119,1120,1121,1122,1123,1124,1125,1126,1127,1128,1129,1130,1131,1132,1133,1134,1135,1136,1137,1138,1139,1140,1141,1142,1143,1144,1145,1146,1147,1148,1149,1150,1151,1152,1153,1154,1155,1156,1157,1158,1159,1160,1161,1162,1163,1164,1165,1166,1167,1168,1169,1170,1171,1172,1173,1174,1175,1176,1177,1178,1179,1180,1181,1182,1183,1184,1185,1186,1187,1188,1189,1190,1191,1192,1193,1194,1195,1196,1197,1198,1199
 			}
 		}
 		LayerElementMaterial: 0 {
@@ -9947,51 +10510,41 @@ Objects:  {
 			}
 		}
 	}
-	Deformer: 1007, "Deformer::", "Skin" {
+	Deformer: 1006, "Deformer::bodyBS", "BlendShape" {
+		Version: 100
+	}
+	Deformer: 1008, "Deformer::smile", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	Geometry: 1007, "Geometry::smile", "Shape" {
+		Version: 100
+		Indexes: *120 {
+			a: 0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72,74,76,78,80,82,84,86,88,90,92,94,96,98,100,102,104,106,108,110,112,114,116,118,120,122,124,126,128,130,132,134,136,138,140,142,144,146,148,150,152,154,156,158,160,162,164,166,168,170,172,174,176,178,180,182,184,186,188,190,192,194,196,198,200,202,204,206,208,210,212,214,216,218,220,222,224,226,228,230,232,234,236,238
+		}
+		Vertices: *360 {
+			a: 0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1,0,0.5,0,0,0.5,0.2,0,0.5,0.1
+		}
+		Normals: *360 {
+			a: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+		}
+	}
+	Deformer: 1009, "Deformer::", "Skin" {
 		Version: 101
 		Link_DeformAcuracy: 50
 		SkinningType: "Linear"
 	}
-	Deformer: 1008, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *4 {
-			a: 0,1,2,3
-		}
-		Weights: *4 {
-			a: 1,1,0.33333333333333337,0.33333333333333337
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
-	Deformer: 1009, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *8 {
-			a: 0,1,2,3,4,5,6,7
-		}
-		Weights: *8 {
-			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
 	Deformer: 1010, "Deformer::", "Cluster" {
 		Version: 100
 		UserData: "", ""
-		Indexes: *4 {
-			a: 4,5,6,7
+		Indexes: *602 {
+			a: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,267,268,269,270,271,272,273,274,275,276,277,278,279,280,281,282,283,284,285,286,287,288,289,290,291,292,293,294,295,296,297,298,299,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,315,316,317,318,319,320,321,322,323,324,325,326,327,328,329,330,331,332,333,334,335,336,337,338,339,340,341,342,343,344,345,346,347,348,349,350,351,352,353,354,355,356,357,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390,391,392,393,394,395,396,397,398,399,400,401,402,403,404,405,406,407,408,409,410,411,412,413,414,415,416,417,418,419,420,421,422,423,424,425,426,427,428,429,430,431,432,433,434,435,436,437,438,439,440,441,442,443,444,445,446,447,448,449,450,451,452,453,454,455,456,457,458,459,460,461,462,463,464,465,466,467,468,469,470,471,472,473,474,475,476,477,478,479,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,495,496,497,498,499,500,501,502,503,504,505,506,507,508,509,510,511,512,513,514,515,516,517,518,519,520,521,522,523,524,525,526,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,542,543,544,545,546,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,562,563,564,565,566,567,568,569,570,571,572,573,574,575,576,577,578,579,580,581,582,583,584,585,586,587,588,589,590,591,592,593,594,595,596,597,598,599,600,601
 		}
-		Weights: *4 {
-			a: 0.33333333333333326,0.33333333333333326,1,1
+		Weights: *602 {
+			a: 1,1,0.9966666666666667,0.9966666666666667,0.9933333333333333,0.9933333333333333,0.99,0.99,0.9866666666666667,0.9866666666666667,0.9833333333333333,0.9833333333333333,0.98,0.98,0.9766666666666667,0.9766666666666667,0.9733333333333334,0.9733333333333334,0.97,0.97,0.9666666666666667,0.9666666666666667,0.9633333333333334,0.9633333333333334,0.96,0.96,0.9566666666666667,0.9566666666666667,0.9533333333333334,0.9533333333333334,0.95,0.95,0.9466666666666667,0.9466666666666667,0.9433333333333334,0.9433333333333334,0.94,0.94,0.9366666666666666,0.9366666666666666,0.9333333333333333,0.9333333333333333,0.9299999999999999,0.9299999999999999,0.9266666666666666,0.9266666666666666,0.9233333333333333,0.9233333333333333,0.92,0.92,0.9166666666666666,0.9166666666666666,0.9133333333333333,0.9133333333333333,0.91,0.91,0.9066666666666666,0.9066666666666666,0.9033333333333333,0.9033333333333333,0.9,0.9,0.8966666666666667,0.8966666666666667,0.8933333333333333,0.8933333333333333,0.89,0.89,0.8866666666666667,0.8866666666666667,0.8833333333333333,0.8833333333333333,0.88,0.88,0.8766666666666667,0.8766666666666667,0.8733333333333333,0.8733333333333333,0.87,0.87,0.8666666666666667,0.8666666666666667,0.8633333333333333,0.8633333333333333,0.86,0.86,0.8566666666666667,0.8566666666666667,0.8533333333333333,0.8533333333333333,0.85,0.85,0.8466666666666667,0.8466666666666667,0.8433333333333333,0.8433333333333333,0.84,0.84,0.8366666666666667,0.8366666666666667,0.8333333333333334,0.8333333333333334,0.83,0.83,0.8266666666666667,0.8266666666666667,0.8233333333333334,0.8233333333333334,0.8200000000000001,0.8200000000000001,0.8166666666666667,0.8166666666666667,0.8133333333333334,0.8133333333333334,0.81,0.81,0.8066666666666666,0.8066666666666666,0.8033333333333333,0.8033333333333333,0.8,0.8,0.7966666666666666,0.7966666666666666,0.7933333333333333,0.7933333333333333,0.79,0.79,0.7866666666666666,0.7866666666666666,0.7833333333333333,0.7833333333333333,0.78,0.78,0.7766666666666666,0.7766666666666666,0.7733333333333333,0.7733333333333333,0.77,0.77,0.7666666666666666,0.7666666666666666,0.7633333333333333,0.7633333333333333,0.76,0.76,0.7566666666666666,0.7566666666666666,0.7533333333333333,0.7533333333333333,0.75,0.75,0.7466666666666666,0.7466666666666666,0.7433333333333334,0.7433333333333334,0.74,0.74,0.7366666666666667,0.7366666666666667,0.7333333333333334,0.7333333333333334,0.73,0.73,0.7266666666666667,0.7266666666666667,0.7233333333333334,0.7233333333333334,0.72,0.72,0.7166666666666667,0.7166666666666667,0.7133333333333334,0.7133333333333334,0.71,0.71,0.7066666666666667,0.7066666666666667,0.7033333333333334,0.7033333333333334,0.7,0.7,0.6966666666666667,0.6966666666666667,0.6933333333333334,0.6933333333333334,0.69,0.69,0.6866666666666666,0.6866666666666666,0.6833333333333333,0.6833333333333333,0.6799999999999999,0.6799999999999999,0.6766666666666667,0.6766666666666667,0.6733333333333333,0.6733333333333333,0.6699999999999999,0.6699999999999999,0.6666666666666667,0.6666666666666667,0.6633333333333333,0.6633333333333333,0.6599999999999999,0.6599999999999999,0.6566666666666667,0.6566666666666667,0.6533333333333333,0.6533333333333333,0.65,0.65,0.6466666666666667,0.6466666666666667,0.6433333333333333,0.6433333333333333,0.64,0.64,0.6366666666666667,0.6366666666666667,0.6333333333333333,0.6333333333333333,0.63,0.63,0.6266666666666667,0.6266666666666667,0.6233333333333333,0.6233333333333333,0.62,0.62,0.6166666666666667,0.6166666666666667,0.6133333333333333,0.6133333333333333,0.61,0.61,0.6066666666666667,0.6066666666666667,0.6033333333333333,0.6033333333333333,0.6,0.6,0.5966666666666667,0.5966666666666667,0.5933333333333333,0.5933333333333333,0.5900000000000001,0.5900000000000001,0.5866666666666667,0.5866666666666667,0.5833333333333333,0.5833333333333333,0.5800000000000001,0.5800000000000001,0.5766666666666667,0.5766666666666667,0.5733333333333333,0.5733333333333333,0.5700000000000001,0.5700000000000001,0.5666666666666667,0.5666666666666667,0.5633333333333334,0.5633333333333334,0.56,0.56,0.5566666666666666,0.5566666666666666,0.5533333333333333,0.5533333333333333,0.55,0.55,0.5466666666666666,0.5466666666666666,0.5433333333333333,0.5433333333333333,0.54,0.54,0.5366666666666666,0.5366666666666666,0.5333333333333333,0.5333333333333333,0.53,0.53,0.5266666666666666,0.5266666666666666,0.5233333333333333,0.5233333333333333,0.52,0.52,0.5166666666666666,0.5166666666666666,0.5133333333333333,0.5133333333333333,0.51,0.51,0.5066666666666666,0.5066666666666666,0.5033333333333334,0.5033333333333334,0.5,0.5,0.4966666666666667,0.4966666666666667,0.4933333333333333,0.4933333333333333,0.49,0.49,0.4866666666666667,0.4866666666666667,0.4833333333333333,0.4833333333333333,0.48,0.48,0.4766666666666667,0.4766666666666667,0.4733333333333334,0.4733333333333334,0.47,0.47,0.4666666666666667,0.4666666666666667,0.4633333333333334,0.4633333333333334,0.45999999999999996,0.45999999999999996,0.45666666666666667,0.45666666666666667,0.45333333333333337,0.45333333333333337,0.44999999999999996,0.44999999999999996,0.44666666666666666,0.44666666666666666,0.44333333333333336,0.44333333333333336,0.43999999999999995,0.43999999999999995,0.43666666666666665,0.43666666666666665,0.43333333333333335,0.43333333333333335,0.43000000000000005,0.43000000000000005,0.42666666666666664,0.42666666666666664,0.42333333333333334,0.42333333333333334,0.42000000000000004,0.42000000000000004,0.41666666666666663,0.41666666666666663,0.41333333333333333,0.41333333333333333,0.41000000000000003,0.41000000000000003,0.4066666666666666,0.4066666666666666,0.4033333333333333,0.4033333333333333,0.4,0.4,0.3966666666666666,0.3966666666666666,0.3933333333333333,0.3933333333333333,0.39,0.39,0.3866666666666667,0.3866666666666667,0.3833333333333333,0.3833333333333333,0.38,0.38,0.3766666666666667,0.3766666666666667,0.3733333333333333,0.3733333333333333,0.37,0.37,0.3666666666666667,0.3666666666666667,0.3633333333333333,0.3633333333333333,0.36,0.36,0.3566666666666667,0.3566666666666667,0.3533333333333334,0.3533333333333334,0.35,0.35,0.3466666666666667,0.3466666666666667,0.3433333333333334,0.3433333333333334,0.33999999999999997,0.33999999999999997,0.33666666666666667,0.33666666666666667,0.33333333333333337,0.33333333333333337,0.32999999999999996,0.32999999999999996,0.32666666666666666,0.32666666666666666,0.32333333333333336,0.32333333333333336,0.31999999999999995,0.31999999999999995,0.31666666666666665,0.31666666666666665,0.31333333333333335,0.31333333333333335,0.31000000000000005,0.31000000000000005,0.30666666666666664,0.30666666666666664,0.30333333333333334,0.30333333333333334,0.30000000000000004,0.30000000000000004,0.29666666666666663,0.29666666666666663,0.29333333333333333,0.29333333333333333,0.29000000000000004,0.29000000000000004,0.2866666666666666,0.2866666666666666,0.2833333333333333,0.2833333333333333,0.28,0.28,0.2766666666666666,0.2766666666666666,0.2733333333333333,0.2733333333333333,0.27,0.27,0.2666666666666667,0.2666666666666667,0.2633333333333333,0.2633333333333333,0.26,0.26,0.2566666666666667,0.2566666666666667,0.2533333333333333,0.2533333333333333,0.25,0.25,0.2466666666666667,0.2466666666666667,0.2433333333333333,0.2433333333333333,0.24,0.24,0.2366666666666667,0.2366666666666667,0.23333333333333328,0.23333333333333328,0.22999999999999998,0.22999999999999998,0.22666666666666668,0.22666666666666668,0.22333333333333338,0.22333333333333338,0.21999999999999997,0.21999999999999997,0.21666666666666667,0.21666666666666667,0.21333333333333337,0.21333333333333337,0.20999999999999996,0.20999999999999996,0.20666666666666667,0.20666666666666667,0.20333333333333337,0.20333333333333337,0.19999999999999996,0.19999999999999996,0.19666666666666666,0.19666666666666666,0.19333333333333336,0.19333333333333336,0.18999999999999995,0.18999999999999995,0.18666666666666665,0.18666666666666665,0.18333333333333335,0.18333333333333335,0.18000000000000005,0.18000000000000005,0.17666666666666664,0.17666666666666664,0.17333333333333334,0.17333333333333334,0.17000000000000004,0.17000000000000004,0.16666666666666663,0.16666666666666663,0.16333333333333333,0.16333333333333333,0.16000000000000003,0.16000000000000003,0.15666666666666662,0.15666666666666662,0.15333333333333332,0.15333333333333332,0.15000000000000002,0.15000000000000002,0.1466666666666666,0.1466666666666666,0.1433333333333333,0.1433333333333333,0.14,0.14,0.13666666666666671,0.13666666666666671,0.1333333333333333,0.1333333333333333,0.13,0.13,0.1266666666666667,0.1266666666666667,0.1233333333333333,0.1233333333333333,0.12,0.12,0.1166666666666667,0.1166666666666667,0.11333333333333329,0.11333333333333329,0.10999999999999999,0.10999999999999999,0.10666666666666669,0.10666666666666669,0.10333333333333339,0.10333333333333339,0.09999999999999998,0.09999999999999998,0.09666666666666668,0.09666666666666668,0.09333333333333338,0.09333333333333338,0.08999999999999997,0.08999999999999997,0.08666666666666667,0.08666666666666667,0.08333333333333337,0.08333333333333337,0.07999999999999996,0.07999999999999996,0.07666666666666666,0.07666666666666666,0.07333333333333336,0.07333333333333336,0.06999999999999995,0.06999999999999995,0.06666666666666665,0.06666666666666665,0.06333333333333335,0.06333333333333335,0.06000000000000005,0.06000000000000005,0.05666666666666664,0.05666666666666664,0.053333333333333344,0.053333333333333344,0.050000000000000044,0.050000000000000044,0.046666666666666634,0.046666666666666634,0.043333333333333335,0.043333333333333335,0.040000000000000036,0.040000000000000036,0.036666666666666625,0.036666666666666625,0.033333333333333326,0.033333333333333326,0.030000000000000027,0.030000000000000027,0.026666666666666616,0.026666666666666616,0.023333333333333317,0.023333333333333317,0.020000000000000018,0.020000000000000018,0.01666666666666672,0.01666666666666672,0.013333333333333308,0.013333333333333308,0.010000000000000009,0.010000000000000009,0.00666666666666671,0.00666666666666671,0.0033333333333332993,0.0033333333333332993,0,0
 		}
 		Transform: *16 {
 			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
@@ -10000,7 +10553,23 @@ Objects:  {
 			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
 		}
 	}
-	Material: 1006, "Material::mat", "" {
+	Deformer: 1011, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *602 {
+			a: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,267,268,269,270,271,272,273,274,275,276,277,278,279,280,281,282,283,284,285,286,287,288,289,290,291,292,293,294,295,296,297,298,299,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,315,316,317,318,319,320,321,322,323,324,325,326,327,328,329,330,331,332,333,334,335,336,337,338,339,340,341,342,343,344,345,346,347,348,349,350,351,352,353,354,355,356,357,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390,391,392,393,394,395,396,397,398,399,400,401,402,403,404,405,406,407,408,409,410,411,412,413,414,415,416,417,418,419,420,421,422,423,424,425,426,427,428,429,430,431,432,433,434,435,436,437,438,439,440,441,442,443,444,445,446,447,448,449,450,451,452,453,454,455,456,457,458,459,460,461,462,463,464,465,466,467,468,469,470,471,472,473,474,475,476,477,478,479,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,495,496,497,498,499,500,501,502,503,504,505,506,507,508,509,510,511,512,513,514,515,516,517,518,519,520,521,522,523,524,525,526,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,542,543,544,545,546,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,562,563,564,565,566,567,568,569,570,571,572,573,574,575,576,577,578,579,580,581,582,583,584,585,586,587,588,589,590,591,592,593,594,595,596,597,598,599,600,601
+		}
+		Weights: *602 {
+			a: 0,0,0.0033333333333333335,0.0033333333333333335,0.006666666666666667,0.006666666666666667,0.01,0.01,0.013333333333333334,0.013333333333333334,0.016666666666666666,0.016666666666666666,0.02,0.02,0.023333333333333334,0.023333333333333334,0.02666666666666667,0.02666666666666667,0.03,0.03,0.03333333333333333,0.03333333333333333,0.03666666666666667,0.03666666666666667,0.04,0.04,0.043333333333333335,0.043333333333333335,0.04666666666666667,0.04666666666666667,0.05,0.05,0.05333333333333334,0.05333333333333334,0.056666666666666664,0.056666666666666664,0.06,0.06,0.06333333333333334,0.06333333333333334,0.06666666666666667,0.06666666666666667,0.07,0.07,0.07333333333333333,0.07333333333333333,0.07666666666666666,0.07666666666666666,0.08,0.08,0.08333333333333333,0.08333333333333333,0.08666666666666667,0.08666666666666667,0.09,0.09,0.09333333333333334,0.09333333333333334,0.09666666666666666,0.09666666666666666,0.1,0.1,0.10333333333333333,0.10333333333333333,0.10666666666666667,0.10666666666666667,0.11,0.11,0.11333333333333333,0.11333333333333333,0.11666666666666667,0.11666666666666667,0.12,0.12,0.12333333333333334,0.12333333333333334,0.12666666666666668,0.12666666666666668,0.13,0.13,0.13333333333333333,0.13333333333333333,0.13666666666666666,0.13666666666666666,0.14,0.14,0.14333333333333334,0.14333333333333334,0.14666666666666667,0.14666666666666667,0.15,0.15,0.15333333333333332,0.15333333333333332,0.15666666666666668,0.15666666666666668,0.16,0.16,0.16333333333333333,0.16333333333333333,0.16666666666666666,0.16666666666666666,0.17,0.17,0.17333333333333334,0.17333333333333334,0.17666666666666667,0.17666666666666667,0.18,0.18,0.18333333333333332,0.18333333333333332,0.18666666666666668,0.18666666666666668,0.19,0.19,0.19333333333333333,0.19333333333333333,0.19666666666666666,0.19666666666666666,0.2,0.2,0.20333333333333334,0.20333333333333334,0.20666666666666667,0.20666666666666667,0.21,0.21,0.21333333333333335,0.21333333333333335,0.21666666666666667,0.21666666666666667,0.22,0.22,0.22333333333333333,0.22333333333333333,0.22666666666666666,0.22666666666666666,0.23,0.23,0.23333333333333334,0.23333333333333334,0.23666666666666666,0.23666666666666666,0.24,0.24,0.24333333333333335,0.24333333333333335,0.24666666666666667,0.24666666666666667,0.25,0.25,0.25333333333333335,0.25333333333333335,0.25666666666666665,0.25666666666666665,0.26,0.26,0.2633333333333333,0.2633333333333333,0.26666666666666666,0.26666666666666666,0.27,0.27,0.2733333333333333,0.2733333333333333,0.27666666666666667,0.27666666666666667,0.28,0.28,0.2833333333333333,0.2833333333333333,0.2866666666666667,0.2866666666666667,0.29,0.29,0.29333333333333333,0.29333333333333333,0.2966666666666667,0.2966666666666667,0.3,0.3,0.30333333333333334,0.30333333333333334,0.30666666666666664,0.30666666666666664,0.31,0.31,0.31333333333333335,0.31333333333333335,0.31666666666666665,0.31666666666666665,0.32,0.32,0.3233333333333333,0.3233333333333333,0.32666666666666666,0.32666666666666666,0.33,0.33,0.3333333333333333,0.3333333333333333,0.33666666666666667,0.33666666666666667,0.34,0.34,0.3433333333333333,0.3433333333333333,0.3466666666666667,0.3466666666666667,0.35,0.35,0.35333333333333333,0.35333333333333333,0.3566666666666667,0.3566666666666667,0.36,0.36,0.36333333333333334,0.36333333333333334,0.36666666666666664,0.36666666666666664,0.37,0.37,0.37333333333333335,0.37333333333333335,0.37666666666666665,0.37666666666666665,0.38,0.38,0.38333333333333336,0.38333333333333336,0.38666666666666666,0.38666666666666666,0.39,0.39,0.3933333333333333,0.3933333333333333,0.39666666666666667,0.39666666666666667,0.4,0.4,0.4033333333333333,0.4033333333333333,0.4066666666666667,0.4066666666666667,0.41,0.41,0.41333333333333333,0.41333333333333333,0.4166666666666667,0.4166666666666667,0.42,0.42,0.42333333333333334,0.42333333333333334,0.4266666666666667,0.4266666666666667,0.43,0.43,0.43333333333333335,0.43333333333333335,0.43666666666666665,0.43666666666666665,0.44,0.44,0.44333333333333336,0.44333333333333336,0.44666666666666666,0.44666666666666666,0.45,0.45,0.4533333333333333,0.4533333333333333,0.45666666666666667,0.45666666666666667,0.46,0.46,0.4633333333333333,0.4633333333333333,0.4666666666666667,0.4666666666666667,0.47,0.47,0.47333333333333333,0.47333333333333333,0.4766666666666667,0.4766666666666667,0.48,0.48,0.48333333333333334,0.48333333333333334,0.4866666666666667,0.4866666666666667,0.49,0.49,0.49333333333333335,0.49333333333333335,0.49666666666666665,0.49666666666666665,0.5,0.5,0.5033333333333333,0.5033333333333333,0.5066666666666667,0.5066666666666667,0.51,0.51,0.5133333333333333,0.5133333333333333,0.5166666666666667,0.5166666666666667,0.52,0.52,0.5233333333333333,0.5233333333333333,0.5266666666666666,0.5266666666666666,0.53,0.53,0.5333333333333333,0.5333333333333333,0.5366666666666666,0.5366666666666666,0.54,0.54,0.5433333333333333,0.5433333333333333,0.5466666666666666,0.5466666666666666,0.55,0.55,0.5533333333333333,0.5533333333333333,0.5566666666666666,0.5566666666666666,0.56,0.56,0.5633333333333334,0.5633333333333334,0.5666666666666667,0.5666666666666667,0.57,0.57,0.5733333333333334,0.5733333333333334,0.5766666666666667,0.5766666666666667,0.58,0.58,0.5833333333333334,0.5833333333333334,0.5866666666666667,0.5866666666666667,0.59,0.59,0.5933333333333334,0.5933333333333334,0.5966666666666667,0.5966666666666667,0.6,0.6,0.6033333333333334,0.6033333333333334,0.6066666666666667,0.6066666666666667,0.61,0.61,0.6133333333333333,0.6133333333333333,0.6166666666666667,0.6166666666666667,0.62,0.62,0.6233333333333333,0.6233333333333333,0.6266666666666667,0.6266666666666667,0.63,0.63,0.6333333333333333,0.6333333333333333,0.6366666666666667,0.6366666666666667,0.64,0.64,0.6433333333333333,0.6433333333333333,0.6466666666666666,0.6466666666666666,0.65,0.65,0.6533333333333333,0.6533333333333333,0.6566666666666666,0.6566666666666666,0.66,0.66,0.6633333333333333,0.6633333333333333,0.6666666666666666,0.6666666666666666,0.67,0.67,0.6733333333333333,0.6733333333333333,0.6766666666666666,0.6766666666666666,0.68,0.68,0.6833333333333333,0.6833333333333333,0.6866666666666666,0.6866666666666666,0.69,0.69,0.6933333333333334,0.6933333333333334,0.6966666666666667,0.6966666666666667,0.7,0.7,0.7033333333333334,0.7033333333333334,0.7066666666666667,0.7066666666666667,0.71,0.71,0.7133333333333334,0.7133333333333334,0.7166666666666667,0.7166666666666667,0.72,0.72,0.7233333333333334,0.7233333333333334,0.7266666666666667,0.7266666666666667,0.73,0.73,0.7333333333333333,0.7333333333333333,0.7366666666666667,0.7366666666666667,0.74,0.74,0.7433333333333333,0.7433333333333333,0.7466666666666667,0.7466666666666667,0.75,0.75,0.7533333333333333,0.7533333333333333,0.7566666666666667,0.7566666666666667,0.76,0.76,0.7633333333333333,0.7633333333333333,0.7666666666666667,0.7666666666666667,0.77,0.77,0.7733333333333333,0.7733333333333333,0.7766666666666666,0.7766666666666666,0.78,0.78,0.7833333333333333,0.7833333333333333,0.7866666666666666,0.7866666666666666,0.79,0.79,0.7933333333333333,0.7933333333333333,0.7966666666666666,0.7966666666666666,0.8,0.8,0.8033333333333333,0.8033333333333333,0.8066666666666666,0.8066666666666666,0.81,0.81,0.8133333333333334,0.8133333333333334,0.8166666666666667,0.8166666666666667,0.82,0.82,0.8233333333333334,0.8233333333333334,0.8266666666666667,0.8266666666666667,0.83,0.83,0.8333333333333334,0.8333333333333334,0.8366666666666667,0.8366666666666667,0.84,0.84,0.8433333333333334,0.8433333333333334,0.8466666666666667,0.8466666666666667,0.85,0.85,0.8533333333333334,0.8533333333333334,0.8566666666666667,0.8566666666666667,0.86,0.86,0.8633333333333333,0.8633333333333333,0.8666666666666667,0.8666666666666667,0.87,0.87,0.8733333333333333,0.8733333333333333,0.8766666666666667,0.8766666666666667,0.88,0.88,0.8833333333333333,0.8833333333333333,0.8866666666666667,0.8866666666666667,0.89,0.89,0.8933333333333333,0.8933333333333333,0.8966666666666666,0.8966666666666666,0.9,0.9,0.9033333333333333,0.9033333333333333,0.9066666666666666,0.9066666666666666,0.91,0.91,0.9133333333333333,0.9133333333333333,0.9166666666666666,0.9166666666666666,0.92,0.92,0.9233333333333333,0.9233333333333333,0.9266666666666666,0.9266666666666666,0.93,0.93,0.9333333333333333,0.9333333333333333,0.9366666666666666,0.9366666666666666,0.94,0.94,0.9433333333333334,0.9433333333333334,0.9466666666666667,0.9466666666666667,0.95,0.95,0.9533333333333334,0.9533333333333334,0.9566666666666667,0.9566666666666667,0.96,0.96,0.9633333333333334,0.9633333333333334,0.9666666666666667,0.9666666666666667,0.97,0.97,0.9733333333333334,0.9733333333333334,0.9766666666666667,0.9766666666666667,0.98,0.98,0.9833333333333333,0.9833333333333333,0.9866666666666667,0.9866666666666667,0.99,0.99,0.9933333333333333,0.9933333333333333,0.9966666666666667,0.9966666666666667,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1005, "Material::mat", "" {
 		Version: 102
 		ShadingModel: "lambert"
 		MultiLayer: 0
@@ -10008,39 +10577,20 @@ Objects:  {
 			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
 		}
 	}
-	AnimationStack: 1011, "AnimationStack::run", "" {
+	AnimationStack: 1012, "AnimationStack::wave", "" {
 		Properties70:  {
 			P: "LocalStart", "KTime", "Time", "", 0
 			P: "LocalStop", "KTime", "Time", "", 46186158000
 		}
 	}
-	AnimationLayer: 1012, "AnimationLayer::base", "" {
+	AnimationLayer: 1013, "AnimationLayer::base", "" {
 		Version: 100
 	}
-	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
+	AnimationCurveNode: 1014, "AnimationCurveNode::R", "" {
 		Properties70:  {
 			P: "d|X", "Number", "", "A", 0
 			P: "d|Y", "Number", "", "A", 0
 			P: "d|Z", "Number", "", "A", 0
-		}
-	}
-	AnimationCurve: 1014, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *3 {
-			a: 0,23093079000,46186158000
-		}
-		KeyValueFloat: *3 {
-			a: 0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 3
 		}
 	}
 	AnimationCurve: 1015, "AnimationCurve::", "" {
@@ -10069,7 +10619,7 @@ Objects:  {
 			a: 0,23093079000,46186158000
 		}
 		KeyValueFloat: *3 {
-			a: 0,10,0
+			a: 0,0,0
 		}
 		KeyAttrFlags: *1 {
 			a: 24836
@@ -10081,30 +10631,38 @@ Objects:  {
 			a: 3
 		}
 	}
-	AnimationStack: 1017, "AnimationStack::idle", "" {
+	AnimationCurve: 1017, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,40,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurveNode: 1018, "AnimationCurveNode::DeformPercent", "" {
 		Properties70:  {
-			P: "LocalStart", "KTime", "Time", "", 0
-			P: "LocalStop", "KTime", "Time", "", 46186158000
+			P: "d|DeformPercent", "Number", "", "A", 0
 		}
 	}
-	AnimationLayer: 1018, "AnimationLayer::base", "" {
-		Version: 100
-	}
-	AnimationCurveNode: 1019, "AnimationCurveNode::R", "" {
-		Properties70:  {
-			P: "d|X", "Number", "", "A", 0
-			P: "d|Y", "Number", "", "A", 0
-			P: "d|Z", "Number", "", "A", 0
-		}
-	}
-	AnimationCurve: 1020, "AnimationCurve::", "" {
+	AnimationCurve: 1019, "AnimationCurve::", "" {
 		Default: 0
 		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
 		}
-		KeyValueFloat: *5 {
-			a: 0,0,0,0,0
+		KeyValueFloat: *3 {
+			a: 0,80,30
 		}
 		KeyAttrFlags: *1 {
 			a: 24836
@@ -10113,79 +10671,277 @@ Objects:  {
 			a: 0,0,0,0
 		}
 		KeyAttrRefCount: *1 {
-			a: 5
-		}
-	}
-	AnimationCurve: 1021, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
-		}
-		KeyValueFloat: *5 {
-			a: 0,20,0,20,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 5
-		}
-	}
-	AnimationCurve: 1022, "AnimationCurve::", "" {
-		Default: 0
-		KeyVer: 4009
-		KeyTime: *5 {
-			a: 0,11546539500,23093079000,34639618500,46186158000
-		}
-		KeyValueFloat: *5 {
-			a: 0,0,0,0,0
-		}
-		KeyAttrFlags: *1 {
-			a: 24836
-		}
-		KeyAttrDataFloat: *4 {
-			a: 0,0,0,0
-		}
-		KeyAttrRefCount: *1 {
-			a: 5
+			a: 3
 		}
 	}
 }
 Connections:  {
 	C: "OO", 1001, 0
 	C: "OO", 1002, 1001
-	C: "OO", 1003, 1002
-	C: "OO", 1004, 0
-	C: "OO", 1005, 1004
+	C: "OO", 1003, 0
+	C: "OO", 1004, 1003
+	C: "OO", 1005, 1003
 	C: "OO", 1006, 1004
-	C: "OO", 1007, 1005
-	C: "OO", 1008, 1007
-	C: "OO", 1001, 1008
-	C: "OO", 1009, 1007
-	C: "OO", 1002, 1009
-	C: "OO", 1010, 1007
-	C: "OO", 1003, 1010
-	C: "OO", 1012, 1011
+	C: "OO", 1008, 1006
+	C: "OO", 1007, 1008
+	C: "OO", 1009, 1004
+	C: "OO", 1010, 1009
+	C: "OO", 1001, 1010
+	C: "OO", 1011, 1009
+	C: "OO", 1002, 1011
 	C: "OO", 1013, 1012
-	C: "OP", 1013, 1002, "Lcl Rotation"
-	C: "OP", 1014, 1013, "d|X"
-	C: "OP", 1015, 1013, "d|Y"
-	C: "OP", 1016, 1013, "d|Z"
-	C: "OO", 1018, 1017
-	C: "OO", 1019, 1018
-	C: "OP", 1019, 1002, "Lcl Rotation"
-	C: "OP", 1020, 1019, "d|X"
-	C: "OP", 1021, 1019, "d|Y"
-	C: "OP", 1022, 1019, "d|Z"
+	C: "OO", 1014, 1013
+	C: "OP", 1014, 1002, "Lcl Rotation"
+	C: "OP", 1015, 1014, "d|X"
+	C: "OP", 1016, 1014, "d|Y"
+	C: "OP", 1017, 1014, "d|Z"
+	C: "OO", 1018, 1013
+	C: "OP", 1018, 1008, "DeformPercent"
+	C: "OP", 1019, 1018, "d|DeformPercent"
 }
 )FBX";
 
-inline const char* const json_att
-    = R"JSON({"editor": {"attachments": [{"name": "hand", "bone": "b2", "transform": "1 0 0 0 0 1 0 0 0 0 1 0 5 6 7 1"}, {"name": "far", "bone": "nobone", "transform": "1 2"}, {"name": "short", "bone": "b1", "transform": "1 2 3"}, {"name": "num", "bone": "b1", "transform": 5}, {"name": "spaced", "bone": "b1", "transform": "  2.5   0 0 0 0 2.5 0 0 0 0 2.5 0 1e1 -3 0.5 1  "}]}})JSON";
+inline const char* const json_loop_morph_end
+    = R"JSON({"editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 2, "end": 99, "matchloop": true}]}})JSON";
+
+inline const char* const fbx_clip_end = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "CoordAxis", "int", "Integer", "", 0
+		P: "CoordAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1
+		P: "TimeMode", "enum", "", "", 11
+		P: "TimeProtocol", "enum", "", "", 2
+		P: "CustomFrameRate", "double", "Number", "", -1
+	}
+}
+Objects:  {
+	Model: 1001, "Model::b0", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1002, "Model::b1", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1003, "Model::body", "Mesh" {
+		Version: 232
+		Properties70: 
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1004, "Geometry::body", "Mesh" {
+		Vertices: *18 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0
+		}
+		PolygonVertexIndex: *8 {
+			a: 0,1,3,-3,2,3,5,-5
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *24 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *16 {
+				a: 0,0,1,0,1,0.5,0,0.5,0,0.5,1,0.5,1,1,0,1
+			}
+			UVIndex: *8 {
+				a: 0,1,2,3,4,5,6,7
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+				a: 0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Deformer: 1006, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 1007, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *6 {
+			a: 0,1,2,3,4,5
+		}
+		Weights: *6 {
+			a: 1,1,0.5,0.5,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1008, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *6 {
+			a: 0,1,2,3,4,5
+		}
+		Weights: *6 {
+			a: 0,0,0.5,0.5,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1005, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		MultiLayer: 0
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
+		}
+	}
+	AnimationStack: 1009, "AnimationStack::wave", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 1010, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1011, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 80
+		}
+	}
+	AnimationCurve: 1012, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,9237231600,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1013, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,9237231600,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 80
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,9237231600,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 80,5,0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+}
+Connections:  {
+	C: "OO", 1001, 0
+	C: "OO", 1002, 1001
+	C: "OO", 1003, 0
+	C: "OO", 1004, 1003
+	C: "OO", 1005, 1003
+	C: "OO", 1006, 1004
+	C: "OO", 1007, 1006
+	C: "OO", 1001, 1007
+	C: "OO", 1008, 1006
+	C: "OO", 1002, 1008
+	C: "OO", 1010, 1009
+	C: "OO", 1011, 1010
+	C: "OP", 1011, 1002, "Lcl Rotation"
+	C: "OP", 1012, 1011, "d|X"
+	C: "OP", 1013, 1011, "d|Y"
+	C: "OP", 1014, 1011, "d|Z"
+}
+)FBX";
+
+inline const char* const json_clip_end
+    = R"JSON({"editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 8, "end": 99}, {"id": 6, "name": "late", "animation": "wave", "start": 98, "end": 99}]}})JSON";
 
 inline const char* const fbx_ev = R"FBX(; FBX 7.4.0 project file
 FBXHeaderExtension:  {
@@ -11569,7 +12325,7 @@ Connections:  {
 inline const char* const json_con_tree
     = R"JSON({"editor": {"constraints": [{"bone": "b1", "config": {"a": "0.5 0.2 -1"}}, {"bone": "b2", "config": {"s": 7}}, {"bone": "b4", "config": {"a": "", "tm": 3.5}}]}})JSON";
 
-inline const char* const fbx_mesh_rot = R"FBX(; FBX 7.4.0 project file
+inline const char* const fbx_onekey = R"FBX(; FBX 7.4.0 project file
 FBXHeaderExtension:  {
 	FBXHeaderVersion: 1003
 	FBXVersion: 7400
@@ -11606,22 +12362,26 @@ Objects:  {
 		Shading: T
 		Culling: "CullingOff"
 	}
-	Model: 1003, "Model::body", "Mesh" {
+	Model: 1003, "Model::b2", "LimbNode" {
 		Version: 232
 		Properties70:  {
-			P: "Lcl Translation", "Lcl Translation", "", "A", 1, 2, 3
-			P: "Lcl Rotation", "Lcl Rotation", "", "A", 10, 30, 50
-			P: "Lcl Scaling", "Lcl Scaling", "", "A", 2, 2, 2
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
 		}
 		Shading: T
 		Culling: "CullingOff"
 	}
-	Geometry: 1004, "Geometry::body", "Mesh" {
-		Vertices: *18 {
-			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0
+	Model: 1004, "Model::body", "Mesh" {
+		Version: 232
+		Properties70: 
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1005, "Geometry::body", "Mesh" {
+		Vertices: *24 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
 		}
-		PolygonVertexIndex: *8 {
-			a: 0,1,3,-3,2,3,5,-5
+		PolygonVertexIndex: *12 {
+			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
 		}
 		GeometryVersion: 124
 		LayerElementNormal: 0 {
@@ -11629,8 +12389,20 @@ Objects:  {
 			Name: ""
 			MappingInformationType: "ByPolygonVertex"
 			ReferenceInformationType: "Direct"
-			Normals: *24 {
-				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			Normals: *36 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *24 {
+				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
+			}
+			UVIndex: *12 {
+				a: 0,1,2,3,4,5,6,7,8,9,10,11
 			}
 		}
 		LayerElementMaterial: 0 {
@@ -11649,40 +12421,28 @@ Objects:  {
 				TypedIndex: 0
 			}
 			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement:  {
 				Type: "LayerElementMaterial"
 				TypedIndex: 0
 			}
 		}
 	}
-	Deformer: 1006, "Deformer::", "Skin" {
+	Deformer: 1007, "Deformer::", "Skin" {
 		Version: 101
 		Link_DeformAcuracy: 50
 		SkinningType: "Linear"
 	}
-	Deformer: 1007, "Deformer::", "Cluster" {
-		Version: 100
-		UserData: "", ""
-		Indexes: *6 {
-			a: 0,1,2,3,4,5
-		}
-		Weights: *6 {
-			a: 1,1,0.5,0.5,0,0
-		}
-		Transform: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-		TransformLink: *16 {
-			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-		}
-	}
 	Deformer: 1008, "Deformer::", "Cluster" {
 		Version: 100
 		UserData: "", ""
-		Indexes: *6 {
-			a: 0,1,2,3,4,5
+		Indexes: *4 {
+			a: 0,1,2,3
 		}
-		Weights: *6 {
-			a: 0,0,0.5,0.5,1,1
+		Weights: *4 {
+			a: 1,1,0.33333333333333337,0.33333333333333337
 		}
 		Transform: *16 {
 			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
@@ -11691,7 +12451,39 @@ Objects:  {
 			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
 		}
 	}
-	Material: 1005, "Material::mat", "" {
+	Deformer: 1009, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *8 {
+			a: 0,1,2,3,4,5,6,7
+		}
+		Weights: *8 {
+			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1010, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 4,5,6,7
+		}
+		Weights: *4 {
+			a: 0.33333333333333326,0.33333333333333326,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1006, "Material::mat", "" {
 		Version: 102
 		ShadingModel: "lambert"
 		MultiLayer: 0
@@ -11699,23 +12491,430 @@ Objects:  {
 			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
 		}
 	}
-	AnimationStack: 1009, "AnimationStack::wave", "" {
+	AnimationStack: 1011, "AnimationStack::pose", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 0
+		}
+	}
+	AnimationLayer: 1012, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 10
+			P: "d|Y", "Number", "", "A", 20
+			P: "d|Z", "Number", "", "A", 40
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 10
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 10
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1015, "AnimationCurve::", "" {
+		Default: 20
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 20
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1016, "AnimationCurve::", "" {
+		Default: 40
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 40
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurveNode: 1017, "AnimationCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0.5
+			P: "d|Y", "Number", "", "A", 1
+			P: "d|Z", "Number", "", "A", 0
+		}
+	}
+	AnimationCurve: 1018, "AnimationCurve::", "" {
+		Default: 0.5
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 0.5
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1019, "AnimationCurve::", "" {
+		Default: 1
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 1
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1020, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+}
+Connections:  {
+	C: "OO", 1001, 0
+	C: "OO", 1002, 1001
+	C: "OO", 1003, 1002
+	C: "OO", 1004, 0
+	C: "OO", 1005, 1004
+	C: "OO", 1006, 1004
+	C: "OO", 1007, 1005
+	C: "OO", 1008, 1007
+	C: "OO", 1001, 1008
+	C: "OO", 1009, 1007
+	C: "OO", 1002, 1009
+	C: "OO", 1010, 1007
+	C: "OO", 1003, 1010
+	C: "OO", 1012, 1011
+	C: "OO", 1013, 1012
+	C: "OP", 1013, 1002, "Lcl Rotation"
+	C: "OP", 1014, 1013, "d|X"
+	C: "OP", 1015, 1013, "d|Y"
+	C: "OP", 1016, 1013, "d|Z"
+	C: "OO", 1017, 1012
+	C: "OP", 1017, 1003, "Lcl Translation"
+	C: "OP", 1018, 1017, "d|X"
+	C: "OP", 1019, 1017, "d|Y"
+	C: "OP", 1020, 1017, "d|Z"
+}
+)FBX";
+
+inline const char* const json_onekey = R"JSON()JSON";
+
+inline const char* const fbx_onekey_pair = R"FBX(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "CoordAxis", "int", "Integer", "", 0
+		P: "CoordAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1
+		P: "TimeMode", "enum", "", "", 11
+		P: "TimeProtocol", "enum", "", "", 2
+		P: "CustomFrameRate", "double", "Number", "", -1
+	}
+}
+Objects:  {
+	Model: 1001, "Model::b0", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1002, "Model::b1", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1003, "Model::b2", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 1004, "Model::body", "Mesh" {
+		Version: 232
+		Properties70: 
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Geometry: 1005, "Geometry::body", "Mesh" {
+		Vertices: *24 {
+			a: -0.5,0,0,0.5,0,0,-0.5,1,0,0.5,1,0,-0.5,2,0,0.5,2,0,-0.5,3,0,0.5,3,0
+		}
+		PolygonVertexIndex: *12 {
+			a: 0,1,3,-3,2,3,5,-5,4,5,7,-7
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *36 {
+				a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *24 {
+				a: 0,0,1,0,1,0.3333333333333333,0,0.3333333333333333,0,0.3333333333333333,1,0.3333333333333333,1,0.6666666666666666,0,0.6666666666666666,0,0.6666666666666666,1,0.6666666666666666,1,1,0,1
+			}
+			UVIndex: *12 {
+				a: 0,1,2,3,4,5,6,7,8,9,10,11
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+				a: 0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Deformer: 1007, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+		SkinningType: "Linear"
+	}
+	Deformer: 1008, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 0,1,2,3
+		}
+		Weights: *4 {
+			a: 1,1,0.33333333333333337,0.33333333333333337
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1009, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *8 {
+			a: 0,1,2,3,4,5,6,7
+		}
+		Weights: *8 {
+			a: 0,0,0.6666666666666666,0.6666666666666666,0.6666666666666667,0.6666666666666667,0,0
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 1010, "Deformer::", "Cluster" {
+		Version: 100
+		UserData: "", ""
+		Indexes: *4 {
+			a: 4,5,6,7
+		}
+		Weights: *4 {
+			a: 0.33333333333333326,0.33333333333333326,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Material: 1006, "Material::mat", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		MultiLayer: 0
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A", 0.8, 0.2, 0.2
+		}
+	}
+	AnimationStack: 1011, "AnimationStack::pose", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "", 0
+			P: "LocalStop", "KTime", "Time", "", 0
+		}
+	}
+	AnimationLayer: 1012, "AnimationLayer::base", "" {
+		Version: 100
+	}
+	AnimationCurveNode: 1013, "AnimationCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A", 0
+			P: "d|Y", "Number", "", "A", 0
+			P: "d|Z", "Number", "", "A", 40
+		}
+	}
+	AnimationCurve: 1014, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1015, "AnimationCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationCurve: 1016, "AnimationCurve::", "" {
+		Default: 40
+		KeyVer: 4009
+		KeyTime: *1 {
+			a: 0
+		}
+		KeyValueFloat: *1 {
+			a: 40
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 1
+		}
+	}
+	AnimationStack: 1017, "AnimationStack::wave", "" {
 		Properties70:  {
 			P: "LocalStart", "KTime", "Time", "", 0
 			P: "LocalStop", "KTime", "Time", "", 46186158000
 		}
 	}
-	AnimationLayer: 1010, "AnimationLayer::base", "" {
+	AnimationLayer: 1018, "AnimationLayer::base", "" {
 		Version: 100
 	}
-	AnimationCurveNode: 1011, "AnimationCurveNode::R", "" {
+	AnimationCurveNode: 1019, "AnimationCurveNode::R", "" {
 		Properties70:  {
 			P: "d|X", "Number", "", "A", 0
 			P: "d|Y", "Number", "", "A", 0
 			P: "d|Z", "Number", "", "A", 0
 		}
 	}
-	AnimationCurve: 1012, "AnimationCurve::", "" {
+	AnimationCurve: 1020, "AnimationCurve::", "" {
 		Default: 0
 		KeyVer: 4009
 		KeyTime: *3 {
@@ -11734,7 +12933,7 @@ Objects:  {
 			a: 3
 		}
 	}
-	AnimationCurve: 1013, "AnimationCurve::", "" {
+	AnimationCurve: 1021, "AnimationCurve::", "" {
 		Default: 0
 		KeyVer: 4009
 		KeyTime: *3 {
@@ -11753,7 +12952,7 @@ Objects:  {
 			a: 3
 		}
 	}
-	AnimationCurve: 1014, "AnimationCurve::", "" {
+	AnimationCurve: 1022, "AnimationCurve::", "" {
 		Default: 0
 		KeyVer: 4009
 		KeyTime: *3 {
@@ -11776,57 +12975,70 @@ Objects:  {
 Connections:  {
 	C: "OO", 1001, 0
 	C: "OO", 1002, 1001
-	C: "OO", 1003, 0
-	C: "OO", 1004, 1003
-	C: "OO", 1005, 1003
+	C: "OO", 1003, 1002
+	C: "OO", 1004, 0
+	C: "OO", 1005, 1004
 	C: "OO", 1006, 1004
-	C: "OO", 1007, 1006
-	C: "OO", 1001, 1007
-	C: "OO", 1008, 1006
-	C: "OO", 1002, 1008
-	C: "OO", 1010, 1009
-	C: "OO", 1011, 1010
-	C: "OP", 1011, 1002, "Lcl Rotation"
-	C: "OP", 1012, 1011, "d|X"
-	C: "OP", 1013, 1011, "d|Y"
-	C: "OP", 1014, 1011, "d|Z"
+	C: "OO", 1007, 1005
+	C: "OO", 1008, 1007
+	C: "OO", 1001, 1008
+	C: "OO", 1009, 1007
+	C: "OO", 1002, 1009
+	C: "OO", 1010, 1007
+	C: "OO", 1003, 1010
+	C: "OO", 1012, 1011
+	C: "OO", 1013, 1012
+	C: "OP", 1013, 1002, "Lcl Rotation"
+	C: "OP", 1014, 1013, "d|X"
+	C: "OP", 1015, 1013, "d|Y"
+	C: "OP", 1016, 1013, "d|Z"
+	C: "OO", 1018, 1017
+	C: "OO", 1019, 1018
+	C: "OP", 1019, 1002, "Lcl Rotation"
+	C: "OP", 1020, 1019, "d|X"
+	C: "OP", 1021, 1019, "d|Y"
+	C: "OP", 1022, 1019, "d|Z"
 }
 )FBX";
 
-inline const char* const json_mesh_rot = R"JSON()JSON";
+inline const char* const json_onekey_pair = R"JSON()JSON";
 
 inline const Fixture all[] = {
-    { "base", fbx_base, json_base, 3918, 0xB7500B7BCBA0FEE7ULL },
-    { "offsets", fbx_offsets, json_offsets, 5157, 0x38F14A2B72EA8319ULL },
-    { "tree", fbx_tree, json_tree, 10112, 0x4FF097FEBD2B63EEULL },
-    { "rigid_root", fbx_rigid_root, json_rigid_root, 8302, 0x6142651E214B5161ULL },
-    { "textured", fbx_textured, json_textured, 4166, 0xDC70E73EC5E8E163ULL },
-    { "clip_mix", fbx_clip_mix, json_clip_mix, 12309, 0xD5D1AA225C1590CAULL },
-    { "many20", fbx_many20, json_many20, 26268, 0x1E7972839747240FULL },
-    { "pivot_anim", fbx_pivot_anim, json_pivot_anim, 5160, 0x27F10D7D4E03667EULL },
-    { "norange", fbx_norange, json_norange, 7749, 0x3C297C53DF3EA1A0ULL },
-    { "morph1", fbx_morph1, json_morph1, 6847, 0x91DAB1E9D1A36C41ULL },
-    { "morph_two", fbx_morph_two, json_morph_two, 7152, 0x0D8EC69248BAF68CULL },
-    { "morph_normals", fbx_morph_normals, json_morph_normals, 4166, 0x1B278EC95282A8D0ULL },
-    { "morph_node", fbx_morph_node, json_morph_node, 4163, 0x0737E93D90B2B58BULL },
-    { "morph_only_tiny", fbx_morph_only_tiny, json_morph_only_tiny, 4045, 0xABA96AE902153A5FULL },
-    { "prim_line", fbx_prim_line, json_prim_line, 3923, 0x2593CD782A8E6D9CULL },
-    { "prim_mixed_shapes", fbx_prim_mixed_shapes, json_prim_mixed_shapes, 4119, 0xFED71A22B34EC75BULL },
-    { "tan_both", fbx_tan_both, json_tan_both, 5478, 0xDFAE6B02889D53ECULL },
-    { "tan_nonormal", fbx_tan_nonormal, json_tan_nonormal, 5162, 0x87E3465D07EA860AULL },
-    { "mapping", fbx_mapping, json_mapping, 12299, 0xD31AE72BBA5D4CB5ULL },
-    { "clip_cut", fbx_clip_cut, json_clip_cut, 8940, 0xA8D6A5C24B12D7C3ULL },
-    { "clip_two", fbx_clip_two, json_clip_two, 9018, 0x4FBD31575F8C46DEULL },
-    { "clip_root", fbx_clip_root, json_clip_root, 9021, 0xFF93DB0569AB2C95ULL },
-    { "clip_loop", fbx_clip_loop, json_clip_loop, 10269, 0xC1A0680A93BEB2B4ULL },
-    { "loop_root", fbx_loop_root, json_loop_root, 11133, 0x08B25F86924343BDULL },
-    { "loop_many", fbx_loop_many, json_loop_many, 13051, 0x6D17FC0513185008ULL },
-    { "loop_morph", fbx_loop_morph, json_loop_morph, 60754, 0x5179725E6EDA4C8EULL },
-    { "att", fbx_att, json_att, 9084, 0x4313241DC8444F50ULL },
-    { "ev", fbx_ev, json_ev, 9035, 0xD56A4E46F6C6EA98ULL },
-    { "ev_names", fbx_ev_names, json_ev_names, 12748, 0x2734A21C453C282FULL },
-    { "con_chain", fbx_con_chain, json_con_chain, 6965, 0xEE31EBAEEA6EB2BDULL },
-    { "con_tree", fbx_con_tree, json_con_tree, 7995, 0x4B248AC6649D3D79ULL },
-    { "mesh_rot", fbx_mesh_rot, json_mesh_rot, 3922, 0xA6E5B298BC715437ULL },
+    { "base", fbx_base, json_base, 3834, 0xBC193A2F64656F7FULL },
+    { "offsets", fbx_offsets, json_offsets, 5037, 0xE583B07C46762C4DULL },
+    { "tree", fbx_tree, json_tree, 9848, 0xC4C5CA08A7C2F1FAULL },
+    { "rigid_root", fbx_rigid_root, json_rigid_root, 8146, 0xEF06A06076A30780ULL },
+    { "textured", fbx_textured, json_textured, 4082, 0xB3E986C2F2AE808DULL },
+    { "clip_mix", fbx_clip_mix, json_clip_mix, 12049, 0xF09B536F1BFA364AULL },
+    { "many20", fbx_many20, json_many20, 25536, 0x87983C46CB21959CULL },
+    { "pivot_anim", fbx_pivot_anim, json_pivot_anim, 5040, 0x5F5A14E8EE2364EDULL },
+    { "norange", fbx_norange, json_norange, 7629, 0xC39DCCF8735EBFD0ULL },
+    { "morph1", fbx_morph1, json_morph1, 6759, 0x017A9C66BE1B1592ULL },
+    { "morph_two", fbx_morph_two, json_morph_two, 7060, 0xA12B3AE00BAA5DF9ULL },
+    { "morph_normals", fbx_morph_normals, json_morph_normals, 4078, 0x85B792E354A649EEULL },
+    { "morph_node", fbx_morph_node, json_morph_node, 4075, 0x994B4FFE6A04E96DULL },
+    { "morph_only_tiny", fbx_morph_only_tiny, json_morph_only_tiny, 3957, 0x234A6465C4A92B48ULL },
+    { "prim_line", fbx_prim_line, json_prim_line, 3839, 0x79D3F81D3CA5FB0AULL },
+    { "prim_mixed_shapes", fbx_prim_mixed_shapes, json_prim_mixed_shapes, 4031, 0x480E4DE579B9E34DULL },
+    { "tan_both", fbx_tan_both, json_tan_both, 5358, 0x05105E4EED4209B2ULL },
+    { "tan_nonormal", fbx_tan_nonormal, json_tan_nonormal, 5042, 0x6AB83644E9AFDD36ULL },
+    { "mapping", fbx_mapping, json_mapping, 11903, 0x0BC3701B2DD2EBE5ULL },
+    { "clip_cut", fbx_clip_cut, json_clip_cut, 8684, 0x99858FF832979271ULL },
+    { "clip_root", fbx_clip_root, json_clip_root, 8769, 0x86606D9B96307AB2ULL },
+    { "att", fbx_att, json_att, 8824, 0x67C29ABBFE73D89FULL },
+    { "mesh_rot", fbx_mesh_rot, json_mesh_rot, 3838, 0x44A2455ABE97A615ULL },
+    { "clip_two", fbx_clip_two, json_clip_two, 8766, 0x6A320AD3EFD9C241ULL },
+    { "clip_loop", fbx_clip_loop, json_clip_loop, 10013, 0xD3C3A82812B73C07ULL },
+    { "loop_root", fbx_loop_root, json_loop_root, 10877, 0x408C67540ABCE64CULL },
+    { "loop_many", fbx_loop_many, json_loop_many, 12803, 0x4DB68B751A5CBB5BULL },
+    { "loop_morph", fbx_loop_morph, json_loop_morph, 60670, 0x8C8F26B61E75033CULL },
+    { "loop_morph_end", fbx_loop_morph_end, json_loop_morph_end, 61126, 0xBF8702BE29484D23ULL },
+    { "clip_end", fbx_clip_end, json_clip_end, 4011, 0xD26701BEA69B5EF5ULL },
+    { "ev", fbx_ev, json_ev, 8775, 0xBCF1223A02552F84ULL },
+    { "ev_names", fbx_ev_names, json_ev_names, 12294, 0x7A06A117D1E03EF7ULL },
+    { "con_chain", fbx_con_chain, json_con_chain, 6745, 0x95531968EFDE7967ULL },
+    { "con_tree", fbx_con_tree, json_con_tree, 7777, 0x833DDA5533C22FF2ULL },
+    { "onekey", fbx_onekey, json_onekey, 1724, 0x0039D56318335D98ULL },
+    { "onekey_pair", fbx_onekey_pair, json_onekey_pair, 5290, 0x35F8954DA4B72A1AULL },
 };
 }

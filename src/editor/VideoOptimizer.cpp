@@ -31,8 +31,17 @@ namespace {
 VideoOptimizer::VideoOptimizer (QObject* parent) : QObject (parent) { }
 
 VideoOptimizer::~VideoOptimizer () {
+    blockSignals (true);
+
     for (QProcess* process : { m_encode, m_statusProcess, m_download }) {
-	if (process != nullptr) {
+	if (process == nullptr) {
+	    continue;
+	}
+
+	// asked first, so that it takes its ffmpeg along
+	process->terminate ();
+
+	if (!process->waitForFinished (3000)) {
 	    process->kill ();
 	    process->waitForFinished (2000);
 	}

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
+#include <string_view>
 
 #include "CFBO.h"
 #include "WallpaperEngine/Data/Model/Effect.h"
@@ -23,6 +24,8 @@ public:
     std::shared_ptr<CFBO> alias (const std::string& newName, const std::string& original);
     [[nodiscard]] std::shared_ptr<CFBO> find (const std::string& name) const;
     void remove (const std::string& name);
+    /** Drops the buffers whose name starts like this and that nobody but the provider holds any more */
+    void removeUnused (std::string_view prefix);
 
     // counts every create, alias and remove of any provider: a pointer found earlier is still the one `find` gives
     // while this has not moved

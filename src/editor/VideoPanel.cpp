@@ -29,7 +29,7 @@ namespace {
     }
 }
 
-VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent) {
+VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent), m_ratings (this) {
     auto* layout = new QVBoxLayout (this);
     auto* form = new QFormLayout;
 
@@ -38,8 +38,6 @@ VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent) {
     m_description->setFixedHeight (96);
     m_tags = new QLineEdit;
     m_tags->setPlaceholderText ("Anime, Nature, Abstract");
-    m_rating = new QComboBox;
-    m_rating->addItems ({ "Everyone", "Questionable", "Mature" });
     m_color = new QPushButton;
     m_info = new QLabel;
     m_info->setWordWrap (true);
@@ -50,7 +48,9 @@ VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent) {
     form->addRow ("Title", m_title);
     form->addRow ("Description", m_description);
     form->addRow ("Tags", m_tags);
-    form->addRow ("Content rating", m_rating);
+    form->addRow ("Violence", m_ratings.violence);
+    form->addRow ("Sexual content", m_ratings.sexualContent);
+    form->addRow ("Content rating", m_ratings.age);
     form->addRow ("Scheme colour", m_color);
     layout->addLayout (form);
     m_kind = new QLabel ("Video");
@@ -112,11 +112,15 @@ VideoPanel::VideoPanel (QWidget* parent) : QWidget (parent) {
 	    emit changed ();
 	}
     });
-    connect (m_rating, &QComboBox::currentTextChanged, this, [this] {
-	if (!m_filling) {
-	    emit changed ();
-	}
-    });
+
+    for (QComboBox* box : { m_ratings.violence, m_ratings.sexualContent, m_ratings.age }) {
+	connect (box, &QComboBox::currentIndexChanged, this, [this] {
+	    if (!m_filling) {
+		emit changed ();
+	    }
+	});
+    }
+
     connect (m_color, &QPushButton::clicked, this, &VideoPanel::chooseColor);
     connect (m_frame, &QSlider::valueChanged, this, [this] (int value) {
 	emit previewFractionChanged (value / 100.0);
@@ -140,14 +144,10 @@ void VideoPanel::setSettings (const WallpaperEngine::Editor::VideoWallpaper::Set
 
     m_tags->setText (tags.join (", "));
 
-    // a rating the list does not know is added, so it is not lost
-    const QString rating = QString::fromStdString (settings.contentRating);
-
-    if (m_rating->findText (rating) < 0) {
-	m_rating->addItem (rating);
-    }
-
-    m_rating->setCurrentText (rating);
+    m_ratings.set (
+	QString::fromStdString (settings.contentRating), QString::fromStdString (settings.violence),
+	QString::fromStdString (settings.sexualContent)
+    );
     showColor ();
     showType (settings.type);
     m_filling = false;
@@ -157,9 +157,15 @@ WallpaperEngine::Editor::VideoWallpaper::Settings VideoPanel::settings () const 
     auto result = m_settings;
 
     result.title = m_title->text ().trimmed ().toStdString ();
-    result.description = m_description->toPlainText ().toStdString ();
+
+    if (m_description->document ()->isModified ()) {
+	result.description = m_description->toPlainText ().toStdString ();
+    }
+
     result.tags = splitTags (m_tags->text ());
-    result.contentRating = m_rating->currentText ().toStdString ();
+    result.contentRating = m_ratings.age->currentText ().toStdString ();
+    result.violence = m_ratings.violenceValue ().toStdString ();
+    result.sexualContent = m_ratings.sexualContentValue ().toStdString ();
 
     return result;
 }

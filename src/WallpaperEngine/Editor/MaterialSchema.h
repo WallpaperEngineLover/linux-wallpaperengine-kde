@@ -64,5 +64,13 @@ usedUniforms (const std::filesystem::path& assets, const std::string& shader, co
 
 bool satisfied (const nlohmann::json& require, const std::map<std::string, int>& values);
 
+std::vector<std::vector<std::pair<std::string, std::string>>> blendingsOf (const std::string& shader);
+
+// Only blending that keeps the depth of what it draws can write it
+bool writesDepth (const std::string& blending);
+
+// Whether the form has the shadow switches; a billboard4 that is a sprite never casts one
+bool castsShadow (const std::string& shader, const std::map<std::string, int>& values);
+
 std::string blankMaterial (const std::string& shader = "generic4");
 }

@@ -13,6 +13,9 @@ ignored = set(sys.argv[sys.argv.index('--ignore') + 1].split(',')) if '--ignore'
 names = sorted({p.name for p in first.glob('*.png')} | {p.name for p in second.glob('*.png')})
 bad = 0
 
+if not names:
+    sys.exit(f'no pictures in {first} and {second}')
+
 for name in names:
     if name in ignored or name.removesuffix('.png') in ignored:
         continue

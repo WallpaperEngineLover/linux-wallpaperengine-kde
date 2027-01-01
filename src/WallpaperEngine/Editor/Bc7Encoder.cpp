@@ -1482,6 +1482,107 @@ namespace {
 	std::copy (std::begin (bits.bytes), std::end (bits.bytes), std::begin (out));
     }
 
+    struct BitReader {
+	const uint8_t* bytes = nullptr;
+	int position = 0;
+
+	int take (const int count) {
+	    int value = 0;
+
+	    for (int i = 0; i < count; i++, position++) {
+		value |= ((bytes[position >> 3] >> (position & 7)) & 1) << i;
+	    }
+
+	    return value;
+	}
+    };
+
+    int widened (const int bits, const int value) { return (value << (8 - bits)) | (value >> (2 * bits - 8)); }
+
+    uint8_t between (const int low, const int high, const int indexBits, const int index) {
+	const int weight = indexBits == 2 ? WEIGHTS_2[index] : indexBits == 3 ? WEIGHTS_3[index] : WEIGHTS_4[index];
+
+	return static_cast<uint8_t> (((64 - weight) * low + weight * high + 32) >> 6);
+    }
+
+    // modes 4 and 5: one subset, the alpha has its own indices and may have changed places with a colour channel
+    void readSeparateAlpha (BitReader& bits, const int mode, uint8_t (&pixels)[16][4]) {
+	const int rotation = bits.take (2);
+	const bool swapped = mode == 4 && bits.take (1) != 0;
+	const int colourBits = mode == 4 ? 5 : 7;
+	const int alphaBits = mode == 4 ? 6 : 8;
+	int ends[4][2];
+	int indices[2][16];
+
+	for (int c = 0; c < 4; c++) {
+	    const int size = c == 3 ? alphaBits : colourBits;
+
+	    for (int& end : ends[c]) {
+		end = widened (size, bits.take (size));
+	    }
+	}
+
+	const int sizes[2] = { 2, mode == 4 ? 3 : 2 };
+
+	for (int set = 0; set < 2; set++) {
+	    for (int i = 0; i < 16; i++) {
+		indices[set][i] = bits.take (i == 0 ? sizes[set] - 1 : sizes[set]);
+	    }
+	}
+
+	for (int i = 0; i < 16; i++) {
+	    for (int c = 0; c < 4; c++) {
+		const int set = (c == 3) != swapped ? 1 : 0;
+
+		pixels[i][c] = between (ends[c][0], ends[c][1], sizes[set], indices[set][i]);
+	    }
+
+	    if (rotation != 0) {
+		std::swap (pixels[i][3], pixels[i][rotation - 1]);
+	    }
+	}
+    }
+
+    void readBlock (BitReader& bits, const Mode& mode, uint8_t (&pixels)[16][4]) {
+	const int partition = bits.take (mode.partitionBits);
+	int ends[MAX_SUBSETS][2][4] = {};
+	int anchors[3];
+
+	anchorsOf (mode.subsets, partition, anchors);
+
+	for (int c = 0; c < mode.dimension (); c++) {
+	    for (int subset = 0; subset < mode.subsets; subset++) {
+		for (auto& end : ends[subset]) {
+		    end[c] = bits.take (mode.componentBits ());
+		}
+	    }
+	}
+
+	for (int subset = 0; subset < mode.subsets; subset++) {
+	    int parity = mode.parity == Parity::Shared ? bits.take (1) : 0;
+
+	    for (auto& end : ends[subset]) {
+		parity = mode.parity == Parity::Both ? bits.take (1) : parity;
+
+		for (int c = 0; c < mode.dimension (); c++) {
+		    end[c]
+			= widened (mode.endpointBits (), mode.parity == Parity::None ? end[c] : (end[c] << 1) | parity);
+		}
+	    }
+	}
+
+	for (int i = 0; i < 16; i++) {
+	    const int subset = subsetOf (mode.subsets, partition, i);
+	    const int index = bits.take (i == anchors[subset] ? mode.indexBits - 1 : mode.indexBits);
+
+	    pixels[i][3] = 255;
+
+	    for (int c = 0; c < mode.dimension (); c++) {
+		pixels[i][c] = between (ends[subset][0][c], ends[subset][1][c], mode.indexBits, index);
+	    }
+	}
+    }
+
     struct PartitionSearch {
 	double storedError[MAX_PARTITIONS] {};
 	int sorted[MAX_PARTITIONS] {};
@@ -1588,6 +1689,27 @@ namespace {
 	writeBlock (mode, best.partition, best.endpoints, best.indices, out);
 
 	return best.error;
+    }
+}
+
+void decompressBlock (const uint8_t* block, uint8_t (&pixels)[16][4]) {
+    BitReader bits { block };
+    int number = 0;
+
+    std::fill_n (&pixels[0][0], sizeof (pixels), uint8_t { 0 });
+
+    while (number < 8 && bits.take (1) == 0) {
+	number++;
+    }
+
+    if (number == 4 || number == 5) {
+	readSeparateAlpha (bits, number, pixels);
+    }
+
+    for (const Mode& mode : MODES) {
+	if (mode.number == number) {
+	    readBlock (bits, mode, pixels);
+	}
     }
 }
 

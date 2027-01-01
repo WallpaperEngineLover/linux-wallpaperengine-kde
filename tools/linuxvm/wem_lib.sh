@@ -5,6 +5,13 @@
 # build) and sets $wem_start_line the way the other we_manager scripts build it, with WEM_LAUNCH and WEM_FLAGS. wem_run starts
 # the app (after the previous instance is gone) and waits for its DevTools port. cdp <js> evaluates JavaScript in the page (CDP_TIMEOUT seconds, default 90).
 
+# wem_apply <library id> <screen> - puts a wallpaper on a screen like a double click in the library, on all of them while the
+# app shows the same wallpaper everywhere
+wem_apply() {
+    cdp "(async () => { const api = window.electronAPI; await api.library.scan(); const targets = await api.wallpaper.getTargets(); \
+      return await api.wallpaper.apply({ wallpaperId: '$1', screen: targets.includes('$2') ? '$2' : '*' }) })()"
+}
+
 cdp() { sshv ". ~/sessenv; cd ~/wem; timeout ${CDP_TIMEOUT:-90} python3 cdp.py \"$1\" 2>&1 | cut -c1-600"; }
 
 wem_copy_app() {
@@ -12,8 +19,8 @@ wem_copy_app() {
     name=$(basename "$app")
     stamp=$(find "$app" -type f -printf '%P %s %T@\n' | sort | sha256sum | cut -c1-16)
     if [ "$(sshv "cat ~/wem/.$name.stamp 2>/dev/null; test -x ~/wem/$name/we-manager || echo gone")" = "$stamp" ]; then return 0; fi
-    tar -C "$(dirname "$app")" -cf - "$name" | ssh -i "$HOME/.local/share/linuxvm/id_ed25519" \
-        -p "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    tar -C "$(dirname "$app")" -cf - "$name" | ssh -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" \
+        -p "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o LogLevel=ERROR lab@127.0.0.1 "mkdir -p ~/wem && rm -f ~/wem/.$name.stamp && rm -rf ~/wem/$name && tar -C ~/wem -xf - && echo $stamp > ~/wem/.$name.stamp"
     local rc=("${PIPESTATUS[@]}")
     [ "${rc[0]}" = 0 ] && [ "${rc[1]}" = 0 ]
@@ -90,8 +97,11 @@ wem_ffmpeg_keep() {
     dir=$(sshv '. ~/sessenv; echo "${XDG_DATA_HOME:-$HOME/.local/share}/we-manager/ffmpeg"')
     [ -x "$wem_ffmpeg_cache/ffmpeg" ] && return 0
     sshv "test -x $dir/ffmpeg && test -x $dir/ffprobe" || return 0
-    mkdir -p "$wem_ffmpeg_cache"
-    sshv "tar -C $dir -cf - ffmpeg ffprobe" | tar -C "$wem_ffmpeg_cache" -xf -
+    rm -rf "$wem_ffmpeg_cache.part" && mkdir -p "$wem_ffmpeg_cache.part"
+    # only a whole copy goes into the cache, it is served as a release later
+    if (set -o pipefail; sshv "tar -C $dir -cf - ffmpeg ffprobe" | tar -C "$wem_ffmpeg_cache.part" -xf -); then
+        rm -rf "$wem_ffmpeg_cache" && mv "$wem_ffmpeg_cache.part" "$wem_ffmpeg_cache"
+    fi
 }
 
 # wem_ffmpeg_fake_start <work dir> - serves the cached ffmpeg and ffprobe as the latest BtbN/FFmpeg-Builds release from fake_github.py

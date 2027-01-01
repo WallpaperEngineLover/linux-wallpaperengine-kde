@@ -45,7 +45,13 @@ fetch() {
             "https://$registry/v2/$repo/manifests/$digest")
     fi
 
+    # the whiteouts of the layers delete files
+    if [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -e "$dir/.image" ] && [ ! -e "$dir/.fetching" ]; then
+        echo "$dir is not empty and no rootfs of this script, pick another folder" >&2
+        exit 1
+    fi
     mkdir -p "$dir"
+    touch "$dir/.fetching"
     local layer
     for layer in $(jq -r '.layers[].digest' <<<"$manifest"); do
         echo "layer $layer" >&2
@@ -79,6 +85,7 @@ fetch() {
     chmod -R u+w "$dir"
     cp /etc/resolv.conf "$dir/etc/resolv.conf" 2>/dev/null || true
     echo "$image" >"$dir/.image"
+    rm -f "$dir/.fetching"
 }
 
 run() {
@@ -98,5 +105,5 @@ run() {
 case "${1:-}" in
     fetch) fetch "$2" "$3" ;;
     run) shift; run "$@" ;;
-    *) sed -n '2,12p' "$0"; exit 1 ;;
+    *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

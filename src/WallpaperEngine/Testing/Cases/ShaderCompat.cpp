@@ -16,6 +16,7 @@
 #include "WallpaperEngine/Data/Utils/Fnv1a.h"
 #include "WallpaperEngine/FileSystem/Container.h"
 #include "WallpaperEngine/Render/Objects/Effects/CPass.h"
+#include "WallpaperEngine/Render/Shaders/ClusteredLighting.h"
 #include "WallpaperEngine/Render/Shaders/Shader.h"
 #include "WallpaperEngine/Render/Shaders/ShaderCache.h"
 #include "WallpaperEngine/Render/Shaders/ShaderUnit.h"
@@ -27,7 +28,6 @@ using Catch::Matchers::ContainsSubstring;
 namespace {
 struct Compiled {
     Assets::AssetLocator locator { std::make_unique<FileSystem::Container> () };
-    ShaderConstantMap constants;
     TextureMap passTextures, overrideTextures;
     ComboMap combos, overrideCombos;
     std::unique_ptr<ShaderUnit> unit;
@@ -35,11 +35,11 @@ struct Compiled {
 
     explicit Compiled (
 	const std::string& source, const GLSLContext::UnitType type = GLSLContext::UnitType_Fragment,
-	ComboMap withCombos = {}
-    ) : combos (std::move (withCombos)) {
+	ComboMap withCombos = {}, ComboMap withOverrides = {}
+    ) : combos (std::move (withCombos)), overrideCombos (std::move (withOverrides)) {
 	ShaderCache::get ().setEnabled (false);
 	unit = std::make_unique<ShaderUnit> (
-	    type, "compat.frag", source, locator, constants, passTextures, overrideTextures, combos, overrideCombos
+	    type, "compat.frag", source, locator, passTextures, overrideTextures, combos, overrideCombos
 	);
     }
 
@@ -84,6 +84,77 @@ TEST_CASE ("LightingV1 writes one block per light kind and shadow variant", "[sh
     CHECK_THAT (text, ContainsSubstring ("g_LTube_OriginA"));
     CHECK_THAT (text, ContainsSubstring ("colorCookie"));
     CHECK_THAT (text, ContainsSubstring ("spotCookie"));
+}
+
+TEST_CASE ("LightingV1 under the WE 2.9 header reads its lights from one list", "[shadercompat]") {
+    Compiled shader (
+	"#require LightingV1\nvoid main () { }\n", GLSLContext::UnitType_Fragment,
+	{ { "LIGHTING", 1 },
+	  { "LWE_CLUSTERED_LIGHTING", 1 },
+	  { "LIGHTS_DIRECTIONAL", 2 },
+	  { "LIGHTS_DIRECTIONAL_SHADOW", 1 },
+	  { "LIGHTS_SHADOW_MAPPING_QUALITY", 2 } }
+    );
+    const auto& text = shader.text ();
+
+    CHECK_THAT (text, ContainsSubstring ("uniform vec4 g_LCluster_Origin[32];"));
+    CHECK_THAT (text, ContainsSubstring ("uniform vec4 g_LCluster_Counts;"));
+    CHECK_THAT (text, ContainsSubstring ("PerformPointShadowMapping"));
+    CHECK_THAT (text, ContainsSubstring ("const uint p3 = 2u;"));
+    CHECK_THAT (text, !ContainsSubstring ("g_LPoint_Color"));
+}
+
+TEST_CASE ("The WE 2.9 light list grows with the scene's lights up to 256", "[shadercompat]") {
+    using namespace WallpaperEngine::Render::Shaders;
+
+    CHECK (clusterLightCapacity (0, 16384) == 32);
+    CHECK (clusterLightCapacity (33, 16384) == 64);
+    CHECK (clusterLightCapacity (1000, 16384) == 256);
+    // 4096 components hold 1024 vec4: 512 stay for the rest, 128 lights
+    CHECK (clusterLightCapacity (1000, 4096) == 128);
+    CHECK (clusterLightCapacity (1000, 1024) == 32);
+
+    Compiled shader (
+	"#require LightingV1\nvoid main () { }\n", GLSLContext::UnitType_Fragment,
+	{ { "LIGHTING", 1 }, { "LWE_CLUSTERED_LIGHTING", 96 } }
+    );
+
+    CHECK_THAT (shader.text (), ContainsSubstring ("uniform vec4 g_LCluster_Extra[96];"));
+}
+
+TEST_CASE ("WE 2.9 genericimage4 lifts the shadow lookup of a CPU skinned puppet", "[shadercompat]") {
+    Compiled shader (
+	"attribute vec3 a_Position;\nuniform mat4 g_ModelMatrix;\n#define M_MDL g_ModelMatrix\n"
+	"#define PUPPET_SHADOW_RECEIVER_BIAS_SCALE 0.025\nvarying vec4 v_ShadowWorldPos;\nvoid main () {\n"
+	"\tvec3 localPos = a_Position;\n\tvec3 localShadowPos = localPos;\n\tfloat shadowReceiverBias = 0.0;\n"
+	"#if SKINNING\n\tlocalShadowPos.z += 1.0;\n#endif\n"
+	"\tv_ShadowWorldPos = vec4(localShadowPos, shadowReceiverBias);\n\tgl_Position = vec4(localPos, 1.0);\n}\n",
+	GLSLContext::UnitType_Vertex, { { "LWE_PUPPET_SHADOW", 1 } }
+    );
+    const auto& text = shader.text ();
+
+    CHECK_THAT (text, ContainsSubstring ("a_LweShadowHeight"));
+    CHECK_THAT (text, ContainsSubstring ("g_LwePuppetShadowHeightScale"));
+}
+
+TEST_CASE ("The WE 2.9 light loop leaves shadows out without the shadow setting", "[shadercompat]") {
+    using namespace WallpaperEngine::Render::Shaders;
+
+    const std::string plain = clusteredLightingModule ({ .directionals = 1 });
+
+    CHECK_THAT (plain, ContainsSubstring ("if ((lightFlags & 2u) != 0u)"));
+    CHECK_THAT (plain, !ContainsSubstring ("PerformShadowMapping"));
+    CHECK_THAT (plain, !ContainsSubstring ("g_LCluster_ProjectionTransform"));
+    CHECK_THAT (plain, !ContainsSubstring ("g_LFeature_ShadowProjection"));
+    CHECK_THAT (
+	plain, ContainsSubstring ("g_LDirectional_Color[i].rgb, specularTint, ambient, roughness, metallic, 1.0")
+    );
+
+    const std::string puppet
+	= clusteredLightingModule ({ .directionalShadows = 1, .shadows = true, .puppetDepth = true });
+
+    CHECK_THAT (puppet, ContainsSubstring ("float shadowReceiverBias, vec3 color"));
+    CHECK_THAT (puppet, ContainsSubstring ("vec3 unbiasedShadowWorldPos = shadowWorldPos;"));
 }
 
 TEST_CASE ("An extra #endif is ignored", "[shadercompat]") {
@@ -574,6 +645,53 @@ TEST_CASE ("A fragment shader reading gl_Position gets the fragment position", "
     CHECK_THAT (vertex.text (), ContainsSubstring ("gl_Position = vec4"));
 }
 
+TEST_CASE ("An alphatocoverage fragment shader dithers its alpha when asked to", "[shadercompat]") {
+    const std::string source = "void main () {\n  gl_FragColor = vec4 (1.0, 0.5, 0.25, 0.6);\n}\n";
+    const Compiled coverage (source, GLSLContext::UnitType_Fragment, { { "ALPHATOCOVERAGE", 1 } });
+
+    CHECK_THAT (coverage.text (), ContainsSubstring ("void lweCoverageMain ()"));
+    CHECK_THAT (coverage.text (), ContainsSubstring ("uniform int g_LweCoverageDither;"));
+    CHECK_THAT (coverage.text (), ContainsSubstring ("if (out_FragColor.a < (rank + 0.5) * 0.25) discard;"));
+
+    const Compiled plain (source);
+    CHECK_THAT (plain.text (), !ContainsSubstring ("lweCoverageMain"));
+
+    // 2.9: NATIVEBLENDPREP 2, and the stock shaders' own GLSL discard of the edge's lower half goes
+    const std::string stock
+	= "void main () {\n  gl_FragColor = vec4 (0.6);\n#if GLSL\n  if (gl_FragColor.a < 0.5) discard;\n#endif\n}\n";
+    const Compiled prepared (stock, GLSLContext::UnitType_Fragment, { { "NATIVEBLENDPREP", 2 } });
+    CHECK_THAT (prepared.text (), ContainsSubstring ("void lweCoverageMain ()"));
+    CHECK_THAT (prepared.text (), !ContainsSubstring ("< 0.5) discard"));
+    const Compiled additive (stock, GLSLContext::UnitType_Fragment, { { "NATIVEBLENDPREP", 1 } });
+    CHECK_THAT (additive.text (), !ContainsSubstring ("lweCoverageMain"));
+
+    const Compiled off (source, GLSLContext::UnitType_Fragment, { { "ALPHATOCOVERAGE", 0 } });
+    CHECK_THAT (off.text (), !ContainsSubstring ("lweCoverageMain"));
+}
+
+TEST_CASE ("A model shader without a projection matrix gets the scene buffer's y flip", "[shadercompat]") {
+    const std::string head
+	= "uniform mat4 g_ModelMatrix;\nuniform mat4 g_ViewProjectionMatrix;\nattribute vec3 a_Position;\n";
+    const std::string raw = head
+	+ "void main () {\n  vec4 p = mul (vec4 (a_Position, 1.0), g_ModelMatrix);\n  gl_Position = vec4 (p.xy, 0.0, "
+	  "p.z);\n}\n";
+    const std::string projected = head
+	+ "void main () {\n  gl_Position = mul (mul (vec4 (a_Position, 1.0), g_ModelMatrix), "
+	  "g_ViewProjectionMatrix);\n}\n";
+    const auto flip = ContainsSubstring ("gl_Position.y = -gl_Position.y;");
+
+    Compiled model (raw, GLSLContext::UnitType_Vertex);
+    model.unit->drawModel ();
+    CHECK_THAT (model.text (), flip);
+
+    Compiled layer (raw, GLSLContext::UnitType_Vertex);
+    CHECK_THAT (layer.text (), !flip);
+
+    Compiled matrix (projected, GLSLContext::UnitType_Vertex);
+    matrix.unit->drawModel ();
+    CHECK_THAT (matrix.text (), !flip);
+}
+
 TEST_CASE ("A const on a function return type is dropped", "[shadercompat]") {
     Compiled shader (
 	"varying vec2 v_TexCoord;\n"
@@ -919,7 +1037,6 @@ TEST_CASE ("Every vertex and fragment shader pair of the assets translates", "[.
     }
 
     const Assets::AssetLocator locator (std::move (container));
-    ShaderConstantMap constants;
     TextureMap textures, overrideTextures;
     ComboMap combos, overrideCombos;
     const bool cacheWasEnabled = ShaderCache::get ().enabled ();
@@ -936,7 +1053,7 @@ TEST_CASE ("Every vertex and fragment shader pair of the assets translates", "[.
 	checked++;
 
 	try {
-	    Shaders::Shader shader (locator, name, combos, overrideCombos, textures, overrideTextures, constants);
+	    Shaders::Shader shader (locator, name, combos, overrideCombos, textures, overrideTextures);
 	    std::ignore = GLSLContext::toGlsl (shader.vertex (), shader.fragment (), name);
 	} catch (const std::exception& e) {
 	    const std::string message = e.what ();
@@ -1039,10 +1156,9 @@ TEST_CASE ("Dump what every shader turns into", "[.shaderdump]") {
 	    std::vector<std::string> comboNames;
 
 	    try {
-		ShaderConstantMap constants;
 		TextureMap textures, overrideTextures;
 		ComboMap combos, overrideCombos;
-		Shaders::Shader probe (locator, name, combos, overrideCombos, textures, overrideTextures, constants);
+		Shaders::Shader probe (locator, name, combos, overrideCombos, textures, overrideTextures);
 		std::ignore = probe.vertex ();
 		std::ignore = probe.fragment ();
 
@@ -1073,11 +1189,8 @@ TEST_CASE ("Dump what every shader turns into", "[.shaderdump]") {
 		out << "=== " << group.name << " " << name << " variant " << variant << "\n";
 
 		try {
-		    ShaderConstantMap constants;
 		    TextureMap textures, overrideTextures;
-		    Shaders::Shader shader (
-			locator, name, combos, overrideCombos, textures, overrideTextures, constants
-		    );
+		    Shaders::Shader shader (locator, name, combos, overrideCombos, textures, overrideTextures);
 		    const std::string vertex = shader.vertex ();
 		    const std::string fragment = shader.fragment ();
 		    const std::string geometry = shader.geometry ();
@@ -1149,6 +1262,42 @@ TEST_CASE ("The refraction offset of a particle is not mirrored in y") {
 
     CHECK_THAT (shader.text (), !ContainsSubstring ("screenRefractionOffset.y = -screenRefractionOffset.y"));
     CHECK_THAT (shader.text (), ContainsSubstring ("screenRefractionOffset *= 2.0"));
+}
+
+TEST_CASE ("The combo of a sampler is decided by the combos its require names, a pass's override first") {
+    const auto combo = [] (const char* rule, const char* texture, ComboMap own, ComboMap overrides) {
+	const Compiled shader (
+	    std::string ("uniform sampler2D g_Texture1; // {\"combo\":\"MAP\",\"default\":\"") + texture + "\"," + rule
+		+ "}\nvarying vec2 v_TexCoord;\nvoid main () {\n\tgl_FragColor = texSample2D(g_Texture1, "
+		  "v_TexCoord);\n}\n",
+	    GLSLContext::UnitType_Fragment, std::move (own), std::move (overrides)
+	);
+	const auto& found = shader.unit->getDiscoveredCombos ();
+
+	return found.contains ("MAP") ? found.at ("MAP") : 0;
+    };
+    const char* const lit = R"("require":{"LIGHTING":1})";
+    const char* const either = R"("requireany":true,"require":{"LIGHTING":1,"REFLECTION":1})";
+
+    CHECK (combo (lit, "2", {}, {}) == 2);
+    CHECK (combo (lit, "2", { { "LIGHTING", 1 } }, {}) == 0);
+    CHECK (combo (lit, "2", {}, { { "LIGHTING", 1 } }) == 0);
+    CHECK (combo (lit, "2", { { "LIGHTING", 1 } }, { { "LIGHTING", 0 } }) == 2);
+    CHECK (combo (lit, "util/white", {}, {}) == 1);
+    CHECK (combo (either, "2", { { "LIGHTING", 1 } }, {}) == 2);
+    CHECK (combo (either, "2", { { "LIGHTING", 1 } }, { { "REFLECTION", 1 } }) == 0);
+}
+
+TEST_CASE ("The offset of a reflection along the normal is mirrored in y") {
+    const std::string lookup = "\tgl_FragColor = texSample2D(g_Texture2, screenUV + normal.xy * 0.01);\n}\n";
+    const std::string head = "varying vec3 v_Normal;\nuniform sampler2D g_Texture2; // {\"default\":\"";
+    const std::string body = "\",\"hidden\":true}\nvoid main () {\n\tvec3 normal = v_Normal;\n\tvec2 screenUV = "
+			     "v_Normal.xy;\n";
+    Compiled reflection (head + "_rt_Reflection" + body + lookup);
+    Compiled other (head + "util/white" + body + lookup);
+
+    CHECK_THAT (reflection.text (), ContainsSubstring ("normal.xy * vec2 (0.01, -0.01)"));
+    CHECK_THAT (other.text (), ContainsSubstring ("normal.xy * 0.01"));
 }
 
 // lit puppets: the skinned normal and tangent come in as attributes (live WE rotates the constants in the vertex

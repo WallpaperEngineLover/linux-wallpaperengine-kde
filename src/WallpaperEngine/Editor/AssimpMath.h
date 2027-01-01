@@ -160,6 +160,22 @@ inline FMatrix fInverse (const FMatrix& m) {
     return r;
 }
 
+// aiMatrix3x3 (m).Inverse ().Transpose (), row by row: what turns the normals of a mesh the matrix moves
+inline std::array<float, 9> fNormalMatrix (const FMatrix& m) {
+    const float a1 = m[0], a2 = m[1], a3 = m[2], b1 = m[4], b2 = m[5], b3 = m[6], c1 = m[8], c2 = m[9], c3 = m[10];
+    const float det = a1 * b2 * c3 - a1 * b3 * c2 + a2 * b3 * c1 - a2 * b1 * c3 + a3 * b1 * c2 - a3 * b2 * c1;
+    const float invdet = 1.0f / det;
+
+    return { invdet * (b2 * c3 - b3 * c2),  -invdet * (b1 * c3 - b3 * c1), invdet * (b1 * c2 - b2 * c1),
+	     -invdet * (a2 * c3 - a3 * c2), invdet * (a1 * c3 - a3 * c1),  -invdet * (a1 * c2 - a2 * c1),
+	     invdet * (a2 * b3 - a3 * b2),  -invdet * (a1 * b3 - a3 * b1), invdet * (a1 * b2 - a2 * b1) };
+}
+
+inline std::array<float, 3> fTurn (const std::array<float, 9>& m, const std::array<float, 3>& v) {
+    return { m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+	     m[6] * v[0] + m[7] * v[1] + m[8] * v[2] };
+}
+
 // aiMatrix4x4t::IsIdentity: within 0.01 of the identity counts, PreTransformVertices copies such a node's vertices
 // untouched
 inline bool fIsIdentity (const FMatrix& m) {

@@ -67,6 +67,16 @@ glm::mat4 perspective (const float fovY, const float aspect, const float near, c
     return projection;
 }
 
+glm::vec4 linearizeParams (const glm::mat4& projection) {
+    const float s = supported () ? 1.0f : 2.0f;
+    const float t = supported () ? 0.0f : -1.0f;
+
+    return glm::vec4 (
+	s * projection[2][3], t * projection[2][3] - projection[2][2], s * projection[3][3],
+	t * projection[3][3] - projection[3][2]
+    );
+}
+
 GLenum depthFunc (const GLenum forward) {
     if (!supported ()) {
 	return forward;

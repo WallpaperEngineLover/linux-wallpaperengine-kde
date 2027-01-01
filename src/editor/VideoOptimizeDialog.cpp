@@ -50,8 +50,9 @@ namespace {
     }
 
     QString timeText (double seconds) {
-	const int whole = static_cast<int> (seconds);
-	const int millis = static_cast<int> (std::lround ((seconds - whole) * 1000.0));
+	const auto total = static_cast<qint64> (std::floor (seconds * 1000.0 + 1e-6));
+	const int whole = static_cast<int> (total / 1000);
+	const int millis = static_cast<int> (total % 1000);
 	const int hours = whole / 3600;
 	const int minutes = whole / 60 % 60;
 	const QString rest = QString ("%1.%2").arg (whole % 60, 2, 10, QChar ('0')).arg (millis, 3, 10, QChar ('0'));
@@ -308,6 +309,7 @@ VideoOptimizeDialog::VideoOptimizeDialog (
     connect (m_replace, &QPushButton::clicked, this, [this] {
 	m_replace->setEnabled (false);
 	m_discard->setEnabled (false);
+	m_close->setEnabled (false);
 	m_replaced = true;
 	m_optimizer->answer (true);
     });
@@ -316,13 +318,7 @@ VideoOptimizeDialog::VideoOptimizeDialog (
 	m_discard->setEnabled (false);
 	m_optimizer->answer (false);
     });
-    connect (m_close, &QPushButton::clicked, this, [this] {
-	if (m_optimizer->running ()) {
-	    m_optimizer->cancel ();
-	}
-
-	reject ();
-    });
+    connect (m_close, &QPushButton::clicked, this, &VideoOptimizeDialog::reject);
 
     connect (m_optimizer, &VideoOptimizer::statusReady, this, &VideoOptimizeDialog::fillEncoders);
     connect (m_optimizer, &VideoOptimizer::progress, this, [this] (int percent) {
@@ -332,6 +328,7 @@ VideoOptimizeDialog::VideoOptimizeDialog (
     connect (m_optimizer, &VideoOptimizer::resultReady, this, &VideoOptimizeDialog::showResult);
     connect (m_optimizer, &VideoOptimizer::finished, this, [this] (bool kept) {
 	setBusy (false);
+	m_close->setEnabled (true);
 	m_replace->hide ();
 	m_discard->hide ();
 	m_state->setText (kept ? "The video was replaced." : "Discarded, the video is as it was.");
@@ -342,6 +339,7 @@ VideoOptimizeDialog::VideoOptimizeDialog (
     });
     connect (m_optimizer, &VideoOptimizer::failed, this, [this] (const QString& message) {
 	setBusy (false);
+	m_close->setEnabled (true);
 	m_replace->hide ();
 	m_discard->hide ();
 	m_progress->hide ();
@@ -355,6 +353,19 @@ VideoOptimizeDialog::VideoOptimizeDialog (
 	m_start->setEnabled (false);
 	m_state->setText (m_optimizer->problem ());
     }
+}
+
+void VideoOptimizeDialog::reject () {
+    // the video is being replaced right now
+    if (!m_close->isEnabled ()) {
+	return;
+    }
+
+    if (m_optimizer->running ()) {
+	m_optimizer->cancel ();
+    }
+
+    QDialog::reject ();
 }
 
 void VideoOptimizeDialog::fillEncoders (const QJsonObject& status) {

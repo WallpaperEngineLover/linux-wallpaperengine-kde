@@ -2,6 +2,7 @@
 #include "EditorHelpers.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
@@ -40,16 +41,53 @@
 #include "EditorTheme.h"
 #include "PropertyEditors.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
+#include "WallpaperEngine/Editor/EffectPackager.h"
+#include "WallpaperEngine/Editor/PanelSchema.h"
+#include "WallpaperEngine/Editor/PathEdit.h"
+#include "WallpaperEngine/Editor/PropertyBinding.h"
 
 using nlohmann::json;
 
 using WallpaperEngine::Editor::hasBoolean;
 using WallpaperEngine::Editor::hasInteger;
 using WallpaperEngine::Editor::hasString;
+using WallpaperEngine::Editor::intField;
 using WallpaperEngine::Editor::stringField;
 
 namespace Editor {
+namespace Schema = WallpaperEngine::Editor::PanelSchema;
+using PropertyEditors::panelLabel;
+
 namespace {
+    constexpr char ROW_KEY[] = "rowKey";
+    const QString DIFFERENT = "\u2014";
+
+    // a scene that does not say so is bloomed, neither shaken nor moved by the pointer
+    bool generalSwitch (const json& root, const std::string& key) {
+	const json* general = root.contains ("general") && root["general"].is_object () ? &root["general"] : nullptr;
+
+	return general != nullptr && general->contains (key)
+	    ? WallpaperEngine::Editor::PropertyBinding::plain ((*general)[key]) == true
+	    : key == "bloom";
+    }
+
+    class FocusLeft : public QObject {
+    public:
+	FocusLeft (QWidget* watched, std::function<void ()> left) : QObject (watched), m_left (std::move (left)) { }
+
+    protected:
+	bool eventFilter (QObject* watched, QEvent* event) override {
+	    if (event->type () == QEvent::FocusOut) {
+		m_left ();
+	    }
+
+	    return QObject::eventFilter (watched, event);
+	}
+
+    private:
+	std::function<void ()> m_left;
+    };
+
     class RowReveal : public QObject {
     public:
 	RowReveal (QWidget* row, QToolButton* button) : QObject (row), m_row (row), m_button (button) {
@@ -97,6 +135,7 @@ namespace {
 						    "dependencies",
 						    "animationlayers",
 						    "instanceoverride",
+						    "locktransforms",
 						    "camera",
 						    "path",
 						    "queuemode" };
@@ -129,7 +168,11 @@ namespace {
 	    return "Model";
 	}
 
-	return "Image Layer";
+	if (object.contains ("path")) {
+	    return "Path";
+	}
+
+	return object.contains ("image") ? "Image Layer" : "Transform";
     }
 
     QString pathOf (const json& object) {
@@ -153,6 +196,22 @@ namespace {
 	return labels;
     }
 
+    json& installStrings () {
+	static json strings = json::object ();
+
+	return strings;
+    }
+
+    std::string panelOf (const json& object) {
+	for (const char* kind : { "light", "text", "sound", "camera", "path", "sprite" }) {
+	    if (object.contains (kind)) {
+		return kind;
+	    }
+	}
+
+	return {};
+    }
+
     QString labelOf (const std::string& key, const json& object) {
 	static const std::map<std::string, QString> names = { { "alpha", "Opacity" },
 							      { "brightness", "Brightness" },
@@ -164,6 +223,7 @@ namespace {
 							      { "castvolumetrics", "Cast volumetrics" },
 							      { "usecookie", "Project texture" },
 							      { "perspective", "Perspective rendering" },
+							      { "parallaxDepth", "Parallax depth" },
 							      { "size", "Size" },
 							      { "visible", "Visible" },
 							      { "volume", "Volume" },
@@ -216,10 +276,56 @@ namespace {
 	return text;
     }
 
+    constexpr char SHOWN[] = "shown";
+    constexpr char STORED[] = "stored";
+
+    void showText (QLineEdit* edit, const QString& text) {
+	if (edit->text () != text) {
+	    edit->setText (text);
+	}
+
+	edit->setProperty (SHOWN, text);
+    }
+
+    // a field that only has the focus still follows its value, an undo leaves the focus where it is
+    bool typing (const QLineEdit* edit) {
+	return edit->hasFocus () && edit->text () != edit->property (SHOWN).toString ();
+    }
+
+    // a field that was only passed through, or took Enter as it is, stores nothing: a number in it is rounded
+    bool entered (QLineEdit* edit) {
+	if (edit->text () == edit->property (SHOWN).toString ()) {
+	    return false;
+	}
+
+	edit->setProperty (SHOWN, edit->text ());
+
+	return true;
+    }
+
+    // what is no number does not stay in the field
+    std::optional<double> enteredNumber (QLineEdit* edit) {
+	bool ok = false;
+	const double typed = edit->text ().trimmed ().replace (',', '.').toDouble (&ok);
+
+	if (!ok) {
+	    edit->setText (edit->property (SHOWN).toString ());
+	}
+
+	return ok && entered (edit) ? std::optional (typed) : std::nullopt;
+    }
+
     bool isBound (const json& value) {
 	return value.is_object ()
 	    && (value.contains ("user") || value.contains ("script") || value.contains ("animation"));
     }
+
+    // an animated value can be edited like a plain one, the timeline takes it as a key or keeps it for later
+    bool isAnimated (const json& value) {
+	return isBound (value) && !value.contains ("user") && !value.contains ("script") && value.contains ("value");
+    }
+
+    const json& plainOf (const json& value) { return isAnimated (value) ? value["value"] : value; }
 }
 
 PropertyForm::PropertyForm (QWidget* parent) : QScrollArea (parent) {
@@ -241,8 +347,16 @@ void PropertyForm::clear () {
 	m_raw->setParent (nullptr);
     }
 
+    // a field that is hidden with a number not entered yet announces it: that is the number of another layer by now,
+    // and would build the form again below this loop
+    for (auto* field : m_content->findChildren<QLineEdit*> ()) {
+	field->blockSignals (true);
+    }
+
     // a button's own toggled slot may be what rebuilds the form, and Qt 6.4's QAbstractButton::setChecked still reads
     // the button after the signal: the widgets go at the next pass of the event loop
+    m_clearing = true;
+
     while (QLayoutItem* item = m_layout->takeAt (0)) {
 	if (QWidget* widget = item->widget ()) {
 	    widget->hide ();
@@ -252,8 +366,11 @@ void PropertyForm::clear () {
 	delete item;
     }
 
+    m_clearing = false;
     m_lockButton = nullptr;
+    m_shared = false;
     m_updaters.clear ();
+    m_shown.clear ();
     m_signature.clear ();
 }
 
@@ -274,6 +391,8 @@ void PropertyForm::loadLabels (const QString& localeFile) {
     if (!strings.is_object ()) {
 	return;
     }
+
+    installStrings () = strings;
 
     for (const auto& [key, value] : strings.items ()) {
 	if (!key.starts_with (prefix) || !value.is_string ()) {
@@ -319,12 +438,24 @@ void PropertyForm::setLocked (bool locked) {
     m_locked = locked;
 }
 
+bool PropertyForm::holdsSlider () const {
+    return std::ranges::any_of (findChildren<QSlider*> (), &QSlider::isSliderDown);
+}
+
 void PropertyForm::setObject (int id, const json* object, QWidget* raw) {
     m_raw = raw;
 
     if (object == nullptr) {
 	clear ();
 	m_id = -1;
+
+	return;
+    }
+
+    if (id == m_id && holdsSlider ()) {
+	if (!m_shared) {
+	    refresh (*object);
+	}
 
 	return;
     }
@@ -336,10 +467,27 @@ void PropertyForm::setObject (int id, const json* object, QWidget* raw) {
     }
 
     signature += (object->contains ("dependencies") ? (*object)["dependencies"].dump () : std::string ()) + "|"
-	+ std::to_string (m_imageEmitters);
+	+ std::to_string (m_imageEmitters) + "," + std::to_string (m_collisionModels) + (m_particleReadsPath ? "p" : "")
+	+ shownSignature (*object);
 
-    for (const auto& [layer, name] : m_candidates) {
-	signature += "|" + std::to_string (layer) + name.toStdString ();
+    for (const std::string& key : m_leftOut) {
+	signature += "|" + key;
+    }
+
+    signature += "|" + m_instanceColour + "|" + pathOf (*object).toStdString ();
+
+    if (object->contains ("sound")) {
+	signature += (*object)["sound"].dump ();
+    }
+
+    for (const QString& name : m_pathNames) {
+	signature += "|" + name.toStdString ();
+    }
+
+    for (const auto* layers : { &m_candidates, &m_puppets }) {
+	for (const auto& [layer, name] : *layers) {
+	    signature += "|" + std::to_string (layer) + name.toStdString ();
+	}
     }
 
     if (id == m_id && signature == m_signature) {
@@ -366,6 +514,11 @@ void PropertyForm::setScene (const json& root, QWidget* raw) {
 		signature += std::string (section) + "." + key + (isBound (value) ? "!" : "") + ",";
 	    }
 	}
+    }
+
+    // these switches show the rows that belong to them
+    for (const char* key : { "bloom", "camerashake", "cameraparallax" }) {
+	signature += generalSwitch (root, key) ? '1' : '0';
     }
 
     if (signature == m_signature) {
@@ -405,8 +558,10 @@ void PropertyForm::buildScene (const json& root) {
 	const json value = general != nullptr && general->contains (key) ? (*general)[key] : fallback;
 	const std::string full = "general." + key;
 
+	m_shown[full] = value;
+
 	if (isBound (value)) {
-	    m_layout->addWidget (new QLabel (label + ": bound"));
+	    m_layout->addWidget (boundRow (label, full, value));
 
 	    return;
 	}
@@ -429,10 +584,6 @@ void PropertyForm::buildScene (const json& root) {
 		break;
 	}
     };
-    const auto on = [general] (const char* key) {
-	return general != nullptr && general->contains (key) && (*general)[key].is_boolean ()
-	    && (*general)[key].get<bool> ();
-    };
 
     heading ("Bloom");
 
@@ -443,9 +594,9 @@ void PropertyForm::buildScene (const json& root) {
     note->setWordWrap (true);
     note->setStyleSheet ("font-style: italic;");
     m_layout->addWidget (note);
-    row ("bloom", "Enabled", false);
+    row ("bloom", "Enabled", true);
 
-    if (on ("bloom")) {
+    if (generalSwitch (root, "bloom")) {
 	row ("bloomstrength", "Strength", 2.0);
 	row ("bloomthreshold", "Threshold", 0.65);
 	row ("bloomtint", "Tint", "1.0 1.0 1.0");
@@ -466,7 +617,7 @@ void PropertyForm::buildScene (const json& root) {
     heading ("Camera shake");
     row ("camerashake", "Enabled", false);
 
-    if (on ("camerashake")) {
+    if (generalSwitch (root, "camerashake")) {
 	row ("camerashakeamplitude", "Amplitude", 0.5);
 	row ("camerashakeroughness", "Roughness", 1.0);
 	row ("camerashakespeed", "Speed", 3.0);
@@ -475,31 +626,13 @@ void PropertyForm::buildScene (const json& root) {
     heading ("Camera parallax");
     row ("cameraparallax", "Enabled", false);
 
-    if (on ("cameraparallax")) {
+    if (generalSwitch (root, "cameraparallax")) {
 	row ("cameraparallaxamount", "Amount", 0.5);
 	row ("cameraparallaxdelay", "Delay", 0.1);
 	row ("cameraparallaxmouseinfluence", "Mouse influence", 0.5);
     }
 
-    if (m_raw != nullptr) {
-	auto* group = new QPushButton (Icons::icon ("chevron-right", Colours::accent, 12), " All settings");
-
-	group->setCheckable (true);
-	group->setFlat (true);
-	group->setStyleSheet (
-	    "QPushButton { text-align: left; font-size: 14px; color: #e6e8ec; border: none; background: transparent; "
-	    "padding: 8px 0 2px 0; }"
-	);
-	m_layout->addWidget (group);
-	m_raw->setMinimumHeight (200);
-	m_raw->setParent (m_content);
-	m_raw->setVisible (false);
-	m_layout->addWidget (m_raw);
-	connect (group, &QPushButton::toggled, this, [group, raw = m_raw] (bool open) {
-	    group->setIcon (Icons::icon (open ? "chevron-down" : "chevron-right", Colours::accent, 12));
-	    raw->setVisible (open);
-	});
-    }
+    buildRawTable ("All settings");
 
     m_layout->addStretch (1);
 }
@@ -513,11 +646,19 @@ void PropertyForm::refresh (const json& object) {
 
 	    update (
 		overrides.contains (field) ? overrides[field]
-		    : field == "colorn"    ? json ("1.0 1.0 1.0")
+		    : field == "colorn"    ? json (m_instanceColour)
 					   : json (1.0)
 	    );
+	} else if (key.starts_with ("animationlayers.")) {
+	    const auto target = WallpaperEngine::Editor::PropertyBinding::targetOf (key);
+
+	    if (const json* value = WallpaperEngine::Editor::PropertyBinding::find (object, target)) {
+		update (plainOf (*value));
+	    }
 	} else if (object.contains (key)) {
-	    update (object[key]);
+	    update (plainOf (object[key]));
+	} else if (key == "colorBlendMode") {
+	    update (json (0));
 	}
     }
 }
@@ -626,7 +767,11 @@ void PropertyForm::addConnectionTile (
     }
 
     tile->setPixmap (picture);
-    tile->dropped = [request] (int layer) { request (layer); };
+    tile->dropped = [request, candidates] (int layer) {
+	if (std::ranges::find (candidates, layer, &std::pair<int, QString>::first) != candidates.end ()) {
+	    request (layer);
+	}
+    };
     line->setContentsMargins (0, 4, 0, 4);
     line->addWidget (tile);
 
@@ -789,7 +934,15 @@ QWidget* PropertyForm::instanceBlock (const json& object) {
 	return overrides.contains (key) ? overrides[key] : fallback;
     };
 
-    column->addWidget (colourRow ("Color", INSTANCE_PREFIX + "colorn", value ("colorn", json ("1.0 1.0 1.0"))));
+    const auto add = [this, column] (const QString& label, const std::string& key, const json& shown, auto&& row) {
+	m_shown[key] = shown;
+	column->addWidget (isBound (shown) ? boundRow (label, key, shown) : row ());
+    };
+    const json colour = value ("colorn", json (m_instanceColour));
+
+    add ("Color", INSTANCE_PREFIX + "colorn", colour, [&] {
+	return colourRow ("Color", INSTANCE_PREFIX + "colorn", colour);
+    });
 
     for (const auto& [key, label, high] : { std::tuple<const char*, const char*, double> { "alpha", "Opacity", 1.0 },
 					    { "rate", "Playback rate", 5.0 },
@@ -797,7 +950,11 @@ QWidget* PropertyForm::instanceBlock (const json& object) {
 					    { "size", "Size", 5.0 },
 					    { "count", "Count", 2.0 },
 					    { "lifetime", "Lifetime", 2.0 } }) {
-	column->addWidget (numberRow (label, INSTANCE_PREFIX + key, value (key, json (1.0)), true, 0.0, high));
+	const json shown = value (key, json (1.0));
+
+	add (label, INSTANCE_PREFIX + key, shown, [&, label = label, high = high] {
+	    return numberRow (label, INSTANCE_PREFIX + key, shown, true, 0.0, high);
+	});
     }
 
     return block;
@@ -808,6 +965,8 @@ QWidget* PropertyForm::labelled (const QString& label, const std::string& key, Q
     auto* column = new QVBoxLayout (row);
     auto* head = new QHBoxLayout;
     auto* name = new QLabel (label);
+
+    row->setProperty (ROW_KEY, QString::fromStdString (key));
 
     column->setContentsMargins (0, 0, 0, 4);
     column->setSpacing (3);
@@ -832,15 +991,13 @@ QWidget* PropertyForm::labelled (const QString& label, const std::string& key, Q
 
 	auto* menu = new QMenu (cog);
 
-	menu->addAction (Icons::icon ("user", Colours::text, 14), "Bind User Property", this, [this, key] {
-	    emit bindUserPropertyRequested (QString::fromStdString (key));
-	});
+	connect (menu, &QMenu::aboutToShow, this, [this, menu, key] {
+	    menu->clear ();
+	    const auto shown = m_shown.find (key);
 
-	menu->addAction (Icons::icon ("film", Colours::text, 14), "Bind Timeline Animation", this, [this, key] {
-	    emit bindAnimationRequested (QString::fromStdString (key));
-	});
-	menu->addAction (Icons::icon ("code", Colours::text, 14), "Bind Script", this, [this, key] {
-	    emit bindScriptRequested (QString::fromStdString (key));
+	    emit bindingMenuRequested (
+		QString::fromStdString (key), menu, shown == m_shown.end () ? json () : shown->second
+	    );
 	});
 
 	cog->setMenu (menu);
@@ -892,10 +1049,14 @@ QWidget* PropertyForm::fontRow (const json& value) {
     box->insertSeparator (box->count ());
     box->addItem ("Import Font File...", QString ("\x01import"));
     box->setCurrentIndex (std::max (0, box->findData (current)));
+    box->setProperty ("font", current);
     connect (box, &QComboBox::activated, this, [this, box] (int index) {
 	const QString chosen = box->itemData (index).toString ();
 
 	if (chosen == "\x01import") {
+	    box->setCurrentIndex (
+		box->placeholderText () == DIFFERENT ? -1 : std::max (0, box->findData (box->property ("font")))
+	    );
 	    emit importFontRequested ();
 
 	    return;
@@ -906,32 +1067,41 @@ QWidget* PropertyForm::fontRow (const json& value) {
     m_updaters["font"] = [box] (const json& now) {
 	const QSignalBlocker blocker (box);
 
-	if (now.is_string () && box->findData (QString::fromStdString (now.get<std::string> ())) >= 0) {
-	    box->setCurrentIndex (box->findData (QString::fromStdString (now.get<std::string> ())));
+	if (!now.is_string ()) {
+	    return;
 	}
+
+	const QString font = QString::fromStdString (now.get<std::string> ());
+
+	// one imported just now, it goes before the line above the import
+	if (box->findData (font) < 0) {
+	    box->insertItem (box->count () - 2, QFileInfo (font).completeBaseName (), font);
+	}
+
+	box->setCurrentIndex (box->findData (font));
+	box->setProperty ("font", font);
     };
 
     return labelled ("Font", "font", box, false);
 }
 
 QWidget* PropertyForm::textRow (const QString& label, const std::string& key, const json& value) {
-    auto* edit = new QLineEdit (
-	value.is_string () ? QString::fromStdString (value.get<std::string> ()) : QString::fromStdString (value.dump ())
-    );
-
-    connect (edit, &QLineEdit::editingFinished, this, [this, edit, key] {
-	emit valueChanged (QString::fromStdString (key), json (edit->text ().toStdString ()));
-    });
-    m_updaters[key] = [edit] (const json& now) {
+    auto* edit = new QLineEdit;
+    const auto show = [edit] (const json& now) {
 	const QSignalBlocker blocker (edit);
 
-	if (!edit->hasFocus ()) {
-	    edit->setText (
-		now.is_string () ? QString::fromStdString (now.get<std::string> ())
-				 : QString::fromStdString (now.dump ())
-	    );
+	if (!typing (edit)) {
+	    showText (edit, QString::fromStdString (now.is_string () ? now.get<std::string> () : now.dump ()));
 	}
     };
+
+    show (value);
+    connect (edit, &QLineEdit::editingFinished, this, [this, edit, key] {
+	if (entered (edit)) {
+	    emit valueChanged (QString::fromStdString (key), json (edit->text ().toStdString ()));
+	}
+    });
+    m_updaters[key] = show;
 
     return labelled (label, key, edit, false);
 }
@@ -943,6 +1113,7 @@ QWidget* PropertyForm::vectorRow (const QString& label, const std::string& key, 
     auto* line = new QHBoxLayout (holder);
     std::vector<QLineEdit*> edits;
 
+    m_shown.try_emplace (key, value);
     line->setContentsMargins (0, 0, 0, 0);
     line->setSpacing (2);
 
@@ -964,12 +1135,14 @@ QWidget* PropertyForm::vectorRow (const QString& label, const std::string& key, 
     const auto show = [edits, angles] (const json& now) {
 	const auto parsed = now.is_string () ? PropertyEditors::parseVector (now.get<std::string> ()) : std::nullopt;
 
-	for (size_t i = 0; i < edits.size (); i++) {
+	for (size_t i = 0; parsed && i < edits.size () && i < parsed->size (); i++) {
 	    const QSignalBlocker blocker (edits[i]);
 
-	    if (parsed && i < parsed->size () && !edits[i]->hasFocus ()) {
+	    edits[i]->setProperty (STORED, (*parsed)[i]);
+
+	    if (!typing (edits[i])) {
 		// the original shows angles in degrees and writes radians
-		edits[i]->setText (angles ? numberText ((*parsed)[i] * 180.0 / PI, 3) : numberText ((*parsed)[i]));
+		showText (edits[i], angles ? numberText ((*parsed)[i] * 180.0 / PI, 3) : numberText ((*parsed)[i]));
 	    }
 	}
     };
@@ -978,18 +1151,34 @@ QWidget* PropertyForm::vectorRow (const QString& label, const std::string& key, 
     m_updaters[key] = show;
 
     for (QLineEdit* edit : edits) {
-	connect (edit, &QLineEdit::editingFinished, this, [this, edits, key, angles, count] {
+	connect (edit, &QLineEdit::editingFinished, this, [this, edit, edits, key, angles] {
+	    const auto number = enteredNumber (edit);
+
+	    if (!number) {
+		return;
+	    }
+
+	    const double typed = angles ? *number * PI / 180.0 : *number;
+
+	    if (m_shared) {
+		const auto at = std::find (edits.begin (), edits.end (), edit) - edits.begin ();
+
+		emit componentChanged (QString::fromStdString (key), static_cast<int> (at), typed);
+
+		return;
+	    }
+
+	    edit->setProperty (STORED, typed);
+
 	    std::vector<double> values;
 
-	    for (size_t i = 0; i < count; i++) {
-		bool ok = false;
-		const double typed = edits[i]->text ().trimmed ().replace (',', '.').toDouble (&ok);
-
-		if (!ok) {
+	    // the other fields show rounded numbers
+	    for (const QLineEdit* field : edits) {
+		if (!field->property (STORED).isValid ()) {
 		    return;
 		}
 
-		values.push_back (angles ? typed * PI / 180.0 : typed);
+		values.push_back (field->property (STORED).toDouble ());
 	    }
 
 	    emit valueChanged (QString::fromStdString (key), json (PropertyEditors::formatVector (values)));
@@ -999,8 +1188,71 @@ QWidget* PropertyForm::vectorRow (const QString& label, const std::string& key, 
     return labelled (label, key, holder);
 }
 
+QWidget* PropertyForm::pivotRow (const QString& label, const std::string& key, const json& value) {
+    static const std::array<const char*, 9> names { "Top left", "Top",         "Top right", "Left",        "Center",
+						    "Right",    "Bottom left", "Bottom",    "Bottom right" };
+    static const std::array<const char*, 9> signs { "\u2196", "\u2191", "\u2197", "\u2190", "\u25CF",
+						    "\u2192", "\u2199", "\u2193", "\u2198" };
+    auto* holder = new QWidget;
+    auto* column = new QVBoxLayout (holder);
+    auto* grid = new QGridLayout;
+    std::vector<QToolButton*> anchors;
+
+    column->setContentsMargins (0, 0, 0, 0);
+    grid->setSpacing (2);
+    column->addLayout (grid);
+    column->addWidget (vectorRow (label, key, value, false));
+
+    for (int i = 0; i < 9; i++) {
+	auto* anchor = new QToolButton;
+
+	anchor->setObjectName (QString ("anchor-%1").arg (i));
+	anchor->setText (QString::fromUtf8 (signs[static_cast<size_t> (i)]));
+	anchor->setToolTip (names[static_cast<size_t> (i)]);
+	anchor->setCheckable (true);
+	anchor->setFixedSize (26, 22);
+	grid->addWidget (anchor, i / 3, i % 3);
+	anchors.push_back (anchor);
+    }
+
+    grid->setColumnStretch (3, 1);
+
+    const auto mark = [anchors] (const json& now) {
+	const auto at = now.is_string () ? PropertyEditors::parseVector (now.get<std::string> ()) : std::nullopt;
+
+	for (size_t i = 0; i < anchors.size (); i++) {
+	    anchors[i]->setChecked (
+		at && at->size () == 2 && (*at)[0] == static_cast<double> (i % 3) / 2.0
+		&& (*at)[1] == static_cast<double> (i / 3) / 2.0
+	    );
+	}
+    };
+    const auto numbers = m_updaters[key];
+    const auto update = [mark, numbers] (const json& now) {
+	numbers (now);
+	mark (now);
+    };
+
+    mark (value);
+    m_updaters[key] = update;
+
+    for (size_t i = 0; i < anchors.size (); i++) {
+	connect (anchors[i], &QToolButton::clicked, this, [this, key, update, i] {
+	    const json chosen = PropertyEditors::formatVector (
+		{ static_cast<double> (i % 3) / 2.0, static_cast<double> (i / 3) / 2.0 }
+	    );
+
+	    update (chosen);
+	    emit valueChanged (QString::fromStdString (key), chosen);
+	});
+    }
+
+    return holder;
+}
+
 QWidget* PropertyForm::numberRow (
-    const QString& label, const std::string& key, const json& value, bool slider, double low, double high
+    const QString& label, const std::string& key, const json& value, bool slider, double low, double high, bool whole,
+    double step
 ) {
     auto* holder = new QWidget;
     auto* line = new QHBoxLayout (holder);
@@ -1013,12 +1265,13 @@ QWidget* PropertyForm::numberRow (
     const auto show = [edit] (const json& now) {
 	const QSignalBlocker blocker (edit);
 
-	if (!edit->hasFocus ()) {
-	    edit->setText (now.is_number () ? numberText (now.get<double> ()) : QString::fromStdString (now.dump ()));
+	if (!typing (edit)) {
+	    showText (edit, now.is_number () ? numberText (now.get<double> ()) : QString::fromStdString (now.dump ()));
 	}
     };
 
     show (value);
+    m_shown.try_emplace (key, value);
 
     QSlider* bar = nullptr;
 
@@ -1030,12 +1283,11 @@ QWidget* PropertyForm::numberRow (
 
     line->addWidget (edit, bar == nullptr ? 1 : 0);
 
-    const auto announce = [this, key, edit] {
-	bool ok = false;
-	const double typed = edit->text ().trimmed ().replace (',', '.').toDouble (&ok);
-
-	if (ok) {
-	    emit valueChanged (QString::fromStdString (key), json (typed));
+    const auto announce = [this, key, edit, whole] {
+	if (const auto typed = enteredNumber (edit)) {
+	    emit valueChanged (
+		QString::fromStdString (key), whole ? json (static_cast<int> (std::lround (*typed))) : json (*typed)
+	    );
 	}
     };
 
@@ -1053,12 +1305,16 @@ QWidget* PropertyForm::numberRow (
 	};
 
 	place (value);
-	connect (bar, &QSlider::valueChanged, this, [this, key, edit, low, high] (int position) {
-	    const double now = low + position / 1000.0 * (high - low);
+	connect (bar, &QSlider::sliderPressed, this, &PropertyForm::sliderPressed);
+	connect (bar, &QSlider::sliderReleased, this, &PropertyForm::sliderReleased);
+	connect (bar, &QSlider::valueChanged, this, [this, key, edit, low, high, whole, step] (int position) {
+	    const double reached = low + position / 1000.0 * (high - low);
+	    const double exact = step > 0.0 ? std::round (reached / step) * step : reached;
+	    const double now = whole ? std::round (exact) : exact;
 	    const QSignalBlocker blocker (edit);
 
-	    edit->setText (numberText (now));
-	    emit valueChanged (QString::fromStdString (key), json (now));
+	    showText (edit, numberText (now));
+	    emit valueChanged (QString::fromStdString (key), whole ? json (static_cast<int> (now)) : json (now));
 	});
 	m_updaters[key] = [show, place] (const json& now) {
 	    show (now);
@@ -1073,6 +1329,11 @@ QWidget* PropertyForm::numberRow (
 
 QWidget* PropertyForm::boolRow (const QString& label, const std::string& key, const json& value) {
     auto* box = new QCheckBox (label);
+
+    // with its own label it is a whole row
+    if (!label.isEmpty ()) {
+	box->setProperty (ROW_KEY, QString::fromStdString (key));
+    }
 
     box->setChecked (value.get<bool> ());
     connect (box, &QCheckBox::toggled, this, [this, key] (bool on) {
@@ -1117,6 +1378,7 @@ QWidget* PropertyForm::colourRow (const QString& label, const std::string& key, 
     };
 
     paint (value);
+    m_shown.try_emplace (key, value);
     m_updaters[key] = paint;
     connect (button, &QPushButton::clicked, this, [this, key, button] {
 	const QColor start
@@ -1229,6 +1491,24 @@ QWidget* PropertyForm::blendRow (const std::string& key, const json& value) {
     return labelled ("Blend mode", key, combo, false);
 }
 
+QWidget* PropertyForm::layerBlendRow (const json& value) {
+    static const std::vector<std::pair<json, std::string>> modes = [] {
+	std::vector<std::pair<json, std::string>> list;
+
+	for (const auto& [name, mode] : WallpaperEngine::Editor::EffectPackager::pictureBlendModes ()) {
+	    list.emplace_back (mode, "ui_editor_blending_" + name);
+	}
+
+	return list;
+    }();
+
+    // the engine reads anything but a number as normal
+    return selectRow (
+	panelLabel (installStrings (), "ui_editor_properties_blend_mode"), "colorBlendMode",
+	value.is_number_integer () ? value : json (0), modes
+    );
+}
+
 QWidget* PropertyForm::lightTypeRow (const json& value) {
     auto* combo = new QComboBox;
     const std::string current = value.is_string () ? value.get<std::string> () : std::string ();
@@ -1259,6 +1539,102 @@ QWidget* PropertyForm::lightTypeRow (const json& value) {
     return labelled ("Type", "light", combo, false);
 }
 
+void PropertyForm::buildClips (const json& object) {
+    const json layers = object.contains ("animationlayers") && object["animationlayers"].is_array ()
+	? object["animationlayers"]
+	: json::array ();
+
+    if (m_clips.empty () && layers.empty ()) {
+	return;
+    }
+
+    addHeading (panelLabel (
+	installStrings (),
+	object.contains ("model") ? "ui_editor_properties_skeletal_animation"
+				  : "ui_editor_properties_puppet_warp_animation"
+    ));
+
+    auto* add = new QPushButton (Icons::icon ("plus", Qt::white, 12), " Add");
+    auto* choices = new QMenu (add);
+
+    add->setProperty ("primary", true);
+    add->setEnabled (!m_clips.empty ());
+
+    for (const auto& [id, name] : m_clips) {
+	choices->addAction (QString::fromStdString (name), this, [this, id = id, name = name] {
+	    // the menu goes with the form that is built anew
+	    QTimer::singleShot (0, this, [this, id, name] { emit clipAdded (id, name); });
+	});
+    }
+
+    add->setMenu (choices);
+    m_layout->addWidget (add, 0, Qt::AlignLeft);
+
+    for (const json& layer : layers) {
+	const int id = WallpaperEngine::Editor::intField (layer, "id", -1);
+	const std::string prefix = "animationlayers." + std::to_string (id) + ".";
+	auto* head = new QWidget;
+	auto* line = new QHBoxLayout (head);
+
+	line->setContentsMargins (0, 6, 0, 0);
+	line->addWidget (
+	    new QLabel ("<b>" + QString::fromStdString (stringField (layer, "name", "")).toHtmlEscaped () + "</b>"), 1
+	);
+
+	for (const auto& [icon, tip, action] : { std::tuple { "clone", "Duplicate", ClipAction::Duplicate },
+						 std::tuple { "times", "Remove", ClipAction::Remove } }) {
+	    auto* button = new QToolButton;
+
+	    button->setIcon (Icons::icon (icon, Colours::text, 12));
+	    button->setToolTip (tip);
+	    button->setAutoRaise (true);
+	    connect (button, &QToolButton::clicked, this, [this, id, action = action] {
+		QTimer::singleShot (0, this, [this, id, action] { emit clipActionRequested (id, action); });
+	    });
+	    line->addWidget (button);
+	}
+
+	m_layout->addWidget (head);
+
+	const auto row = [&] (const char* key, const QString& label, const json& fallback) {
+	    const std::string full = prefix + key;
+	    const json value = layer.contains (key) ? layer[key] : fallback;
+
+	    m_shown[full] = value;
+
+	    if (isBound (value)) {
+		m_layout->addWidget (boundRow (label, full, value));
+	    } else if (fallback.is_boolean ()) {
+		const json shown = WallpaperEngine::Editor::PropertyBinding::plain (value);
+
+		m_layout->addWidget (
+		    labelled (label, full, boolRow ("", full, shown.is_boolean () ? shown : fallback))
+		);
+	    } else {
+		m_layout->addWidget (
+		    numberRow (label, full, value, true, 0.0, std::string (key) == "rate" ? 2.0 : 1.0)
+		);
+	    }
+	};
+
+	m_shown[prefix + "name"] = stringField (layer, "name", "");
+	m_layout->addWidget (textRow ("Name", prefix + "name", m_shown[prefix + "name"]));
+	row ("visible", "Visible", true);
+	row ("rate", "Rate", 1.0);
+	row ("blend", "Blend", 1.0);
+	row ("additive", "Additive", false);
+
+	if (object.contains ("image") && hasInteger (object, "id")) {
+	    auto* edit = new QPushButton (Icons::icon ("person", Colours::text, 12), " Edit Animation");
+
+	    connect (edit, &QPushButton::clicked, this, [this, layer = object["id"].get<int> ()] {
+		emit editPuppetWarpRequested (layer);
+	    });
+	    m_layout->addWidget (edit);
+	}
+    }
+}
+
 QWidget* PropertyForm::effectsBox (const json& object) {
     auto* box = new QWidget;
     auto* column = new QVBoxLayout (box);
@@ -1281,12 +1657,26 @@ QWidget* PropertyForm::effectsBox (const json& object) {
 
     if (object.contains ("effects") && object["effects"].is_array ()) {
 	for (const auto& effect : object["effects"]) {
-	    std::string name = stringField (effect, "name", std::string ("effect"));
+	    const QString name = m_effectTitle ? m_effectTitle (effect)
+					       : QString::fromStdString (stringField (effect, "name", "effect"));
+	    auto* item = new QListWidgetItem (name, list);
+	    const json visible = effect.value ("visible", json (true));
 
-	    list->addItem (QString::fromStdString (name));
+	    item->setData (Qt::UserRole, WallpaperEngine::Editor::intField (effect, "id", -1));
+	    item->setFlags (item->flags () | Qt::ItemIsUserCheckable);
+	    item->setCheckState (
+		(WallpaperEngine::Editor::PropertyBinding::plain (visible) == false) ? Qt::Unchecked : Qt::Checked
+	    );
 	}
     }
 
+    connect (list, &QListWidget::itemChanged, this, [this] (QListWidgetItem* item) {
+	const int id = item->data (Qt::UserRole).toInt ();
+	const bool shown = item->checkState () == Qt::Checked;
+
+	// the change rebuilds the list the item is in
+	QTimer::singleShot (0, this, [this, id, shown] { emit effectShown (id, shown); });
+    });
     list->setContextMenuPolicy (Qt::CustomContextMenu);
     connect (list, &QListWidget::customContextMenuRequested, this, [this, list] (const QPoint& where) {
 	if (list->itemAt (where) != nullptr) {
@@ -1312,18 +1702,18 @@ void PropertyForm::buildTitleLine (const json& object) {
     title->setStyleSheet ("font-size: 20px;");
     line->addWidget (title, 1);
 
-    const bool shown = !hasBoolean (object, "visible") || object["visible"].get<bool> ();
+    const json visible = object.value ("visible", json (true));
+    const bool shown = WallpaperEngine::Editor::PropertyBinding::plain (visible) != false;
     auto* eye = new QToolButton;
     auto* lock = new QToolButton;
     auto* cog = new QToolButton;
 
+    eye->setObjectName ("layerEye");
     eye->setCheckable (true);
     eye->setChecked (shown);
-    eye->setIcon (Icons::toggleIcon ("eye-slash", Colours::accent, Colours::accent, 18));
-    eye->setIcon (Icons::toggleIcon ("eye-slash", Colours::accent, Colours::accent, 18));
+    lock->setObjectName ("layerLock");
     lock->setCheckable (true);
     m_lockButton = lock;
-    lock->setIcon (Icons::toggleIcon ("unlock", Colours::accent, Colours::accent, 18));
 
     // the lock is the layer's `locktransforms`, saved with the scene like the original does
     if (hasBoolean (object, "locktransforms") && object["locktransforms"].get<bool> ()) {
@@ -1336,21 +1726,42 @@ void PropertyForm::buildTitleLine (const json& object) {
     const auto drawEye
 	= [eye] (bool on) { eye->setIcon (Icons::icon (on ? "eye" : "eye-slash", Colours::accent, 18)); };
 
+    const auto drawLock
+	= [lock] (bool on) { lock->setIcon (Icons::icon (on ? "lock" : "unlock", Colours::accent, 18)); };
+
     drawEye (shown);
+    drawLock (m_locked);
     connect (eye, &QToolButton::toggled, this, [this, drawEye] (bool on) {
 	drawEye (on);
 	emit visibleToggled (on);
     });
-    connect (lock, &QToolButton::toggled, this, [this, lock] (bool on) {
-	lock->setIcon (Icons::icon (on ? "lock" : "unlock", Colours::accent, 18));
+    connect (lock, &QToolButton::toggled, this, [this, drawLock] (bool on) {
+	drawLock (on);
 	m_locked = on;
 	emit valueChanged ("locktransforms", json (on));
     });
-    lock->setIcon (Icons::icon ("unlock", Colours::accent, 18));
+    // the list of the layers has both as well, and most files name them already: no new key builds the form again
+    m_updaters["visible"] = [eye, drawEye] (const json& now) {
+	const QSignalBlocker blocker (eye);
+	const bool on = WallpaperEngine::Editor::PropertyBinding::plain (now) != false;
+
+	eye->setChecked (on);
+	drawEye (on);
+    };
+    m_updaters["locktransforms"] = [this, lock, drawLock] (const json& now) {
+	const QSignalBlocker blocker (lock);
+
+	m_locked = now == true;
+	lock->setChecked (m_locked);
+	drawLock (m_locked);
+    };
 
     for (QToolButton* button : { eye, lock, cog }) {
 	line->addWidget (button);
     }
+
+    // a user property has it to itself, like in the original
+    eye->setHidden (WallpaperEngine::Editor::PropertyBinding::has (visible, "user"));
 
     m_layout->addWidget (head);
 
@@ -1367,7 +1778,8 @@ void PropertyForm::buildSoundRows (const json& object) {
     if (object.contains ("sound") && object["sound"].is_array ()) {
 	auto* heading = new QLabel ("Sound files");
 	auto* list = new QListWidget;
-	auto* buttons = new QHBoxLayout;
+	auto* holder = new QWidget;
+	auto* buttons = new QHBoxLayout (holder);
 	auto* add = new QPushButton (Icons::icon ("plus", Qt::white, 12), " Add");
 	auto* remove = new QPushButton (Icons::icon ("trash", Colours::text, 12), " Remove");
 
@@ -1382,6 +1794,7 @@ void PropertyForm::buildSoundRows (const json& object) {
 	}
 
 	list->setFixedHeight (84);
+	buttons->setContentsMargins (0, 0, 0, 0);
 	buttons->addWidget (add);
 	buttons->addWidget (remove);
 	connect (add, &QPushButton::clicked, this, &PropertyForm::addSoundRequested);
@@ -1392,7 +1805,7 @@ void PropertyForm::buildSoundRows (const json& object) {
 	});
 	m_layout->addWidget (heading);
 	m_layout->addWidget (list);
-	m_layout->addLayout (buttons);
+	m_layout->addWidget (holder);
     }
 }
 
@@ -1410,23 +1823,22 @@ void PropertyForm::buildTextRow (const json& object) {
 	    pause->setSingleShot (true);
 	    pause->setInterval (600);
 	    connect (edit, &QPlainTextEdit::textChanged, pause, qOverload<> (&QTimer::start));
-	    connect (pause, &QTimer::timeout, this, [this, edit, text, wrapped] {
-		json now = edit->toPlainText ().toStdString ();
+	    const auto store = [this, edit] { emit valueChanged ("text", json (edit->toPlainText ().toStdString ())); };
 
-		if (wrapped) {
-		    json copy = text;
-
-		    copy["value"] = now;
-		    now = copy;
+	    connect (pause, &QTimer::timeout, this, store);
+	    // picking another layer takes the form away before the pause is over
+	    edit->installEventFilter (new FocusLeft (edit, [this, pause, store] {
+		if (pause->isActive () && !m_clearing) {
+		    pause->stop ();
+		    store ();
 		}
-
-		emit valueChanged ("text", now);
-	    });
-	    m_updaters["text"] = [edit, wrapped] (const json& now) {
+	    }));
+	    m_updaters["text"] = [edit, pause, wrapped] (const json& now) {
 		const json inner
 		    = wrapped && now.is_object () ? (now.contains ("value") ? now["value"] : json ("")) : now;
 
-		if (inner.is_string () && QString::fromStdString (inner.get<std::string> ()) != edit->toPlainText ()) {
+		if (!pause->isActive () && inner.is_string ()
+		    && QString::fromStdString (inner.get<std::string> ()) != edit->toPlainText ()) {
 		    const QSignalBlocker blocker (edit);
 
 		    edit->setPlainText (QString::fromStdString (inner.get<std::string> ()));
@@ -1455,8 +1867,8 @@ void PropertyForm::buildParticleSection (const json& object) {
 	m_layout->addWidget (connectionsBlock (object));
 	m_layout->addWidget (instanceBlock (object));
     } else {
-	// an image layer has the original's puppet warp button: the layer's picture with a chain of bones
-	if (object.contains ("image") && !object.contains ("light") && object.contains ("id")
+	// an image layer of a 2D scene has the original's puppet warp button: the layer's picture with a chain of bones
+	if (!m_perspective && object.contains ("image") && !object.contains ("light") && object.contains ("id")
 	    && object["id"].is_number_integer ()) {
 	    auto* puppet = new QPushButton (Icons::icon ("person", Colours::text, 12), " Edit Puppet Warp");
 	    const int id = object["id"].get<int> ();
@@ -1475,6 +1887,7 @@ void PropertyForm::buildParticleSection (const json& object) {
 	}
 
 	m_layout->addWidget (effectsBox (object));
+	buildClips (object);
     }
 }
 
@@ -1570,14 +1983,17 @@ void PropertyForm::build (const json& object) {
     buildPropertyRows (object);
     buildLightExtras (object);
     buildImageLayerTail (object);
+    buildPathPoints (object);
 
     buildCameraPaths (object);
 
     buildCopyPasteButtons (object);
-    buildRawTable ();
+    buildRawTable ("All properties");
 
     m_layout->addStretch (1);
 }
+
+QString PropertyForm::labelFor (const std::string& key, const json& object) { return labelOf (key, object); }
 
 void PropertyForm::buildTransformRows (const json& object) {
     // an object with a position always shows its angles and scale, the defaults when the file leaves them out (the
@@ -1586,9 +2002,13 @@ void PropertyForm::buildTransformRows (const json& object) {
 	 { std::tuple<const char*, const char*, bool, const char*> { "origin", "Origin", false, "0.0 0.0 0.0" },
 	   { "angles", "Angles", true, "0.0 0.0 0.0" },
 	   { "scale", "Scale", false, "1.0 1.0 1.0" } }) {
-	if (object.contains (key) && object[key].is_string ()) {
-	    m_layout->addWidget (vectorRow (label, key, object[key], angles));
-	} else if (!object.contains (key) && hasString (object, "origin")) {
+	if (object.contains (key) && plainOf (object[key]).is_string ()) {
+	    m_layout->addWidget (vectorRow (label, key, plainOf (object[key]), angles));
+
+	    if (isAnimated (object[key])) {
+		addAnimationButton (key);
+	    }
+	} else if (!object.contains (key) && object.contains ("origin") && plainOf (object["origin"]).is_string ()) {
 	    m_layout->addWidget (vectorRow (label, key, json (fallback), angles));
 	}
     }
@@ -1618,8 +2038,15 @@ void PropertyForm::addPropertyRow (const json& object, const std::string& key, c
     const bool imageLayer = object.contains ("image");
     static const std::set<std::string> miscellaneous { "perspective", "solid", "disablepropagation", "ledsource" };
 
-    if (hiddenKeys ().count (key) > 0
+    if (hiddenKeys ().count (key) > 0 || m_leftOut.contains (key)
 	|| (imageLayer && (key == "alignment" || miscellaneous.count (key) > 0) && !isBound (value))) {
+	return;
+    }
+
+    if (isAnimated (value) && !value["value"].is_object ()) {
+	addPropertyRow (object, key, value["value"]);
+	addAnimationButton (key);
+
 	return;
     }
 
@@ -1631,7 +2058,9 @@ void PropertyForm::addPropertyRow (const json& object, const std::string& key, c
 
     const auto kind = PropertyEditors::kindOf (key, value);
 
-    if (key == "blend" || key == "colorBlendMode") {
+    if (key == "colorBlendMode") {
+	m_layout->addWidget (layerBlendRow (value));
+    } else if (key == "blend") {
 	m_layout->addWidget (blendRow (key, value));
     } else if (kind == PropertyEditors::Kind::Bool) {
 	m_layout->addWidget (boolRow (labelOf (key, object), key, value));
@@ -1648,20 +2077,39 @@ void PropertyForm::addPropertyRow (const json& object, const std::string& key, c
     }
 }
 
-void PropertyForm::addBoundRow (const json& object, const std::string& key, const json& value) {
-    auto* bound
-	= new QLabel (labelOf (key, object) + ": bound (" + QString::fromStdString (value.dump ()).left (60) + ")");
+void PropertyForm::addAnimationButton (const std::string& key) {
+    auto* edit = new QPushButton (Icons::icon ("film", Colours::text, 12), " Edit Animation");
+
+    connect (edit, &QPushButton::clicked, this, [this, key] {
+	emit bindAnimationRequested (QString::fromStdString (key));
+    });
+    m_layout->addWidget (edit, 0, Qt::AlignLeft);
+}
+
+QWidget* PropertyForm::boundRow (const QString& label, const std::string& key, const json& value) {
+    QStringList parts;
+
+    for (const auto& [part, kind] : { std::pair { "user", "user property" }, std::pair { "animation", "animation" },
+				      std::pair { "script", "script" } }) {
+	if (value.contains (part)) {
+	    parts << kind;
+	}
+    }
+
+    auto* bound = new QLabel (
+	QString::fromStdString (WallpaperEngine::Editor::PropertyBinding::plain (value).dump ()).left (60) + "  ["
+	+ parts.join (", ") + "]"
+    );
 
     bound->setWordWrap (true);
-    m_layout->addWidget (bound);
+    return labelled (label, key, bound);
+}
+
+void PropertyForm::addBoundRow (const json& object, const std::string& key, const json& value) {
+    m_layout->addWidget (boundRow (labelOf (key, object), key, value));
 
     if (value.contains ("animation")) {
-	auto* editAnimation = new QPushButton (Icons::icon ("film", Colours::text, 12), " Edit Animation");
-
-	connect (editAnimation, &QPushButton::clicked, this, [this, key] {
-	    emit bindAnimationRequested (QString::fromStdString (key));
-	});
-	m_layout->addWidget (editAnimation, 0, Qt::AlignLeft);
+	addAnimationButton (key);
     }
 
     if (value.contains ("script")) {
@@ -1677,7 +2125,15 @@ void PropertyForm::addBoundRow (const json& object, const std::string& key, cons
 // the original's order for a layer: blend mode and resolution, then the Effects box, then tint, opacity and the rest
 void PropertyForm::buildPropertyRows (const json& object) {
     const bool imageLayer = object.contains ("image");
-    const std::set<std::string> beforeEffects { "blend", "colorBlendMode", "size" };
+    std::set<std::string> beforeEffects { "blend", "colorBlendMode" };
+
+    if ((imageLayer || object.contains ("text")) && !object.contains ("colorBlendMode")) {
+	addPropertyRow (object, "colorBlendMode", json (0));
+    }
+
+    if (!object.contains ("sprite")) {
+	beforeEffects.insert ("size");
+    }
 
     for (const auto& [key, value] : object.items ()) {
 	if (beforeEffects.count (key) > 0) {
@@ -1694,25 +2150,616 @@ void PropertyForm::buildPropertyRows (const json& object) {
 	addPropertyRow (object, "alpha", object.contains ("alpha") ? object["alpha"] : json (1.0));
     }
 
+    const bool placed
+	= imageLayer || object.contains ("text") || object.contains ("particle") || object.contains ("model");
+
+    if (placed && !object.contains ("parallaxDepth")) {
+	addPropertyRow (object, "parallaxDepth", json ("1.00000 1.00000"));
+    }
+
+    std::set<std::string> handled;
+
+    if (const std::string panel = panelOf (object); !panel.empty ()) {
+	buildPanel (object, panel, handled);
+    }
+
+    if (object.contains ("sprite") && object["sprite"].is_string ()) {
+	const QString path = QString::fromStdString (object["sprite"].get<std::string> ());
+
+	if (QWidget* material = m_materialBlock ? m_materialBlock (path) : nullptr) {
+	    addHeading ("Material");
+	    m_layout->addWidget (material);
+	}
+    }
+
+    buildPanel (object, "sort", handled);
+
     for (const auto& [key, value] : object.items ()) {
-	if (beforeEffects.count (key) == 0 && !(imageLayer && tintAndOpacity.count (key) > 0)) {
+	if (beforeEffects.count (key) == 0 && handled.count (key) == 0 && !key.starts_with ("path")
+	    && !(imageLayer && tintAndOpacity.count (key) > 0)) {
 	    addPropertyRow (object, key, value);
 	}
+    }
+
+    buildPathUse (object, handled);
+
+    if (imageLayer) {
+	auto* texture
+	    = new QPushButton (panelLabel (installStrings (), "ui_editor_properties_advanced_texture_settings"));
+	auto* material = new QPushButton (
+	    panelLabel (installStrings (), "ui_editor_properties_lighting_and_reflection").replace ("&", "&&")
+	);
+
+	texture->setObjectName ("layerTexture");
+	material->setObjectName ("layerMaterial");
+	connect (texture, &QPushButton::clicked, this, &PropertyForm::layerTextureRequested);
+	connect (material, &QPushButton::clicked, this, &PropertyForm::layerMaterialRequested);
+	addHeading (panelLabel (installStrings (), "ui_editor_properties_materials"));
+	m_layout->addWidget (texture);
+	m_layout->addWidget (material);
+    }
+}
+
+namespace {
+    QList<QWidget*> fieldsOf (QWidget* row) {
+	return qobject_cast<QCheckBox*> (row) != nullptr ? QList { row } : row->findChildren<QWidget*> ();
+    }
+
+    QStringList shownIn (QWidget* row) {
+	QStringList fields;
+
+	for (const auto* field : fieldsOf (row)) {
+	    if (const auto* edit = qobject_cast<const QLineEdit*> (field)) {
+		fields << edit->text ();
+	    } else if (const auto* text = qobject_cast<const QPlainTextEdit*> (field)) {
+		fields << text->toPlainText ();
+	    } else if (const auto* combo = qobject_cast<const QComboBox*> (field)) {
+		fields << combo->currentText ();
+	    } else if (const auto* box = qobject_cast<const QAbstractButton*> (field); box && box->isCheckable ()) {
+		fields << QString::number (box->isChecked ());
+	    } else if (field->property ("value").isValid () && qobject_cast<const QPushButton*> (field)) {
+		fields << field->property ("value").toString ();
+	    } else {
+		fields << QString ();
+	    }
+	}
+
+	return fields;
+    }
+
+    void showDifference (QWidget* field) {
+	const QSignalBlocker blocker (field);
+
+	if (auto* edit = qobject_cast<QLineEdit*> (field)) {
+	    showText (edit, DIFFERENT);
+	} else if (auto* text = qobject_cast<QPlainTextEdit*> (field)) {
+	    text->setPlainText (DIFFERENT);
+	} else if (auto* combo = qobject_cast<QComboBox*> (field)) {
+	    combo->setCurrentIndex (-1);
+	    combo->setPlaceholderText (DIFFERENT);
+	} else if (auto* box = qobject_cast<QCheckBox*> (field)) {
+	    box->setTristate (true);
+	    box->setCheckState (Qt::PartiallyChecked);
+	    // half ticked counts as ticked: the click that ticks it is no toggle for Qt
+	    QObject::connect (box, &QCheckBox::clicked, box, [box] {
+		if (box->isTristate ()) {
+		    box->setTristate (false);
+		    emit box->toggled (box->isChecked ());
+		}
+	    });
+	} else if (auto* button = qobject_cast<QPushButton*> (field); button && button->property ("value").isValid ()) {
+	    button->setIcon (QIcon ());
+	    button->setText (DIFFERENT);
+	}
+    }
+}
+
+void PropertyForm::takeContext (const PropertyForm& form) {
+    m_materialBlock = form.m_materialBlock;
+    m_instanceColour = form.m_instanceColour;
+    m_pathNames = form.m_pathNames;
+    m_perspective = form.m_perspective;
+    m_hdr = form.m_hdr;
+    m_transparentSorting = form.m_transparentSorting;
+    m_fontChoices = form.m_fontChoices;
+    m_paths = form.m_paths;
+    m_particleReadsPath = form.m_particleReadsPath;
+}
+
+void PropertyForm::share (const std::vector<const PropertyForm*>& others, bool sameKind) {
+    static const std::set<QString> TRANSFORM { "origin", "angles", "scale" };
+
+    const auto rowsOf = [] (const PropertyForm& form) {
+	std::map<QString, QWidget*> rows;
+
+	for (int i = 0; i < form.m_layout->count (); i++) {
+	    QWidget* widget = form.m_layout->itemAt (i)->widget ();
+
+	    if (widget != nullptr && widget->property (ROW_KEY).isValid ()) {
+		rows.emplace (widget->property (ROW_KEY).toString (), widget);
+	    }
+	}
+
+	return rows;
+    };
+    std::vector<std::map<QString, QWidget*>> theirs;
+
+    theirs.reserve (others.size ());
+    for (const PropertyForm* other : others) {
+	theirs.push_back (rowsOf (*other));
+    }
+
+    m_shared = true;
+    // the next layer builds its rows anew
+    m_signature.clear ();
+
+    QWidget* heading = nullptr;
+
+    for (int i = 0; i < m_layout->count (); i++) {
+	QWidget* widget = m_layout->itemAt (i)->widget ();
+
+	if (widget == nullptr) {
+	    continue;
+	}
+
+	const QString key = widget->property (ROW_KEY).toString ();
+	const bool kept = !key.isEmpty () && (sameKind || TRANSFORM.contains (key))
+	    && std::all_of (theirs.begin (), theirs.end (), [&key] (const auto& rows) { return rows.contains (key); });
+
+	if (!kept) {
+	    // a heading stays when a row under it does
+	    if (key.isEmpty () && qobject_cast<QLabel*> (widget) != nullptr) {
+		heading = widget;
+	    }
+
+	    widget->hide ();
+
+	    continue;
+	}
+
+	if (heading != nullptr) {
+	    heading->show ();
+	    heading = nullptr;
+	}
+
+	const auto fields = fieldsOf (widget);
+	const QStringList mine = shownIn (widget);
+
+	for (auto* cog : widget->findChildren<QToolButton*> ()) {
+	    if (cog->menu () != nullptr) {
+		cog->setMenu (nullptr);
+		cog->setEnabled (false);
+		cog->setIcon (QIcon ());
+	    }
+	}
+
+	for (const auto& rows : theirs) {
+	    const QStringList other = shownIn (rows.at (key));
+
+	    for (qsizetype field = 0; field < fields.size (); field++) {
+		if (mine.size () != other.size () || mine[field] != other[field]) {
+		    showDifference (fields[field]);
+		}
+	    }
+	}
+    }
+
+    auto* title = new QLabel (QString::number (others.size () + 1) + " layers");
+
+    title->setObjectName ("sharedTitle");
+    title->setStyleSheet ("font-size: 20px;");
+    m_layout->insertWidget (0, title);
+}
+
+void PropertyForm::addHeading (const QString& text) {
+    auto* heading = new QLabel (text);
+
+    heading->setStyleSheet ("font-size: 20px; padding-top: 10px;");
+    m_layout->addWidget (heading);
+}
+
+// a script or a user property has the progress to itself
+void PropertyForm::addPathAnimation (const std::string& key, const json& value) {
+    if (key != "pathprogress" && key != "pathdeformprogress") {
+	return;
+    }
+
+    auto* animate = new QPushButton (Icons::icon ("film", Colours::text, 12), " Animate");
+
+    animate->setObjectName ("animate-" + QString::fromStdString (key));
+    animate->setEnabled (!value.is_object () || (!value.contains ("script") && !value.contains ("user")));
+    connect (animate, &QPushButton::clicked, this, [this, key] {
+	emit pathAnimationRequested (QString::fromStdString (key));
+    });
+    m_layout->addWidget (animate, 0, Qt::AlignLeft);
+}
+
+json PropertyForm::panelValues (const json& object, const std::string& name) const {
+    json values = Schema::defaultsOf ("layer", name);
+
+    for (const auto& [key, value] : object.items ()) {
+	// no row depends on a list or a structure
+	if (!value.is_array () && (!value.is_object () || value.contains ("value"))) {
+	    values[key] = WallpaperEngine::Editor::PropertyBinding::plain (value);
+	}
+    }
+
+    values["scene3d"] = m_perspective;
+    values["text"] = object.contains ("text");
+    values["hdr"] = m_hdr;
+
+    if (name == "sort") {
+	const bool volume = object.contains ("light") && values.contains ("castvolumetrics")
+	    && values["castvolumetrics"].is_boolean () && values["castvolumetrics"].get<bool> ();
+
+	values["sorted"] = m_perspective && m_transparentSorting
+	    && (volume
+		|| std::ranges::any_of (
+		    std::array { "image", "text", "particle", "sprite", "model", "shape" },
+		    [&object] (const char* kind) { return object.contains (kind); }
+		));
+    }
+
+    return values;
+}
+
+// rows come and go with the values they depend on, the form is built again then
+std::string PropertyForm::shownSignature (const json& object) const {
+    std::string signature = "|" + std::to_string (m_pathEditing) + std::to_string (m_pathPoint);
+
+    for (const std::string& name :
+	 { panelOf (object), std::string ("sort"), std::string ("follow"), std::string ("deform") }) {
+	const json values = panelValues (object, name);
+
+	for (const Schema::Row& row : Schema::rowsOf ("layer", name)) {
+	    signature += !Schema::shown (row, values) ? '0' : Schema::locked (row, values) ? '2' : '1';
+	}
+    }
+
+    for (const auto& [id, name] : m_paths) {
+	signature += std::to_string (id) + name.toStdString ();
+    }
+
+    signature += followable (object) ? "p" : "-";
+
+    for (const char* key : { "pathsource", "pathdeformsource" }) {
+	signature += object.contains (key) ? object[key].dump () : "-";
+    }
+
+    if (object.contains ("path")) {
+	signature += object["path"].dump ();
+    }
+
+    const json overrides = instanceOverrides (object);
+
+    for (const auto& [key, value] : overrides.items ()) {
+	signature += isBound (value) ? "!" + key : "";
+    }
+
+    for (const json& layer : object.contains ("animationlayers") ? object["animationlayers"] : json::array ()) {
+	signature += "|" + std::to_string (WallpaperEngine::Editor::intField (layer, "id", -1))
+	    + stringField (layer, "name", "");
+
+	for (const auto& [key, value] : layer.items ()) {
+	    signature += isBound (value) ? "!" + key : "";
+	}
+    }
+
+    for (const json& effect : object.contains ("effects") ? object["effects"] : json::array ()) {
+	const json visible = effect.value ("visible", json (true));
+
+	signature += (WallpaperEngine::Editor::PropertyBinding::plain (visible) == false) ? '0' : '1';
+	signature += std::to_string (WallpaperEngine::Editor::intField (effect, "id", -1));
+    }
+
+    for (const auto& [id, name] : m_clips) {
+	signature += "|" + std::to_string (id) + name;
+    }
+
+    return signature;
+}
+
+void PropertyForm::buildPanel (const json& object, const std::string& name, std::set<std::string>& handled) {
+    const json values = panelValues (object, name);
+
+    for (const Schema::Row& row : Schema::rowsOf ("layer", name)) {
+	handled.insert (row.key);
+
+	const QString label = panelLabel (installStrings (), row.label);
+
+	if (row.kind == Schema::Kind::Group) {
+	    addHeading (label);
+	    continue;
+	}
+
+	if (!Schema::shown (row, values)) {
+	    continue;
+	}
+
+	if (object.contains (row.key) && isBound (object[row.key])) {
+	    addBoundRow (object, row.key, object[row.key]);
+	    addPathAnimation (row.key, object[row.key]);
+	    continue;
+	}
+
+	const json& value = values[row.key];
+	const double high = m_perspective ? row.high : row.highFlat;
+
+	QWidget* field = nullptr;
+
+	switch (row.kind) {
+	    case Schema::Kind::Bool:
+		field = boolRow (label, row.key, value.is_boolean () ? value : json (false));
+		break;
+	    case Schema::Kind::Select:
+		field = selectRow (label, row.key, value, row.options);
+		break;
+	    case Schema::Kind::Color:
+		field = colourRow (label, row.key, value);
+		break;
+	    case Schema::Kind::Vector:
+	    case Schema::Kind::Angles:
+		if (name == "sprite" && row.key == "pivot") {
+		    field = pivotRow (label, row.key, value);
+		    break;
+		}
+
+		field = vectorRow (label, row.key, value, row.kind == Schema::Kind::Angles);
+		break;
+	    default:
+		field = numberRow (
+		    label, row.key, value, row.kind == Schema::Kind::Slider || row.kind == Schema::Kind::IntegerSlider,
+		    row.low, high, row.kind == Schema::Kind::IntegerSlider || row.kind == Schema::Kind::Integer,
+		    row.step
+		);
+		break;
+	}
+
+	field->setObjectName ("panel-" + QString::fromStdString (row.key));
+	field->setEnabled (!Schema::locked (row, values));
+	m_layout->addWidget (field);
+	addPathAnimation (row.key, value);
+    }
+}
+
+QWidget* PropertyForm::selectRow (
+    const QString& label, const std::string& key, const json& value,
+    const std::vector<std::pair<json, std::string>>& options
+) {
+    auto* combo = new QComboBox;
+
+    for (const auto& [option, name] : options) {
+	combo->addItem (panelLabel (installStrings (), name));
+    }
+
+    const auto select = [combo, options] (const json& now) {
+	const QSignalBlocker blocker (combo);
+
+	for (size_t index = 0; index < options.size (); index++) {
+	    if (options[index].first == now) {
+		combo->setCurrentIndex (static_cast<int> (index));
+
+		return;
+	    }
+	}
+
+	combo->setCurrentIndex (-1);
+    };
+
+    select (value);
+    m_updaters[key] = select;
+    connect (combo, &QComboBox::activated, this, [this, key, options] (int index) {
+	emit valueChanged (QString::fromStdString (key), options[static_cast<size_t> (index)].first);
+    });
+
+    return labelled (label, key, combo, false);
+}
+
+QWidget* PropertyForm::pathSourceRow (const std::string& key, const json& object, bool parent) {
+    auto* combo = new QComboBox;
+    const int source = intField (object, key.c_str (), 0);
+    const bool set = source > 0;
+    const int current = set ? source : -1;
+
+    combo->addItem (
+	panelLabel (installStrings (), parent ? "ui_editor_path_parent_source" : "ui_editor_properties_none"), -1
+    );
+
+    for (const auto& [id, name] : m_paths) {
+	combo->addItem (name, id);
+    }
+
+    if (set && combo->findData (current) < 0) {
+	combo->addItem (panelLabel (installStrings (), "ui_editor_path_missing_source"), current);
+    }
+
+    combo->setCurrentIndex (combo->findData (current));
+    connect (combo, &QComboBox::activated, this, [this, key, combo] (int index) {
+	const int id = combo->itemData (index).toInt ();
+
+	emit valueChanged (QString::fromStdString (key), id < 0 ? json () : json (id));
+    });
+
+    return labelled (panelLabel (installStrings (), "ui_editor_path_source"), key, combo, false);
+}
+
+bool PropertyForm::followable (const json& object) const {
+    const int parent = intField (object, "parent", -1);
+
+    return intField (object, "pathsource", 0) != 0
+	|| std::ranges::any_of (m_paths, [parent] (const auto& path) { return path.first == parent; });
+}
+
+void PropertyForm::buildPathUse (const json& object, std::set<std::string>& handled) {
+    const bool follows = object.contains ("pathfollow") || object.contains ("pathsource");
+    const bool bends = object.contains ("pathdeform") || object.contains ("pathdeformsource");
+
+    const bool deforms = object.contains ("image") || object.contains ("text");
+    const bool offered = !m_paths.empty () || follows || bends;
+
+    if (object.contains ("path") || object.contains ("camera") || (!offered && !deforms)) {
+	return;
+    }
+
+    if (m_particleReadsPath) {
+	int connected = -1;
+
+	for (const auto& record : object.value ("dependencies", json::array ())) {
+	    if (record.is_object () && stringField (record, "type") == "path" && record.value ("index", -1) == 0) {
+		connected = record.value ("id", -1);
+	    }
+	}
+
+	auto* combo = new QComboBox;
+
+	combo->addItem (panelLabel (installStrings (), "ui_editor_properties_none"), -1);
+
+	for (const auto& [id, name] : m_paths) {
+	    combo->addItem (name, id);
+	}
+
+	combo->setCurrentIndex (std::max (0, combo->findData (connected)));
+	connect (combo, &QComboBox::activated, this, [this, combo] (int index) {
+	    emit pathConnectionRequested (combo->itemData (index).toInt ());
+	});
+	m_layout->addWidget (labelled (
+	    panelLabel (installStrings (), "ui_editor_particle_element_path_source"), "dependencies", combo, false
+	));
+    }
+
+    if (offered) {
+	addHeading (panelLabel (installStrings (), "ui_editor_path_follow"));
+	m_layout->addWidget (pathSourceRow ("pathsource", object, true));
+
+	if (followable (object)) {
+	    buildPanel (object, "follow", handled);
+	} else {
+	    for (const Schema::Row& row : Schema::rowsOf ("layer", "follow")) {
+		handled.insert (row.key);
+	    }
+	}
+    }
+
+    if (deforms) {
+	addHeading (panelLabel (installStrings (), "ui_editor_path_deformation"));
+	m_layout->addWidget (pathSourceRow ("pathdeformsource", object, false));
+	buildPanel (object, "deform", handled);
+    }
+}
+
+void PropertyForm::buildPathPoints (const json& object) {
+    if (!object.contains ("path")) {
+	return;
+    }
+
+    const auto label
+	= [] (const char* id) { return panelLabel (installStrings (), std::string ("ui_editor_path_") + id); };
+    const auto data = WallpaperEngine::Editor::PathEdit::read (object["path"]);
+    const int count = static_cast<int> (data.points.size ());
+    const auto button = [this] (QHBoxLayout* line, const QString& text, PathAction action, int point, bool enabled) {
+	auto* made = new QPushButton (text);
+
+	made->setEnabled (enabled);
+	connect (made, &QPushButton::clicked, this, [this, action, point] {
+	    emit pathActionRequested (action, point);
+	});
+	line->addWidget (made);
+
+	return made;
+    };
+    const auto row = [this] {
+	auto* holder = new QWidget;
+	auto* line = new QHBoxLayout (holder);
+
+	line->setContentsMargins (0, 0, 0, 0);
+	m_layout->addWidget (holder);
+
+	return line;
+    };
+
+    addHeading (label ("editing"));
+    button (row (), label (m_pathEditing ? "finish_editing" : "edit_scene"), PathAction::Edit, -1, true)
+	->setProperty ("primary", !m_pathEditing);
+
+    auto* whole = row ();
+
+    button (whole, label (data.closed ? "open" : "close"), PathAction::ToggleClosed, -1, count > 1);
+    button (whole, label ("reverse"), PathAction::Reverse, -1, count > 1);
+
+    auto* motion = row ();
+    json still = object["path"];
+
+    button (motion, label ("animate_points"), PathAction::Animate, -1, count > 1);
+    button (
+	motion, label ("remove_animation"), PathAction::RemoveAnimation, -1,
+	WallpaperEngine::Editor::PathEdit::removeAnimation (still)
+    );
+    addHeading (label ("points") + QString (" (%1)").arg (count));
+
+    auto* list = new QComboBox;
+
+    list->addItem ("-", -1);
+
+    for (int index = 0; index < count; index++) {
+	list->addItem (label ("point") + " " + QString::number (index + 1), index);
+    }
+
+    list->setCurrentIndex (std::max (0, list->findData (m_pathPoint)));
+    connect (list, &QComboBox::activated, this, [this, list] (int index) {
+	emit pathActionRequested (PathAction::Select, list->itemData (index).toInt ());
+    });
+    m_layout->addWidget (list);
+
+    if (m_pathPoint >= 0 && m_pathPoint < count) {
+	static const char* MODES[] = { "handles_auto", "handles_mirror", "handles_independent", "handles_corner" };
+	const auto& point = data.points[static_cast<size_t> (m_pathPoint)];
+	const bool own = point.mode == 1 || point.mode == 2;
+	const auto field = [this, &label,
+			    at = m_pathPoint] (const char* id, int part, const glm::vec3& value, bool enabled) {
+	    const QString now = numberText (value.x, 4) + " " + numberText (value.y, 4) + " " + numberText (value.z, 4);
+	    auto* edit = new QLineEdit (now);
+
+	    edit->setEnabled (enabled);
+	    connect (edit, &QLineEdit::editingFinished, this, [this, edit, at, part, shown = now] () mutable {
+		if (!edit->isModified ()) {
+		    return;
+		}
+
+		const QString text = edit->text ().replace (',', '.');
+		const auto typed = PropertyEditors::parseVector (text.toStdString ());
+
+		// what is no point is not taken, so it does not stay in the field either
+		if (!typed || typed->size () != 3) {
+		    edit->setText (shown);
+
+		    return;
+		}
+
+		shown = text;
+		edit->setModified (false);
+		emit pathVectorChanged (at, part, shown);
+	    });
+	    m_layout->addWidget (labelled (
+		part == 0 ? panelLabel (installStrings (), "ui_editor_properties_position") : label (id), "path", edit,
+		false
+	    ));
+	};
+
+	field ("point", 0, point.position, true);
+	field ("incoming", 1, point.incoming, own);
+	field ("outgoing", 2, point.outgoing, own);
+
+	auto* actions = row ();
+
+	button (actions, label (MODES[point.mode]), PathAction::CycleMode, m_pathPoint, true);
+	button (actions, label ("reset_handles"), PathAction::ResetHandles, m_pathPoint, own);
+	button (actions, label ("remove_point"), PathAction::Remove, m_pathPoint, count > 2);
     }
 }
 
 void PropertyForm::buildLightExtras (const json& object) {
     if (hasString (object, "light")) {
 	const std::string kind = object["light"].get<std::string> ();
-
-	for (const auto& [key, label, offered] :
-	     { std::tuple<const char*, const char*, bool> { "castvolumetrics", "Cast volumetrics",
-							    kind == "lpoint" || kind == "lspot" },
-	       { "usecookie", "Project texture", kind == "lspot" } }) {
-	    if (offered && !object.contains (key)) {
-		m_layout->addWidget (boolRow (label, key, json (false)));
-	    }
-	}
 
 	if (kind == "lspot") {
 	    const std::string cookie = object.value ("cookie", std::string ("cookie/flashlight1"));
@@ -1760,9 +2807,9 @@ void PropertyForm::buildImageLayerTail (const json& object) {
     }
 }
 
-void PropertyForm::buildRawTable () {
+void PropertyForm::buildRawTable (const QString& title) {
     if (m_raw != nullptr) {
-	auto* group = new QPushButton (Icons::icon ("chevron-right", Colours::accent, 12), " All properties");
+	auto* group = new QPushButton (Icons::icon ("chevron-right", Colours::accent, 12), " " + title);
 
 	group->setCheckable (true);
 	group->setFlat (true);

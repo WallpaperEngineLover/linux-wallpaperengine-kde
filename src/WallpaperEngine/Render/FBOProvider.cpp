@@ -89,6 +89,16 @@ void FBOProvider::remove (const std::string& name) {
     this->m_fbos.erase (name);
 }
 
+void FBOProvider::removeUnused (const std::string_view prefix) {
+    const auto removed = std::erase_if (this->m_fbos, [prefix] (const auto& entry) {
+	return entry.first.starts_with (prefix) && entry.second.use_count () == 1;
+    });
+
+    if (removed > 0) {
+	s_generation.fetch_add (1, std::memory_order_relaxed);
+    }
+}
+
 std::shared_ptr<CFBO> FBOProvider::find (const std::string& name) const {
     if (const auto it = this->m_fbos.find (name); it != this->m_fbos.end ()) {
 	return it->second;

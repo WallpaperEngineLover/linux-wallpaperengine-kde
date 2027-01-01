@@ -64,6 +64,7 @@ render start-offset "" --zoom 2 --offset 0.5,-0.5
 equal "zoom= equals --zoom" live-zoom start-zoom
 equal "offset= equals --offset" live-offset start-offset
 if same base live-zoom; then echo "FAIL: zoom= changed nothing"; failed=1; fi
+if same live-zoom live-offset; then echo "FAIL: offset= changed nothing"; failed=1; fi
 
 for mode in border clamp repeat; do
     render "live-$mode" "zoom=0.5" --clamp "$mode"

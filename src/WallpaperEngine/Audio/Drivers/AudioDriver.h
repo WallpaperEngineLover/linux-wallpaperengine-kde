@@ -38,15 +38,19 @@ namespace Audio {
 	    );
 
 	    virtual ~AudioDriver () = default;
-	    // volume 0-128 or -1 for the global volume, left/right are the initial channel gains
-	    virtual int addStream (AudioStream* stream, int volume = -1, float left = 1.0f, float right = 1.0f) = 0;
+	    // volume 0-128 or -1 for the global volume; level and left/right are the initial gains, see setStreamGains
+	    virtual int addStream (
+		AudioStream* stream, int volume = -1, float level = 1.0f, float left = 1.0f, float right = 1.0f,
+		bool paused = false
+	    ) = 0;
 
 	    virtual void removeStream (int streamId) = 0;
 
 	    // 0-128, negative goes back to the global volume
 	    virtual void setStreamVolume (int streamId, int volume) = 0;
 
-	    virtual void setStreamGains (int streamId, float left, float right) = 0;
+	    // level applies at once (WE 2.9's sound volume), left / right are the speaker gains, which glide there
+	    virtual void setStreamGains (int streamId, float level, float left, float right) = 0;
 
 	    virtual void setStreamPaused (int streamId, bool paused) = 0;
 	    // stops like an OpenAL source: one more update without new audio (an HRTF voice's delay fades out), then

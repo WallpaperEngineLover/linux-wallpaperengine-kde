@@ -1,5 +1,6 @@
 #include "CMesh.h"
 #include "WallpaperEngine/Debugging/Profiling.h"
+#include "WallpaperEngine/Maths.h"
 #include "WallpaperEngine/Render/DepthRange.h"
 #include "WallpaperEngine/Render/DrawStats.h"
 
@@ -22,9 +23,6 @@
 using namespace WallpaperEngine::Render::Objects;
 using namespace WallpaperEngine::Data::Parsers;
 
-extern float g_Time;
-extern float g_TimeLast;
-
 namespace {
 // vertex attributes in the order they're packed, bit in the mesh's format and size in bytes
 struct VertexComponent {
@@ -32,12 +30,14 @@ struct VertexComponent {
     uint32_t size;
 };
 
+// WE 2.9 added a_PuppetShadowData (0x4000000, two floats) after the blend weights and a_Color4u (0x8000000, four
+// normalised bytes RGBA, models compiled with "vertexcolors") at the end
 constexpr VertexComponent VERTEX_COMPONENTS[] = {
-    { 0x1, 12 },       { 0x10000, 16 }, { 0x2000000, 12 }, { 0x2, 12 },     { 0x4, 16 },     { 0x800000, 16 },
-    { 0x1000000, 16 }, { 0x8, 8 },      { 0x10, 12 },      { 0x20, 16 },    { 0x40, 8 },     { 0x80, 12 },
-    { 0x100, 16 },     { 0x200, 8 },    { 0x400, 12 },     { 0x800, 16 },   { 0x1000, 8 },   { 0x2000, 12 },
-    { 0x4000, 16 },    { 0x20000, 8 },  { 0x40000, 12 },   { 0x80000, 16 }, { 0x100000, 8 }, { 0x200000, 12 },
-    { 0x400000, 16 },  { 0x8000, 16 },
+    { 0x1, 12 },       { 0x10000, 16 },  { 0x2000000, 12 }, { 0x2, 12 },      { 0x4, 16 },     { 0x800000, 16 },
+    { 0x1000000, 16 }, { 0x4000000, 8 }, { 0x8, 8 },        { 0x10, 12 },     { 0x20, 16 },    { 0x40, 8 },
+    { 0x80, 12 },      { 0x100, 16 },    { 0x200, 8 },      { 0x400, 12 },    { 0x800, 16 },   { 0x1000, 8 },
+    { 0x2000, 12 },    { 0x4000, 16 },   { 0x20000, 8 },    { 0x40000, 12 },  { 0x80000, 16 }, { 0x100000, 8 },
+    { 0x200000, 12 },  { 0x400000, 16 }, { 0x8000, 16 },    { 0x8000000, 4 },
 };
 
 constexpr uint32_t FORMAT_POSITION = 0x1;
@@ -51,6 +51,8 @@ constexpr uint32_t FORMAT_TEXCOORD3 = 0x10;
 constexpr uint32_t FORMAT_TEXCOORD4 = 0x20;
 constexpr uint32_t FORMAT_BLENDINDICES = 0x800000;
 constexpr uint32_t FORMAT_BLENDWEIGHTS = 0x1000000;
+constexpr uint32_t FORMAT_PUPPET_SHADOW = 0x4000000;
+constexpr uint32_t FORMAT_COLOR4U = 0x8000000;
 
 constexpr uint32_t MESH_FLAG_WIDE_INDICES = 0x1;
 }
@@ -70,6 +72,18 @@ struct CMesh::MdlMesh {
     uint32_t stride = 0;
     std::vector<char> vertices;
     std::vector<char> indices;
+    std::optional<MdlvMeshes::Billboard> billboard;
+};
+
+struct WallpaperEngine::Render::Objects::ParsedModel {
+    std::vector<CMesh::MdlMesh> meshes;
+    glm::vec3 boundsMin = glm::vec3 (0.0f);
+    glm::vec3 boundsMax = glm::vec3 (0.0f);
+    size_t end = 0;
+    uint32_t meshCount = 0;
+    std::vector<uint32_t> meshFlags;
+    std::vector<MdlvMeshes::AppearanceGroup> groups;
+    uint32_t modelFlags = 0;
 };
 
 namespace {
@@ -191,19 +205,21 @@ private:
 constexpr size_t MAX_MORPH_TEXELS = 16 * 1024 * 1024;
 
 // bounds = union of the mesh boxes, before v17 boxes are zero; no width gives +-131072
-std::vector<MdlMesh> readMdlMeshes (
-    const std::vector<char>& data, glm::vec3& boundsMin, glm::vec3& boundsMax, size_t& end, uint32_t& meshCount,
-    std::vector<uint32_t>& meshFlags
-) {
-    const auto file = readMdlvMeshes (data);
-    std::vector<MdlMesh> meshes;
-
-    meshCount = static_cast<uint32_t> (file.meshes.size ());
-    boundsMin = glm::vec3 (std::numeric_limits<float>::max ());
-    boundsMax = glm::vec3 (std::numeric_limits<float>::lowest ());
+ParsedModel readMdlMeshes (const std::vector<char>& data) {
+    auto file = readMdlvMeshes (data);
+    ParsedModel model { .boundsMin = glm::vec3 (std::numeric_limits<float>::max ()),
+			.boundsMax = glm::vec3 (std::numeric_limits<float>::lowest ()),
+			.end = file.end,
+			.meshCount = static_cast<uint32_t> (file.meshes.size ()),
+			.groups = std::move (file.groups),
+			.modelFlags = file.modelFlags };
+    auto& [meshes, boundsMin, boundsMax, end, meshCount, meshFlags, groups, modelFlags] = model;
 
     for (uint32_t index = 0; index < meshCount; index++) {
 	const auto& record = file.meshes[index];
+	// a mesh of an appearance that isn't selected is not part of the bounds (clips may show it later)
+	const bool shown = file.shown.empty () || file.shown[index];
+
 	MdlMesh mesh;
 	mesh.index = index;
 	mesh.materials = record.materials;
@@ -211,7 +227,13 @@ std::vector<MdlMesh> readMdlMeshes (
 	mesh.flags = record.flags;
 	mesh.format = record.format;
 
-	if (record.bounds.has_value ()) {
+	for (const auto& billboard : file.billboards) {
+	    if (billboard.mesh == index) {
+		mesh.billboard = billboard;
+	    }
+	}
+
+	if (record.bounds.has_value () && shown) {
 	    boundsMin = glm::min (boundsMin, record.bounds->first);
 	    boundsMax = glm::max (boundsMax, record.bounds->second);
 	}
@@ -247,8 +269,7 @@ std::vector<MdlMesh> readMdlMeshes (
 	boundsMax = glm::vec3 (131072.0f);
     }
 
-    end = file.end;
-    return meshes;
+    return model;
 }
 
 struct MorphBlobs {
@@ -381,12 +402,96 @@ void loadMorphTargets (
 }
 }
 
+namespace {
+void appendTriangles (
+    std::vector<glm::vec3>& corners, const uint32_t format, const uint32_t stride, const bool indexed, const bool wide,
+    const std::vector<char>& vertices, const std::vector<char>& indices
+) {
+    const auto position = CMesh::vertexComponentOffset (format, FORMAT_POSITION)
+			      .value_or (CMesh::vertexComponentOffset (format, FORMAT_POSITION4).value_or (0));
+
+    if (stride == 0 || position + sizeof (glm::vec3) > stride) {
+	return;
+    }
+
+    const size_t vertexCount = vertices.size () / stride;
+    const auto corner = [&vertices, stride, position, vertexCount] (const size_t vertex, glm::vec3& out) {
+	if (vertex >= vertexCount) {
+	    return false;
+	}
+	std::memcpy (&out, vertices.data () + vertex * stride + position, sizeof (out));
+	return true;
+    };
+    const size_t indexSize = wide ? sizeof (uint32_t) : sizeof (uint16_t);
+    const size_t count = indexed ? indices.size () / indexSize : vertexCount;
+    const auto indexAt = [&indices, wide] (const size_t i) -> size_t {
+	if (wide) {
+	    uint32_t value = 0;
+	    std::memcpy (&value, indices.data () + i * sizeof (value), sizeof (value));
+	    return value;
+	}
+	uint16_t value = 0;
+	std::memcpy (&value, indices.data () + i * sizeof (value), sizeof (value));
+	return value;
+    };
+
+    for (size_t i = 0; i + 2 < count; i += 3) {
+	glm::vec3 a, b, c;
+
+	if (corner (indexed ? indexAt (i) : i, a) && corner (indexed ? indexAt (i + 1) : i + 1, b)
+	    && corner (indexed ? indexAt (i + 2) : i + 2, c)) {
+	    corners.push_back (a);
+	    corners.push_back (b);
+	    corners.push_back (c);
+	}
+    }
+}
+}
+
 class CMesh::Part final : public CRenderable {
 public:
     Part (CMesh& owner, const Material& material, MdlMesh mesh, const ModelData::Mesh* source = nullptr) :
 	CObject (owner.getScene (), owner.getObject ()), CRenderable (owner.getScene (), owner.getObject (), material),
 	m_owner (owner), m_mesh (std::move (mesh)), m_source (source),
 	m_sourceRevision (source != nullptr ? source->revision : 0) { }
+
+    [[nodiscard]] bool isModel () const override { return true; }
+
+    void appendTriangles (std::vector<glm::vec3>& corners) const {
+	const auto& mesh = this->m_mesh;
+
+	if ((mesh.flags & 2) != 0) {
+	    return;
+	}
+
+	// the part keeps its data on the GPU only
+	const auto readBack = [] (const GLuint buffer) {
+	    std::vector<char> bytes;
+	    GLint size = 0;
+
+	    if (buffer == GL_NONE) {
+		return bytes;
+	    }
+
+	    glBindBuffer (GL_COPY_READ_BUFFER, buffer);
+	    glGetBufferParameteriv (GL_COPY_READ_BUFFER, GL_BUFFER_SIZE, &size);
+	    bytes.resize (static_cast<size_t> (std::max (size, 0)));
+
+	    if (!bytes.empty ()) {
+		glGetBufferSubData (GL_COPY_READ_BUFFER, 0, size, bytes.data ());
+	    }
+
+	    glBindBuffer (GL_COPY_READ_BUFFER, 0);
+	    return bytes;
+	};
+	const std::vector<char> vertices = readBack (this->m_vbo);
+	const std::vector<char> indices = mesh.indexed ? readBack (this->m_ebo) : std::vector<char> {};
+
+	::appendTriangles (
+	    corners, mesh.format, mesh.stride, mesh.indexed, (mesh.flags & MESH_FLAG_WIDE_INDICES) != 0, vertices,
+	    indices
+	);
+    }
 
     /** the material the registered values live in goes away with the part, scripts and animations must let go first */
     ~Part () override {
@@ -411,7 +516,7 @@ public:
     }
 
     void setup () override {
-	this->detectTexture ();
+	this->detectTextureOrMissing ();
 
 	// an unbound g_Texture0 falls back to WE's yellow and black missing texture, live WE draws a model whose
 	// material file is missing (the "error" shader) as that checker (904493969's grid with skin 1,
@@ -492,6 +597,22 @@ public:
 	    pass->addUniform ("g_NormalModelMatrix", &this->m_owner.getNormalMatrix ());
 	    pass->addUniform ("g_EyePosition", &this->m_owner.getEyePosition ());
 
+	    if (this->m_owner.isSprite ()) {
+		pass->setLightingTransform (
+		    &this->m_owner.getSpriteMatrix (), &this->m_owner.getNormalMatrix (),
+		    &this->m_owner.getViewProjectionMatrix ()
+		);
+	    }
+
+	    if (this->m_mesh.billboard.has_value ()) {
+		pass->setLightingTransform (
+		    &this->m_mesh.billboard->bind, &this->m_owner.getNormalMatrix (),
+		    &this->m_owner.getViewProjectionMatrix ()
+		);
+		pass->addUniform ("g_RenderVar0", &this->m_mesh.billboard->renderVar0);
+		pass->addUniform ("g_RenderVar1", &this->m_mesh.billboard->renderVar1);
+	    }
+
 	    // attribute locations differ between programs, so every pass gets its own vertex array
 	    GLuint vao = GL_NONE;
 	    glGenVertexArrays (1, &vao);
@@ -542,23 +663,69 @@ public:
 	this->m_mesh.indices = {};
     }
 
-    void render () override {
+    void followSource () {
 	if (this->m_source != nullptr && this->m_source->revision != this->m_sourceRevision) {
 	    this->m_sourceRevision = this->m_source->revision;
 	    this->upload ();
 	}
+    }
 
+    void render () override {
 	for (auto* pass : this->m_passes) {
 	    pass->render ();
 	}
     }
 
-    void renderShadowCaster (const GLuint program, const GLint alphaTest, const glm::mat4& viewProjection) {
+    void updateTextures () const override {
+	for (const auto* pass : this->m_passes) {
+	    pass->updatePlaybackTextures ();
+	}
+    }
+
+    void idleVideoTextures () const override {
+	for (const auto* pass : this->m_passes) {
+	    pass->idlePlaybackTextures ();
+	}
+    }
+
+    [[nodiscard]] uint32_t fileIndex () const { return this->m_mesh.index; }
+
+    bool hidden = false;
+
+    [[nodiscard]] bool isIn (const Phase phase) const {
+	if (this->hidden) {
+	    return false;
+	}
+
 	const BlendingMode blending
 	    = this->m_material.passes.empty () ? BlendingMode_Normal : this->m_material.passes.front ()->blending;
+	const bool solid = !isBlended (blending);
 
-	if (blending != BlendingMode_Normal && blending != BlendingMode_AlphaToCoverage) {
-	    return;
+	return phase == Phase::All || (phase == Phase::Solid) == solid;
+    }
+
+    void renderShadowCaster (
+	const GLuint program, const GLint alphaTest, const glm::mat4& viewProjection, const bool scenePrepass
+    ) {
+	const MaterialPass* first
+	    = this->m_material.passes.empty () ? nullptr : this->m_material.passes.front ().get ();
+	const BlendingMode blending = first == nullptr ? BlendingMode_Normal : first->blending;
+	const bool solid = !isBlended (blending);
+
+	// the SSAO prepass takes solid passes; shadow maps the ones with castshadow, a blended pass only with
+	// castshadowalphatocoverage (WE 2.9), which then casts alpha tested
+	bool alphaTested = blending == BlendingMode_AlphaToCoverage;
+
+	if (scenePrepass) {
+	    if (!solid) {
+		return;
+	    }
+	} else if (first != nullptr) {
+	    if (!first->castShadow || (!solid && !first->castShadowAlphaToCoverage)) {
+		return;
+	    }
+
+	    alphaTested = alphaTested || !solid;
 	}
 
 	if (this->m_casterVAO == GL_NONE) {
@@ -570,11 +737,24 @@ public:
 	}
 
 	const CasterLocations& at = this->casterLocations (program);
-	const bool alphaToCoverage = blending == BlendingMode_AlphaToCoverage && this->getTexture () != nullptr;
+	const bool alphaToCoverage = alphaTested && this->getTexture () != nullptr;
 
 	glUniform1i (alphaTest, alphaToCoverage ? 1 : 0);
 	glUniform1i (at.skinning, this->m_skinned ? 1 : 0);
+	glUniform1i (at.spriteQuad, this->m_owner.isSprite () ? 1 : 0);
 	this->uploadBones ();
+
+	// shadowcasterbillboard4: a WE 2.9 billboard mesh faces the light in the shadow pass
+	const auto& billboard = this->m_mesh.billboard;
+	glUniform1i (at.billboard, billboard.has_value () ? 1 : 0);
+
+	if (billboard.has_value ()) {
+	    glUniformMatrix4fv (at.billboardBind, 1, GL_FALSE, &billboard->bind[0][0]);
+	    glUniform4fv (at.billboardVars0, 1, &billboard->renderVar0[0]);
+	    glUniform4fv (at.billboardVars1, 1, &billboard->renderVar1[0]);
+	    glUniformMatrix4fv (at.model, 1, GL_FALSE, &this->m_owner.getModelMatrix ()[0][0]);
+	    glUniformMatrix4fv (at.viewProjection, 1, GL_FALSE, &viewProjection[0][0]);
+	}
 
 	// the caster gets the pass's MORPHING combos and its morph texture too
 	const bool morphing = this->m_mesh.morphTexture != nullptr && this->m_owner.getBoneCount () > 0;
@@ -596,26 +776,54 @@ public:
 	}
 
 	this->uploadFoliage (at, viewProjection);
+	const bool writesNormal = scenePrepass && this->hasWorldNormal ();
+	glUniform1i (at.writeNormal, writesNormal ? 1 : 0);
+
+	if (writesNormal) {
+	    glUniformMatrix3fv (at.normalModel, 1, GL_FALSE, &this->m_owner.getNormalMatrix ()[0][0]);
+	}
+
+	if (scenePrepass) {
+	    const bool cull = !this->m_passes.empty () && this->m_passes.front ()->getCulling () == CullingMode_Normal;
+
+	    if (cull) {
+		glEnable (GL_CULL_FACE);
+		glCullFace (GL_BACK);
+	    } else {
+		glDisable (GL_CULL_FACE);
+	    }
+	}
 
 	glBindVertexArray (this->m_casterVAO);
 	this->draw ();
     }
 
     [[nodiscard]] const float& getBrightness () const override { return this->m_one; }
-    [[nodiscard]] const float& getUserAlpha () const override { return this->m_one; }
-    [[nodiscard]] const float& getAlpha () const override { return this->m_one; }
+    [[nodiscard]] const float& getUserAlpha () const override { return this->m_one; } //-V524
+    [[nodiscard]] const float& getAlpha () const override {
+	return this->m_owner.isSprite () ? this->m_owner.getSpriteColor4 ().w : this->m_one;
+    }
     [[nodiscard]] const glm::vec3& getColor () const override { return this->m_white; }
-    [[nodiscard]] const glm::vec4& getColor4 () const override { return this->m_white4; }
+    [[nodiscard]] const glm::vec4& getColor4 () const override {
+	return this->m_owner.isSprite () ? this->m_owner.getSpriteColor4 () : this->m_white4;
+    }
     [[nodiscard]] const glm::vec3& getCompositeColor () const override { return this->getColor (); }
 
 private:
     struct CasterLocations {
+	GLint spriteQuad = -1;
+	GLint billboard = -1;
+	GLint billboardBind = -1;
+	GLint billboardVars0 = -1;
+	GLint billboardVars1 = -1;
 	GLint skinning = -1;
 	GLint morphing = -1;
 	GLint morphingNormals = -1;
 	GLint morphResolution = -1;
 	GLint morphOffsets = -1;
 	GLint morphWeights = -1;
+	GLint morphTargetCount = -1;
+	GLint morphPositionScale = -1;
 	GLint foliage = -1;
 	GLint model = -1;
 	GLint viewProjection = -1;
@@ -624,7 +832,33 @@ private:
 	GLint foliageSpeeds = -1;
 	GLint foliageShape = -1;
 	GLint foliageMisc = -1;
+	GLint writeNormal = -1;
+	GLint normalModel = -1;
     };
+
+    // the pixel shaders with a v_WorldNormal input, the one WE's CAMERADEPTHNORMALS output reads
+    [[nodiscard]] bool hasWorldNormal () const {
+	const Effects::CPass* pass = this->m_passes.empty () ? nullptr : this->m_passes.front ();
+
+	if (pass == nullptr || this->m_material.passes.empty ()) {
+	    return false;
+	}
+
+	const std::string& shader = this->m_material.passes.front ()->shader;
+
+	if (shader == "chroma4" || shader == "fur4") {
+	    return true;
+	}
+
+	const bool lit = pass->findComboValue ("LIGHTING").value_or (0) != 0
+	    || pass->findComboValue ("REFLECTION").value_or (0) != 0;
+
+	if (shader == "generic3") {
+	    return lit && pass->findComboValue ("NORMALMAP").value_or (0) == 0;
+	}
+
+	return lit && (shader == "generic4" || shader == "foliage4" || shader == "billboard4");
+    }
 
     const CasterLocations& casterLocations (const GLuint program) {
 	const auto found = this->m_casterLocations.find (program);
@@ -639,12 +873,19 @@ private:
 	    .emplace (
 		program,
 		CasterLocations {
+		    .spriteQuad = at ("u_SpriteQuad"),
+		    .billboard = at ("u_Billboard"),
+		    .billboardBind = at ("u_BillboardBind"),
+		    .billboardVars0 = at ("u_BillboardVars0"),
+		    .billboardVars1 = at ("u_BillboardVars1"),
 		    .skinning = at ("u_Skinning"),
 		    .morphing = at ("u_Morphing"),
 		    .morphingNormals = at ("u_MorphingNormals"),
 		    .morphResolution = at ("g_Texture1Resolution"),
 		    .morphOffsets = at ("g_MorphOffsets"),
 		    .morphWeights = at ("g_MorphWeights"),
+		    .morphTargetCount = at ("g_MorphTargetCount"),
+		    .morphPositionScale = at ("g_MorphPositionScale"),
 		    .foliage = at ("u_Foliage"),
 		    .model = at ("u_Model"),
 		    .viewProjection = at ("u_ViewProjection"),
@@ -653,6 +894,8 @@ private:
 		    .foliageSpeeds = at ("u_FoliageSpeeds"),
 		    .foliageShape = at ("u_FoliageShape"),
 		    .foliageMisc = at ("u_FoliageMisc"),
+		    .writeNormal = at ("u_WriteNormal"),
+		    .normalModel = at ("u_NormalModel"),
 		}
 	    )
 	    .first->second;
@@ -702,7 +945,7 @@ private:
 	glUniformMatrix4fv (at.model, 1, GL_FALSE, &this->m_owner.getModelMatrix ()[0][0]);
 	glUniformMatrix4fv (at.viewProjection, 1, GL_FALSE, &viewProjection[0][0]);
 	glUniform1i (at.leavesUVMode, pass->getComboValue (leavesUVMode));
-	glUniform1f (at.time, g_Time);
+	glUniform1f (at.time, this->getScene ().getSceneClock ());
 	glUniform4fv (at.foliageSpeeds, 1, &values[0]);
 	glUniform4fv (at.foliageShape, 1, &values[4]);
 	glUniform4f (at.foliageMisc, values[8], values[9], uvBounds.x, uvBounds.y);
@@ -729,36 +972,41 @@ private:
 	}
     }
 
-    // the mesh's active targets in index order (at most 11), sorted by weight from the largest down
-    // (stable), g_MorphOffsets = (count, vertex count * target, ...), g_MorphWeights = (the deltas' scale, weights...)
+    // WE 2.9 (wallpaper64 2.9.50 `sub_140259970`, SHADERVERSION 82): the 16 largest weights (activeMorphTargets),
+    // g_MorphTargetCount, g_MorphPositionScale = the deltas' scale, g_MorphOffsets[i] = vertex count * target,
+    // g_MorphWeights[i] = its weight, the rest 0. A shader still declaring 2.8's twelve slots gets the same values,
+    // only the shaders of 2.8's own assets get its layout: the count and the scale first, then eleven targets
     void uploadMorphWeights (const CasterLocations& at) const {
 	std::vector<std::pair<uint32_t, float>> active;
 	const auto& morphs = this->m_owner.getRig ().morphWeights;
 
 	if (this->m_mesh.index < morphs.size ()) {
-	    const auto& state = morphs[this->m_mesh.index];
-
-	    for (uint32_t target = 0; target < state.weights.size () && target < 64 && active.size () < 11; target++) {
-		if (state.active & (uint64_t (1) << target)) {
-		    active.emplace_back (target, state.weights[target]);
-		}
-	    }
+	    active = activeMorphTargets (morphs[this->m_mesh.index]);
 	}
 
-	std::ranges::stable_sort (active, std::ranges::greater {}, &std::pair<uint32_t, float>::second);
+	GLuint offsets[MAX_ACTIVE_MORPH_TARGETS] = {};
+	GLfloat weights[MAX_ACTIVE_MORPH_TARGETS] = {};
 
-	GLuint offsets[12] = {};
-	GLfloat weights[12] = {};
-	offsets[0] = static_cast<GLuint> (active.size ());
-	weights[0] = this->m_mesh.morphScale;
+	const bool before29 = at.morphTargetCount < 0 && !this->getScene ().getLightingV1 ().clustered;
+	const size_t first = before29 ? 1 : 0;
+
+	if (before29) {
+	    active.resize (std::min<size_t> (active.size (), 11));
+	    offsets[0] = static_cast<GLuint> (active.size ());
+	    weights[0] = this->m_mesh.morphScale;
+	}
 
 	for (size_t i = 0; i < active.size (); i++) {
-	    offsets[1 + i] = this->m_owner.getMorphVertexCount () * active[i].first;
-	    weights[1 + i] = active[i].second;
+	    offsets[first + i] = this->m_owner.getMorphVertexCount () * active[i].first;
+	    weights[first + i] = active[i].second;
 	}
 
-	glUniform1uiv (at.morphOffsets, 12, offsets);
-	glUniform1fv (at.morphWeights, 12, weights);
+	const GLsizei slots = at.morphTargetCount >= 0 ? static_cast<GLsizei> (MAX_ACTIVE_MORPH_TARGETS) : 12;
+
+	glUniform1ui (at.morphTargetCount, static_cast<GLuint> (active.size ()));
+	glUniform1f (at.morphPositionScale, this->m_mesh.morphScale);
+	glUniform1uiv (at.morphOffsets, slots, offsets);
+	glUniform1fv (at.morphWeights, slots, weights);
     }
 
     void draw (const int instances = 1) const {
@@ -807,7 +1055,8 @@ private:
 		    name = "a_PositionC1";
 		    break;
 		case FORMAT_COLOR:
-		    name = "a_Color";
+		    // script geometry (IModelData.COLOR) also feeds shaders that call it a_Color4u
+		    name = glGetAttribLocation (program, "a_Color") >= 0 ? "a_Color" : "a_Color4u";
 		    break;
 		case FORMAT_NORMAL:
 		    name = "a_Normal";
@@ -821,10 +1070,17 @@ private:
 		case FORMAT_BLENDWEIGHTS:
 		    name = "a_BlendWeights";
 		    break;
+		case FORMAT_PUPPET_SHADOW:
+		    name = "a_PuppetShadowData";
+		    break;
+		case FORMAT_COLOR4U:
+		    name = "a_Color4u";
+		    elements = 4;
+		    break;
 		case FORMAT_TEXCOORD2:
 		case FORMAT_TEXCOORD3:
 		case FORMAT_TEXCOORD4:
-		    name = "a_TexCoord";
+		    name = glGetAttribLocation (program, "a_TexCoord") >= 0 ? "a_TexCoord" : "a_TexCoordVec4";
 		    break;
 		default:
 		    break;
@@ -842,6 +1098,8 @@ private:
 
 	    if (component.bit == FORMAT_BLENDINDICES) {
 		glVertexAttribIPointer (location, elements, GL_UNSIGNED_INT, stride, pointer);
+	    } else if (component.bit == FORMAT_COLOR4U) {
+		glVertexAttribPointer (location, elements, GL_UNSIGNED_BYTE, GL_TRUE, stride, pointer);
 	    } else {
 		glVertexAttribPointer (location, elements, GL_FLOAT, GL_FALSE, stride, pointer);
 	    }
@@ -874,6 +1132,25 @@ private:
 
 CMesh::CMesh (Wallpapers::CScene& scene, const Mesh& mesh) :
     CObject (scene, mesh), ScriptableObject (scene, mesh), m_mesh (mesh) {
+    if (mesh.sprite.has_value ()) {
+	const auto& sprite = *mesh.sprite;
+
+	this->registerProperty ("color", *sprite.color->value);
+	this->registerProperty ("alpha", *sprite.alpha->value);
+	this->registerProperty ("brightness", *sprite.brightness->value);
+	this->registerProperty ("size", *sprite.size->value);
+	this->registerProperty ("pivot", *sprite.pivot->value);
+	this->registerProperty ("orientation", *sprite.orientation->value);
+	this->registerProperty ("axis", *sprite.axis->value);
+	this->registerProperty ("rotation", *sprite.rotation->value);
+	this->registerProperty ("worldspace", *sprite.worldSpace->value);
+	this->registerProperty ("camerarelative", *sprite.cameraRelative->value);
+	this->registerProperty ("orienttowardsscreencenter", *sprite.orientTowardsScreenCenter->value);
+	this->registerProperty ("occlusion", *sprite.occlusion->value);
+	this->registerProperty ("occlusiontestscale", *sprite.occlusionTestScale->value);
+	return;
+    }
+
     this->registerProperty ("castshadow", *mesh.castShadow->value);
     this->registerProperty ("rootmotion", *mesh.rootMotion->value);
     this->registerProperty ("perspective", *mesh.perspective->value);
@@ -892,26 +1169,17 @@ CMesh::~CMesh () {
     }
 }
 
-struct WallpaperEngine::Render::Objects::ParsedModel {
-    std::vector<MdlMesh> meshes;
-    glm::vec3 boundsMin = glm::vec3 (0.0f);
-    glm::vec3 boundsMax = glm::vec3 (0.0f);
-    size_t end = 0;
-    uint32_t meshCount = 0;
-    std::vector<uint32_t> meshFlags;
-};
-
 std::shared_ptr<ParsedModel> CMesh::parseModel (const std::vector<char>& data) {
     LWE_ZONE ("model meshes ahead");
-    auto parsed = std::make_shared<ParsedModel> ();
-
-    parsed->meshes
-	= readMdlMeshes (data, parsed->boundsMin, parsed->boundsMax, parsed->end, parsed->meshCount, parsed->meshFlags);
-
-    return parsed;
+    return std::make_shared<ParsedModel> (readMdlMeshes (data));
 }
 
 void CMesh::setup () {
+    if (this->isSprite ()) {
+	this->setupSprite ();
+	return;
+    }
+
     // a number is a script's model data, which the layer keeps a reference to
     if (this->m_mesh.modelData.has_value ()) {
 	this->m_modelData = this->getScene ().acquireModelData (*this->m_mesh.modelData);
@@ -933,22 +1201,20 @@ void CMesh::setup () {
     const auto file = this->getScene ().readModelFile (this->m_mesh.model);
     const std::vector<char>& data = *file;
 
-    size_t end = 0;
-    uint32_t meshCount = 0;
-    std::vector<uint32_t> meshFlags;
-    std::vector<MdlMesh> meshes;
+    ParsedModel model;
 
     if (const auto ahead = this->getScene ().takeParsedModel (this->m_mesh.model)) {
-	meshes = std::move (ahead->meshes);
-	this->m_boundsMin = ahead->boundsMin;
-	this->m_boundsMax = ahead->boundsMax;
-	end = ahead->end;
-	meshCount = ahead->meshCount;
-	meshFlags = std::move (ahead->meshFlags);
+	model = std::move (*ahead);
     } else {
 	LWE_ZONE ("model meshes");
-	meshes = readMdlMeshes (data, this->m_boundsMin, this->m_boundsMax, end, meshCount, meshFlags);
+	model = readMdlMeshes (data);
     }
+
+    auto& [meshes, boundsMin, boundsMax, end, meshCount, meshFlags, groups, modelFlags] = model;
+
+    this->m_boundsMin = boundsMin;
+    this->m_boundsMax = boundsMax;
+    this->m_appearanceGroups = std::move (groups);
     this->m_cullMin = this->m_boundsMin;
     this->m_cullMax = this->m_boundsMax;
 
@@ -956,7 +1222,7 @@ void CMesh::setup () {
     if (findMdlSection (data, end, "MDLS").has_value ()) {
 	LWE_ZONE ("model rig");
 	try {
-	    this->m_rig.load (data, end, meshCount, this->m_mesh.model);
+	    this->m_rig.load (data, end, meshCount, this->m_mesh.model, (modelFlags & 2) != 0, (modelFlags & 1) != 0);
 	    this->m_rig.addSceneLayers (this->m_mesh.animationLayers);
 	} catch (const std::exception& e) {
 	    sLog.error ("Could not load the skeleton of ", this->m_mesh.model, ": ", e.what ());
@@ -984,6 +1250,20 @@ void CMesh::setup () {
 	this->updateBones ();
     }
 
+    if (!this->m_appearanceGroups.empty () && this->m_rig.hasModelBoxes ()) {
+	this->m_meshBones.resize (meshCount);
+
+	for (const auto& mesh : meshes) {
+	    const auto indices = vertexComponentOffset (mesh.format, FORMAT_BLENDINDICES);
+	    const auto weights = vertexComponentOffset (mesh.format, FORMAT_BLENDWEIGHTS);
+
+	    if ((mesh.flags & 2) == 0 && indices.has_value () && weights.has_value ()) {
+		this->m_meshBones[mesh.index]
+		    = leadingBones (mesh.vertices, mesh.stride, *indices, *weights, this->m_rig.bones.size ());
+	    }
+	}
+    }
+
     for (auto& mesh : meshes) {
 	// "skin" picks one of the mesh's material names, the last one when it's past them
 	if (!mesh.materials.empty ()) {
@@ -997,7 +1277,145 @@ void CMesh::setup () {
 	throw std::runtime_error ("no drawable meshes in " + this->m_mesh.model);
     }
 
+    for (const auto& group : this->m_appearanceGroups) {
+	this->m_appearance.push_back (group.choice);
+    }
+
+    this->m_meshCount = meshCount;
+    this->showAppearance ();
+
     this->updateMatrices ();
+}
+
+void CMesh::setupSprite () {
+    // WE's shared sprite quad: four vertices at the origin, the shader builds the corners from the uv
+    constexpr float vertices[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1 };
+    constexpr uint16_t indices[] = { 0, 1, 2, 0, 2, 3 };
+    MdlMesh mesh;
+
+    mesh.material = this->m_mesh.sprite->material;
+    mesh.format = FORMAT_POSITION | FORMAT_TEXCOORD2;
+    mesh.stride = sizeof (float) * 5;
+    mesh.vertices.assign (
+	reinterpret_cast<const char*> (vertices), reinterpret_cast<const char*> (vertices) + sizeof (vertices)
+    );
+    mesh.indices.assign (
+	reinterpret_cast<const char*> (indices), reinterpret_cast<const char*> (indices) + sizeof (indices)
+    );
+
+    this->addPart (std::move (mesh), nullptr);
+
+    if (!this->m_parts.empty ()) {
+	if (const auto& texture = this->m_parts.front ()->getTexture ();
+	    texture != nullptr && texture->getRealWidth () > 0 && texture->getRealHeight () > 0) {
+	    this->m_spriteAspect
+		= static_cast<float> (texture->getRealHeight ()) / static_cast<float> (texture->getRealWidth ());
+	}
+    }
+
+    this->m_spriteOcclusion = std::make_unique<SpriteOcclusion> ();
+    this->updateMatrices ();
+}
+
+SpriteView CMesh::spriteView () const {
+    const auto& camera = this->getScene ().getCamera ();
+    const glm::mat4& view = camera.getView ();
+    SpriteView result;
+
+    result.eye = camera.getEye ();
+    result.right = { view[0][0], view[1][0], view[2][0] };
+    result.up = { view[0][1], view[1][1], view[2][1] };
+    result.forward = { -view[0][2], -view[1][2], -view[2][2] };
+    result.view = view;
+    result.orthographic = !camera.isPerspective ();
+
+    return result;
+}
+
+SpriteTransformInput CMesh::spriteInput () const {
+    const auto& sprite = *this->m_mesh.sprite;
+
+    return {
+	.orientation = sprite.orientation->value->getInt (),
+	.axis = sprite.axis->value->getVec3 (),
+	.rotation = sprite.rotation->value->getFloat (),
+	.worldSpace = sprite.worldSpace->value->getBool (),
+	.cameraRelative = sprite.cameraRelative->value->getBool (),
+	.orientTowardsScreenCenter = sprite.orientTowardsScreenCenter->value->getBool (),
+	.size = sprite.size->value->getFloat (),
+	.aspect = this->m_spriteAspect,
+    };
+}
+
+namespace {
+glm::vec2 pivotOf (const SpriteData& sprite) {
+    const glm::vec2 pivot = sprite.pivot->value->getVec2 ();
+
+    return std::isfinite (pivot.x) && std::isfinite (pivot.y) ? pivot : glm::vec2 (0.5f);
+}
+}
+
+void CMesh::updateSprite () {
+    const auto& sprite = *this->m_mesh.sprite;
+    auto& scene = this->getScene ();
+    float fade = 1.0f;
+
+    if (sprite.occlusion->value->getBool ()) {
+	fade = spriteOcclusionFade (
+	    this->m_spriteOcclusion->samples (), scene.getMsaaSamples (),
+	    static_cast<float> (scene.getFBO ()->getRealHeight ()), this->m_spriteAspect, this->m_spriteDistanceScale
+	);
+    }
+
+    // the quad grows in with the fade around its pivot, alpha takes the fade twice
+    glm::mat4 matrix = spriteTransform (this->spriteInput (), this->m_modelMatrix, this->spriteView (), false);
+    const glm::vec2 pivot = pivotOf (sprite);
+    const glm::vec4 offset = (0.5f - pivot.x) * matrix[0] + (pivot.y - 0.5f) * matrix[1];
+
+    matrix[3] += offset * fade;
+    matrix[0] *= fade;
+    matrix[1] *= fade;
+    this->m_spriteMatrix = matrix;
+
+    const float brightness = scene.isHDR () ? sprite.brightness->value->getFloat () : 1.0f;
+
+    this->m_spriteColor4
+	= glm::vec4 (sprite.color->value->getVec3 () * brightness, sprite.alpha->value->getFloat () * fade * fade);
+}
+
+void CMesh::drawSpriteOcclusion () {
+    const auto& sprite = *this->m_mesh.sprite;
+    auto& scene = this->getScene ();
+
+    // WE tests once a frame, in the first view that draws the sprite: the mirrored one when the scene has reflections
+    if (!sprite.occlusion->value->getBool () || this->m_spriteTestFrame == scene.getFrameCounter ()) {
+	return;
+    }
+
+    this->m_spriteTestFrame = scene.getFrameCounter ();
+
+    const SpriteView view = this->spriteView ();
+    const SpriteTransformInput input = this->spriteInput ();
+    const glm::mat4 facing = spriteTransform (input, this->m_modelMatrix, view, true);
+    const glm::mat4 drawn = spriteTransform (input, this->m_modelMatrix, view, false);
+    const glm::vec2 pivot = pivotOf (sprite);
+    const glm::vec3 position
+	= glm::vec3 (facing[3]) + glm::vec3 ((0.5f - pivot.x) * drawn[0] + (pivot.y - 0.5f) * drawn[1]);
+    const float testScale = sprite.occlusionTestScale->value->getFloat ();
+    const float extent = input.size > 0.0f ? std::max (testScale, 0.0f) * 0.2f : 0.0f;
+
+    this->m_spriteDistanceScale = spriteOcclusionDistanceScale (testScale, input.size, position, view);
+
+    const auto* target = scene.getLayerTarget ();
+    const glm::mat4 viewProjection = scene.getWorldViewProjection ();
+
+    DrawStats::bindFramebuffer (
+	GL_FRAMEBUFFER, target != nullptr ? target->fbo->getFramebuffer () : scene.getSceneDrawFramebuffer ()
+    );
+    this->m_spriteOcclusion->draw (
+	target != nullptr ? target->transform * viewProjection : viewProjection, position,
+	glm::vec3 (facing[0]) * extent, glm::vec3 (facing[1]) * extent, input.cameraRelative
+    );
 }
 
 void CMesh::buildModelDataParts () {
@@ -1026,6 +1444,57 @@ void CMesh::buildModelDataParts () {
 
 	this->addPart (std::move (mesh), &source);
     }
+}
+
+const ParticleMeshCollision& CMesh::staticCollision () const {
+    static const ParticleMeshCollision none ({});
+
+    // a script model collides only with retainTriangleData, with its current triangles
+    if (this->m_modelData != nullptr) {
+	if (!this->m_modelData->retainTriangles) {
+	    return none;
+	}
+
+	if (this->m_collisionContents != this->m_modelData->contents) {
+	    this->m_staticCollision = nullptr;
+	    this->m_collisionContents = this->m_modelData->contents;
+	}
+    }
+
+    if (this->m_staticCollision == nullptr) {
+	std::vector<glm::vec3> corners;
+	std::vector<uint32_t> owners;
+
+	if (this->m_modelData != nullptr) {
+	    for (const auto& mesh : this->m_modelData->meshes) {
+		appendTriangles (
+		    corners, mesh.format, mesh.stride, mesh.indexed, mesh.wideIndices, mesh.vertices, mesh.indices
+		);
+	    }
+
+	    owners.resize (corners.size () / 3, 0);
+	} else {
+	    for (uint32_t i = 0; i < this->m_parts.size (); i++) {
+		this->m_parts[i]->appendTriangles (corners);
+		owners.resize (corners.size () / 3, i);
+	    }
+	}
+
+	this->m_staticCollision = std::make_unique<ParticleMeshCollision> (corners, owners);
+    }
+
+    if (!this->m_appearanceGroups.empty ()) {
+	std::vector<bool> hidden;
+
+	hidden.reserve (this->m_parts.size ());
+	for (const auto& part : this->m_parts) {
+	    hidden.push_back (part->hidden);
+	}
+
+	this->m_staticCollision->hideParts (std::move (hidden));
+    }
+
+    return *this->m_staticCollision;
 }
 
 void CMesh::addPart (MdlMesh mesh, const ModelData::Mesh* source) {
@@ -1068,7 +1537,13 @@ void CMesh::addPart (MdlMesh mesh, const ModelData::Mesh* source) {
 	return;
     }
 
-    this->m_parts.push_back (std::move (part));
+    // WE sorts a model's parts once, solid before blended and otherwise in file order: 3042809339's translucent face is
+    // the first mesh and the solid head behind it covered it
+    const auto position = part->isIn (Phase::Solid)
+	? std::ranges::find_if (this->m_parts, [] (const auto& other) { return !other->isIn (Phase::Solid); })
+	: this->m_parts.end ();
+
+    this->m_parts.insert (position, std::move (part));
 }
 
 void CMesh::updateAnimation () {
@@ -1077,13 +1552,31 @@ void CMesh::updateAnimation () {
     }
 
     // WE leaves hidden models alone, their layer clocks don't run either
-    if (!this->m_mesh.groupVisible->value->getBool () || this->getScene ().isHiddenByAncestor (*this)) {
-	this->m_rig.clockTime = g_Time;
+    if (!this->getScene ().isShown (*this)) {
+	this->m_rig.clockTime = this->getScene ().getSceneSeconds ();
 	return;
     }
 
     this->m_rig.ropeEnvironment = this->getScene ().getRopeEnvironment ();
-    this->m_rig.updatePose (this->getScene ().objectWorldMatrix (this->m_mesh), g_Time, g_Time - g_TimeLast, this);
+    this->m_rig.updatePose (
+	this->getScene ().objectWorldMatrix (this->m_mesh), this->getScene ().getSceneSeconds (),
+	this->getScene ().getDeltaTime (), this
+    );
+
+    if (!this->m_appearanceGroups.empty ()) {
+	std::vector<uint16_t> defaults;
+
+	defaults.reserve (this->m_appearanceGroups.size ());
+	for (const auto& group : this->m_appearanceGroups) {
+	    defaults.push_back (group.choice);
+	}
+
+	if (auto choices = this->m_rig.appearanceChoices (defaults); choices != this->m_appearance) {
+	    this->m_appearance = std::move (choices);
+	    this->showAppearance ();
+	}
+    }
+
     this->getScene ().getScriptEngine ().dispatchRigEvents (this->m_rig, *this);
     this->updateBones ();
 
@@ -1108,6 +1601,32 @@ void CMesh::rootMotionTurn (const glm::vec3& angles) {
     this->m_mesh.groupAngles->value->update (angles, DynamicValue::UpdateSource::Script);
 }
 
+void CMesh::showAppearance () {
+    if (this->m_appearanceGroups.empty ()) {
+	return;
+    }
+
+    const auto shown = appearanceShown (this->m_appearanceGroups, this->m_appearance, this->m_meshCount);
+
+    for (const auto& part : this->m_parts) {
+	part->hidden = part->fileIndex () < shown.size () && !shown[part->fileIndex ()];
+    }
+
+    if (this->m_meshBones.empty ()) {
+	return;
+    }
+
+    this->m_rig.heldBones.assign (this->m_rig.bones.size (), false);
+
+    for (size_t mesh = 0; mesh < shown.size () && mesh < this->m_meshBones.size (); mesh++) {
+	for (const uint32_t bone : this->m_meshBones[mesh]) {
+	    if (shown[mesh]) {
+		this->m_rig.heldBones[bone] = true;
+	    }
+	}
+    }
+}
+
 void CMesh::updateBones () {
     // g_Bones is a float4x3 array (its own constant buffer in WE): the first three columns of every skin
     // matrix, model space bone times inverse bind
@@ -1125,17 +1644,41 @@ void CMesh::updateBones () {
     }
 }
 
-void CMesh::render () {
-    if (!this->m_mesh.groupVisible->value->getBool ()) {
+void CMesh::followModelData () {
+    if (this->m_modelData == nullptr) {
 	return;
     }
 
     // replaceData changed the shapes (the model data's listeners)
-    if (this->m_modelData != nullptr && this->m_modelData->structure != this->m_modelStructure) {
+    if (this->m_modelData->structure != this->m_modelStructure) {
 	this->buildModelDataParts ();
+	return;
+    }
+
+    for (const auto& part : this->m_parts) {
+	part->followSource ();
+    }
+}
+
+void CMesh::render () {
+    if (!this->getScene ().isVisible (*this)) {
+	return;
     }
 
     this->updateMatrices ();
+
+    if (this->isSprite ()) {
+	this->updateSprite ();
+
+	for (const auto& part : this->m_parts) {
+	    if (part->isIn (this->m_phase)) {
+		part->render ();
+	    }
+	}
+
+	this->drawSpriteOcclusion ();
+	return;
+    }
 
     // renderer +284 bit 0, set for every scene
     if (this->outsideFrustum (this->getScene ().getCullViewProjection ())) {
@@ -1143,16 +1686,37 @@ void CMesh::render () {
     }
 
     for (const auto& part : this->m_parts) {
-	part->render ();
+	if (part->isIn (this->m_phase)) {
+	    part->render ();
+	}
     }
+}
+
+void CMesh::updateTextures () const {
+    for (const auto& part : this->m_parts) {
+	part->updateTextures ();
+    }
+}
+
+void CMesh::idleVideoTextures () const {
+    for (const auto& part : this->m_parts) {
+	part->idleVideoTextures ();
+    }
+}
+
+bool CMesh::hasParts (const Phase phase) const {
+    return std::ranges::any_of (this->m_parts, [phase] (const auto& part) { return part->isIn (phase); });
 }
 
 bool CMesh::outsideFrustum (const glm::mat4& direct3D) const {
     const glm::vec3 low (this->m_modelMatrix * glm::vec4 (this->m_cullMin, 1.0f));
     const glm::vec3 high (this->m_modelMatrix * glm::vec4 (this->m_cullMax, 1.0f));
     const glm::vec3 half = (high - low) * 0.5f;
-    const glm::vec3 center = low + half;
-    const float radius = glm::length (half);
+
+    return sphereOutsideFrustum (direct3D, low + half, glm::length (half));
+}
+
+bool CMesh::sphereOutsideFrustum (const glm::mat4& direct3D, const glm::vec3& center, const float radius) {
     const glm::mat4& m = direct3D;
     const glm::vec4 rows[4] = {
 	{ m[0][0], m[1][0], m[2][0], m[3][0] },
@@ -1213,29 +1777,30 @@ void CMesh::updateMatrices () {
 
 void CMesh::renderShadowCaster (
     const GLuint program, const GLint modelViewProjection, const GLint alphaTest, const glm::mat4& viewProjection,
-    const glm::mat4& cullViewProjection
+    const glm::mat4& cullViewProjection, const bool scenePrepass
 ) {
-    this->updateMatrices ();
-
-    // skip shadow viewports whose frustum has the bounding sphere fully outside a plane
-    if (this->outsideFrustum (cullViewProjection)) {
+    // a sprite draws its facing quad (only into the SSAO prepass, WE never gives sprites the shadow flags 0x1800)
+    if (this->isSprite ()) {
+	this->updateSprite ();
+    } else if (this->outsideFrustum (cullViewProjection)) {
+	// skip shadow viewports whose frustum has the bounding sphere fully outside a plane
 	return;
     }
 
-    const glm::mat4 matrix = viewProjection * this->m_modelMatrix;
+    const glm::mat4 matrix = viewProjection * (this->isSprite () ? this->m_spriteMatrix : this->m_modelMatrix);
     glUniformMatrix4fv (modelViewProjection, 1, GL_FALSE, &matrix[0][0]);
 
     for (const auto& part : this->m_parts) {
-	part->renderShadowCaster (program, alphaTest, viewProjection);
+	if (!part->hidden) {
+	    part->renderShadowCaster (program, alphaTest, viewProjection, scenePrepass);
+	}
     }
 }
 
 bool CMesh::hitTest (const glm::vec2& ndc) const { return this->boxEntry (ndc).has_value (); }
 
 glm::vec3 CMesh::cursorLocalPosition (const glm::vec2& ndc) const {
-    const auto entry = this->boxEntry (ndc);
-
-    return entry.has_value () ? entry.value () - (this->m_boundsMax - this->m_boundsMin) * 0.5f : glm::vec3 (0.0f);
+    return this->boxEntry (ndc).value_or (glm::vec3 (0.0f));
 }
 
 std::optional<glm::vec3> CMesh::boxEntry (const glm::vec2& ndc) const {
@@ -1252,24 +1817,11 @@ std::optional<glm::vec3> CMesh::boxEntry (const glm::vec2& ndc) const {
     const glm::vec4 farPoint = toModel * glm::vec4 (ndc, DepthRange::farClip (), 1.0f);
     const glm::vec3 origin = glm::vec3 (nearPoint) / nearPoint.w;
     const glm::vec3 direction = glm::vec3 (farPoint) / farPoint.w - origin;
-    const glm::vec3 extent = this->m_boundsMax - this->m_boundsMin;
-    float enter = std::numeric_limits<float>::lowest ();
-    float leave = std::numeric_limits<float>::max ();
+    const glm::vec3 half = (this->m_boundsMax - this->m_boundsMin) * 0.5f;
+    const glm::vec3 fromCenter = origin - (this->m_boundsMin + half);
+    const auto hit = WallpaperEngine::Maths::rayHitsBox (fromCenter, direction, half);
 
-    // slabs, no t >= 0 check: WE tests the whole line
-    for (int axis = 0; axis < 3; axis++) {
-	const float a = (0.0f - origin[axis]) / direction[axis];
-	const float b = (extent[axis] - origin[axis]) / direction[axis];
-
-	enter = std::max (enter, std::min (a, b));
-	leave = std::min (leave, std::max (a, b));
-    }
-
-    if (leave < enter) {
-	return std::nullopt;
-    }
-
-    return origin + direction * enter;
+    return hit.has_value () ? std::optional (fromCenter + direction * *hit) : std::nullopt;
 }
 
 std::optional<std::string> CMesh::cursorHitBox (const glm::vec2& ndc, glm::vec3& local) const {

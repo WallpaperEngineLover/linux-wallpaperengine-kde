@@ -62,6 +62,8 @@ public:
     [[nodiscard]] bool isInitialized () const;
     [[nodiscard]] double getDuration () const;
     [[nodiscard]] int getSourceChannels () const;
+    /** two channels SFML 3 labels side left / right: an mp3 */
+    [[nodiscard]] bool isSideStereo () const;
     void setRepeat (bool newRepeat = true);
     [[nodiscard]] bool isRepeat () const;
     void stop ();
@@ -97,6 +99,7 @@ private:
     [[nodiscard]] const float* sourceFrame (size_t frame) const;
     bool doQueue (AVPacket* pkt);
     void initialize ();
+    void release ();
 
     SwrContext* m_swrctx = nullptr;
     AudioContext& m_audioContext;
@@ -117,14 +120,17 @@ private:
     size_t m_sourcePos = 0;
     uint32_t m_sourceFrac = 0;
     uint32_t m_step = 0;
+    // miniaudio's linear resampler (WE 2.9): the reduced rates, the position moves on by in / out source frames
+    bool m_miniaudio = false;
+    uint32_t m_advanceInt = 0;
+    uint32_t m_advanceFrac = 0;
+    uint32_t m_rateOut = 1;
     bool m_sourceEnded = false;
     bool m_ended = false;
 
     AVPacket* m_decodePacket = nullptr;
     AVFrame* m_decodeFrame = nullptr;
     bool m_loopDrain = false;
-    int64_t m_passFrames = -1;
-    int64_t m_passRemaining = -1;
 
     struct PacketQueue {
 #if FF_API_FIFO_OLD_API

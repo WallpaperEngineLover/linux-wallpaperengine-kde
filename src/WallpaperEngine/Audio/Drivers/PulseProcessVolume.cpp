@@ -105,9 +105,9 @@ void PulseProcessVolume::update () {
     }
 }
 
-bool PulseProcessVolume::descendsFromRoot (pid_t pid) const {
+bool PulseProcessVolume::descendsFrom (pid_t pid, const pid_t root) {
     for (int depth = 0; depth < 64 && pid > 1; depth++) {
-	if (pid == this->m_root) {
+	if (pid == root) {
 	    return true;
 	}
 
@@ -128,7 +128,7 @@ void PulseProcessVolume::adjust (const pa_sink_input_info& info) {
 		char* end = nullptr;
 		const long pid = std::strtol (value, &end, 10);
 
-		ours = *end == '\0' && pid > 0 && this->descendsFromRoot (static_cast<pid_t> (pid));
+		ours = *end == '\0' && pid > 0 && descendsFrom (static_cast<pid_t> (pid), this->m_root);
 	    }
 	}
 

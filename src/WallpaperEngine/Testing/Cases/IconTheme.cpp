@@ -23,7 +23,8 @@ void touch (const fs::path& path, const std::string& content = "x") {
 
 // the singleton reads its environment once, so this test case is the only one that may ask for it
 struct Tree {
-    Tree () : root (fs::temp_directory_path () / ("lwe-icon-theme-test-" + std::to_string (getpid ()))) {
+    Tree () :
+	root (fs::temp_directory_path () / ("lwe-icon-theme-test-" + std::to_string (getpid ())) / "4096 scalable") {
 	for (const char* name : names) {
 	    const char* value = std::getenv (name);
 
@@ -71,7 +72,7 @@ struct Tree {
 	    }
 	}
 
-	fs::remove_all (root);
+	fs::remove_all (root.parent_path ());
     }
 
     static constexpr const char* names[] = { "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS" };

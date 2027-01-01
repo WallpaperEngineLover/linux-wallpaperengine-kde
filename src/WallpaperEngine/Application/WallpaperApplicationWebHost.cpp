@@ -7,12 +7,15 @@
 #include "WallpaperEngine/WebBrowser/CEF/BrowserClient.h"
 #include "WallpaperEngine/WebBrowser/CEF/PageBridge.h"
 #include "WallpaperEngine/WebBrowser/CEF/SharedMemoryRenderHandler.h"
+#include "WallpaperEngine/WebBrowser/CEF/SubprocessApp.h"
 #include "WallpaperEngine/WebBrowser/IPC/WebHostSharedMemory.h"
 #include "WallpaperEngine/WebBrowser/Scheme.h"
 #include "include/cef_browser.h"
 
 #include <algorithm>
 #include <chrono>
+#include <sys/types.h>
+#include <thread>
 #include <unistd.h>
 
 using namespace WallpaperEngine::Data::Model;
@@ -32,7 +35,8 @@ std::string pageAddress (const Project& project, const Web& web) {
 }
 
 CefRefPtr<CefBrowser> createHostBrowser (
-    const CefRefPtr<CEF::BrowserClient>& client, const std::string& url, bool dmabufFrames, int maximumFPS
+    const CefRefPtr<CEF::BrowserClient>& client, const std::string& url, bool webAddress, bool dmabufFrames,
+    int maximumFPS
 ) {
     CefWindowInfo windowInfo;
     windowInfo.SetAsWindowless (0);
@@ -44,7 +48,10 @@ CefRefPtr<CefBrowser> createHostBrowser (
     // only a ceiling while external begin frames are on, the main process decides when a frame is produced
     browserSettings.windowless_frame_rate = std::max (60, maximumFPS);
 
-    return CefBrowserHost::CreateBrowserSync (windowInfo, client, url, browserSettings, nullptr, nullptr);
+    const auto extra = CefDictionaryValue::Create ();
+    extra->SetBool (CEF::URL_WALLPAPER, webAddress);
+
+    return CefBrowserHost::CreateBrowserSync (windowInfo, client, url, browserSettings, extra, nullptr);
 }
 
 // what the host last told the browser, so one pass of the loop only forwards what changed in shared memory
@@ -64,7 +71,10 @@ public:
     }
 
     void run (CEF::PageBridge& bridge) {
-	while (!this->m_shm.quitRequested.load (std::memory_order_acquire)) {
+	// an engine that was killed asks for nothing, and Chromium has a handler of its own for the kernel's SIGTERM
+	const pid_t engine = getppid ();
+
+	while (!this->m_shm.quitRequested.load (std::memory_order_acquire) && getppid () == engine) {
 	    this->sendBeginFrame ();
 
 	    CefDoMessageLoopWork ();
@@ -213,10 +223,20 @@ void WallpaperApplication::runWebHost () {
 
     client->setPageUrl (htmlURL);
 
+    if (dmabufFrames) {
+	client->setOnPageAnimated ([shm] {
+	    if (shm->dmabufSent.load (std::memory_order_relaxed) == 0) {
+		shm->dmabufMissing.store (true, std::memory_order_release);
+	    }
+	});
+    }
+
     sLog.out ("--web-host: creating browser for ", htmlURL, " (pid ", static_cast<long> (getpid ()), ")");
 
-    const CefRefPtr<CefBrowser> browser
-	= createHostBrowser (client, htmlURL, dmabufFrames, this->m_context.settings.render.maximumFPS);
+    const CefRefPtr<CefBrowser> browser = createHostBrowser (
+	client, htmlURL, WallpaperEngine::Data::Parsers::ProjectParser::isWebAddress (web.filename), dmabufFrames,
+	this->m_context.settings.render.maximumFPS
+    );
 
     if (!browser) {
 	sLog.error ("--web-host: failed to create the CEF browser");
@@ -237,9 +257,10 @@ void WallpaperApplication::runWebHost () {
 
     browser->GetHost ()->CloseBrowser (true);
 
-    // CloseBrowser() is async, give it time to finish before CefShutdown()
-    for (int i = 0; i < 500 && !client->isClosed (); i++) {
+    // CloseBrowser() is async, give it time to finish before CefShutdown() and before the memory it paints into goes
+    for (int i = 0; i < 2000 && !client->isClosed (); i++) {
 	CefDoMessageLoopWork ();
+	std::this_thread::sleep_for (std::chrono::milliseconds (1));
     }
 
     closeSharedMemory (shm, this->m_context.settings.general.webHostShm, width, height, false);

@@ -16,7 +16,10 @@ import os
 
 
 def read_u32(f):
-    return struct.unpack('<I', f.read(4))[0]
+    data = f.read(4)
+    if len(data) < 4:
+        raise ValueError('the package ends early')
+    return struct.unpack('<I', data)[0]
 
 
 def read_sized_string(f):
@@ -63,6 +66,7 @@ def extract(pkg_path, out_dir, name_filters=None):
 
         base = f.tell()
         os.makedirs(out_dir, exist_ok=True)
+        root = os.path.realpath(out_dir)
 
         for name, offset, length in entries:
             if name_filters and not any(want.lower() in name.lower() for want in name_filters):
@@ -70,6 +74,9 @@ def extract(pkg_path, out_dir, name_filters=None):
             f.seek(base + offset)
             data = f.read(length)
             dest = os.path.join(out_dir, name.replace('\\', '/'))
+            if not os.path.realpath(dest).startswith(root.rstrip('/') + '/'):
+                print(f"skipped {name!r}, it points outside the output folder", file=sys.stderr)
+                continue
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, 'wb') as out:
                 out.write(data)

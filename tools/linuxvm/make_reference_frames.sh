@@ -6,7 +6,7 @@
 # changes with the date (1078208425 shows a Halloween scene from late October) passes with any of its references.
 HERE=$(cd "$(dirname "$0")" && pwd)
 binary=${1:-$HERE/../../build/output/linux-wallpaperengine}
-payload=${2:-$HOME/.local/share/linuxvm/payload}
+payload=${2:-${LINUXVM:-$HOME/.local/share/linuxvm}/payload}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$HERE/reference"
@@ -25,6 +25,6 @@ for dir in "$payload"/wp-*; do
         python3 -I -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').resize((192, 108), Image.LANCZOS).save(sys.argv[2])" \
             "$tmp/$id.png" "$HERE/reference/$name.png" && echo "$name ($type): reference written"
     else
-        echo "$id ($type): render failed, see $tmp/$id.log"; cp "$tmp/$id.log" "/tmp/make_reference_$id.log" 2>/dev/null
+        echo "$id ($type): render failed, see /tmp/make_reference_$id.log"; cp "$tmp/$id.log" "/tmp/make_reference_$id.log" 2>/dev/null
     fi
 done

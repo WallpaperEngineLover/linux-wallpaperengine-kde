@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 vm=$1 tarball=$2
 WEM_DIR=${WEM_DIR:-/workspace/we_manager}
 app=io.github.WallpaperEngineLover.we_manager
-[ -n "$vm" ] && [ -f "$tarball" ] || { sed -n '2,6p' "$0"; exit 2; }
+[ -n "$vm" ] && [ -f "$tarball" ] || { sed -n '2,5p' "$0"; exit 2; }
 sshv() { "$HERE/linuxvm.sh" ssh "$vm" "$@" </dev/null; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -72,8 +72,8 @@ bool OpenProjectDialog::deletable (const fs::path& workspace, const fs::path& fo
 	&& std::distance (relative.begin (), relative.end ()) == 1;
 }
 
-OpenProjectDialog::OpenProjectDialog (fs::path workspace, QWidget* parent) :
-    QDialog (parent), m_workspace (std::move (workspace)) {
+OpenProjectDialog::OpenProjectDialog (fs::path workspace, QWidget* parent, fs::path open) :
+    QDialog (parent), m_workspace (std::move (workspace)), m_open (std::move (open)) {
     setWindowTitle ("Open Wallpaper");
     resize (720, 480);
 
@@ -137,6 +137,14 @@ void OpenProjectDialog::removeCurrent () {
     if (!deletable (m_workspace, folder)) {
 	QMessageBox::information (
 	    this, "Delete", "Only wallpapers in the editor's projects folder can be deleted here."
+	);
+
+	return;
+    }
+
+    if (std::error_code failure; !m_open.empty () && fs::equivalent (folder, m_open, failure)) {
+	QMessageBox::information (
+	    this, "Delete", "This wallpaper is open in the editor. Open another one first, then it can be deleted."
 	);
 
 	return;

@@ -49,14 +49,13 @@ if [ -n "$fallback" ]; then
 fi
 
 if [ "$1" = --check-libraries ]; then
-    helpers=
+    set -- "$program"
     if [ "$(basename "$self")" = linux-wallpaperengine ]; then
         for helper in "$here/linux-wallpaperengine-web-helper" "$here/linux-wallpaperengine-kwin-janitor"; do
-            [ -e "$helper" ] && helpers="$helpers $helper"
+            [ -e "$helper" ] && set -- "$@" "$helper"
         done
     fi
-    # shellcheck disable=SC2086
-    ldd -r "$program" $helpers
+    ldd -r "$@"
     exit
 fi
 

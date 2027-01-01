@@ -12,8 +12,8 @@
 # UBUNTU=24.04 runs the same job on another release (rootfs and build trees are named after it, default 26.04 like the workflow).
 # Build trees: build-ubuntu-<release>-tests and build-ubuntu-<release>-<type>-<variant>, logs in <tree>/configure.log and build.log, CEF comes
 # from the main build tree (hard links, nothing is downloaded), ccache lives in ~/.cache/lwe-ubuntu-ccache. JOBS sets the
-# parallelism (default 4), exit code 0 when everything built and the tests passed. Two test cases are left out because they
-# cannot pass under proot (a Unix socket path that long, files owned by another user), everything else runs as in the workflow.
+# parallelism (default 4), exit code 0 when everything built and the tests passed. Four test cases are left out because they
+# cannot pass under proot (a Unix socket path that long, files owned by another user, names of 255 bytes), everything else runs as in the workflow.
 # On 26.04 the setup enables apt's amd64v3 variants and reinstalls everything as v3 builds, like the GitHub runner does (ARCH_VARIANT=none
 # leaves it out): the v3 g++ defaults to -march=x86-64-v3, which fuses multiply adds in code that has no -march of its own.
 # PROOT points at the proot binary (default: proot on PATH, else ~/.local/share/arch-proot/proot).
@@ -37,7 +37,7 @@ if [ "${1:-}" = --setup ]; then
     job=${2:-}
     case $job in tests | build) ;; *) echo "usage: $0 --setup tests|build"; exit 2 ;; esac
     rootfs=$ROOTFS_DIR/ubuntu-$UBUNTU-ci-$job
-    [ -d "$ROOTFS_DIR/ubuntu-$UBUNTU" ] || { echo "no $ROOTFS_DIR/ubuntu-$UBUNTU, tools/distro_rootfs.sh fetch ubuntu:$UBUNTU it first"; exit 1; }
+    { [ -d "$ROOTFS_DIR/ubuntu-$UBUNTU" ] && [ ! -e "$ROOTFS_DIR/ubuntu-$UBUNTU/.fetching" ]; } || { echo "no $ROOTFS_DIR/ubuntu-$UBUNTU, tools/distro_rootfs.sh fetch ubuntu:$UBUNTU it first"; exit 1; }
     [ -d "$rootfs" ] || cp -a "$ROOTFS_DIR/ubuntu-$UBUNTU" "$rootfs"
     packages=$(job_packages "$job")
     [ -n "$packages" ] || { echo "cannot find the $job job's packages in the workflow"; exit 1; }
@@ -46,9 +46,9 @@ if [ "${1:-}" = --setup ]; then
     variants=""
     [ "$variant" != none ] && variants="echo 'APT::Architecture-Variants \"$variant\";' > /etc/apt/apt.conf.d/99variants;"
     reinstall=""
-    [ "$variant" != none ] && reinstall="apt-get -y install --reinstall \$(dpkg -l | awk '/^ii/ {print \$2}' | sed 's/:amd64//' | tr '\\n' ' ') >/dev/null;"
+    [ "$variant" != none ] && reinstall="apt-get -y install --reinstall \$(dpkg -l | awk '/^ii/ {print \$2}' | sed 's/:amd64//' | tr '\\n' ' ') >/dev/null &&"
     "$ROOT/tools/distro_rootfs.sh" run "$rootfs" bash -c \
-        "export DEBIAN_FRONTEND=noninteractive; $variants apt-get update >/dev/null && apt-get -y install build-essential cmake ccache git pkg-config ca-certificates curl python3 $packages && $reinstall g++ --version | head -1; echo | c++ -x c++ -dM -E - | grep -c __FMA__ | sed 's/^/default target has FMA: /'"
+        "export DEBIAN_FRONTEND=noninteractive; $variants apt-get update >/dev/null && apt-get -y install build-essential cmake ccache git pkg-config ca-certificates curl python3 $packages && $reinstall g++ --version | head -1 && { echo | c++ -x c++ -dM -E - | grep -c __FMA__ | sed 's/^/default target has FMA: /'; }"
     exit $?
 fi
 
@@ -85,7 +85,7 @@ if [ "$job" = tests ]; then
     fi
     runtime=$(mktemp -d -p /tmp lwe-ci.XXXXXX)
     trap 'rm -rf "$runtime"' EXIT
-    echo '~"Hyprland socket without the signature*" ~"Files that really belong to someone else*"' > "$runtime/spec"
+    echo '~"Hyprland socket without the signature*" ~"Files that really belong to someone else*" ~"writeFileAtomic writes a file with the longest name*" ~"a video is exported with the pictures its properties show"' > "$runtime/spec"
     EXTRA_BINDS="-b $runtime:/xdg" run_in_rootfs "$dir" "ulimit -c 0; export XDG_RUNTIME_DIR=/xdg; cd /src &&
         env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DBUS_SESSION_BUS_ADDRESS timeout 1800 /build/output/tests \"\$(cat /xdg/spec)\" > /build/tests.log 2>&1" -u
     if [ $? -eq 0 ]; then

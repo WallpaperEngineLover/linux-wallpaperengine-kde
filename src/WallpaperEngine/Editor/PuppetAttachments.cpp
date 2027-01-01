@@ -10,22 +10,25 @@
 #include "WallpaperEngine/Render/Objects/PuppetRig.h"
 
 namespace WallpaperEngine::Editor {
-std::vector<std::string> attachmentNames (const std::vector<uint8_t>& mdl) {
-    std::vector<std::string> names;
-    const std::vector<char> data (mdl.begin (), mdl.end ());
-
-    try {
+namespace {
+    Render::Objects::PuppetRig rigOf (const std::vector<uint8_t>& mdl) {
+	const std::vector<char> data (mdl.begin (), mdl.end ());
 	const auto mesh = Render::Objects::readPuppetMeshFile (data);
-
-	if (!mesh.has_value () || mesh->skeleton >= data.size () || mesh->blendIndices.empty ()) {
-	    return names;
-	}
-
 	Render::Objects::PuppetRig rig;
 
-	rig.load (data, mesh->sections, mesh->meshCount, "puppet");
+	if (mesh.has_value () && mesh->skeleton < data.size () && !mesh->blendIndices.empty ()) {
+	    rig.load (data, mesh->sections, mesh->meshCount, "puppet");
+	}
 
-	for (const auto& point : rig.attachmentPoints) {
+	return rig;
+    }
+}
+
+std::vector<std::string> attachmentNames (const std::vector<uint8_t>& mdl) {
+    std::vector<std::string> names;
+
+    try {
+	for (const auto& point : rigOf (mdl).attachmentPoints) {
 	    names.push_back (point.name);
 	}
     } catch (const std::exception&) {
@@ -33,6 +36,41 @@ std::vector<std::string> attachmentNames (const std::vector<uint8_t>& mdl) {
     }
 
     return names;
+}
+
+std::vector<std::pair<int, std::string>> clipNames (const std::vector<uint8_t>& mdl) {
+    std::vector<std::pair<int, std::string>> names;
+
+    try {
+	for (const auto& clip : rigOf (mdl).clips) {
+	    names.emplace_back (static_cast<int> (clip.id), clip.name);
+	}
+    } catch (const std::exception&) {
+	names.clear ();
+    }
+
+    return names;
+}
+
+std::optional<glm::mat4> attachmentPlace (const std::vector<uint8_t>& mdl, const std::string& name) {
+    try {
+	const auto rig = rigOf (mdl);
+	const int index = rig.findAttachment (name);
+
+	if (index < 0) {
+	    return std::nullopt;
+	}
+
+	const auto& point = rig.attachmentPoints[static_cast<size_t> (index)];
+
+	if (point.boneIndex < 0 || static_cast<size_t> (point.boneIndex) >= rig.bones.size ()) {
+	    return std::nullopt;
+	}
+
+	return glm::inverse (rig.bones[static_cast<size_t> (point.boneIndex)].inverseBindWorld) * point.localTransform;
+    } catch (const std::exception&) {
+	return std::nullopt;
+    }
 }
 
 std::vector<BoneCapsule> boneCapsules (const std::vector<uint8_t>& mdl) {

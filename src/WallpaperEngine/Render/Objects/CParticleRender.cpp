@@ -14,51 +14,56 @@
 #include <cstring>
 #include <ctime>
 
-extern float g_Time;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_RealTime;
 
 using namespace WallpaperEngine::Render::Objects;
 using namespace WallpaperEngine::Render::Utils;
 using namespace WallpaperEngine::Data::Model;
 using namespace WallpaperEngine::Render::Objects::ParticleDetail;
 
-void CParticle::setupPassCombos () {
-    m_passOverride = std::make_unique<ImageEffectPassOverride> ();
-    m_passOverride->combos["THICKFORMAT"] = 1;
-    if (m_useRopeRenderer) {
-	m_passOverride->shaderOverride = "genericropeparticle";
+std::unique_ptr<ImageEffectPassOverride> CParticle::passOverrideFor (const RendererDraw& draw) const {
+    auto result = std::make_unique<ImageEffectPassOverride> ();
+    auto& combos = result->combos;
+    const bool ropeTrail = draw.plan.kind == RendererKind::RopeTrail;
+
+    combos["THICKFORMAT"] = 1;
+    if (ropeTrail || draw.plan.kind == RendererKind::Rope) {
+	result->shaderOverride = "genericropeparticle";
 	// WE's renderer always defines GS_ENABLED:
 	// each segment is one point the geometry shader turns into a strip, curved with TRAILSUBDIVISION midpoints
-	m_passOverride->combos["GS_ENABLED"] = 1;
-	m_passOverride->combos["TRAILSUBDIVISION"] = m_ropeSubdivision;
+	combos["GS_ENABLED"] = 1;
+	combos["TRAILSUBDIVISION"] = draw.plan.subdivision;
 	// the renderer's orientation (0 screen, 1 upright, 2 fixed) picks the shader's facing; the geometry shader
 	// uses the eye direction only for 0 and g_OrientationForward otherwise
-	m_passOverride->combos["ORIENTATION"] = m_particle.renderers.empty () ? 0 : m_particle.renderers[0].orientation;
+	combos["ORIENTATION"] = draw.plan.source.orientation;
     }
     if (m_spritesheetFrames > 0) {
-	m_passOverride->combos["SPRITESHEET"] = 1;
-	m_passOverride->combos["SPRITESHEETBLEND"] = (m_particle.flags & 2) == 0 && !m_randomFrame ? 1 : 0;
+	combos["SPRITESHEET"] = 1;
+	combos["SPRITESHEETBLEND"] = (m_particle.flags & 2) == 0 && !m_randomFrame ? 1 : 0;
 	if (const auto texture = getTexture ()) {
 	    const glm::vec4* res = texture->getResolution ();
-	    m_passOverride->combos["SPRITESHEETBLENDNPOT"] = res->z < res->x ? 1 : 0;
+	    combos["SPRITESHEETBLENDNPOT"] = res->z < res->x ? 1 : 0;
 	}
     }
-    if (m_useTrailRenderer) {
-	m_passOverride->combos["TRAILRENDERER"] = 1;
+    if (ropeTrail || draw.plan.kind == RendererKind::SpriteTrail) {
+	combos["TRAILRENDERER"] = 1;
     }
-    if (m_useRopeRenderer && m_useTrailRenderer) {
-	// WE. WE leaves THICKFORMAT off here and packs a single size and color per point, the
-	// THICKFORMAT layout below repeats them as the end values, which the shader treats the same way
-	if (m_ropeUVScrolling) {
-	    m_passOverride->combos["TRAILSCROLLALPHA"] = 1;
+    if (ropeTrail) {
+	// WE leaves THICKFORMAT off here and packs a single size and color per point, the THICKFORMAT layout below
+	// repeats them as the end values, which the shader treats the same way
+	if (m_plan.trailScrolling) {
+	    combos["TRAILSCROLLALPHA"] = 1;
 	}
-	if (m_trailFadeAlpha) {
-	    m_passOverride->combos["TRAILFADEALPHA"] = 1;
+	if (draw.plan.source.fadeAlpha) {
+	    combos["TRAILFADEALPHA"] = 1;
 	}
-	if (m_trailFadeSize) {
-	    m_passOverride->combos["TRAILFADESIZE"] = 1;
+	if (draw.plan.source.fadeSize) {
+	    combos["TRAILFADESIZE"] = 1;
 	}
     }
+
+    return result;
 }
 
 void CParticle::setupRefractCopy () {
@@ -75,15 +80,13 @@ void CParticle::setupRefractCopy () {
     }
 }
 
-void CParticle::setupPass () {
+void CParticle::setupPasses () {
     if (!m_particle.material || !m_particle.material->material || m_particle.material->material->passes.empty ()) {
 	sLog.error ("No valid material for particle ", m_particle.name);
 	return;
     }
 
     const auto& firstPass = **m_particle.material->material->passes.begin ();
-
-    this->setupPassCombos ();
 
     // texture 0 is the particle texture, not the shader's util/white default
     m_passBinds = { { 0, "previous" } };
@@ -95,48 +98,96 @@ void CParticle::setupPass () {
 
     this->setupRefractCopy ();
 
-    m_pass = new Effects::CPass (*this, m_passFBOProvider, firstPass, *m_passOverride, m_passBinds, std::nullopt);
-    m_geometryStage = m_useRopeRenderer && m_pass->hasGeometryStage ();
-
-    m_pass->setDestination (getScene ().getFBO ());
-    m_pass->setInput (getTexture ());
-
-    m_pass->setModelViewProjectionMatrix (&m_mvpMatrix);
-    m_pass->setModelViewProjectionMatrixInverse (&m_mvpMatrixInverse);
-    m_pass->setModelMatrix (&m_worldModelMatrix);
-    m_pass->setViewProjectionMatrix (&m_viewProjectionMatrix);
-
     GLint prevVAO = 0;
     glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVAO);
 
-    glGenVertexArrays (1, &m_vao);
-    glGenBuffers (1, &m_vbo);
-    glGenBuffers (1, &m_ebo);
+    for (const RendererPlan& plan : m_plan.renderers) {
+	RendererGeometry& geometry = plan.kind == RendererKind::Rope ? m_rope
+	    : plan.kind == RendererKind::RopeTrail                   ? m_ropeTrail
+								     : m_sprites;
 
-    glBindVertexArray (m_vao);
-    glBindBuffer (GL_ARRAY_BUFFER, m_vbo);
-    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, m_ebo);
-
-    const GLuint program = m_pass->getProgramID ();
-
-    if (m_useRopeRenderer) {
-	CParticle::setupRopeAttributes (program);
-    } else {
-	glBufferData (
-	    GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (m_indices.size () * sizeof (uint32_t)), m_indices.data (),
-	    GL_STATIC_DRAW
-	);
-	CParticle::setupSpriteAttributes (program);
+	this->setupPass (m_draws.emplace_back (RendererDraw { .plan = plan, .geometry = geometry }), firstPass);
     }
 
     glBindVertexArray (prevVAO);
+}
 
-    setupGeometryCallbacks ();
-    setupParticleUniforms ();
+void CParticle::setupPass (RendererDraw& draw, const MaterialPass& firstPass) {
+    const bool rope = draw.plan.kind == RendererKind::Rope || draw.plan.kind == RendererKind::RopeTrail;
+    RendererGeometry& geometry = draw.geometry;
 
-    if (m_hasTrailPass) {
-	this->setupTrailPass (firstPass);
+    draw.passOverride = this->passOverrideFor (draw);
+    draw.pass = std::make_unique<Effects::CPass> (
+	*this, m_passFBOProvider, firstPass, *draw.passOverride, m_passBinds, std::nullopt
+    );
+    draw.pass->setDestination (getScene ().getFBO ());
+    draw.pass->setInput (getTexture ());
+    draw.pass->setModelViewProjectionMatrix (&m_mvpMatrix);
+    draw.pass->setModelViewProjectionMatrixInverse (&m_mvpMatrixInverse);
+    draw.pass->setModelMatrix (&m_worldModelMatrix);
+    draw.pass->setViewProjectionMatrix (&m_viewProjectionMatrix);
+
+    glGenVertexArrays (1, &draw.vao);
+    glBindVertexArray (draw.vao);
+
+    if (geometry.vbo == 0) {
+	geometry.points = rope && draw.pass->hasGeometryStage ();
+	glGenBuffers (1, &geometry.vbo);
+	glGenBuffers (1, &geometry.ebo);
+	glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, geometry.ebo);
+
+	// what is alive is packed into the first quads, so their indices are the same every frame
+	if (!geometry.points) {
+	    const auto quads = static_cast<uint32_t> (
+		geometry.vertices.size () / 4 / (rope ? ROPE_FLOATS_PER_VERTEX : SPRITE_FLOATS_PER_VERTEX)
+	    );
+	    std::vector<uint32_t> indices;
+
+	    indices.reserve (static_cast<size_t> (quads) * 6);
+
+	    for (uint32_t quad = 0; quad < quads; quad++) {
+		for (const uint32_t corner : { 0u, 1u, 2u, 2u, 3u, 0u }) {
+		    indices.push_back (quad * 4 + corner);
+		}
+	    }
+
+	    glBufferData (
+		GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (indices.size () * sizeof (uint32_t)), indices.data (),
+		GL_STATIC_DRAW
+	    );
+	}
     }
+
+    glBindBuffer (GL_ARRAY_BUFFER, geometry.vbo);
+    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, geometry.ebo);
+
+    if (rope) {
+	CParticle::setupRopeAttributes (draw.pass->getProgramID ());
+    } else {
+	CParticle::setupSpriteAttributes (draw.pass->getProgramID ());
+    }
+
+    draw.pass->setGeometryCallback (
+	[&draw] () {
+	    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &draw.previousVao);
+	    glBindVertexArray (draw.vao);
+	    // WE has one rasterizer state for all objects
+	    glFrontFace (GL_CW);
+	},
+	[&geometry] () {
+	    if (geometry.points) {
+		DrawStats::arrays (GL_POINTS, 0, geometry.count);
+	    } else {
+		DrawStats::elements (GL_TRIANGLES, geometry.count, GL_UNSIGNED_INT, nullptr);
+	    }
+	},
+	[&draw] () {
+	    glFrontFace (GL_CCW);
+	    glBindVertexArray (draw.previousVao);
+	}
+    );
+
+    this->addParticleUniforms (*draw.pass);
 }
 
 void CParticle::setupRopeAttributes (GLuint program) {
@@ -183,73 +234,7 @@ void CParticle::setupSpriteAttributes (GLuint program) {
     }
 }
 
-void CParticle::setupTrailPass (const MaterialPass& firstPass) {
-    // the particle's override only ever carries combos and a shader name
-    m_trailPassOverride = std::make_unique<ImageEffectPassOverride> ();
-    m_trailPassOverride->combos = m_passOverride->combos;
-    m_trailPassOverride->shaderOverride = m_passOverride->shaderOverride;
-    m_trailPassOverride->combos["TRAILRENDERER"] = 1;
-
-    m_trailPass
-	= new Effects::CPass (*this, m_passFBOProvider, firstPass, *m_trailPassOverride, m_passBinds, std::nullopt);
-    m_trailPass->setDestination (getScene ().getFBO ());
-    m_trailPass->setInput (getTexture ());
-    m_trailPass->setModelViewProjectionMatrix (&m_mvpMatrix);
-    m_trailPass->setModelViewProjectionMatrixInverse (&m_mvpMatrixInverse);
-    m_trailPass->setModelMatrix (&m_worldModelMatrix);
-    m_trailPass->setViewProjectionMatrix (&m_viewProjectionMatrix);
-
-    GLint prevVAO = 0;
-    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVAO);
-
-    glGenVertexArrays (1, &m_trailVao);
-    glBindVertexArray (m_trailVao);
-    glBindBuffer (GL_ARRAY_BUFFER, m_vbo);
-    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, m_ebo);
-    CParticle::setupSpriteAttributes (m_trailPass->getProgramID ());
-    glBindVertexArray (prevVAO);
-
-    m_trailPass->setGeometryCallback (
-	[this] () {
-	    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &m_trailPrevVAO);
-	    glBindVertexArray (m_trailVao);
-	    glFrontFace (GL_CW);
-	},
-	[this] () { DrawStats::elements (GL_TRIANGLES, m_activeIndexCount, GL_UNSIGNED_INT, nullptr); },
-	[this] () {
-	    glFrontFace (GL_CCW);
-	    glBindVertexArray (m_trailPrevVAO);
-	}
-    );
-
-    this->addParticleUniforms (*m_trailPass, &m_trailRenderVar0);
-}
-
-void CParticle::setupGeometryCallbacks () {
-    m_pass->setGeometryCallback (
-	[this] () {
-	    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &m_prevVAO);
-	    glBindVertexArray (m_vao);
-	    // WE has one rasterizer state for all objects
-	    glFrontFace (GL_CW);
-	},
-	[this] () {
-	    if (m_geometryStage) {
-		DrawStats::arrays (GL_POINTS, 0, m_activeIndexCount);
-	    } else {
-		DrawStats::elements (GL_TRIANGLES, m_activeIndexCount, GL_UNSIGNED_INT, nullptr);
-	    }
-	},
-	[this] () {
-	    glFrontFace (GL_CCW);
-	    glBindVertexArray (m_prevVAO);
-	}
-    );
-}
-
-void CParticle::setupParticleUniforms () { this->addParticleUniforms (*m_pass, &m_renderVar0); }
-
-void CParticle::addParticleUniforms (Effects::CPass& pass, const glm::vec4* renderVar0) {
+void CParticle::addParticleUniforms (Effects::CPass& pass) {
     pass.addUniform ("g_ModelMatrixInverse", &m_modelMatrixInverse);
     pass.addUniform ("g_OrientationUp", &m_orientationUp);
     pass.addUniform ("g_OrientationRight", &m_orientationRight);
@@ -257,8 +242,9 @@ void CParticle::addParticleUniforms (Effects::CPass& pass, const glm::vec4* rend
     pass.addUniform ("g_ViewUp", &m_viewUp);
     pass.addUniform ("g_ViewRight", &m_viewRight);
     pass.addUniform ("g_EyePosition", &m_eyePosition);
-    pass.addUniform ("g_RenderVar0", renderVar0);
+    pass.addUniform ("g_RenderVar0", &m_renderVar0);
     pass.addUniform ("g_RenderVar1", &m_renderVar1);
+    pass.addUniform ("g_ParticleNearFadePlane", &m_nearFadePlane);
 
     if (m_hasRefract) {
 	pass.addUniform ("g_RefractAmount", &m_refractAmount);
@@ -273,8 +259,6 @@ void CParticle::updateMatrices () {
     m_mvpMatrix = m_viewProjectionMatrix * m_modelMatrix;
     m_mvpMatrixInverse = glm::inverse (m_mvpMatrix);
 
-    this->updateOrientation ();
-
     // g_ViewRight / g_ViewUp (uniforms 0x1B / 0x1C) are renderer +364 / +376: rows 0 and 1 of the view,
     // the camera's right and up in the world
     m_viewRight = glm::vec3 (1.0f, 0.0f, 0.0f);
@@ -286,10 +270,10 @@ void CParticle::updateMatrices () {
 	m_viewUp = glm::vec3 (view[0][1], view[1][1], view[2][1]);
     }
 
-    this->updateParticleRenderVars ();
+    this->updateRenderVar1 ();
 }
 
-void CParticle::updateOrientation () {
+void CParticle::updateOrientation (const ParticleRenderer& renderer) {
     // the camera's forward and up (renderer +352 / +376, -row 2 and row 1 of the view), the
     // system's world matrix as WE has it (local axes in its rows, so "v * M" is W * v here and "M * v" is
     // transpose (W) * v), forward and up worked out in the world and taken into the system's own frame
@@ -303,8 +287,6 @@ void CParticle::updateOrientation () {
 	cameraUp = glm::vec3 (view[0][1], view[1][1], view[2][1]);
     }
 
-    static const ParticleRenderer screen {};
-    const ParticleRenderer& renderer = m_particle.renderers.empty () ? screen : m_particle.renderers[0];
     const glm::mat3 world (m_worldModelMatrix);
     glm::vec3 forward;
     glm::vec3 up;
@@ -356,22 +338,29 @@ void CParticle::updateParticleViewProjection () {
 	// eye direction with the velocity, LIGHTING takes it as the sprite's normal
 	m_eyePosition = getScene ().getFog ().eyeWorld;
     }
+
+    const bool perspective
+	= camera.isPerspective () || (m_particle.flags & 4) != 0 || m_particle.perspective->value->getBool ();
+    m_nearFadePlane
+	= ParticleDetail::particleNearFadePlane (perspective ? camera.getPerspective () : camera.getProjection ());
 }
 
-void CParticle::updateParticleRenderVars () {
-    if (m_useRopeRenderer && m_useTrailRenderer) {
-	// WE renderer type 4: z is how far the history timer got, w the segment count the UVs span
-	const auto segments = static_cast<float> (m_ropeSegments);
-	const float timeOffset = 1.0f - std::max (m_trailTimer, 0.0f) / m_trailInterval;
-	m_renderVar0 = m_ropeUVScrolling
-	    ? glm::vec4 (segments - 1.0f, 0.0f, timeOffset, (segments - 1.0f) / this->ropeUVScale ())
-	    : glm::vec4 (0.0f, 0.0f, timeOffset, segments - 0.5f);
-    } else {
-	m_renderVar0 = glm::vec4 (m_trailLength, m_trailMaxLength, m_trailMinLength, 0.0f);
+void CParticle::updateRenderVar0 (const RendererPlan& plan) {
+    if (plan.kind != RendererKind::RopeTrail) {
+	m_renderVar0 = glm::vec4 (plan.source.length, plan.source.maxLength, plan.source.minLength, 0.0f);
+	return;
     }
 
-    m_trailRenderVar0 = glm::vec4 (m_extraTrailLength, m_extraTrailMaxLength, m_extraTrailMinLength, 0.0f);
+    // WE renderer type 4: z is how far the history timer got, w the segment count the UVs span
+    const auto segments = static_cast<float> (m_plan.trailSegments);
+    const float timeOffset = 1.0f - std::max (m_trailTimer, 0.0f) / m_trailInterval;
 
+    m_renderVar0 = m_plan.trailScrolling
+	? glm::vec4 (segments - 1.0f, 0.0f, timeOffset, (segments - 1.0f) / m_plan.uvScale)
+	: glm::vec4 (0.0f, 0.0f, timeOffset, segments - 0.5f);
+}
+
+void CParticle::updateRenderVar1 () {
     if (m_spritesheetFrames > 0) {
 	const auto texture = getTexture ();
 	const auto& frame = *texture->getFrames ().front ();
@@ -395,26 +384,72 @@ void CParticle::updateParticleRenderVars () {
     }
 }
 
-void CParticle::renderSprites () {
-    if (m_particleCount == 0 || m_pass == nullptr) {
+void CParticle::renderParticles () {
+    m_sprites.count = 0;
+    m_rope.count = 0;
+    m_ropeTrail.count = 0;
+
+    if (m_draws.empty ()) {
 	return;
     }
 
-    uint32_t aliveCount = 0;
-    for (uint32_t i = 0; i < m_particleCount; i++) {
-	if (m_particles[i].alive) {
-	    aliveCount++;
+    if (m_plan.hasSprites ()) {
+	this->buildSprites ();
+    }
+
+    if (m_plan.has (RendererKind::Rope)) {
+	this->buildRopeSegments ();
+    }
+
+    if (m_plan.has (RendererKind::RopeTrail)) {
+	this->buildRopeTrail ();
+    }
+
+#if !NDEBUG
+    std::string str = "Particles ";
+    str += this->getParticle ().name + " (" + std::to_string (this->getId ()) + ", " + this->getParticle ().particleFile
+	+ ")";
+    glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
+#endif
+
+    updateMatrices ();
+
+    // trail tangents have a z component that pushes 2D quads past the ortho near plane, clamp depth instead of clipping
+    glEnable (GL_DEPTH_CLAMP);
+
+    for (const auto& draw : m_draws) {
+	if (draw.geometry.count > 0) {
+	    this->updateOrientation (draw.plan.source);
+	    this->updateRenderVar0 (draw.plan);
+	    draw.pass->render ();
 	}
     }
 
-    if (aliveCount == 0) {
+    glDisable (GL_DEPTH_CLAMP);
+
+#if !NDEBUG
+    glPopDebugGroup ();
+#endif
+}
+
+void CParticle::uploadGeometry (RendererGeometry& geometry, uint32_t vertices, int floatsPerVertex) {
+    geometry.count = static_cast<GLsizei> (geometry.points ? vertices : vertices / 4 * 6);
+
+    if (vertices == 0) {
 	return;
     }
 
+    glBindBuffer (GL_ARRAY_BUFFER, geometry.vbo);
+    glBufferData (
+	GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (static_cast<size_t> (vertices) * floatsPerVertex * sizeof (float)),
+	geometry.vertices.data (), GL_DYNAMIC_DRAW
+    );
+}
+
+void CParticle::buildSprites () {
     // a_Position, a_TexCoordVec4 (uv, rotZ, size), a_Color, a_TexCoordVec4C1 (velocity, lifetime), a_TexCoordC2 (rotX,
     // rotY)
     uint32_t vertexIndex = 0;
-    uint32_t indexOffset = 0;
 
     for (uint32_t i = 0; i < m_particleCount; i++) {
 	const auto& p = m_particles[i];
@@ -444,73 +479,47 @@ void CParticle::renderSprites () {
 	const glm::vec3& velocity = p.velocity;
 
 	auto addVertex = [&] (float u, float v) {
-	    const uint32_t base = vertexIndex * SPRITE_FLOATS_PER_VERTEX;
-	    m_vertices[base + 0] = position.x;
-	    m_vertices[base + 1] = position.y;
-	    m_vertices[base + 2] = position.z;
-	    m_vertices[base + 3] = u;
-	    m_vertices[base + 4] = v;
-	    m_vertices[base + 5] = p.rotation.z;
-	    m_vertices[base + 6] = p.size;
-	    m_vertices[base + 7] = p.color.r;
-	    m_vertices[base + 8] = p.color.g;
-	    m_vertices[base + 9] = p.color.b;
-	    m_vertices[base + 10] = p.alpha;
-	    m_vertices[base + 11] = velocity.x;
-	    m_vertices[base + 12] = velocity.y;
-	    m_vertices[base + 13] = velocity.z;
-	    m_vertices[base + 14] = lifetime;
-	    m_vertices[base + 15] = p.rotation.x;
-	    m_vertices[base + 16] = p.rotation.y;
-	    vertexIndex++;
+	    float* out = &m_sprites.vertices[static_cast<size_t> (vertexIndex++) * SPRITE_FLOATS_PER_VERTEX];
+
+	    out[0] = position.x;
+	    out[1] = position.y;
+	    out[2] = position.z;
+	    out[3] = u;
+	    out[4] = v;
+	    out[5] = p.rotation.z;
+	    out[6] = p.size;
+	    out[7] = p.color.r;
+	    out[8] = p.color.g;
+	    out[9] = p.color.b;
+	    out[10] = p.alpha;
+	    out[11] = velocity.x;
+	    out[12] = velocity.y;
+	    out[13] = velocity.z;
+	    out[14] = lifetime;
+	    out[15] = p.rotation.x;
+	    out[16] = p.rotation.y;
 	};
 
 	addVertex (0.0f, 1.0f);
 	addVertex (1.0f, 1.0f);
 	addVertex (1.0f, 0.0f);
 	addVertex (0.0f, 0.0f);
-
-	// the indices of the packed quads are in the element buffer already
-	indexOffset += 6;
     }
 
-    m_activeIndexCount = static_cast<GLsizei> (indexOffset);
-    if (m_activeIndexCount == 0) {
-	return;
-    }
-
-#if !NDEBUG
-    std::string str = "Particles ";
-    str += this->getParticle ().name + " (" + std::to_string (this->getId ()) + ", " + this->getParticle ().particleFile
-	+ ")";
-    glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
-#endif
-
-    glBindBuffer (GL_ARRAY_BUFFER, m_vbo);
-    glBufferData (
-	GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (vertexIndex * SPRITE_FLOATS_PER_VERTEX * sizeof (float)),
-	m_vertices.data (), GL_DYNAMIC_DRAW
-    );
-
-    updateMatrices ();
-
-    // trail tangents have a z component that pushes 2D quads past the ortho near plane, clamp depth instead of clipping
-    glEnable (GL_DEPTH_CLAMP);
-
-    m_pass->render ();
-
-    if (m_trailPass != nullptr) {
-	m_trailPass->render ();
-    }
-
-    glDisable (GL_DEPTH_CLAMP);
-
-#if !NDEBUG
-    glPopDebugGroup ();
-#endif
+    CParticle::uploadGeometry (m_sprites, vertexIndex, SPRITE_FLOATS_PER_VERTEX);
 }
 
-float CParticle::ropeUVScale () const { return m_ropeUVScale != 0.0f ? m_ropeUVScale : 1.0f; }
+std::pair<float, float> CParticle::ropeUVLayout () const {
+    const auto& instanceOverride = m_particle.instanceOverride;
+    const float lifetime = m_ropeMeanLifetime * instanceOverride.lifetime->value->getFloat ();
+    const float rate = m_ropeEmitterRate * instanceOverride.count->value->getFloat ();
+    const auto layout = ParticleDetail::ropeUVLayout (
+	m_plan.ropeScrolling, m_plan.ropeSmoothing, rate, lifetime, m_particleCount, m_ropeDeaths,
+	m_particleCount > 0 ? m_particles[0].age : 0.0f, this->frameRateSetting ()
+    );
+
+    return { layout.length, layout.offset };
+}
 
 void CParticle::copyRefractSource () const {
     if (!m_hasRefract || !m_refractFBO) {
@@ -547,11 +556,12 @@ void CParticle::copyRefractSource () const {
     DrawStats::blit (0, 0, sw, sh, 0, 0, dw, dh, GL_COLOR_BUFFER_BIT, sw == dw && sh == dh ? GL_NEAREST : GL_LINEAR);
 }
 
-void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
+void CParticle::buildRopeTrail () {
     // the ropetrail vertex build without a geometry shader: every particle gets one strip through
     // its position and its history, a quad per segment whether that history is filled yet or not
-    const int segments = m_ropeSegments;
-    const float uvScaleInverse = 1.0f / this->ropeUVScale ();
+    const int segments = m_plan.trailSegments;
+    const float uvScaleInverse = 1.0f / m_plan.uvScale;
+    uint32_t vertexIndex = 0;
 
     for (uint32_t i = 0; i < m_particleCount; i++) {
 	const auto& p = m_particles[i];
@@ -567,12 +577,12 @@ void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
 	    const glm::vec3& before = point (std::max (k - 1, 0));
 	    const glm::vec3& after = point (std::min (k + 2, segments));
 	    // with uvscrolling the length slot carries the segment index and positions move back with every push
-	    const float lengthSlot = m_ropeUVScrolling ? static_cast<float> (k) : trailLength;
-	    const float position = m_ropeUVScrolling ? static_cast<float> (k) - scroll : static_cast<float> (k);
+	    const float lengthSlot = m_plan.trailScrolling ? static_cast<float> (k) : trailLength;
+	    const float position = m_plan.trailScrolling ? static_cast<float> (k) - scroll : static_cast<float> (k);
 
-	    // WE with a geometry shader: the same record once per segment, without the corner
-	    if (m_geometryStage) {
-		float* v = &m_vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
+	    // with a geometry shader the same record goes in once per segment, without the corner
+	    if (m_ropeTrail.points) {
+		float* v = &m_ropeTrail.vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
 		const float values[ROPE_FLOATS_PER_VERTEX] = {
 		    start.x,  start.y,  start.z,  p.size,  end.x,   end.y,   end.z,   lengthSlot, before.x,
 		    before.y, before.z, position, after.x, after.y, after.z, p.size,  color.r,    color.g,
@@ -582,10 +592,9 @@ void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
 		continue;
 	    }
 
-	    const uint32_t baseVertex = vertexIndex;
 	    for (const glm::vec2 uv :
 		 { glm::vec2 (0.0f, 0.0f), glm::vec2 (1.0f, 0.0f), glm::vec2 (1.0f, 1.0f), glm::vec2 (0.0f, 1.0f) }) {
-		float* v = &m_vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
+		float* v = &m_ropeTrail.vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
 		const float values[ROPE_FLOATS_PER_VERTEX] = {
 		    start.x,  start.y,  start.z,  p.size,  end.x,   end.y,   end.z,   lengthSlot, before.x,
 		    before.y, before.z, position, after.x, after.y, after.z, p.size,  color.r,    color.g,
@@ -593,20 +602,22 @@ void CParticle::buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset) {
 		};
 		std::copy (std::begin (values), std::end (values), v);
 	    }
-
-	    for (const uint32_t corner : { 0u, 1u, 2u, 2u, 3u, 0u }) {
-		m_indices[indexOffset++] = baseVertex + corner;
-	    }
 	}
     }
+
+    CParticle::uploadGeometry (m_ropeTrail, vertexIndex, ROPE_FLOATS_PER_VERTEX);
 }
 
-void CParticle::buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset) {
-    // a record per neighbouring pair with their neighbours as control points, UV length count / uvscale.
-    // 2.8.42 zeroes the uvscrolling/uvsmoothing rate, scrolling gives -1 / uvscale shifted by dead particles
+void CParticle::buildRopeSegments () {
     const uint32_t count = m_particleCount;
-    const float lengthSlot = (m_ropeUVScrolling ? -1.0f : static_cast<float> (count)) / this->ropeUVScale ();
-    const float positionOffset = m_ropeUVScrolling ? static_cast<float> (m_ropeDeaths) : 0.0f;
+
+    if (count < 2) {
+	return;
+    }
+
+    uint32_t vertexIndex = 0;
+    const auto [uvLength, positionOffset] = this->ropeUVLayout ();
+    const float lengthSlot = uvLength / m_plan.uvScale;
     // a single segment: position 0, length the plain count
     const bool single = count <= 2;
     const auto position = [this, count] (uint32_t index) { return m_particles[std::min (index, count - 1)].position; };
@@ -619,11 +630,11 @@ void CParticle::buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset)
 	const glm::vec3 before = position (k == 0 ? 0 : k - 1);
 	const glm::vec3 after = position (k + 2);
 
-	const float segmentLength = single && m_geometryStage ? static_cast<float> (count) : lengthSlot;
+	const float segmentLength = single && m_rope.points ? static_cast<float> (count) : lengthSlot;
 	const float segmentPosition = single ? 0.0f : static_cast<float> (k) + positionOffset;
 
 	const auto write = [&] (const glm::vec2& corner) {
-	    float* v = &m_vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
+	    float* v = &m_rope.vertices[static_cast<size_t> (vertexIndex++) * ROPE_FLOATS_PER_VERTEX];
 	    const float values[ROPE_FLOATS_PER_VERTEX] = {
 		start.x,       start.y,       start.z,        first.size,     end.x,           end.y,        end.z,
 		segmentLength, before.x,      before.y,       before.z,       segmentPosition, after.x,      after.y,
@@ -633,67 +644,16 @@ void CParticle::buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset)
 	    std::copy (std::begin (values), std::end (values), v);
 	};
 
-	if (m_geometryStage) {
+	if (m_rope.points) {
 	    write (glm::vec2 (0.0f));
 	    continue;
 	}
 
-	const uint32_t baseVertex = vertexIndex;
 	for (const glm::vec2 corner :
 	     { glm::vec2 (0.0f, 0.0f), glm::vec2 (1.0f, 0.0f), glm::vec2 (1.0f, 1.0f), glm::vec2 (0.0f, 1.0f) }) {
 	    write (corner);
 	}
-	for (const uint32_t corner : { 0u, 1u, 2u, 2u, 3u, 0u }) {
-	    m_indices[indexOffset++] = baseVertex + corner;
-	}
-    }
-}
-
-void CParticle::renderRope () {
-    if (m_pass == nullptr || m_particleCount < (m_useTrailRenderer ? 1u : 2u)) {
-	return;
     }
 
-    uint32_t vertexIndex = 0;
-    uint32_t indexOffset = 0;
-
-    if (m_useTrailRenderer) {
-	this->buildRopeTrail (vertexIndex, indexOffset);
-    } else {
-	this->buildRopeSegments (vertexIndex, indexOffset);
-    }
-
-    m_activeIndexCount = static_cast<GLsizei> (m_geometryStage ? vertexIndex : indexOffset);
-    if (m_activeIndexCount == 0) {
-	return;
-    }
-
-#if !NDEBUG
-    std::string str = "Rope particles ";
-    str += this->getParticle ().name + " (" + std::to_string (this->getId ()) + ", " + this->getParticle ().particleFile
-	+ ")";
-    glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
-#endif
-
-    glBindBuffer (GL_ARRAY_BUFFER, m_vbo);
-    glBufferData (
-	GL_ARRAY_BUFFER, static_cast<GLsizeiptr> (vertexIndex * ROPE_FLOATS_PER_VERTEX * sizeof (float)),
-	m_vertices.data (), GL_DYNAMIC_DRAW
-    );
-
-    glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, m_ebo);
-    glBufferData (
-	GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr> (indexOffset * sizeof (uint32_t)), m_indices.data (),
-	GL_DYNAMIC_DRAW
-    );
-
-    updateMatrices ();
-
-    glEnable (GL_DEPTH_CLAMP);
-    m_pass->render ();
-    glDisable (GL_DEPTH_CLAMP);
-
-#if !NDEBUG
-    glPopDebugGroup ();
-#endif
+    CParticle::uploadGeometry (m_rope, vertexIndex, ROPE_FLOATS_PER_VERTEX);
 }

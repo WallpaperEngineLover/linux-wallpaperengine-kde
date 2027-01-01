@@ -172,7 +172,6 @@ TEST_CASE ("A dma-buf piece past the frame gets the border, the edge pixel or th
     using WallpaperEngine::Render::OutputWrap;
     using Span = FrameDmabufExporter::Span;
 
-    // inside the frame: one plain span
     CHECK (
 	FrameDmabufExporter::spans (0.0f, 1.0f, 0, 100, OutputWrap::Border, 50)
 	== std::vector<Span> { { .from = 0.0f, .to = 1.0f, .at0 = 0, .at1 = 100 } }

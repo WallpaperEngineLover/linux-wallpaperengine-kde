@@ -62,6 +62,13 @@ take_shot() {
     fi
 }
 
+# the host compares these pictures afterwards, one that is missing would only leave the comparison out
+need_shots() {
+    local label=$1 shot
+    shift
+    for shot in "$@"; do [ -s "$OUT/$shot" ] || fail "$label: no screenshot $shot"; done
+}
+
 stop_engine() {
     for p in $(engine_pids); do kill "$p"; done
     for _ in $(seq 20); do engine_pids >/dev/null || return 0; sleep 0.5; done
@@ -248,6 +255,7 @@ hotswap_video_check() {
     ready "$OUT/engine-freshvideo.log"
     SHOT_FILE=$OUT/fresh-video.png; rm -f "$SHOT_FILE"; take_shot "$SHOT_FILE" "$OUT/fresh-video.log"
     stop_engine
+    need_shots "hotswap video" swap-video.png fresh-video.png
 }
 
 peak_in() { awk -v a="$1" -v b="$2" '$1 >= a && $1 < b && $2 > m { m = $2 } END { print m + 0 }' "$OUT/audio-timeline.txt"; }
@@ -418,6 +426,7 @@ hotswap_cycle_check() {
         bad=$(grep -ciE "terminate called|segmentation|fatal|exception" "$log")
         if [ "$bad" -gt "$bad_before" ]; then fail "hotswap cycle step $n ($type $id): $((bad - bad_before)) new error lines in the log"; stop_engine; return; fi
         SHOT_FILE=$OUT/shot-cycle-$n-$id.png; rm -f "$SHOT_FILE"; take_shot "$SHOT_FILE" "$OUT/cycle-$n.log"
+        need_shots "hotswap cycle step $n" "shot-cycle-$n-$id.png"
         pass "hotswap cycle step $n: $type $id"
     done
     stop_engine
@@ -449,6 +458,7 @@ multi_monitor_check() {
     xrandr --output Virtual-1 --auto --pos 0x0 --output Virtual-2 --auto --pos "${w1}x0"
     sleep 4
     w2=$(xrandr | sed -n 's/^Virtual-2 connected[^0-9]*\([0-9]*\)x[0-9]*+.*/\1/p' | head -1)
+    if [ -z "$w2" ]; then fail "multi monitor: the second screen did not come up"; xrandr --output Virtual-2 --off; return; fi
     echo "$w1 $w2" > "$OUT/multi-geometry"
     SHOT_FILE=$OUT/multi-baseline.png; rm -f "$SHOT_FILE"; eval "$MULTI_SHOT_CMD" > "$OUT/multi-baseline.log" 2>&1
     # shellcheck disable=SC2086
@@ -527,6 +537,7 @@ if [ "${BEHAVIOR:-0}" = 1 ] && want behavior; then
         if grep -q "Hotswapping wallpaper to" "$OUT/engine-behavior.log"; then pass "hotswap: engine took the new wallpaper"; else fail "hotswap: no hotswap in the log"; fi
         if kill -0 "$pid" 2>/dev/null; then pass "hotswap: same process still running"; else fail "hotswap: engine exited"; fi
         SHOT_FILE=$OUT/hot-after.png; rm -f "$SHOT_FILE"; take_shot "$SHOT_FILE" "$OUT/hot-after.log"
+        need_shots "hotswap" hot-before.png hot-after.png
 
         echo "path=$LWE_DIR/wp-$A" > "$ctl"; kill -USR1 "$pid"; sleep 12
         pause_check "fullscreen" "$FULLSCREEN_CMD"

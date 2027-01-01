@@ -9,6 +9,7 @@
 
 using namespace WallpaperEngine::Editor;
 namespace fs = std::filesystem;
+using nlohmann::json;
 
 namespace {
 struct Scratch : WallpaperEngine::Testing::TempDir {
@@ -29,6 +30,7 @@ TEST_CASE ("the publish folder of a project is one fixed place inside the worksp
     CHECK (PublishFolder::pathFor ("/w", "a/b\\c") == fs::path ("/w/.publish/a_b_c"));
     CHECK (PublishFolder::pathFor ("/w", "..") == fs::path ("/w/.publish/wallpaper"));
     CHECK (PublishFolder::pathFor ("/w", "") == fs::path ("/w/.publish/wallpaper"));
+    CHECK (PublishFolder::pathFor ("/w", std::string (300, 'a')) == fs::path ("/w/.publish/" + std::string (160, 'a')));
     CHECK (PublishFolder::applyPathFor ("/lib", "My Rain") == fs::path ("/lib/My Rain"));
     CHECK (PublishFolder::applyPathFor ("/lib", "a/b\\c") == fs::path ("/lib/a_b_c"));
     CHECK (PublishFolder::applyPathFor ("/lib", "..") == fs::path ("/lib/wallpaper"));
@@ -103,4 +105,33 @@ TEST_CASE ("dropping the item id leaves the rest of project.json and makes the n
     scratch.project ("none", R"({"title": "Rain"})");
     CHECK (PublishFolder::dropItemId (scratch.root / "none"));
     CHECK_FALSE (PublishFolder::dropItemId (scratch.root / "missing"));
+}
+
+TEST_CASE ("the Workshop's rules for ratings", "[editor]") {
+    using PublishFolder::refusedRating;
+
+    CHECK (PublishFolder::ratingFor ("mild") == "Questionable");
+    CHECK (PublishFolder::ratingFor ("adult") == "Mature");
+    CHECK (PublishFolder::ratingFor ("") == "Everyone");
+
+    CHECK_FALSE (refusedRating (json::object ()));
+    CHECK_FALSE (
+	refusedRating ({ { "contentrating", "Everyone" }, { "ratingsex", "none" }, { "ratingviolence", "included" } })
+    );
+    CHECK_FALSE (refusedRating ({ { "contentrating", "mature" }, { "ratingsex", "full" } }));
+    CHECK_FALSE (refusedRating ({ { "ratingsex", "adult" } }));
+    CHECK (refusedRating ({ { "contentrating", "Everyone" }, { "ratingsex", "mild" } }) == "Everyone");
+    CHECK (refusedRating ({ { "contentrating", "Questionable" }, { "ratingsex", "adult" } }) == "Questionable");
+    CHECK (refusedRating ({ { "ratingviolence", "lots" } }) == "lots");
+    CHECK (refusedRating ({ { "ratingsex", 3 } }) == "ratingsex");
+}
+
+TEST_CASE ("a wallpaper needs a genre to be published", "[editor]") {
+    using WallpaperEngine::Editor::PublishFolder::hasGenre;
+
+    CHECK (hasGenre ({ { "tags", { "my tag", "sci-fi" } } }));
+    CHECK (hasGenre ({ { "tags", { "Unspecified" } } }));
+    CHECK_FALSE (hasGenre ({ { "tags", { "my tag" } } }));
+    CHECK_FALSE (hasGenre ({ { "tags", nlohmann::json::array () } }));
+    CHECK_FALSE (hasGenre (nlohmann::json::object ()));
 }

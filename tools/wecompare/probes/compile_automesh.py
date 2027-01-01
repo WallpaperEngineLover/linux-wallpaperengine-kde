@@ -84,7 +84,7 @@ def main():
         case = '%s_s%d_p%d%s' % (name, sub, pad, '_h' if holes else '')
         puppet = {'texture': 'materials/' + name, 'material': name, 'bones': bones, 'subdivision': sub, 'padding': pad, 'holes': holes}
         src = '%s/models/%s.json' % (work, case)
-        json.dump({'version': 'PUED0002', 'puppet': puppet}, open(src, 'w'))
+        json.dump({'version': 'PUED0003', 'puppet': puppet}, open(src, 'w'))
         mdl = '%s/out/%s.mdl' % (work, case)
         if os.path.exists(mdl):
             os.unlink(mdl)

@@ -1,6 +1,7 @@
 
 #include "CSound.h"
 
+#include "WallpaperEngine/Audio/Spatializer.h"
 #include "WallpaperEngine/Logging/Log.h"
 
 #include <glm/gtc/constants.hpp>
@@ -23,40 +24,8 @@ std::mt19937& generator () {
 /** 0..32767 like the CRT rand  WE picks the file with */
 int crtRand () { return static_cast<int> (generator () () >> 17); }
 
-/** [0, 1) from a Mersenne twister draw, WE with the renderer's range 0..1 */
+/** [0, 1) from a Mersenne twister draw, WE's draw with the range 0..1 */
 float uniform01 () { return static_cast<float> (generator () () >> 8) * 5.9604645e-8f; }
-
-/** OpenAL Soft 1.21.1 alu.cpp: pulls azimuths in front towards the sides */
-float scaleAzimuthFront (float azimuth, float scale) {
-    const float absolute = std::fabs (azimuth);
-
-    if (!(absolute >= glm::half_pi<float> ())) {
-	return std::copysign (std::min (absolute * scale, glm::half_pi<float> ()), azimuth);
-    }
-
-    return azimuth;
-}
-
-/**
- * Speaker gains of a mono source for OpenAL Soft 1.21.1's stereo output without HRTF (pairwise render mode, alu.cpp
- * CalcPanningAndFilters): first order ambisonic coefficients of the direction through panning.cpp's StereoConfig
- * decoder. A source at the listener takes the channel's own angle, 0 for mono
- */
-glm::vec2 stereoPan (const glm::vec3& direction, float distance) {
-    float azimuth = 0.0f;
-    float elevation = 0.0f;
-
-    if (distance > FLT_EPSILON) {
-	elevation = std::asin (std::clamp (direction.y, -1.0f, 1.0f));
-	azimuth = scaleAzimuthFront (std::atan2 (direction.x, -direction.z), 1.5f);
-    }
-
-    const float acn1 = 1.732050808f * -std::sin (azimuth) * std::cos (elevation);
-    const float acn3 = 1.732050808f * std::cos (azimuth) * std::cos (elevation);
-
-    return { 5.00000000e-1f + 2.88675135e-1f * acn1 + 5.52305643e-2f * acn3,
-	     5.00000000e-1f - 2.88675135e-1f * acn1 + 5.52305643e-2f * acn3 };
-}
 }
 
 CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
@@ -75,6 +44,7 @@ CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
     }
 
     this->m_screenVolumeOverride = scene.soundVolumeOverride ();
+    this->m_hushed = scene.soundsHeld ();
 
     this->m_lastStartSilent = this->m_startSilent;
     this->m_lastVolume
@@ -122,7 +92,9 @@ void CSound::loadVoices () {
 	    this->m_voices.push_back (
 		{ .file = file,
 		  .duration = static_cast<float> (probe.getDuration ()),
-		  .mono = probe.getSourceChannels () == 1 }
+		  .mono = probe.getSourceChannels () == 1,
+		  .channels = probe.getSourceChannels (),
+		  .sideStereo = probe.isSideStereo () }
 	    );
 	} catch (const std::exception& e) {
 	    sLog.error ("Cannot load sound ", file, ": ", e.what ());
@@ -135,7 +107,7 @@ void CSound::playVoice (Voice& voice, bool loop) {
 
     if (voice.state == VoiceState::Paused && voice.streamId >= 0) {
 	voice.stream->setRepeat (loop);
-	audio.setStreamPaused (voice.streamId, false);
+	audio.setStreamPaused (voice.streamId, this->m_hushed);
 	voice.state = VoiceState::Playing;
 	return;
     }
@@ -149,9 +121,10 @@ void CSound::playVoice (Voice& voice, bool loop) {
 	return;
     }
 
-    const glm::vec2 gains = this->outputGains (voice);
+    const glm::vec3 gains = this->outputGains (voice);
 
-    voice.streamId = audio.addStream (voice.stream.get (), SDL_MIX_MAXVOLUME, gains.x, gains.y);
+    voice.streamId
+	= audio.addStream (voice.stream.get (), SDL_MIX_MAXVOLUME, gains.x, gains.y, gains.z, this->m_hushed);
     voice.state = VoiceState::Playing;
     this->applyOutput (voice);
 }
@@ -357,15 +330,10 @@ void CSound::volumeChanged () {
     }
 }
 
-void CSound::update (float dt) {
+void CSound::refreshVolume () {
     const float volume
 	= this->m_sound.volume && this->m_sound.volume->value ? this->m_sound.volume->value->getFloat () : 1.0f;
     const float master = this->masterVolume ();
-
-    if (const bool startSilent = this->m_sound.startsilent->value->getBool (); startSilent != this->m_lastStartSilent) {
-	this->m_lastStartSilent = startSilent;
-	this->m_startSilent = startSilent;
-    }
 
     if (!WallpaperEngine::Data::Utils::sameFloat (volume, this->m_lastVolume)
 	|| !WallpaperEngine::Data::Utils::sameFloat (master, this->m_lastMaster)) {
@@ -373,6 +341,17 @@ void CSound::update (float dt) {
 	this->m_lastMaster = master;
 	this->volumeChanged ();
     }
+}
+
+void CSound::update (float dt) {
+    const float master = this->masterVolume ();
+
+    if (const bool startSilent = this->m_sound.startsilent->value->getBool (); startSilent != this->m_lastStartSilent) {
+	this->m_lastStartSilent = startSilent;
+	this->m_startSilent = startSilent;
+    }
+
+    this->refreshVolume ();
 
     // dt / renderer +340, which stays 1
     if (!this->m_paused && !this->m_stopped) {
@@ -496,14 +475,16 @@ CSound::SourceParams CSound::sourceParams (const Voice& voice) const {
     return { std::clamp (gain, 0.0f, 1.0f), direction, distance };
 }
 
-glm::vec2 CSound::outputGains (const Voice& voice) const {
-    const SourceParams source = this->sourceParams (voice);
+glm::vec3 CSound::outputGains (const Voice& voice) const {
+    // WE 2.9 (SFML 3 on miniaudio): every voice goes through the spatializer, WE only moves the spatialized ones away
+    // from the listener and sets their minimum distance and rolloff; the volume is the spatializer's master volume
+    if (this->getScene ().getAudioContext ().getChannels () == 2) {
+	const glm::vec2 speakers = Audio::spatialGains (this->m_position, this->m_reference, this->m_rolloff);
 
-    if (voice.mono && this->getScene ().getAudioContext ().getChannels () == 2) {
-	return source.gain * stereoPan (source.direction, source.distance);
+	return { this->sourceGain () * Audio::layoutGain (voice.channels, voice.sideStereo), speakers };
     }
 
-    return glm::vec2 (source.gain);
+    return { this->sourceParams (voice).gain, 1.0f, 1.0f };
 }
 
 Audio::Drivers::StreamHrtf CSound::hrtfOutput (const Voice& voice, const Audio::Hrtf::Store& hrtf) const {
@@ -548,10 +529,10 @@ void CSound::applyOutput (const Voice& voice) const {
 
     const auto& audio = this->getScene ().getAudioContext ();
     const auto* hrtf = audio.getHrtf ();
-    const AppliedOutput applied { voice.streamId, hrtf, this->sourceParams (voice) };
+    const AppliedOutput applied { voice.streamId, hrtf, this->sourceParams (voice), this->outputGains (voice) };
 
     if (voice.applied.streamId == applied.streamId && voice.applied.hrtf == applied.hrtf
-	&& voice.applied.source == applied.source) {
+	&& voice.applied.source == applied.source && voice.applied.gains == applied.gains) {
 	return;
     }
 
@@ -564,10 +545,8 @@ void CSound::applyOutput (const Voice& voice) const {
 	return;
     }
 
-    const glm::vec2 gains = this->outputGains (voice);
-
     audio.setStreamHrtf (voice.streamId, nullptr);
-    audio.setStreamGains (voice.streamId, gains.x, gains.y);
+    audio.setStreamGains (voice.streamId, applied.gains.x, applied.gains.y, applied.gains.z);
 }
 
 void CSound::applyOutput () const {

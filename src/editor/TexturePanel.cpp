@@ -57,12 +57,26 @@ TexturePanel::TexturePanel (QWidget* parent) : QWidget (parent) {
 
     advanced->setStyleSheet ("font-size: 16px; padding-top: 8px;");
     column->addWidget (advanced);
-    m_clamp = new QCheckBox ("Clamp UVs");
+    m_clamp = new QComboBox;
+    m_clamp->setObjectName ("clampmode");
+    m_mirrorU = new QCheckBox ("Mirror U");
+    m_mirrorU->setObjectName ("mirroru");
+    m_mirrorV = new QCheckBox ("Mirror V");
+    m_mirrorV->setObjectName ("mirrorv");
+
+    for (const auto& [value, label] : { std::pair { "", "None" }, std::pair { "clampuvs", "Clamp UV" },
+					std::pair { "clampu", "Clamp U" }, std::pair { "clampv", "Clamp V" } }) {
+	m_clamp->addItem (label, QString (value));
+    }
+
     m_mipmaps = new QCheckBox ("Mipmaps");
     m_point = new QCheckBox ("Point filter");
-    column->addWidget (m_clamp);
-    column->addWidget (m_mipmaps);
     column->addWidget (m_point);
+    column->addWidget (m_mipmaps);
+    column->addWidget (new QLabel ("Clamp UVs"));
+    column->addWidget (m_clamp);
+    column->addWidget (m_mirrorU);
+    column->addWidget (m_mirrorV);
 
     auto* exported = new QPushButton (Icons::icon ("file-export", Colours::text, 12), " Export Texture File");
     auto* replaced = new QPushButton (Icons::icon ("image", Colours::text, 12, true), " Replace Texture");
@@ -90,12 +104,15 @@ TexturePanel::TexturePanel (QWidget* parent) : QWidget (parent) {
 
     const auto changed = [this] {
 	if (!m_filling) {
+	    lockMirrors ();
 	    emit optionsChanged ();
 	}
     };
 
     connect (m_format, &QComboBox::activated, this, changed);
-    connect (m_clamp, &QCheckBox::toggled, this, changed);
+    connect (m_clamp, &QComboBox::activated, this, changed);
+    connect (m_mirrorU, &QCheckBox::toggled, this, changed);
+    connect (m_mirrorV, &QCheckBox::toggled, this, changed);
     connect (m_mipmaps, &QCheckBox::toggled, this, changed);
     connect (m_point, &QCheckBox::toggled, this, changed);
 }
@@ -126,29 +143,57 @@ void TexturePanel::setTexture (
 	);
     }
 
-    m_format->setCurrentIndex (std::max (0, m_format->findData (static_cast<int> (info.encoding))));
-    m_clamp->setChecked (info.clampUvs);
+    // formats the importer does not offer: changing another setting keeps them
+    for (const auto& [encoding, name] : { std::pair { TextureEncoding::Bc7, "High Quality - Compressed (BC7)" },
+					  std::pair { TextureEncoding::Dxt3, "Compressed (DXT3)" } }) {
+	if (info.encoding == encoding) {
+	    m_format->addItem (name, static_cast<int> (encoding));
+	}
+    }
+
+    m_format->setCurrentIndex (m_format->findData (static_cast<int> (info.encoding)));
+
+    const bool both = info.clampUvs || (info.clampU && info.clampV);
+
+    m_clamp->setCurrentIndex (m_clamp->findData (QString (
+	both              ? "clampuvs"
+	    : info.clampU ? "clampu"
+	    : info.clampV ? "clampv"
+			  : ""
+    )));
+    m_mirrorU->setChecked (info.mirrorU);
+    m_mirrorV->setChecked (info.mirrorV);
     m_mipmaps->setChecked (info.mipmaps > 1);
     m_point->setChecked (info.pointFilter);
 
-    const bool editable = info.writable && !info.animated;
-
-    m_format->setEnabled (editable);
-    m_clamp->setEnabled (editable);
-    m_mipmaps->setEnabled (editable);
-    m_point->setEnabled (editable);
+    m_editable = info.writable && !info.animated;
+    m_format->setEnabled (m_editable);
+    m_clamp->setEnabled (m_editable);
+    m_mipmaps->setEnabled (m_editable);
+    m_point->setEnabled (m_editable);
+    lockMirrors ();
     m_filling = false;
 }
 
-WallpaperEngine::Editor::TextureOptions TexturePanel::options () const {
-    WallpaperEngine::Editor::TextureOptions options;
+void TexturePanel::lockMirrors () {
+    const QString clamp = m_clamp->currentData ().toString ();
 
+    m_mirrorU->setEnabled (m_editable && clamp != "clampuvs" && clamp != "clampu");
+    m_mirrorV->setEnabled (m_editable && clamp != "clampuvs" && clamp != "clampv");
+}
+
+void TexturePanel::apply (WallpaperEngine::Editor::TextureOptions& options) const {
     options.encoding = static_cast<TextureEncoding> (m_format->currentData ().toInt ());
     options.mipmaps = m_mipmaps->isChecked ();
-    options.clampUvs = m_clamp->isChecked ();
-    options.pointFilter = m_point->isChecked ();
 
-    return options;
+    const QString clamp = m_clamp->currentData ().toString ();
+
+    options.clampUvs = clamp == "clampuvs";
+    options.clampU = clamp == "clampu";
+    options.clampV = clamp == "clampv";
+    options.mirrorU = m_mirrorU->isChecked ();
+    options.mirrorV = m_mirrorV->isChecked ();
+    options.pointFilter = m_point->isChecked ();
 }
 
 void TexturePanel::setDuplicateEnabled (bool on) { m_duplicate->setEnabled (on); }

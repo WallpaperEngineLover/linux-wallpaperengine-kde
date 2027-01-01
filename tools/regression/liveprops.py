@@ -15,6 +15,7 @@ went. Results go to <out>/results.json and a summary is printed.
 """
 
 import argparse
+import atexit
 import concurrent.futures
 import hashlib
 import json
@@ -75,8 +76,19 @@ def available_memory_gb ():
     return 0.0
 
 
+def started_here (pid):
+    """Whether this script is among the parents of the process, the engines of others are none of its business."""
+    while pid > 1:
+        if pid == os.getpid ():
+            return True
+        with open (f'/proc/{pid}/stat') as f:
+            pid = int (f.read ().rsplit (')', 1)[1].split ()[1])
+
+    return False
+
+
 def engine_processes (binary_name):
-    """(pid, rss in GB, command line) of every running engine started from this binary."""
+    """(pid, rss in GB, command line) of every engine this run started from the binary."""
     found = []
 
     for pid in os.listdir ('/proc'):
@@ -85,7 +97,7 @@ def engine_processes (binary_name):
         try:
             with open (f'/proc/{pid}/cmdline', 'rb') as f:
                 command = f.read ().split (b'\0')
-            if not command or Path (command[0].decode (errors = 'replace')).name != binary_name:
+            if not command or Path (command[0].decode (errors = 'replace')).name != binary_name or not started_here (int (pid)):
                 continue
             with open (f'/proc/{pid}/statm') as f:
                 rss = int (f.read ().split ()[1]) * os.sysconf ('SC_PAGE_SIZE') / 1024 ** 3
@@ -151,8 +163,9 @@ def main ():
     parser.add_argument ('--workshop', type = Path, default = regress.env_path ('LWE_WORKSHOP_DIR', regress.DEFAULT_WORKSHOP))
     parser.add_argument ('--assets', type = Path, default = regress.env_path ('LWE_ASSETS_DIR', regress.DEFAULT_ASSETS))
     parser.add_argument ('--ids', nargs = '*')
-    parser.add_argument ('--gpu', nargs = '?', const = 'auto', metavar = 'RENDER_NODE')
-    parser.add_argument ('--jobs', type = int, default = 4)
+    parser.add_argument ('--gpu', nargs = '?', const = 'auto', default = 'auto', metavar = 'RENDER_NODE',
+                         help = 'the /dev/dri/renderD* node to render on, there is no software path here')
+    parser.add_argument ('--jobs', type = int, default = 3)
     parser.add_argument ('--memory-limit', type = float, default = 4, help = 'GB of data per engine (RLIMIT_DATA)')
     parser.add_argument ('--min-available', type = float, default = 6,
                          help = 'GB of available memory below which the biggest engine is killed')
@@ -173,6 +186,10 @@ def main ():
     args.out.mkdir (parents = True, exist_ok = True)
     preload = regress.build_shims (args.out)
     todo = list (cases (args.workshop, set (args.ids or [])))
+
+    if not todo:
+        sys.exit ('no user properties found')
+
     stop_watchdog = threading.Event ()
     threading.Thread (
         target = watchdog, args = (args.binary.name, args.min_available, args.out / 'memory.log', stop_watchdog),
@@ -182,13 +199,11 @@ def main ():
     # one bus for the run, dbus-run-session per render left engines unreaped
     bus = subprocess.Popen (['dbus-daemon', '--session', '--nofork', '--print-address', '--address',
                              f'unix:path={args.out}/bus'], stdout = subprocess.PIPE, stdin = subprocess.DEVNULL, text = True)
+    atexit.register (bus.kill)
     address = bus.stdout.readline ().strip ()
 
     def private_env ():
         return dict (regress.render_env (args, preload, None), DBUS_SESSION_BUS_ADDRESS = address)
-
-    if not todo:
-        sys.exit ('no user properties found')
 
     def base (folder):
         target = args.out / folder.name
@@ -209,6 +224,9 @@ def main ():
         launched = target / f'{safe}.launch.png'
         live = target / f'{safe}.live.png'
         control = target / f'{safe}.control'
+        # pictures of an earlier run in this folder would pass for the ones of this one
+        launched.unlink (missing_ok = True)
+        live.unlink (missing_ok = True)
         control.write_text (f'property={name}={value}\n')
 
         regress.render_once (args, env, folder, launched, target / f'{safe}.launch.txt', [f'{name}={value}'])
@@ -230,8 +248,8 @@ def main ():
             return result
 
         default = base (folder)
-        result['effect'] = round (regress.changed_fraction (default, launched, args.threshold), 3) if default.exists () else None
-        result['difference'] = round (regress.changed_fraction (launched, live, args.threshold), 3)
+        result['effect'] = round (100 * regress.changed_fraction (default, launched, args.threshold), 3) if default.exists () else None
+        result['difference'] = round (100 * regress.changed_fraction (launched, live, args.threshold), 3)
         result['status'] = 'match' if result['difference'] <= args.tolerance else 'DIFFERENT'
 
         if result['effect'] is not None and result['effect'] <= args.tolerance and result['status'] == 'match':
@@ -239,8 +257,13 @@ def main ():
 
         return result
 
+    folders = sorted ({case[0] for case in todo})
+
+    for folder in folders:
+        (args.out / folder.name / 'default.png').unlink (missing_ok = True)
+
     with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
-        list (pool.map (base, sorted ({case[0] for case in todo})))
+        list (pool.map (base, folders))
 
     results = []
 
@@ -255,10 +278,13 @@ def main ():
     stop_watchdog.set ()
     (args.out / 'results.json').write_text (json.dumps (results, ensure_ascii = False, indent = 1))
     different = [r for r in results if r['status'] == 'DIFFERENT']
-    print (f'\n{len (results)} properties, {len (different)} different:')
+    failed = [r for r in results if r['status'] == 'render failed']
+    print (f'\n{len (results)} properties, {len (failed)} not rendered, {len (different)} different:')
 
     for r in different:
         print (f'  {r["id"]} {r["property"]} ({r["type"]}) effect={r.get ("effect")} diff={r["difference"]} mode={r["mode"]}')
+
+    sys.exit (1 if different or failed else 0)
 
 
 if __name__ == '__main__':

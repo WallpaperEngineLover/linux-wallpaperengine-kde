@@ -203,14 +203,9 @@ std::optional<std::vector<uint8_t>> CoverDownloader::download (Job& job) {
 
     std::vector<uint8_t> bytes;
     uint8_t chunk[16 * 1024];
+    int count = 0;
 
-    while (true) {
-	const int count = avio_read (io, chunk, sizeof (chunk));
-
-	if (count <= 0) {
-	    break;
-	}
-
+    while ((count = avio_read (io, chunk, sizeof (chunk))) > 0) {
 	bytes.insert (bytes.end (), chunk, chunk + count);
 
 	if (bytes.size () > MAX_COVER_BYTES) {
@@ -220,6 +215,15 @@ std::optional<std::vector<uint8_t>> CoverDownloader::download (Job& job) {
     }
 
     avio_closep (&io);
+
+    // the connection broke or took too long: half a JPEG still decodes and would stay in the cache
+    if (count < 0 && count != AVERROR_EOF) {
+	if (!job.cancelled) {
+	    sLog.error ("The cover art ", job.url, " did not arrive whole (FFmpeg error ", count, ")");
+	}
+
+	return std::nullopt;
+    }
 
     return bytes;
 }

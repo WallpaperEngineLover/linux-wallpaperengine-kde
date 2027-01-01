@@ -207,14 +207,25 @@ add_library(msdfgen-core STATIC ${MSDFGEN_CORE_SOURCES})
 target_include_directories(msdfgen-core PUBLIC src/External/msdfgen)
 # an empty export macro makes base.h skip the msdfgen-config.h its CMake project would generate
 target_compile_definitions(msdfgen-core PUBLIC "MSDFGEN_PUBLIC=")
-# IJG libjpeg 9c's decoder: Wallpaper Engine decodes JPEGs with FreeImage's copy of it, whose chroma upsampling (in the
-# scaled IDCT) neither libjpeg-turbo nor stb have. Its jpeg_* names stay hidden: the system libjpeg that mpv or ffmpeg
-# load into the same process has the same names with another ABI
-file(GLOB LWE_JPEG9_SOURCES src/External/libjpeg9/*.c)
-add_library(lwe-jpeg9 STATIC ${LWE_JPEG9_SOURCES})
-set_target_properties(lwe-jpeg9 PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-target_include_directories(lwe-jpeg9 PUBLIC src/External/libjpeg9)
-target_compile_options(lwe-jpeg9 PRIVATE -w)
+# IJG libjpeg 10, the one Wallpaper Engine 2.9's FreeImage carries: it decodes JPEGs with its chroma upsampling (in the
+# scaled IDCT) that neither libjpeg-turbo nor stb have, and the texture compiler's JPEG levels are saved with its
+# encoder (frequency ordered Huffman tables since 9d). Its jpeg_* names stay hidden: the system libjpeg that mpv or
+# ffmpeg load into the same process has the same names with another ABI
+file(GLOB LWE_JPEG_SOURCES src/External/libjpeg/*.c)
+add_library(lwe-jpeg STATIC ${LWE_JPEG_SOURCES})
+set_target_properties(lwe-jpeg PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_include_directories(lwe-jpeg PUBLIC src/External/libjpeg)
+target_compile_options(lwe-jpeg PRIVATE -w)
+
+# zlib 1.2.11 (the deflate half), the zlib FreeImage 3.18 writes PNG with: the texture compiler's PNG levels come out
+# byte for byte like the original's only with it (the system's zlib-ng packs differently); Z_PREFIX keeps its names
+# apart from the system zlib the rest links
+file(GLOB LWE_ZLIB1211_SOURCES src/External/zlib1211/*.c)
+add_library(lwe-zlib1211 STATIC ${LWE_ZLIB1211_SOURCES})
+set_target_properties(lwe-zlib1211 PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_definitions(lwe-zlib1211 PRIVATE Z_PREFIX)
+target_include_directories(lwe-zlib1211 INTERFACE src/External)
+target_compile_options(lwe-zlib1211 PRIVATE -w)
 add_subdirectory(src/External/argparse argparse)
 if(BUILD_TESTING)
     add_subdirectory(src/External/Catch2)
@@ -484,6 +495,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Application/WallpaperApplication.h
     src/WallpaperEngine/Application/HotswapRequest.cpp
     src/WallpaperEngine/Application/HotswapRequest.h
+    src/WallpaperEngine/Application/DayNight.cpp
+    src/WallpaperEngine/Application/DayNight.h
     src/WallpaperEngine/Application/PlaylistSchedule.cpp
     src/WallpaperEngine/Application/PlaylistSchedule.h
 
@@ -537,6 +550,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Audio/AudioStream.cpp
     src/WallpaperEngine/Audio/AudioStream.h
     src/WallpaperEngine/Audio/Hrtf.cpp
+    src/WallpaperEngine/Audio/Spatializer.cpp
     src/WallpaperEngine/Audio/Hrtf.h
 
     src/WallpaperEngine/Input/InputContext.cpp
@@ -591,6 +605,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Shaders/Shader.cpp
     src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
     src/WallpaperEngine/Render/Shaders/ShaderUnit.h
+    src/WallpaperEngine/Render/Shaders/ClusteredLighting.cpp
+    src/WallpaperEngine/Render/Shaders/ClusteredLighting.h
     src/WallpaperEngine/Render/Shaders/ShaderDump.h
     src/WallpaperEngine/Render/Shaders/ConditionalDirectives.cpp
     src/WallpaperEngine/Render/Shaders/ConditionalDirectives.h
@@ -627,6 +643,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/RenderContextWeTransition.cpp
     src/WallpaperEngine/Render/FrameClock.h
     src/WallpaperEngine/Render/GlStateScope.h
+    src/WallpaperEngine/Render/RenderTarget.h
     src/WallpaperEngine/Render/WeTransitions.h
     src/WallpaperEngine/Render/WeTransitions.cpp
     src/WallpaperEngine/Render/WeTransitionShaders.cpp
@@ -675,12 +692,24 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Editor/SceneDocument.cpp
     src/WallpaperEngine/Editor/UnusedAssets.h
     src/WallpaperEngine/Editor/UnusedAssets.cpp
+    src/WallpaperEngine/Editor/UserProperty.h
+    src/WallpaperEngine/Editor/UserProperty.cpp
     src/WallpaperEngine/Editor/TextureCompiler.h
     src/WallpaperEngine/Editor/TextureCompiler.cpp
+    src/WallpaperEngine/Editor/FreeImageJpeg.cpp
+    src/WallpaperEngine/Editor/FreeImagePng.cpp
     src/WallpaperEngine/Editor/PackageWriter.h
     src/WallpaperEngine/Editor/PackageWriter.cpp
     src/WallpaperEngine/Editor/PuppetCompiler.h
     src/WallpaperEngine/Editor/PuppetCompiler.cpp
+    src/WallpaperEngine/Editor/PuppetFile.h
+    src/WallpaperEngine/Editor/PuppetSplice.h
+    src/WallpaperEngine/Editor/PuppetFile.cpp
+    src/WallpaperEngine/Editor/PuppetSplice.cpp
+    src/WallpaperEngine/Editor/AppearanceEdit.h
+    src/WallpaperEngine/Editor/AppearanceEdit.cpp
+    src/WallpaperEngine/Editor/PuppetAppearances.h
+    src/WallpaperEngine/Editor/PuppetAppearances.cpp
     src/WallpaperEngine/Editor/PuppetAttachments.cpp
     src/WallpaperEngine/Editor/AutoMesh.h
     src/WallpaperEngine/Editor/AutoMesh.cpp
@@ -688,14 +717,68 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Editor/AutoWeights.cpp
     src/WallpaperEngine/Editor/PuppetDepth.h
     src/WallpaperEngine/Editor/PuppetDepth.cpp
+    src/WallpaperEngine/Editor/PuppetMesh.h
+    src/WallpaperEngine/Editor/PuppetMesh.cpp
+    src/WallpaperEngine/Editor/PuppetMotion.h
+    src/WallpaperEngine/Editor/PuppetMotion.cpp
     src/WallpaperEngine/Editor/PuppetView.h
     src/WallpaperEngine/Editor/PuppetView.cpp
     src/WallpaperEngine/Editor/ProjectBuilder.h
     src/WallpaperEngine/Editor/ProjectBuilder.cpp
+    src/WallpaperEngine/Editor/ModelFeatures.h
+    src/WallpaperEngine/Editor/ModelFeatures.cpp
+    src/WallpaperEngine/Editor/EmbeddedTextures.h
+    src/WallpaperEngine/Editor/EmbeddedTextures.cpp
     src/WallpaperEngine/Editor/ObjectTemplates.h
+    src/WallpaperEngine/Editor/DropPlace.h
+    src/WallpaperEngine/Editor/DropPlace.cpp
+    src/WallpaperEngine/Editor/SceneView.h
+    src/WallpaperEngine/Editor/SceneView.cpp
     src/WallpaperEngine/Editor/ObjectTemplates.cpp
+    src/WallpaperEngine/Editor/PropertyTranslations.h
+    src/WallpaperEngine/Editor/PropertyTranslations.cpp
+    src/WallpaperEngine/Editor/CustomEffect.h
+    src/WallpaperEngine/Editor/CustomEffect.cpp
+    src/WallpaperEngine/Editor/PropertyBinding.h
+    src/WallpaperEngine/Editor/PropertyBinding.cpp
+    src/WallpaperEngine/Editor/SceneMotion.h
+    src/WallpaperEngine/Editor/SceneMotion.cpp
+    src/WallpaperEngine/Editor/ShaderSnippets.h
+    src/WallpaperEngine/Editor/ShaderSnippets.cpp
+    src/WallpaperEngine/Editor/ScriptSnippets.h
+    src/WallpaperEngine/Editor/ScriptSnippets.cpp
+    src/WallpaperEngine/Editor/ScriptNumber.h
     src/WallpaperEngine/Editor/AssetJson.h
     src/WallpaperEngine/Editor/AssetJson.cpp
+    src/WallpaperEngine/Editor/PanelSchema.cpp
+    src/WallpaperEngine/Editor/PathEdit.cpp
+    src/WallpaperEngine/Editor/OnnxModel.h
+    src/WallpaperEngine/Editor/OnnxModel.cpp
+    src/WallpaperEngine/Editor/ImageOps.h
+    src/WallpaperEngine/Editor/ImageOps.cpp
+    src/WallpaperEngine/Editor/AiSeparation.h
+    src/WallpaperEngine/Editor/AiSeparation.cpp
+    src/WallpaperEngine/Editor/PictureMaps.h
+    src/WallpaperEngine/Editor/PictureMaps.cpp
+    src/WallpaperEngine/Editor/FogGround.h
+    src/WallpaperEngine/Editor/FogGround.cpp
+    src/WallpaperEngine/Editor/FogSurface.h
+    src/WallpaperEngine/Editor/FogSurface.cpp
+    src/WallpaperEngine/Editor/FogRelief.cpp
+    src/WallpaperEngine/Editor/FogRemesh.cpp
+    src/WallpaperEngine/Editor/FogDistances.cpp
+    src/WallpaperEngine/Editor/GroundMesh.h
+    src/WallpaperEngine/Editor/GroundMesh.cpp
+    src/WallpaperEngine/Editor/SweepTriangulation.h
+    src/WallpaperEngine/Editor/SweepTriangulation.cpp
+    src/WallpaperEngine/Editor/PsdDocument.h
+    src/WallpaperEngine/Editor/PsdDocument.cpp
+    src/WallpaperEngine/Editor/PsdPuppet.h
+    src/WallpaperEngine/Editor/PsdPuppet.cpp
+    src/WallpaperEngine/Editor/QuickEffects.h
+    src/WallpaperEngine/Editor/QuickEffects.cpp
+    src/WallpaperEngine/Editor/TimelineEdit.h
+    src/WallpaperEngine/Editor/TimelineEdit.cpp
     src/WallpaperEngine/Editor/EffectPackager.h
     src/WallpaperEngine/Editor/EffectPackager.cpp
     src/WallpaperEngine/Editor/MaterialSchema.h
@@ -718,6 +801,12 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Editor/ForegroundSeparation.cpp
     src/WallpaperEngine/Editor/CharacterSheet.h
     src/WallpaperEngine/Editor/CharacterSheet.cpp
+    src/WallpaperEngine/Editor/ExrFile.h
+    src/WallpaperEngine/Editor/ExrFile.cpp
+    src/WallpaperEngine/Editor/SheetDepth.h
+    src/WallpaperEngine/Editor/SheetDepth.cpp
+    src/WallpaperEngine/Editor/SheetPuppet.h
+    src/WallpaperEngine/Editor/SheetPuppet.cpp
     src/WallpaperEngine/Editor/TextureChannels.h
     src/WallpaperEngine/Editor/TextureChannels.cpp
     src/WallpaperEngine/Editor/ModelCompiler.h
@@ -735,6 +824,12 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Editor/UcrtMath.h
     src/WallpaperEngine/Editor/SkeletalModel.h
     src/WallpaperEngine/Editor/SkeletalModel.cpp
+    src/WallpaperEngine/Editor/AnimationGraphWriter.h
+    src/WallpaperEngine/Editor/AnimationGraphWriter.cpp
+    src/WallpaperEngine/Editor/BlendPlane.h
+    src/WallpaperEngine/Editor/BlendPlane.cpp
+    src/WallpaperEngine/Editor/GraphRoute.h
+    src/WallpaperEngine/Editor/GraphRoute.cpp
     src/WallpaperEngine/Editor/SkeletalIkPreview.h
     src/WallpaperEngine/Editor/SkeletalIkPreview.cpp
     src/WallpaperEngine/Editor/IkSections.h
@@ -767,10 +862,18 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/DepthRange.cpp
     src/WallpaperEngine/Render/Camera.h
     src/WallpaperEngine/Render/Camera.cpp
+    src/WallpaperEngine/Render/PathCurve.cpp
+    src/WallpaperEngine/Render/PathCurve.h
+    src/WallpaperEngine/Render/PathRibbon.cpp
+    src/WallpaperEngine/Render/Objects/PathRibbonMesh.cpp
+    src/WallpaperEngine/Render/PathRibbon.h
+    src/WallpaperEngine/Render/PathText.cpp
+    src/WallpaperEngine/Render/PathText.h
     src/WallpaperEngine/Render/CObject.h
     src/WallpaperEngine/Render/CObject.cpp
     src/WallpaperEngine/Render/CTexture.cpp
     src/WallpaperEngine/Render/CTexture.h
+    src/WallpaperEngine/Render/TextureWrap.h
     src/WallpaperEngine/Render/AlbumTexture.h
     src/WallpaperEngine/Render/AlbumTexture.cpp
     src/WallpaperEngine/Render/MissingTexture.h
@@ -782,6 +885,9 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Objects/CImage.h
     src/WallpaperEngine/Render/Objects/CImage.cpp
     src/WallpaperEngine/Render/Objects/CImagePuppet.cpp
+    src/WallpaperEngine/Render/Objects/CImagePuppetShadow.cpp
+    src/WallpaperEngine/Render/Objects/ParticleMeshCollision.cpp
+    src/WallpaperEngine/Render/Objects/ParticleSphereCollision.cpp
     src/WallpaperEngine/Render/Objects/PuppetClipping.h
     src/WallpaperEngine/Render/Objects/PuppetClipping.cpp
     src/WallpaperEngine/Render/Objects/PuppetMeshFile.h
@@ -792,7 +898,9 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Objects/PuppetPhysics.cpp
     src/WallpaperEngine/Render/Objects/PuppetRootMotion.h
     src/WallpaperEngine/Render/Objects/PuppetRootMotion.cpp
+    src/WallpaperEngine/Render/Objects/PuppetStateMachine.cpp
     src/WallpaperEngine/Render/Objects/PuppetRig.h
+    src/WallpaperEngine/Render/Objects/PuppetStateMachine.h
     src/WallpaperEngine/Render/Objects/PuppetRig.cpp
     src/WallpaperEngine/Render/Objects/CSound.h
     src/WallpaperEngine/Render/Objects/CSound.cpp
@@ -804,6 +912,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/Objects/CParticle.h
     src/WallpaperEngine/Render/Objects/CParticle.cpp
     src/WallpaperEngine/Render/Objects/CParticleOperators.cpp
+    src/WallpaperEngine/Render/Objects/CParticlePaths.cpp
     src/WallpaperEngine/Render/Objects/CParticleRender.cpp
     src/WallpaperEngine/Render/Objects/CText.h
     src/WallpaperEngine/Render/Objects/CText.cpp
@@ -821,10 +930,19 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Render/FrameMaterial.cpp
     src/WallpaperEngine/Render/ShadowMapping.h
     src/WallpaperEngine/Render/ShadowMapping.cpp
+    src/WallpaperEngine/Render/DepthResolve.cpp
+    src/WallpaperEngine/Render/EditorDrawPass.h
+    src/WallpaperEngine/Render/EditorDrawPass.cpp
+    src/WallpaperEngine/Render/EditorDrawing.h
+    src/WallpaperEngine/Render/EditorDrawing.cpp
+    src/WallpaperEngine/Render/Ssao.cpp
+    src/WallpaperEngine/Render/Ssao.h
     src/WallpaperEngine/Render/ModelData.h
     src/WallpaperEngine/Render/ModelData.cpp
     src/WallpaperEngine/Render/Objects/CMesh.h
     src/WallpaperEngine/Render/Objects/CMesh.cpp
+    src/WallpaperEngine/Render/Objects/SpriteLayer.cpp
+    src/WallpaperEngine/Render/Objects/SpriteLayer.h
 
     src/WallpaperEngine/Render/CFBO.h
     src/WallpaperEngine/Render/CFBO.cpp
@@ -865,9 +983,13 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Model/Types.h
     src/WallpaperEngine/Data/Model/Project.h
     src/WallpaperEngine/Data/Model/ImageAdjustments.h
+    src/WallpaperEngine/Data/Model/WallpaperOverrides.h
+    src/WallpaperEngine/Data/Model/WallpaperOverrides.cpp
     src/WallpaperEngine/Data/Model/Wallpaper.h
     src/WallpaperEngine/Data/Model/Alignment.h
     src/WallpaperEngine/Data/Model/Object.h
+    src/WallpaperEngine/Data/Model/Path.h
+    src/WallpaperEngine/Data/Model/ObjectIds.h
     src/WallpaperEngine/Data/Model/Material.h
     src/WallpaperEngine/Data/Model/Effect.h
     src/WallpaperEngine/Data/Model/Model.h
@@ -875,6 +997,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Model/DynamicValue.h
     src/WallpaperEngine/Data/Model/DynamicValue.cpp
     src/WallpaperEngine/Data/Model/Effect.cpp
+    src/WallpaperEngine/Data/Model/Path.cpp
+    src/WallpaperEngine/Data/Model/ObjectIds.cpp
     src/WallpaperEngine/Data/Model/PropertyAnimation.h
     src/WallpaperEngine/Data/Model/Property.h
     src/WallpaperEngine/Data/Utils/TypeCaster.h
@@ -883,6 +1007,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Utils/MemoryStream.h
     src/WallpaperEngine/Data/Utils/SFINAE.h
     src/WallpaperEngine/Data/Utils/Fnv1a.h
+    src/WallpaperEngine/Data/Utils/JsonDepth.h
     src/WallpaperEngine/Data/Parsers/DynamicValueParser.h
     src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
     src/WallpaperEngine/Data/Parsers/EffectParser.cpp
@@ -896,6 +1021,7 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Parsers/UserSettingParser.cpp
     src/WallpaperEngine/Data/Parsers/UserSettingParser.h
     src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+    src/WallpaperEngine/Data/Parsers/PathParser.cpp
     src/WallpaperEngine/Data/Parsers/ObjectParser.h
     src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
     src/WallpaperEngine/Data/Parsers/MaterialParser.h
@@ -932,6 +1058,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Scripting/JS.cpp
     src/WallpaperEngine/Scripting/ConsoleObject.h
     src/WallpaperEngine/Scripting/ConsoleObject.cpp
+    src/WallpaperEngine/Scripting/EditorDrawObject.h
+    src/WallpaperEngine/Scripting/EditorDrawObject.cpp
     src/WallpaperEngine/Scripting/LocalStorage.h
     src/WallpaperEngine/Scripting/LocalStorage.cpp
     src/WallpaperEngine/Scripting/LocalStorageObject.h
@@ -964,7 +1092,18 @@ if(BUILD_TESTING)
 
         ${COMMON_SOURCES}
 
+        src/WallpaperEngine/Testing/Cases/CallStack.cpp
+        src/WallpaperEngine/Testing/Cases/SoundDevice.cpp
         src/WallpaperEngine/Testing/Cases/CreateLayerPaths.cpp
+        src/WallpaperEngine/Testing/Cases/DropPlace.cpp
+        src/WallpaperEngine/Testing/Cases/SceneView.cpp
+        src/WallpaperEngine/Testing/Cases/ScriptSnippets.cpp
+        src/WallpaperEngine/Testing/Cases/CustomEffect.cpp
+        src/WallpaperEngine/Testing/Cases/SceneMotion.cpp
+        src/WallpaperEngine/Testing/Cases/PropertyBinding.cpp
+        src/WallpaperEngine/Testing/Cases/ShaderSnippets.cpp
+        src/WallpaperEngine/Testing/Cases/PropertyTranslations.cpp
+        src/WallpaperEngine/Testing/Cases/UserProperty.cpp
         src/WallpaperEngine/Testing/Cases/DmabufChannel.cpp
         src/WallpaperEngine/Testing/Cases/DrawStats.cpp
         src/WallpaperEngine/Testing/Cases/DynamicValueListeners.cpp
@@ -974,6 +1113,7 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/FramePacer.cpp
         src/WallpaperEngine/Testing/Cases/AudioStream.cpp
         src/WallpaperEngine/Testing/Cases/Hrtf.cpp
+        src/WallpaperEngine/Testing/Cases/Spatializer.cpp
         src/WallpaperEngine/Testing/Render/TestingOpenGLDriver.cpp
         src/WallpaperEngine/Testing/Render/TestingOpenGLDriver.h
         src/WallpaperEngine/Testing/Input/TestingMouseInput.cpp
@@ -986,6 +1126,8 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/PropertyParser.cpp
         src/WallpaperEngine/Testing/Cases/SpectrumListeners.cpp
         src/WallpaperEngine/Testing/Cases/SpectrumPipeline.cpp
+        src/WallpaperEngine/Testing/Cases/ParticleMeshCollision.cpp
+        src/WallpaperEngine/Testing/Cases/ParticleSphereCollision.cpp
         src/WallpaperEngine/Testing/Cases/ParticleNoise.cpp
         src/WallpaperEngine/Testing/Cases/ParticleRenderers.cpp
         src/WallpaperEngine/Testing/Cases/UserShortcut.cpp
@@ -993,6 +1135,15 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/ScalingModes.cpp
         src/WallpaperEngine/Testing/Cases/StillImageFrame.cpp
         src/WallpaperEngine/Testing/Cases/CornerColor.cpp
+        src/WallpaperEngine/Testing/Cases/GlobalAnimations.cpp
+        src/WallpaperEngine/Testing/Cases/RayBox.cpp
+        src/WallpaperEngine/Testing/Cases/PanelSchema.cpp
+        src/WallpaperEngine/Testing/Cases/PathEdit.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetAppearances.cpp
+        src/WallpaperEngine/Testing/Cases/TimelineEdit.cpp
+        src/WallpaperEngine/Testing/Cases/PsdPuppet.cpp
+        src/WallpaperEngine/Testing/Cases/GroundMesh.cpp
+        src/WallpaperEngine/Testing/Cases/QuickEffects.cpp
         src/WallpaperEngine/Testing/Cases/GnomeSession.cpp
         src/WallpaperEngine/Testing/Cases/JsonVectorParsing.cpp
         src/WallpaperEngine/Testing/Cases/ModuleNamespaceTiming.cpp
@@ -1020,7 +1171,12 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/DirectoryAdapter.cpp
         src/WallpaperEngine/Testing/Cases/ControlFileOwner.cpp
         src/WallpaperEngine/Testing/Cases/HandleTable.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetMesh.cpp
         src/WallpaperEngine/Testing/Cases/PuppetMeshFile.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetMotion.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetFile.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetSplice.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetStateMachine.cpp
         src/WallpaperEngine/Testing/Cases/ScriptLocalStorage.cpp
         src/WallpaperEngine/Testing/Cases/KWinScriptFiles.cpp
         src/WallpaperEngine/Testing/Cases/NumericGuards.cpp
@@ -1037,6 +1193,11 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/AlbumArtworkUpload.cpp
         src/WallpaperEngine/Testing/Cases/SplitLayout.cpp
         src/WallpaperEngine/Testing/Cases/HotswapRequest.cpp
+        src/WallpaperEngine/Testing/Cases/DayNight.cpp
+        src/WallpaperEngine/Testing/Cases/PathCurve.cpp
+        src/WallpaperEngine/Testing/Cases/ObjectIds.cpp
+        src/WallpaperEngine/Testing/Cases/ModelData.cpp
+        src/WallpaperEngine/Testing/Cases/EditorDrawing.cpp
         src/WallpaperEngine/Testing/Cases/PlaylistSchedule.cpp
         src/WallpaperEngine/Testing/Cases/AutomuteDetector.cpp
         src/WallpaperEngine/Testing/Cases/WindowState.cpp
@@ -1044,13 +1205,21 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/ApplicationArguments.cpp
         src/WallpaperEngine/Testing/Cases/PuppetClipClock.cpp
         src/WallpaperEngine/Testing/Cases/PuppetIK.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetPhysics.cpp
+        src/WallpaperEngine/Testing/Cases/PuppetRootMotion.cpp
         src/WallpaperEngine/Testing/Cases/StyledJsonWriter.cpp
         src/WallpaperEngine/Testing/Cases/SceneDocument.cpp
         src/WallpaperEngine/Testing/Cases/UnusedAssets.cpp
+        src/WallpaperEngine/Testing/Cases/SpriteLayer.cpp
         src/WallpaperEngine/Testing/Cases/TextureCompiler.cpp
+        src/WallpaperEngine/Testing/Cases/TextureWrap.cpp
         src/WallpaperEngine/Testing/Cases/PackageWriter.cpp
         src/WallpaperEngine/Testing/Cases/PuppetCompiler.cpp
         src/WallpaperEngine/Testing/Cases/SkeletalModel.cpp
+        src/WallpaperEngine/Testing/Cases/AnimationGraphWriter.cpp
+        src/WallpaperEngine/Testing/Cases/BlendPlane.cpp
+        src/WallpaperEngine/Testing/Cases/GraphRoute.cpp
+        src/WallpaperEngine/Testing/Cases/AssimpPost.cpp
         src/WallpaperEngine/Testing/Cases/AutoMesh.cpp
         src/WallpaperEngine/Testing/Cases/AutoWeights.cpp
         src/WallpaperEngine/Testing/Cases/MaskCoverage.cpp
@@ -1062,6 +1231,7 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/FrameMailbox.cpp
         src/WallpaperEngine/Testing/Cases/SharedHelpers.cpp
         src/WallpaperEngine/Testing/Cases/ProjectBuilder.cpp
+        src/WallpaperEngine/Testing/Cases/ModelFeatures.cpp
         src/WallpaperEngine/Testing/Cases/ObjectTemplates.cpp
         src/WallpaperEngine/Testing/Cases/EffectPackager.cpp
         src/WallpaperEngine/Testing/Cases/MaterialSchema.cpp
@@ -1076,7 +1246,10 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/DxtEncoder.cpp
         src/WallpaperEngine/Testing/Cases/Bc7Encoder.cpp
         src/WallpaperEngine/Testing/Cases/ForegroundSeparation.cpp
+        src/WallpaperEngine/Testing/Cases/AiSeparation.cpp
+        src/WallpaperEngine/Testing/Cases/ScriptReadOnlyAccessors.cpp
         src/WallpaperEngine/Testing/Cases/CharacterSheet.cpp
+        src/WallpaperEngine/Testing/Cases/SheetDepth.cpp
         src/WallpaperEngine/Testing/Cases/TextureChannels.cpp
         src/WallpaperEngine/Testing/Cases/Translator.cpp
         src/WallpaperEngine/Testing/Cases/PropertyCondition.cpp
@@ -1096,6 +1269,13 @@ set_source_files_properties(src/WallpaperEngine/Scripting/LimitedAllocator.cpp P
 # no fused multiply add
 set(LWE_EXACT_FLOAT_SOURCES
     src/WallpaperEngine/Editor/AutoMesh.cpp
+    src/WallpaperEngine/Editor/FogGround.cpp
+    src/WallpaperEngine/Editor/FogSurface.cpp
+    src/WallpaperEngine/Editor/FogRelief.cpp
+    src/WallpaperEngine/Editor/FogRemesh.cpp
+    src/WallpaperEngine/Editor/FogDistances.cpp
+    src/WallpaperEngine/Editor/GroundMesh.cpp
+    src/WallpaperEngine/Editor/SweepTriangulation.cpp
     src/WallpaperEngine/Editor/DxtEncoder.cpp
     src/WallpaperEngine/Editor/Bc7Encoder.cpp
     src/WallpaperEngine/Editor/FbxReader.cpp
@@ -1103,6 +1283,7 @@ set(LWE_EXACT_FLOAT_SOURCES
     src/WallpaperEngine/Editor/FbxSceneImport.cpp
     src/WallpaperEngine/Editor/AssimpPost.cpp
     src/WallpaperEngine/Editor/SkeletalModel.cpp
+    src/WallpaperEngine/Editor/AnimationGraphWriter.cpp
     src/WallpaperEngine/Editor/IkSections.cpp
     src/WallpaperEngine/Editor/ModelCompiler.cpp
 )
@@ -1135,7 +1316,8 @@ target_link_libraries (linux-wallpaperengine-lib PUBLIC
     ${X11_LIBRARIES}
     ${DBUS_LIBRARIES}
     kissfft
-    lwe-jpeg9
+    lwe-jpeg
+    lwe-zlib1211
     glslang
     spirv-cross-core
     spirv-cross-glsl
@@ -1165,7 +1347,8 @@ if (BUILD_TESTING)
         ${X11_LIBRARIES}
         ${DBUS_LIBRARIES}
         kissfft
-        lwe-jpeg9
+        lwe-jpeg
+        lwe-zlib1211
         glslang
         spirv-cross-core
         spirv-cross-glsl
@@ -1180,6 +1363,10 @@ endif()
 # stays the same in reproducible builds)
 set(SHADER_CACHE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/FogVisibility.inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/PointShadowProjection.inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/ClusteredLighting.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/ClusteredLighting.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp)
 set(SHADER_CACHE_ID "")
 foreach(SHADER_CACHE_SOURCE ${SHADER_CACHE_SOURCES})
@@ -1308,6 +1495,8 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/EditorTheme.cpp
         src/editor/EditorWindow.cpp
         src/editor/EditorWindowSmoke.cpp
+        src/editor/EditorWindowMenuCheck.cpp
+        src/editor/EditorWindowPath.cpp
         src/editor/EditorWindowWorkshop.cpp
         src/editor/ExportVideoDialog.cpp
         src/editor/ForegroundSeparationDialog.cpp
@@ -1317,6 +1506,10 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/MaskPaintDialog.cpp
         src/editor/MaterialPanel.cpp
         src/editor/ModelEditorDialog.cpp
+        src/editor/AnimationGraphPage.cpp
+        src/editor/BlendPlaneCanvas.cpp
+        src/editor/MachinePreview.cpp
+        src/editor/StateMachineCanvas.cpp
         src/editor/NewWallpaperDialog.cpp
         src/editor/OpenProjectDialog.cpp
         src/editor/ParticleEditorDialog.cpp
@@ -1326,7 +1519,20 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/PropertyEditors.cpp
         src/editor/PropertyForm.cpp
         src/editor/PuppetSheetDialog.cpp
+        src/editor/PuppetImport.cpp
         src/editor/PuppetWarpDialog.cpp
+        src/editor/AppearancesDialog.cpp
+        src/editor/MeshCanvas.cpp
+        src/editor/TopologyDialog.cpp
+        src/editor/ShapesDialog.cpp
+        src/editor/ClipsDialog.cpp
+        src/editor/TimelineView.cpp
+        src/editor/QuickEffectsDialog.cpp
+        src/editor/EditorWindowBindings.cpp
+        src/editor/EditorWindowTimeline.cpp
+        src/editor/EditorWindowPsd.cpp
+        src/editor/EditorWindowSheet.cpp
+        src/editor/PsdImport.cpp
         src/editor/ShareAssetsDialog.cpp
         src/editor/TexturePanel.cpp
         src/editor/TexturePickerDialog.cpp
@@ -1335,6 +1541,12 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/UserPropertyDialog.cpp
         src/editor/VideoOptimizeDialog.cpp
         src/editor/VideoOptimizer.cpp
+        src/editor/RatingBoxes.h
+        src/editor/RatingBoxes.cpp
+        src/editor/ShaderDialog.h
+        src/editor/ShaderDialog.cpp
+        src/editor/TranslationsDialog.h
+        src/editor/TranslationsDialog.cpp
         src/editor/VideoPanel.cpp
         src/editor/ViewportWidget.cpp
         src/editor/WallpaperPicker.cpp
@@ -1353,6 +1565,8 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/MaskPaintDialog.h
         src/editor/MaterialPanel.h
         src/editor/ModelEditorDialog.h
+        src/editor/AnimationGraphPage.h
+        src/editor/BlendPlaneCanvas.h
         src/editor/NewWallpaperDialog.h
         src/editor/OpenProjectDialog.h
         src/editor/ParticleEditorDialog.h
@@ -1362,7 +1576,16 @@ if(NOT LWE_DISABLE_EDITOR)
         src/editor/PropertyEditors.h
         src/editor/PropertyForm.h
         src/editor/PuppetSheetDialog.h
+        src/editor/PuppetImport.h
         src/editor/PuppetWarpDialog.h
+        src/editor/AppearancesDialog.h
+        src/editor/MeshCanvas.h
+        src/editor/TopologyDialog.h
+        src/editor/ShapesDialog.h
+        src/editor/ClipsDialog.h
+        src/editor/TimelineView.h
+        src/editor/QuickEffectsDialog.h
+        src/editor/PsdImport.h
         src/editor/ShareAssetsDialog.h
         src/editor/TexturePanel.h
         src/editor/TexturePickerDialog.h
@@ -1415,11 +1638,14 @@ endif()
 
 # GNOME 45-48 helper spawned by the Shell extension, static so it also runs on the host for Flatpak
 include(CheckCSourceCompiles)
+include(CMakePushCheckState)
+# RESET: the X11 checks above leave shared libraries in CMAKE_REQUIRED_LIBRARIES, no static link takes those
+cmake_push_check_state(RESET)
 set(CMAKE_REQUIRED_LINK_OPTIONS -static)
-check_c_source_compiles("int main(void) { return 0; }" LWE_CAN_LINK_STATIC)
-unset(CMAKE_REQUIRED_LINK_OPTIONS)
+check_c_source_compiles("int main(void) { return 0; }" LWE_STATIC_HELPER_LINKS)
+cmake_pop_check_state()
 add_executable(linux-wallpaperengine-gnome-helper src/gnome_wayland_helper.c)
-if(LWE_CAN_LINK_STATIC)
+if(LWE_STATIC_HELPER_LINKS)
     target_link_options(linux-wallpaperengine-gnome-helper PRIVATE -static)
 endif()
 set_target_properties(linux-wallpaperengine-gnome-helper PROPERTIES RUNTIME_OUTPUT_DIRECTORY
@@ -1459,8 +1685,7 @@ install(DIRECTORY ${TARGET_OUTPUT_DIRECTORY}/ DESTINATION . USE_SOURCE_PERMISSIO
     PATTERN "spirv-cross" EXCLUDE
     PATTERN "spirv-remap" EXCLUDE
     PATTERN "tests" EXCLUDE
-    PATTERN "lwe-resample-bin" EXCLUDE
-    PATTERN "lwe-sound-bin" EXCLUDE
+    PATTERN "lwe-*-bin" EXCLUDE
 )
 
 # Chromium's sandbox helper only works setuid root. Only root can set that up (as another user the bit would run it as

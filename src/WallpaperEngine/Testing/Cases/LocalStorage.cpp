@@ -12,7 +12,8 @@ using WallpaperEngine::Scripting::LocalStorage;
 
 namespace {
 std::filesystem::path storageDir (const std::string& name) {
-    auto dir = std::filesystem::temp_directory_path () / ("lwe-storage-test-" + std::to_string (getpid ())) / name;
+    static const WallpaperEngine::Testing::TempDir scratch ("lwe-storage-test");
+    auto dir = scratch.root / name;
     std::filesystem::remove_all (dir);
     std::filesystem::create_directories (dir);
     LocalStorage::setDirectory (dir);

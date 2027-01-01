@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "ScriptNumber.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Data/Utils/WordChar.h"
 
@@ -51,11 +52,7 @@ namespace {
 	}
 
 	if (const auto* number = std::get_if<double> (&value.data)) {
-	    if (*number == std::floor (*number) && std::abs (*number) < 1e15) {
-		return std::to_string (static_cast<long long> (*number));
-	    }
-
-	    return std::to_string (*number);
+	    return scriptNumber (*number);
 	}
 
 	if (const auto* list = std::get_if<List> (&value.data)) {
@@ -133,9 +130,32 @@ namespace {
 	}
 
     private:
+	// brackets, signs and ?: are read with a few calls each: a downloaded wallpaper's condition could use up the
+	// stack
+	class Level {
+	public:
+	    explicit Level (int& depth) : m_depth (depth) {
+		if (depth >= DEEPEST) {
+		    throw Failure ("nested too deep");
+		}
+
+		depth++;
+	    }
+	    ~Level () { m_depth--; }
+
+	    Level (const Level&) = delete;
+	    Level& operator= (const Level&) = delete;
+
+	private:
+	    static constexpr int DEEPEST = 256;
+
+	    int& m_depth;
+	};
+
 	const std::string& m_text;
 	const Lookup& m_lookup;
 	size_t m_at = 0;
+	int m_depth = 0;
 
 	[[nodiscard]] char peek () const { return m_at < m_text.size () ? m_text[m_at] : '\0'; }
 
@@ -180,6 +200,7 @@ namespace {
 	}
 
 	Value conditional () {
+	    const Level level (m_depth);
 	    Value test = logicalOr ();
 
 	    if (takeOperator ("?")) {
@@ -312,6 +333,8 @@ namespace {
 	}
 
 	Value unary () {
+	    const Level level (m_depth);
+
 	    if (takeOperator ("!", "=")) {
 		return !truthy (unary ());
 	    }

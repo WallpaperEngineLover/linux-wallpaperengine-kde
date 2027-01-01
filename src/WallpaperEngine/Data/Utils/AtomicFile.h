@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <filesystem>
 #include <initializer_list>
 #include <string>
@@ -21,16 +22,22 @@ namespace WallpaperEngine::Data::Utils {
 inline bool writeFileAtomic (const std::filesystem::path& target, std::initializer_list<std::string_view> chunks) {
     static std::atomic<unsigned> counter = 0;
 
+    const std::string mark = "." + std::to_string (getpid ()) + "." + std::to_string (counter++) + ".tmp";
     std::filesystem::path partial = target;
-    partial += "." + std::to_string (getpid ()) + "." + std::to_string (counter++) + ".tmp";
+    partial += mark;
+
+    // no room behind a name that is as long as names can be
+    if (partial.filename ().native ().size () > NAME_MAX) {
+	partial.replace_filename (mark);
+    }
 
     std::error_code error;
     constexpr int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
-    int fd = ::open (partial.c_str (), flags, 0666);
+    int fd = ::open (partial.c_str (), flags, 0644);
 
     // a leftover of an earlier process with the same pid
     if (fd < 0 && errno == EEXIST && std::filesystem::remove (partial, error)) {
-	fd = ::open (partial.c_str (), flags, 0666);
+	fd = ::open (partial.c_str (), flags, 0644);
     }
 
     if (fd < 0) {

@@ -275,7 +275,7 @@ void CallStack::GetCalls (vector<CallStack::CallInfo>& calls) {
 
     const int BufferSize = 256;
     void* buffer[BufferSize];
-    const int ncalls = backtrace (buffer, sizeof (buffer));
+    const int ncalls = backtrace (buffer, BufferSize);
     char** callstrings = backtrace_symbols (buffer, ncalls);
 
     if (callstrings == nullptr) {

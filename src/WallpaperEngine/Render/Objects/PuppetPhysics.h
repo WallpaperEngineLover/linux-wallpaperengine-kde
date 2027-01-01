@@ -7,7 +7,7 @@
 
 namespace WallpaperEngine::Render::Objects {
 /**
- * Jiggle physics of one puppet bone, read from the JSON after its MDLS record the way wallpaper64.exe 2.8.42
+ * Jiggle physics of one puppet bone, read from the JSON after its MDLS record the way wallpaper64.exe
  * does. Angles are radians, stiffness/friction per second, rest target in bone space.
  */
 struct PuppetBonePhysics {
@@ -47,6 +47,9 @@ struct PuppetBonePhysics {
     [[nodiscard]] bool simulated () const { return (flags & (Rotation | Translation)) != 0; }
 
     static PuppetBonePhysics parse (const std::string& text);
+
+    /** WE 2.9 turns the settings of models made before MDLV0026 into ones that move alike under its new step */
+    void convertFromBefore29 ();
 };
 
 struct PuppetBonePhysicsState {

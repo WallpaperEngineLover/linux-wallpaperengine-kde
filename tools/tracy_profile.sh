@@ -26,6 +26,16 @@ shift 2
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${TRACY_OUT:-/tmp/lwe-$(basename "$ITEM").tracy}"
 LOG="$(mktemp)"
+ENGINE=
+
+stop_engine () {
+    [ -n "$ENGINE" ] || return 0
+    kill -- "-$ENGINE" 2>/dev/null || true
+    wait "$ENGINE" 2>/dev/null || true
+    ENGINE=
+}
+
+trap 'stop_engine; rm -f "$LOG" "$LOG.png"' EXIT
 
 if ss -ltn 2>/dev/null | grep -q ':8086 '; then
     echo "port 8086 is taken, an engine of an earlier run is still alive: kill it by pid (ss -ltnp | grep 8086)" >&2
@@ -33,9 +43,9 @@ if ss -ltn 2>/dev/null | grep -q ':8086 '; then
 fi
 
 # the wait for the client below takes up to 90 s and the capture starts 3 s after it, the engine has to live that long.
-# Its own process group, so stopping it reaches the timeout and the engine below the script as well
+# Its own process group, so stopping it does not reach this script; headless_render.sh ends the engine with itself
 HEADLESS_RENDER_KEEP_RUNNING=1 HEADLESS_RENDER_TIMEOUT=$((SECONDS_TO_CAPTURE + 130)) \
-    setsid "$SCRIPT_DIR/headless_render.sh" "$BINARY" "$(mktemp -u).png" ${LWE_ASSETS_DIR:+--assets-dir "$LWE_ASSETS_DIR"} \
+    setsid "$SCRIPT_DIR/headless_render.sh" "$BINARY" "$LOG.png" ${LWE_ASSETS_DIR:+--assets-dir "$LWE_ASSETS_DIR"} \
     --silent "$@" "$ITEM" > "$LOG" 2>&1 &
 ENGINE=$!
 
@@ -48,12 +58,7 @@ done
 
 sleep 3
 timeout $((SECONDS_TO_CAPTURE + 30)) tracy-capture -o "$OUT" -a 127.0.0.1 -s "$SECONDS_TO_CAPTURE" -f > /dev/null
-kill -- "-$ENGINE" 2>/dev/null || true
-# timeout(1) moves the engine into a process group of its own, which the kill above does not reach
-ENGINE_PID="$(ss -ltnp 'sport = :8086' 2>/dev/null | grep -o 'pid=[0-9]*' | head -n 1 | cut -d= -f2 || true)"
-[ -n "$ENGINE_PID" ] && kill "$ENGINE_PID" 2>/dev/null || true
-wait "$ENGINE" 2>/dev/null || true
-rm -f "$LOG"
+stop_engine
 
 echo "capture: $OUT"
 "$SCRIPT_DIR/tracy_summary.py" "$OUT"

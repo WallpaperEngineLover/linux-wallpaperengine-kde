@@ -259,4 +259,43 @@ std::optional<ChannelAtlas> buildChannelAtlas (
 
     return atlas;
 }
+
+TextureImage channelPicture (
+    const TextureImage& base, const TextureImage& atlas, const std::vector<ChannelElement>& elements, bool alphaWriting
+) {
+    TextureImage picture = base;
+    // a damaged element can lie anywhere, only what is on the picture is walked through
+    const auto pixels = [] (float value, int scale) {
+	return static_cast<int> (std::lround (std::clamp (value * static_cast<float> (scale), -1e6f, 1e6f)));
+    };
+
+    for (const ChannelElement& element : elements) {
+	const int left = pixels (element.posX0, 1), top = base.height - pixels (element.posY0, 1);
+	const int right = std::min (pixels (element.posX1, 1), base.width);
+	const int bottom = std::min (base.height - pixels (element.posY1, 1), base.height);
+	const int u = pixels (element.uvX0, atlas.width), v = pixels (1.0f - element.uvY0, atlas.height);
+
+	for (int toY = std::max (top, 0); toY < bottom; toY++) {
+	    for (int toX = std::max (left, 0); toX < right; toX++) {
+		const int x = toX - left, y = toY - top;
+		const int fromX = u + (element.flipped ? y : x), fromY = v + (element.flipped ? x : y);
+
+		if (fromX < 0 || fromY < 0 || fromX >= atlas.width || fromY >= atlas.height) {
+		    continue;
+		}
+
+		const uint8_t* from = &atlas.rgba[(static_cast<size_t> (fromY) * atlas.width + fromX) * 4];
+		uint8_t* to = &picture.rgba[(static_cast<size_t> (toY) * base.width + toX) * 4];
+
+		if (alphaWriting) {
+		    std::copy_n (from, 4, to);
+		} else if (from[3] != 0) {
+		    std::copy_n (from, 3, to);
+		}
+	    }
+	}
+    }
+
+    return picture;
+}
 }

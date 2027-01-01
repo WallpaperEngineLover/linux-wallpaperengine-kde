@@ -21,6 +21,10 @@ public:
 	Brightness brightness;
 	/** ledextensions64.dll's "reducefps": at most 15 updates a second */
 	bool reduceFps = false;
+	/** devices by name that are never written to, not even to take them over */
+	std::vector<std::string> skipDevices = {};
+	/** devices by name that are switched to black once */
+	std::vector<std::string> offDevices = {};
     };
 
     LedOutput () = default;

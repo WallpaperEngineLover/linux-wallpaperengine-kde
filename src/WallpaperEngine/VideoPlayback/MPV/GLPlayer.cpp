@@ -78,6 +78,8 @@ static void resetUnpackState () {
     glPixelStorei (GL_UNPACK_SKIP_PIXELS, 0);
 }
 
+constexpr auto AUDIO_RETRY_MIN = std::chrono::seconds (2);
+constexpr auto AUDIO_RETRY_MAX = std::chrono::seconds (60);
 constexpr std::uintmax_t WHOLE_FILE_CACHE_LIMIT = 128ull * 1024 * 1024;
 constexpr std::uintmax_t WHOLE_FILE_CACHE_MARGIN = 8ull * 1024 * 1024;
 
@@ -233,6 +235,7 @@ void GLPlayer::setGlobalPause (bool paused) {
 
 void GLPlayer::markUsed () const {
     this->m_lastUsedFrame = s_frame;
+    this->m_idle = false;
 
     // the frame counter only moves while a scene renders, a player paused for going unused can't wait for that
     if (this->m_enginePaused && !this->m_paused && !s_globalPause) {
@@ -240,8 +243,13 @@ void GLPlayer::markUsed () const {
     }
 }
 
+void GLPlayer::setIdle () const {
+    this->m_idle = true;
+    this->applyPause ();
+}
+
 void GLPlayer::applyPause () const {
-    const bool paused = this->m_paused || s_globalPause || fixedStep () > 0.0
+    const bool paused = this->m_paused || this->m_idle || s_globalPause || fixedStep () > 0.0
 	|| this->m_lastUsedFrame + UNUSED_FRAMES_BEFORE_PAUSE < s_frame;
 
     if (this->m_handle == nullptr || paused == this->m_enginePaused) {
@@ -261,10 +269,15 @@ void GLPlayer::advanceFrame () {
 }
 
 void GLPlayer::setLoop (bool loop) {
+    if (this->m_loop == loop) {
+	return;
+    }
+
     this->m_loop = loop;
 
     if (this->m_handle) {
 	setPropertyAsync (this->m_handle, "loop", loop ? "inf" : "no");
+	this->applyLoopPoints ();
     }
 }
 
@@ -273,17 +286,26 @@ static constexpr uint64_t FPS_OBSERVER = 2;
 static constexpr uint64_t POSITION_OBSERVER = 3;
 static constexpr uint64_t WIDTH_OBSERVER = 4;
 static constexpr uint64_t HEIGHT_OBSERVER = 5;
+static constexpr uint64_t AUDIO_OUTPUT_OBSERVER = 6;
+static constexpr uint64_t AUDIO_TRACK_OBSERVER = 7;
 
 // with ab-loop-b unset mpv's own loop restarts the file from 0 instead of going back to A, so an open end is a B
 // past the end of any video
-static std::pair<std::string, std::string> abLoopPoints (const VideoSegments& segments) {
-    if (segments.empty ()) {
+static std::pair<std::string, std::string> abLoopPoints (const VideoSegments& segments, const bool loop) {
+    if (segments.empty () || !loop) {
 	return { "no", "no" };
     }
 
     const auto& end = segments.back ().end;
 
     return { std::to_string (segments.front ().start), end.has_value () ? std::to_string (*end) : "1e9" };
+}
+
+void GLPlayer::applyLoopPoints () const {
+    const auto [a, b] = abLoopPoints (this->m_segments, this->m_loop);
+
+    setPropertyAsync (this->m_handle, "ab-loop-a", a.c_str ());
+    setPropertyAsync (this->m_handle, "ab-loop-b", b.c_str ());
 }
 
 void GLPlayer::setSegments (const VideoSegments& segments) {
@@ -301,10 +323,7 @@ void GLPlayer::setSegments (const VideoSegments& segments) {
 	this->dropSegmentsPastEnd ();
     }
 
-    const auto [a, b] = abLoopPoints (this->m_segments);
-
-    setPropertyAsync (this->m_handle, "ab-loop-a", a.c_str ());
-    setPropertyAsync (this->m_handle, "ab-loop-b", b.c_str ());
+    this->applyLoopPoints ();
     this->observePosition ();
     this->seek (this->m_segments.empty () ? 0.0 : this->m_segments.front ().start);
 }
@@ -374,6 +393,8 @@ void GLPlayer::seek (const double seconds) {
     const std::string target = std::to_string (seconds);
     const char* command[] = { "seek", target.c_str (), "absolute+exact", nullptr };
 
+    // positions from before the seek still arrive
+    this->m_skipping = true;
     mpv_command_async (this->m_handle, 0, command);
 }
 
@@ -426,6 +447,14 @@ void GLPlayer::onPropertyChange (const mpv_event& event) const {
     if (event.reply_userdata == POSITION_OBSERVER) {
 	if (property->format == MPV_FORMAT_DOUBLE) {
 	    this->m_position = *static_cast<const double*> (property->data);
+
+	    // the last part can end long before the file does
+	    if (!this->m_loop && !this->m_skipping && this->m_fileLoaded && !this->m_segments.empty ()) {
+		const auto& end = this->m_segments.back ().end;
+
+		this->m_ended
+		    = this->m_ended || (end.has_value () && this->m_position + this->m_frameDuration * 0.99 >= *end);
+	    }
 	}
     } else if (event.reply_userdata == WIDTH_OBSERVER || event.reply_userdata == HEIGHT_OBSERVER) {
 	const int64_t value = property->format == MPV_FORMAT_INT64 ? *static_cast<const int64_t*> (property->data) : 0;
@@ -438,6 +467,18 @@ void GLPlayer::onPropertyChange (const mpv_event& event) const {
 	this->m_frameDuration = fps > 0.0 ? 1.0 / fps : 0.0;
     } else if (event.reply_userdata == TIME_POS_OBSERVER) {
 	this->onTimePosition (*property);
+    } else if (event.reply_userdata == AUDIO_OUTPUT_OBSERVER) {
+	this->m_audioOpen = property->format == MPV_FORMAT_STRING;
+
+	if (this->m_audioOpen) {
+	    this->m_audioRetryDelay = AUDIO_RETRY_MIN;
+	}
+
+	this->m_nextAudioTry = std::chrono::steady_clock::now () + this->m_audioRetryDelay;
+    } else if (event.reply_userdata == AUDIO_TRACK_OBSERVER) {
+	if (property->format == MPV_FORMAT_INT64) {
+	    this->m_audioTrack = *static_cast<const int64_t*> (property->data);
+	}
     } else if (
 	property->format == MPV_FORMAT_FLAG && std::string_view (property->name) == "eof-reached"
 	&& *static_cast<const int*> (property->data) && !this->m_loop
@@ -448,12 +489,10 @@ void GLPlayer::onPropertyChange (const mpv_event& event) const {
 
 void GLPlayer::onFileLoaded () const {
     this->m_fileLoaded = true;
+    this->m_nextAudioTry = std::chrono::steady_clock::now () + AUDIO_RETRY_MIN;
 
     if (this->dropSegmentsPastEnd ()) {
-	const auto [a, b] = abLoopPoints (this->m_segments);
-
-	setPropertyAsync (this->m_handle, "ab-loop-a", a.c_str ());
-	setPropertyAsync (this->m_handle, "ab-loop-b", b.c_str ());
+	this->applyLoopPoints ();
 	this->observePosition ();
 	this->m_pendingSeek = this->m_segments.empty () ? 0.0 : this->m_segments.front ().start;
     }
@@ -486,10 +525,69 @@ bool GLPlayer::pumpEvents (double timeout) const {
 	    this->onPropertyChange (*event);
 	} else if (event->event_id == MPV_EVENT_FILE_LOADED) {
 	    this->onFileLoaded ();
+	} else if (event->event_id == MPV_EVENT_END_FILE) {
+	    if (const auto* end = static_cast<const mpv_event_end_file*> (event->data);
+		end->reason == MPV_END_FILE_REASON_ERROR) {
+		sLog.error (
+		    "Cannot play the video ",
+		    this->m_file.has_value () ? this->m_file->filename ().string () : "texture", ": ",
+		    mpv_error_string (end->error)
+		);
+		this->m_failed = true;
+	    }
 	}
     }
 
     return restarted;
+}
+
+// mpv gives the audio track up for good when no device opens: the sound server restarts, or is not there yet when the
+// engine starts with the session. A file without sound has no such track, asking for it changes nothing
+void GLPlayer::retryAudio () const {
+    const auto now = std::chrono::steady_clock::now ();
+
+    if (this->m_audioOpen || !this->m_audio || !this->m_fileLoaded || now < this->m_nextAudioTry
+	|| !this->getContext ().getApp ().getContext ().settings.audio.enabled) {
+	return;
+    }
+
+    this->m_nextAudioTry = now + this->m_audioRetryDelay;
+    this->m_audioRetryDelay = std::min (this->m_audioRetryDelay * 2, AUDIO_RETRY_MAX);
+    setPropertyAsync (this->m_handle, "aid", std::to_string (this->m_audioTrack).c_str ());
+}
+
+bool GLPlayer::newFrameQueued () const {
+    mpv_render_frame_info info {};
+    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
+
+    return (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW);
+}
+
+bool GLPlayer::firstFrameReady () const {
+    if (this->m_hasFrame) {
+	return true;
+    }
+
+    mpv_render_frame_info info {};
+    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
+
+    if (!(info.flags & MPV_RENDER_FRAME_INFO_PRESENT)) {
+	return false;
+    }
+
+    if (!(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
+	this->m_hasFrame = true;
+	return true;
+    }
+
+    // they have to be consumed, or mpv's VO waits 200 ms for each one
+    int skip = 1;
+    mpv_render_param params[] = { { MPV_RENDER_PARAM_SKIP_RENDERING, &skip }, { MPV_RENDER_PARAM_INVALID, nullptr } };
+
+    mpv_render_context_render (this->m_renderContext, params);
+    resetUnpackState ();
+
+    return false;
 }
 
 bool GLPlayer::frameWanted (uint64_t updateFlags) const {
@@ -505,29 +603,14 @@ bool GLPlayer::frameWanted (uint64_t updateFlags) const {
 	}
 
 	// before the first decoded frame mpv only queues redraws of nothing, which it draws black. WE's texture
-	// keeps its zeros until the first TransferVideoFrame. They still have to be consumed, or
-	// mpv's VO waits 200 ms for each one
-	if (!this->m_hasFrame) {
-	    mpv_render_frame_info info {};
-	    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
-
-	    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
-		this->m_hasFrame = true;
-	    } else {
-		int skip = 1;
-		mpv_render_param params[]
-		    = { { MPV_RENDER_PARAM_SKIP_RENDERING, &skip }, { MPV_RENDER_PARAM_INVALID, nullptr } };
-
-		if (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) {
-		    mpv_render_context_render (this->m_renderContext, params);
-		    resetUnpackState ();
-		}
-
-		return false;
-	    }
+	// keeps its zeros until the first TransferVideoFrame
+	if (!this->firstFrameReady ()) {
+	    return false;
 	}
 
 	this->m_needsRedraw = false;
+    } else if (!this->firstFrameReady ()) {
+	return false;
     } else if (this->m_renderOnlyNew) {
 	if (!this->m_needsRedraw) {
 	    if (!(updateFlags & MPV_RENDER_UPDATE_FRAME)) {
@@ -560,15 +643,10 @@ void GLPlayer::drawQueuedFrames (mpv_render_param* params) const {
     const auto settle = std::chrono::milliseconds (this->m_stepCount++ < 3 ? 300 : 30);
 
     for (auto quiet = Clock::now () + settle; Clock::now () < quiet;) {
-	if (mpv_render_context_update (this->m_renderContext) & MPV_RENDER_UPDATE_FRAME) {
-	    mpv_render_frame_info info {};
-	    mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
-
-	    if ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
-		mpv_render_context_render (this->m_renderContext, params);
-		resetUnpackState ();
-		quiet = Clock::now () + settle;
-	    }
+	if ((mpv_render_context_update (this->m_renderContext) & MPV_RENDER_UPDATE_FRAME) && this->newFrameQueued ()) {
+	    mpv_render_context_render (this->m_renderContext, params);
+	    resetUnpackState ();
+	    quiet = Clock::now () + settle;
 	}
 
 	std::this_thread::sleep_for (std::chrono::milliseconds (1));
@@ -592,6 +670,7 @@ void GLPlayer::render () const {
     }
 
     this->pumpEvents (0.0);
+    this->retryAudio ();
 
     // mpv only hands out its next frame once the update flags were collected, without this playback stalls
     uint64_t updateFlags = mpv_render_context_update (this->m_renderContext);
@@ -602,6 +681,10 @@ void GLPlayer::render () const {
 
     if (!this->frameWanted (updateFlags)) {
 	return;
+    }
+
+    if (!this->m_hasFrame) {
+	this->m_hasFrame = this->newFrameQueued ();
     }
 
     struct DrawStamp {
@@ -718,11 +801,7 @@ uint64_t GLPlayer::stepToFrame () const {
     while (std::chrono::steady_clock::now () < deadline) {
 	flags |= mpv_render_context_update (this->m_renderContext);
 
-	mpv_render_frame_info info {};
-	mpv_render_context_get_info (this->m_renderContext, { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info });
-
-	if ((flags & MPV_RENDER_UPDATE_FRAME) && (info.flags & MPV_RENDER_FRAME_INFO_PRESENT)
-	    && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW)) {
+	if ((flags & MPV_RENDER_UPDATE_FRAME) && this->newFrameQueued ()) {
 	    this->m_stalledSteps = 0;
 	    return flags;
 	}
@@ -773,6 +852,7 @@ void GLPlayer::init () {
     this->m_fileLoaded = false;
     this->m_hasFrame = false;
     this->m_ended = false;
+    this->m_failed = false;
     this->m_skipping = false;
     this->m_position = 0.0;
     this->m_stepOrigin = s_frame;
@@ -835,6 +915,8 @@ void GLPlayer::init () {
     // a synchronous get of these blocked the render thread ~200ms while mpv's core thread set up the decoder
     mpv_observe_property (this->m_handle, WIDTH_OBSERVER, "dwidth", MPV_FORMAT_INT64);
     mpv_observe_property (this->m_handle, HEIGHT_OBSERVER, "dheight", MPV_FORMAT_INT64);
+    mpv_observe_property (this->m_handle, AUDIO_OUTPUT_OBSERVER, "current-ao", MPV_FORMAT_STRING);
+    mpv_observe_property (this->m_handle, AUDIO_TRACK_OBSERVER, "aid", MPV_FORMAT_INT64);
 
     const auto& hwdec = this->getContext ().getApp ().getContext ().settings.render.hwdec;
 
@@ -843,7 +925,7 @@ void GLPlayer::init () {
     }
     mpv_set_property_string (this->m_handle, "loop", this->m_loop ? "inf" : "no");
     mpv_set_property_string (this->m_handle, "keep-open", "yes");
-    const auto [loopA, loopB] = abLoopPoints (this->m_segments);
+    const auto [loopA, loopB] = abLoopPoints (this->m_segments, this->m_loop);
     mpv_set_property_string (this->m_handle, "ab-loop-a", loopA.c_str ());
     mpv_set_property_string (this->m_handle, "ab-loop-b", loopB.c_str ());
     mpv_set_property (this->m_handle, "volume", MPV_FORMAT_DOUBLE, &this->m_volume);
@@ -872,7 +954,7 @@ void GLPlayer::init () {
     }
 
     mpv_set_property_string (this->m_handle, "mute", this->m_muted ? "yes" : "no");
-    this->m_enginePaused = this->m_paused || fixedStep () > 0.0;
+    this->m_enginePaused = this->m_paused || this->m_idle || fixedStep () > 0.0;
     mpv_set_property_string (this->m_handle, "pause", this->m_enginePaused ? "yes" : "no");
 }
 

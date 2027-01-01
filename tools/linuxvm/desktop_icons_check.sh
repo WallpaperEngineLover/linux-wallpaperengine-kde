@@ -7,6 +7,7 @@
 # Plasma it is a FAIL. Plasma on Wayland hides Folder View under the engine's bottom layer surface, there we_manager's
 # overlay (OVERLAY, default the sibling checkout's script) is installed with what it needs (gtk4-layer-shell, PyGObject,
 # pycairo) and started after the engine, as we_manager does.
+# WEM_LAUNCH (from the VM's profile) goes in front of the engine: SteamOS ends what an ssh session started together with it.
 HERE=$(cd "$(dirname "$0")" && pwd)
 vm=$1 screen=${2:-Virtual-1}
 OVERLAY=${OVERLAY:-$HERE/../../../we_manager/src/main/services/desktop-icons-overlay.py}
@@ -57,7 +58,8 @@ diff.save(f'{d}/mask.png')
 print(sum(1 for p in diff.getdata() if p))
 E
 )
-if [ "${mask:-0}" -lt 300 ]; then
+if [ -z "$mask" ]; then cleanup; fail "the screenshots of the desktop cannot be compared (screenshots in $tmp)"; exit 1; fi
+if [ "$mask" -lt 300 ]; then
     cleanup
     if [ $kde = 1 ]; then fail "Plasma's Folder View shows no icons for files on $desk (mask $mask px, screenshots in $tmp)"; else
         skip "no desktop icon provider in this session ($session): nothing to keep above the wallpaper"
@@ -66,8 +68,13 @@ if [ "${mask:-0}" -lt 300 ]; then
 fi
 pass "the session draws its icons ($mask px differ with files on the desktop)"
 
-sshv ". ~/sessenv; cd ~/lwe; (setsid nohup ./lwe-hints/linux-wallpaperengine ${ENGINE_ARGS:-} --screen-root $screen --assets-dir ~/lwe/assets ~/lwe/wp-$WP >/tmp/di-engine.log 2>&1 &); sleep 20"
+sshv ". ~/sessenv; cd ~/lwe; (setsid nohup ${WEM_LAUNCH:-} ./lwe-hints/linux-wallpaperengine ${ENGINE_ARGS:-} --screen-root $screen --assets-dir ~/lwe/assets ~/lwe/wp-$WP >/tmp/di-engine.log 2>&1 &); sleep 20"
 shot E
+if ! frame=$(python3 -I "$HERE/check_frame.py" --baseline "$tmp/A.png" "$tmp/E.png"); then
+    cleanup
+    fail "no wallpaper on the screen to compare the icons on: ${frame#*: } (engine: $(sshv 'tail -1 /tmp/di-engine.log' | cut -c1-120), screenshots in $tmp)"
+    exit 1
+fi
 
 if [ $kde = 1 ]; then
     "$HERE/linuxvm.sh" scp "$vm" "$OVERLAY" ovl.py >/dev/null 2>&1 || { fail "overlay script not found: $OVERLAY"; cleanup; exit 1; }

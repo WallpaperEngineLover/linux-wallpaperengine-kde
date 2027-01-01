@@ -65,9 +65,9 @@ SCENARIOS = {
     'model-3d': ('3777414605', []),
     'scripts': ('3737268876', []),
     'video-texture': ('3410266156', []),
-    'video': ('1367456719', []),
+    'video': ('3840297439', []),
     'splat': ('3752541815', []),
-    'web': ('3496522892', []),
+    'web': ('3026605859', []),
 }
 SWAP_ITEMS = ['3299228616', '3509578940', '1995089753', '3577513994', '3777414605', '2250930375']
 
@@ -293,6 +293,13 @@ class Run:
                                     '--ignore-gpu-blocklist --disable-dev-shm-usage',
             })
         env.update(sanitizer_env(tool, out))
+        # a zstd binary of another version than its library refuses to run and takes heaptrack with it
+        if tool == 'heaptrack' and shutil.which('zstd') \
+                and subprocess.run(['zstd', '-qc'], input=b'x', capture_output=True).returncode != 0:
+            (scratch / 'bin').mkdir()
+            (scratch / 'bin' / 'zstd').write_text('#!/bin/sh\nexec gzip "$@"\n')
+            (scratch / 'bin' / 'zstd').chmod(0o755)
+            env['PATH'] = f'{scratch / "bin"}:{env["PATH"]}'
         self.log = out / 'engine.log'
         self.control = scratch / 'control'
         command = [*wrapper(tool, out), str(link), '--window', '0x0x1280x720', '--silent', '--assets-dir', str(ASSETS),
@@ -333,7 +340,8 @@ class Run:
         os.kill(self.engine_pid() if self.tool == 'heaptrack' else self.proc.pid, signal.SIGUSR1)
 
     def finish(self, grace=120):
-        if self.alive():
+        self.ended_early = not self.alive()
+        if not self.ended_early:
             # the wrappers (heaptrack, valgrind) have to pass it on, so the whole group gets it
             os.killpg(self.proc.pid, signal.SIGTERM)
             try:
@@ -378,7 +386,7 @@ def rss_growth(samples):
     return 60 * sum((t - mean_t) * (r - mean_r) for t, r in steady) / spread if spread else 0.0
 
 
-def summarize(tool, out, run, code):
+def summarize(tool, out, run, code, max_growth=None):
     text = run.log.read_text(errors='replace')
     reports = ''
     for path in sorted(out.glob(f'{tool}*')) + sorted(out.glob('memcheck.*')):
@@ -391,9 +399,16 @@ def summarize(tool, out, run, code):
     growth = rss_growth(run.watchdog.samples)
     parts = [f'exit={code}', f'peak={run.watchdog.peak}MB',
              f'growth={growth:+.1f}MB/min' if growth is not None else 'growth=n/a', f'stats-windows={stats}', *counts]
+    if max_growth is not None and growth is not None and growth > max_growth:
+        parts.append(f'GROWTH(over {max_growth:g})')
     if run.watchdog.killed:
         parts.append(f'WATCHDOG({run.watchdog.killed})')
+    elif run.ended_early:
+        parts.append('ENDED-EARLY')
     if tool == 'heaptrack':
+        for dump in out.glob('heaptrack*.zst'):
+            if dump.read_bytes()[:2] == b'\x1f\x8b':
+                dump.rename(dump.with_suffix('.gz'))
         dumps = sorted(out.glob('heaptrack*.zst')) + sorted(out.glob('heaptrack*.gz'))
         if dumps:
             summary = subprocess.run(['heaptrack_print', '-n', '25', str(dumps[-1])], capture_output=True, text=True)
@@ -407,21 +422,39 @@ def summarize(tool, out, run, code):
     return ' '.join(parts)
 
 
-def run_scenario(tool, name, args, seconds, web, out_root, rss_limit, min_available):
-    binary_dir = build_dir(tool if tool in SANITIZER_TOOLS else 'plain')
-    out = out_root / name
+def fail_on_growth(lines, max_growth):
+    if max_growth is None:
+        return
+    over = [line.split(':')[0] for line in lines if 'GROWTH(' in line]
+    unknown = [line.split(':')[0] for line in lines if re.search(r'SKIP|growth=n/a|WATCHDOG\(|ENDED-EARLY', line)]
+    failed = ['memory grows in: ' + ', '.join(over)] if over else []
+    if unknown:
+        failed.append('growth not measured over the whole run: ' + ', '.join(unknown))
+    if failed:
+        sys.exit('\n'.join(failed))
+
+
+def fresh_folder(out):
     if out.exists():
+        if any(out.iterdir()) and not (out / 'engine.log').exists():
+            sys.exit(f'{out} holds other files than a run of this script, pick another folder with --out')
         shutil.rmtree(out)
+
+
+def run_scenario(tool, name, args, seconds, web, out_root, rss_limit, min_available, binary_dir=None, max_growth=None):
+    binary_dir = Path(binary_dir) if binary_dir else build_dir(tool if tool in SANITIZER_TOOLS else 'plain')
+    out = out_root / name
+    fresh_folder(out)
     run = Run(tool, binary_dir, out, args, web, rss_limit, min_available)
     end = time.time() + seconds
     while time.time() < end and run.alive():
         time.sleep(0.5)
     code = run.finish()
-    return summarize(tool, out, run, code)
+    return summarize(tool, out, run, code, max_growth)
 
 
 def command_run(options):
-    if options.tool in SANITIZER_TOOLS and not (build_dir(options.tool) / 'linux-wallpaperengine').exists():
+    if options.tool in SANITIZER_TOOLS and not options.binary_dir and not (build_dir(options.tool) / 'linux-wallpaperengine').exists():
         sys.exit(f'{build_dir(options.tool).parent} is not built, run: runtime_analysis.py build {options.tool}')
     out_root = Path(options.out) if options.out else ROOT / 'build' / 'runtime-analysis' / options.tool
     out_root.mkdir(parents=True, exist_ok=True)
@@ -437,21 +470,22 @@ def command_run(options):
         seconds = options.seconds * (3 if options.tool in ('memcheck', 'massif', 'helgrind', 'drd', 'callgrind') else 1)
         print(f'== {name} ({item}) {options.tool} {seconds}s', flush=True)
         line = f'{name}: ' + run_scenario(options.tool, name, [*extra, str(path)], seconds, web, out_root,
-                                          options.rss_limit, options.min_available)
+                                          options.rss_limit, options.min_available, options.binary_dir,
+                                          options.max_growth)
         print(line, flush=True)
         lines.append(line)
     (out_root / 'summary.txt').write_text('\n'.join(lines) + '\n')
+    fail_on_growth(lines, options.max_growth)
 
 
 def command_swap(options):
     out_root = Path(options.out) if options.out else ROOT / 'build' / 'runtime-analysis' / options.tool
     out = out_root / 'swap'
-    binary_dir = build_dir(options.tool if options.tool in SANITIZER_TOOLS else 'plain')
+    binary_dir = Path(options.binary_dir) if options.binary_dir else build_dir(options.tool if options.tool in SANITIZER_TOOLS else 'plain')
     items = [WORKSHOP / item for item in SWAP_ITEMS if (WORKSHOP / item).is_dir()]
     if len(items) < 2:
         sys.exit('need at least two of the swap wallpapers installed')
-    if out.exists():
-        shutil.rmtree(out)
+    fresh_folder(out)
     run = Run(options.tool, binary_dir, out, [str(items[0])], False, options.rss_limit, options.min_available)
     time.sleep(options.wait)
     swaps = 0
@@ -468,9 +502,10 @@ def command_swap(options):
     print_mapping_growth(snapshots)
     code = run.finish()
     failed = run.log.read_text(errors='replace').count('Hotswap failed')
-    line = f'swap: swaps={swaps} failed-swaps={failed} ' + summarize(options.tool, out, run, code)
+    line = f'swap: swaps={swaps} failed-swaps={failed} ' + summarize(options.tool, out, run, code, options.max_growth)
     print(line)
     (out_root / 'summary.txt').write_text(line + '\n')
+    fail_on_growth([line], options.max_growth)
 
 
 FUZZ_DIR = ROOT / 'build-fuzz'
@@ -603,9 +638,10 @@ def fuzz_run(options):
     env = {**os.environ, 'ASAN_OPTIONS': 'allocator_may_return_null=1:detect_leaks=1:max_allocation_size_mb=2048',
            'UBSAN_OPTIONS': f'print_stacktrace=1:suppressions={SUPP / "ubsan.supp"}',
            'MSAN_OPTIONS': 'print_stats=0:halt_on_error=1:abort_on_error=0:handle_abort=1'}
-    subprocess.run([str(binary), str(work), str(corpus), f'-max_total_time={options.seconds}', '-max_len=1000000',
-                    '-rss_limit_mb=3000', '-timeout=20', f'-artifact_prefix={crashes}/', f'-jobs={options.jobs}',
-                    f'-workers={options.jobs}', '-print_final_stats=1'], env=env, cwd=work)
+    ran = subprocess.run([str(binary), str(work), str(corpus), f'-max_total_time={options.seconds}', '-max_len=1000000',
+                          '-rss_limit_mb=3000', '-timeout=20', f'-artifact_prefix={crashes}/', f'-jobs={options.jobs}',
+                          f'-workers={options.jobs}', '-print_final_stats=1'], env=env, cwd=work)
+    sys.exit(ran.returncode)
 
 
 def apply_item_overrides():
@@ -628,7 +664,9 @@ def main():
         r = sub.add_parser(name)
         r.add_argument('tool', choices=['plain', 'asan', 'tsan', 'heaptrack', 'memcheck', 'massif', 'helgrind', 'drd', 'callgrind'])
         r.add_argument('-o', '--out')
+        r.add_argument('--binary-dir', help='folder with the engine (a copy of build/output, so a build can go on beside a long run)')
         r.add_argument('--rss-limit', type=int, default=8192, help='MB for the whole process group')
+        r.add_argument('--max-growth', type=float, help='MB/min the process group may grow by once warm (the first 30 %% of the run is left out); more, or a run that ended before its time, fails the command')
         r.add_argument('--min-available', type=int, default=6144, help='MB of MemAvailable below which the run is killed')
         if name == 'run':
             r.add_argument('-s', '--scenario', action='append', choices=list(SCENARIOS))

@@ -240,8 +240,8 @@ std::unique_ptr<VideoDriver::SharedContext> HeadlessOpenGLDriver::createSharedCo
 
 Output::Output& HeadlessOpenGLDriver::getOutput () { return *this->m_output; }
 
-float HeadlessOpenGLDriver::getRenderTime () const {
-    return std::chrono::duration<float> (std::chrono::steady_clock::now () - this->m_started).count ();
+double HeadlessOpenGLDriver::getRenderTime () const {
+    return std::chrono::duration<double> (std::chrono::steady_clock::now () - this->m_started).count ();
 }
 
 bool HeadlessOpenGLDriver::closeRequested () { return false; }

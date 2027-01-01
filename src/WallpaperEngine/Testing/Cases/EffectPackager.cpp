@@ -152,7 +152,8 @@ TEST_CASE ("the constants of an effect come from the annotated uniforms of its s
     const auto constants = EffectPackager::constants (assets.root, "demo");
 
     REQUIRE (constants.size () == 2);
-    CHECK (constants[0].key == "ui_editor_properties_speed");
+    CHECK (constants[0].key == "speed");
+    CHECK (constants[0].label == "ui_editor_properties_speed");
     CHECK (constants[0].glslType == "float");
     CHECK (constants[0].defaultValue == 1);
     CHECK (constants[0].hasRange);
@@ -166,6 +167,92 @@ TEST_CASE ("the constants of an effect come from the annotated uniforms of its s
     CHECK (EffectPackager::constants (assets.root, "other").empty ());
     CHECK (EffectPackager::constants (assets.root, "missing").empty ());
     CHECK (EffectPackager::constants (assets.root, "../demo").empty ());
+}
+
+TEST_CASE ("a damaged material of an effect only leaves out its own constants", "[editor]") {
+    std::map<std::string, std::string> files {
+	{ "effect.json",
+	  R"({"passes": [{"material": "broken.json"}, {"material": "list.json"}, 5, {"material": "good.json"}]})" },
+	{ "broken.json", R"({"passes": [{"shader": "eff)" },
+	{ "list.json", "[1]" },
+	{ "good.json", R"({"passes": [{"shader": "good"}]})" },
+	{ "shaders/good.frag", "uniform float g_Speed; // {\"material\":\"speed\",\"default\":1}\n" }
+    };
+    const EffectPackager::Reader read = [&files] (const std::string& path) {
+	const auto found = files.find (path);
+
+	return found != files.end () ? std::optional (found->second) : std::nullopt;
+    };
+    const auto constants = EffectPackager::constants (read, "effect.json");
+
+    REQUIRE (constants.size () == 1);
+    CHECK (constants[0].key == "speed");
+    CHECK (constants[0].pass == 3);
+
+    files["effect.json"] = "{";
+    CHECK (EffectPackager::constants (read, "effect.json").empty ());
+}
+
+TEST_CASE ("a damaged annotation of an effect's shader only leaves out what it says", "[editor]") {
+    const std::string filler (600000, 'a');
+    std::map<std::string, std::string> files {
+	{ "effect.json", R"({"passes": [{"material": "good.json"}]})" },
+	{ "good.json", R"({"passes": [{"shader": "good"}]})" },
+	{ "shaders/good.frag",
+	  "uniform float g_Speed; // {\"material\":\"speed\",\"label\":5}\n"
+	  "uniform float "
+	      + filler
+	      + "; // {\"material\":\"long\"}\n"
+		"uniform float g_Long; // {\"material\":\""
+	      + filler
+	      + "\"}\n"
+		"uniform float g_Deep; // {\"material\":\"deep\",\"default\":"
+	      + std::string (100000, '[') + std::string (100000, ']')
+	      + "}\n"
+		"// [COMBO] {\"material\":\"m\",\"combo\":\"C\",\"options\":"
+	      + std::string (100000, '[') + std::string (100000, ']')
+	      + "}\n"
+		"uniform sampler2D g_Texture99999999999999999999; // {\"label\":\"far\"}\n"
+		"uniform sampler2D g_Texture2; // {\"label\":7,\"mode\":[],\"default\":3}\n"
+		"uniform sampler2D g_Texture3; // {\"label\":\"mask\",\"mode\":\"opacitymask\",\"default\":3}\n" }
+    };
+    const EffectPackager::Reader read = [&files] (const std::string& path) {
+	const auto found = files.find (path);
+
+	return found != files.end () ? std::optional (found->second) : std::nullopt;
+    };
+    const auto constants = EffectPackager::constants (read, "effect.json");
+    const auto slots = EffectPackager::textureSlots (read, "effect.json");
+
+    REQUIRE (constants.size () == 2);
+    CHECK (constants[0].key == "speed");
+    CHECK (constants[0].label.empty ());
+    CHECK (constants[1].key == filler);
+    CHECK (EffectPackager::combos (read, "effect.json").empty ());
+
+    REQUIRE (slots.size () == 1);
+    CHECK (slots[0].slot == 3);
+    CHECK (slots[0].mode == "opacitymask");
+    CHECK (slots[0].defaultTexture.empty ());
+}
+
+TEST_CASE ("a new mask has the size the original gives it", "[editor]") {
+    using WallpaperEngine::Editor::EffectPackager::maskSize;
+    using Size = std::pair<int, int>;
+
+    // sizes of masks in the library: 960 x 540, 960 x 607, 1920 x 1080 for a 4K picture
+    CHECK (maskSize (1920, 1080, 0) == Size { 960, 540 });
+    CHECK (maskSize (1920, 1214, 0) == Size { 960, 607 });
+    CHECK (maskSize (3840, 2160, 0) == Size { 1920, 1080 });
+    CHECK (maskSize (512, 512, 0) == Size { 512, 512 });
+    CHECK (maskSize (513, 100, 0) == Size { 256, 50 });
+    CHECK (maskSize (4000, 32, 0) == Size { 4000, 32 });
+    CHECK (maskSize (32, 4000, 0) == Size { 32, 4000 });
+    CHECK (maskSize (7680, 4320, 0) == Size { 1920, 1080 });
+    CHECK (maskSize (7680, 1000, 0) == Size { 3840, 500 });
+    CHECK (maskSize (1900, 8000, 0) == Size { 950, 4000 });
+    CHECK (maskSize (1920, 1080, 1) == Size { 1920, 1080 });
+    CHECK (maskSize (100, 20, 4) == Size { 25, 8 });
 }
 
 TEST_CASE ("an effect added to an object gets ids of its own and can be undone", "[editor]") {

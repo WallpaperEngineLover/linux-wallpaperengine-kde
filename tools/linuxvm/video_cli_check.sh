@@ -46,7 +46,7 @@ elif [ -n "$app" ] && [ "$vm" != local ]; then
     name=$(basename "$app")
     sshv "mkdir -p ~/wem"
     if ! sshv "test -x ~/wem/$name/we-manager"; then
-        tar -C "$(dirname "$app")" -cf - "$name" | ssh -i "$HOME/.local/share/linuxvm/id_ed25519" -p "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" \
+        tar -C "$(dirname "$app")" -cf - "$name" | ssh -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" -p "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR lab@127.0.0.1 'mkdir -p ~/wem && tar -C ~/wem -xf -'
     fi
     NODE="${PATHFIX:-}ELECTRON_RUN_AS_NODE=1 \$HOME/wem/$name/we-manager --no-sandbox"
@@ -65,7 +65,8 @@ for line in sys.stdin:
     if o.get("event")==sys.argv[2]:
         v=o
         for k in want.split("."): v=v.get(k) if isinstance(v,dict) else None
-        print(v); break' "$1" "$2"; }
+        if v is not None: print(v)
+        break' "$1" "$2"; }
 vinfo() { sshv "$FFPROBE -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 $1"; }
 ainfo() { sshv "$FFPROBE -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 $1 | head -1"; }
 rate() { sshv "$FFPROBE -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 $1"; }
@@ -109,7 +110,7 @@ out=$(cli check "$SRC" "'{\"scale\":{\"width\":640,\"height\":360,\"mode\":\"fit
 [ "$(echo "$out" | jfield resultSize.width check)" = 640 ] && pass "check predicts the scaled size" || fail "check scale: $out"
 for bad in '{"cut":{"start":8,"end":9}}' '{"cut":{"start":0,"end":2,"more":[{"start":1,"end":3}]}}' '{"cut":{"start":0,"end":2,"copy":true,"more":[{"start":3,"end":4}]}}' '{"fps":60}' '{"scale":{"width":4000,"height":4000,"mode":"fit"}}'; do
     out=$(cli check "$SRC" "'$bad'"); rc=$?
-    [ "$(echo "$out" | jfield event error)" != None ] || [[ $out == *'"event":"error"'* ]] && [ "$rc" != 0 ] && pass "check refuses $bad" || fail "check accepted $bad: $out"
+    [ -n "$(echo "$out" | jfield message error)" ] && [ "$rc" != 0 ] && pass "check refuses $bad" || fail "check accepted $bad: $out"
 done
 out=$(cli check "$SRC" "'{\"encoder\":\"auto\"}'")
 [[ $out == *'"ok":true'* ]] && pass "check accepts a plain conversion" || fail "check plain: $out"
@@ -119,7 +120,7 @@ run() { # <name> <options> -> the result line
 }
 
 out=$(run a '{"encoder":"auto"}')
-[ "$(echo "$out" | jfield newSize result)" != None ] && pass "H.265 conversion ran ($(echo "$out" | jfield encoder result))" || fail "conversion: $out"
+[ -n "$(echo "$out" | jfield newSize result)" ] && pass "H.265 conversion ran ($(echo "$out" | jfield encoder result))" || fail "conversion: $out"
 [ "$(vinfo $SRC)" = hevc,1280,720 ] && pass "the kept file is H.265 at the original size" || fail "kept file: $(vinfo $SRC)"
 [ -n "$(ainfo $SRC)" ] && pass "the sound survived" || fail "the sound is gone"
 [ "$(leftovers a)" = 0 ] && pass "no temp file left behind" || fail "temp file left in the folder"

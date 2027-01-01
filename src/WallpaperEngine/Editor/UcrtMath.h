@@ -125,6 +125,44 @@ inline float sinf (float value) {
     return value;
 }
 
+// acosf as the Windows C runtime computes it: a rational function in float precision, for arguments of a half and more
+// of the half angle, whose root is split so that its square is exact
+inline float acosf (float value) {
+    const uint32_t bits = std::bit_cast<uint32_t> (value) & 0x7F800000u;
+
+    if (!(std::fabs (value) < 1.0f) || bits < 0x32800000u) {
+	return std::acos (value);
+    }
+
+    const bool half = bits >= 0x3F000000u;
+    const float x = std::fabs (value);
+    const float r = half ? (1.0f - x) * 0.5f : x * x;
+    const float root = half ? std::sqrt (r) : x;
+    float p = std::fma (-0.0039613745f, r, -0.013381929f);
+
+    p = std::fma (p, r, -0.056529868f);
+    p = std::fma (p, r, 0.1841616f);
+
+    const float u = (p * r) / std::fma (-0.8364113f, r, 1.1049696f);
+
+    if (!half) {
+	const auto tail = static_cast<double> (u * value);
+
+	return static_cast<float> (1.5707963267948966 - (static_cast<double> (value) - (6.123233995736766e-17 - tail)));
+    }
+
+    if (value < 0.0f) {
+	const double w = (static_cast<double> (root * u) - 6.123233995736766e-17) + static_cast<double> (root);
+
+	return static_cast<float> (3.141592653589793 - (w + w));
+    }
+
+    const auto head = std::bit_cast<float> (std::bit_cast<uint32_t> (root) & 0xFFFF0000u);
+    const float rest = std::fma (-head, head, r) / (head + root);
+
+    return std::fma (u, root + root, rest + rest) + (head + head);
+}
+
 // atan2f as the Windows C runtime computes it. Finite arguments with x > 0 and y at least
 // 2^13 times smaller than x give the quotient y / x; otherwise the smaller of |x| and |y| over the larger is reduced
 // with a 256 entry table (ratios above 1/16), a short polynomial (above 1e-4) or taken as it is, then mirrored into the

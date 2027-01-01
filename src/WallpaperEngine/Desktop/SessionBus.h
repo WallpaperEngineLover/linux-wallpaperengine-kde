@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <dbus/dbus.h>
 #include <string>
 #include <string_view>
@@ -42,6 +43,9 @@ bool connectToService (
 );
 
 int listenOnSocket (const std::string& path, std::string& reason);
+
+/** The first connection to listener, -1 when none comes in time */
+int acceptWithin (int listener, std::chrono::milliseconds timeout);
 
 int connectUnixSocket (const std::string& socketPath, long timeoutMicros);
 }

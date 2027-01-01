@@ -13,6 +13,7 @@ depends=('glibc' 'gcc-libs' 'zlib' 'dbus' 'systemd-libs' 'libglvnd' 'mesa' 'libd
     'wayland' 'libx11' 'libxcb' 'libxext' 'libxrender' 'libxfixes' 'libxrandr' 'libxi' 'libxcursor' 'libxinerama'
     'libxdamage' 'libxcomposite' 'libxxf86vm' 'libxkbcommon' 'libxkbcommon-x11' 'libxshmfence' 'alsa-lib' 'libpipewire' 'nss' 'nspr'
     'libcups' 'at-spi2-core' 'pango' 'cairo' 'gdk-pixbuf2' 'glib2')
+optdepends=('onnxruntime: lwe-editor makes depth maps, water masks, moving clouds and fog for Quick Effects from a picture')
 provides=('linux-wallpaperengine')
 conflicts=('linux-wallpaperengine' 'linux-wallpaperengine-git' 'linux-wallpaperengine-kde-git')
 options=('!strip' '!debug')

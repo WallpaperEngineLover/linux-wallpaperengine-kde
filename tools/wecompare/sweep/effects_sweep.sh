@@ -7,8 +7,8 @@
 # effects move), `constants` sets every constant a third of the way from its default to the end of its range and every speed to 0
 # (what the library never exercises). The result per effect goes to <out>/results.txt:
 #     <effect> <variant> <best whole frame mean difference> <ours frame>
-# Differences up to about 0.3 at the best time are noise, filmgrain, vhs and nitro are random and need sweep_report.py's
-# statistics. One WE at a time, run it in the background and read <out>/results.txt.
+# Differences up to about 0.3 at the best time are noise, filmgrain, vhs and nitro are random and need statistics
+# over several frames. One WE at a time, run it in the background and read <out>/results.txt.
 OUT=$(realpath -m "$1"); VARIANT=$2; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd); T=$HERE/..
 mkdir -p "$OUT/scenes" "$OUT/ps"

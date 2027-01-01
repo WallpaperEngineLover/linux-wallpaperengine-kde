@@ -292,7 +292,6 @@ bool KDECursorInput::handleMethodCall (DBusMessage* message) {
 }
 
 std::optional<glm::dvec2> KDECursorInput::position () {
-    // KWin sends a call per cursor move, many per frame
     if (m_connection == nullptr && m_lost) {
 	if (m_reconnect.valid ()) {
 	    if (m_reconnect.wait_for (std::chrono::seconds (0)) == std::future_status::ready) {

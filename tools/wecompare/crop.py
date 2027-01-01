@@ -7,7 +7,7 @@ id_, ours, out = sys.argv[1:4]
 x, y, w, h = map(int, sys.argv[4:8])
 k = int(sys.argv[8]) if len(sys.argv) > 8 else 2
 o = Image.open(ours).convert('RGB').crop((0, 0, 1916, 1050))
-fs = sorted(glob.glob(os.path.expanduser(f'~/.local/share/we_live/refs/{id_}/f*.png')))
+fs = sorted(glob.glob(os.environ.get('REFS', os.environ.get('WE_LIVE_DIR', os.path.expanduser('~/.local/share/we_live')) + '/refs') + f'/{id_}/f*.png'))
 we = [Image.open(f).convert('RGB').crop((4, 30, 1920, 1080)) for f in fs]
 oa = np.asarray(o, np.float32)
 b = min(we, key=lambda im: np.abs(np.asarray(im, np.float32) - oa).mean())

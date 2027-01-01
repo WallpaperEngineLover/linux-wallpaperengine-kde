@@ -19,6 +19,8 @@ scene = json.load(open(os.path.join(source, "scene.json")))
 
 for name, changes in VARIANTS.items():
     folder = os.path.join(out, name)
+    if os.path.exists(folder) and (os.path.samefile(source, folder) or not os.path.isfile(os.path.join(folder, "scene.json"))):
+        sys.exit(f"{folder} is not an earlier result of this script, pick another folder")
     shutil.rmtree(folder, ignore_errors=True)
     shutil.copytree(source, folder)
     variant = copy.deepcopy(scene)

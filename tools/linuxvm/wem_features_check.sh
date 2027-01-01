@@ -268,7 +268,7 @@ if [ "$(lock_state | cut -d' ' -f1)" = supported ]; then
         skip "lock: no sudo to create a folder under /mnt"
     fi
     if sshv 'command -v mkfs.vfat >/dev/null && sudo -n true'; then
-        sshv "rm -f ~/lwe-lock-vfat.img; truncate -s 32M ~/lwe-lock-vfat.img && mkfs.vfat -q ~/lwe-lock-vfat.img && sudo mkdir -p /mnt/lwe-lock-vfat && sudo mount -o loop,uid=\$(id -u),gid=\$(id -g) ~/lwe-lock-vfat.img /mnt/lwe-lock-vfat && mkdir -p /mnt/lwe-lock-vfat/content/900000101 && echo '{}' > /mnt/lwe-lock-vfat/content/900000101/project.json" \
+        sshv "rm -f ~/lwe-lock-vfat.img; truncate -s 32M ~/lwe-lock-vfat.img && mkfs.vfat ~/lwe-lock-vfat.img && sudo mkdir -p /mnt/lwe-lock-vfat && sudo mount -o loop,uid=\$(id -u),gid=\$(id -g) ~/lwe-lock-vfat.img /mnt/lwe-lock-vfat && mkdir -p /mnt/lwe-lock-vfat/content/900000101 && echo '{}' > /mnt/lwe-lock-vfat/content/900000101/project.json" \
             || skip "lock: could not mount a vfat image"
         if sshv 'mountpoint -q /mnt/lwe-lock-vfat'; then
             cdp "window.electronAPI.config.setWorkshopPath('/mnt/lwe-lock-vfat/content')" >/dev/null

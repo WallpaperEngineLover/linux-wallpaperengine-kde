@@ -48,6 +48,22 @@ def _comm(pid):
     except OSError:
         return ""
 
+
+def _started(pid):
+    """when a process was started, None for one that is gone or a zombie: a saved pid may belong to another program by now.
+    The environment would not do, that of a compositor with file capabilities cannot be read"""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return None
+    return None if fields[0] == "Z" else fields[19]
+
+
+def _still_running(state):
+    """the pids of a state.json that still are the session's programs"""
+    return [pid for pid, started in zip(state["pids"], state.get("started", [])) if started and _started(pid) == started]
+
+
 class Session:
     name = ""
     # short, Hyprland's IPC socket path has to fit in 108 bytes
@@ -107,8 +123,8 @@ class Session:
         state = self.dir / "state.json"
         if not state.exists():
             return False
-        pids = json.loads(state.read_text())["pids"]
-        return bool(pids) and os.path.exists(f"/proc/{pids[0]}")
+        saved = json.loads(state.read_text())
+        return bool(saved["pids"]) and saved["pids"][0] in _still_running(saved)
 
     def start(self):
         if self.is_running():
@@ -131,7 +147,7 @@ class Session:
 
     def stop(self):
         if self.dir.exists() and (self.dir / "state.json").exists():
-            self.pids = json.loads((self.dir / "state.json").read_text())["pids"]
+            self.pids = _still_running(json.loads((self.dir / "state.json").read_text()))
         terminate(list(reversed(self.pids)))
         if self.dir.exists():
             kill_with_runtime_dir(self.run_dir)
@@ -143,7 +159,7 @@ class Session:
     def _save(self):
         (self.dir / "state.json").write_text(json.dumps({
             "userland": self.userland.name, "pids": self.pids, "session_env": self.session_env, "extra": self.extra, "info": self.info,
-            "size": self.size, "outputs": self.outputs,
+            "size": self.size, "outputs": self.outputs, "started": [_started(pid) for pid in self.pids],
         }))
         (self.dir / "env").write_text(self.shell_exports())
 

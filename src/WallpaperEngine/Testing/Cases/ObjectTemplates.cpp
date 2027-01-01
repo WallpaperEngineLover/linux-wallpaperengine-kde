@@ -135,8 +135,8 @@ TEST_CASE ("the sway puppet template compiles and animates the tip bone", "[edit
     const auto mdl = compilePuppet (source, &picture);
 
     REQUIRE (mdl.size () > 200);
-    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0023");
-    CHECK (std::search (mdl.begin (), mdl.end (), std::begin ("MDLA0006"), std::end ("MDLA0006") - 1) != mdl.end ());
+    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0026");
+    CHECK (std::search (mdl.begin (), mdl.end (), std::begin ("MDLA0007"), std::end ("MDLA0007") - 1) != mdl.end ());
 
     CHECK (ObjectTemplates::swayPuppet (size, 99, 0.0)["puppet"]["subdivision"] == 4);
 }
@@ -182,7 +182,7 @@ TEST_CASE ("a chain of joints becomes a skeleton with weights and a wave of sway
     const auto mdl = compilePuppet (source, &picture);
 
     REQUIRE (mdl.size () > 200);
-    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0023");
+    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0026");
     CHECK (puppetOutline (mdl).bones.size () == 4);
 }
 
@@ -202,6 +202,21 @@ TEST_CASE ("a skeleton can branch and its sways start later with every step from
     CHECK (tracks[1]["angles"]["c2"] == tracks[2]["angles"]["c2"]);
     CHECK (tracks[3]["angles"]["c2"] != tracks[2]["angles"]["c2"]);
 
+    const json twoRoots = ObjectTemplates::skeletonPuppet (joints, { -1, 0, -1, 2, 3 }, 1, 0.3, 5);
+
+    CHECK (twoRoots["puppet"]["bones"][2]["parent"] == -1);
+
+    const std::vector<uint8_t> alpha (100 * 120, 255);
+    const PuppetPicture picture { 100, 120, alpha.data () };
+    json weighted = twoRoots;
+
+    weighted["puppet"]["weights"] = automaticPuppetWeights (weighted, picture);
+
+    const auto bones = puppetOutline (compilePuppet (weighted, &picture)).bones;
+
+    REQUIRE (bones.size () == 5);
+    CHECK (bones[1].parent == 0);
+    CHECK (bones[2].parent == -1);
     CHECK_THROWS (ObjectTemplates::skeletonPuppet (joints, { -1, 0, 1, 5, 3 }, 1, 0.3, 5));
     CHECK_THROWS (ObjectTemplates::skeletonPuppet (joints, { 0, 0, 1, 1, 3 }, 1, 0.3, 5));
     CHECK_THROWS (ObjectTemplates::skeletonPuppet (joints, { -1, 0 }, 1, 0.3, 5));
@@ -264,6 +279,19 @@ TEST_CASE ("the weight editor paints a bone onto vertices and hands the samples 
     CHECK (again.weightOf (top, 2) > again.weightOf (top, 0));
     again.smoothAll ();
     CHECK (again.weightOf (bottom, 0) > 0.0f);
+
+    json damaged = source;
+
+    damaged["puppet"]["weights"][0]["indices"] = 3;
+    CHECK (
+	PuppetWeightEditor (damaged, picture).weightOf (top, 2)
+	> PuppetWeightEditor (damaged, picture).weightOf (top, 0)
+    );
+
+    damaged = lockedPuppetSource (source, picture);
+    CHECK_NOTHROW (automaticPuppetWeights (damaged, picture));
+    damaged["puppet"]["faces"].push_back ({ 0, 1, damaged["puppet"]["vertices"].size () });
+    CHECK_THROWS_AS (automaticPuppetWeights (damaged, picture), std::runtime_error);
 }
 
 TEST_CASE ("the physics presets give a bone the original's constraint keys", "[editor]") {
@@ -295,7 +323,7 @@ TEST_CASE ("the physics presets give a bone the original's constraint keys", "[e
 	{ json (), ObjectTemplates::physicsConstraints ("gravityrotation", 50), json () }
     );
 
-    CHECK_FALSE (source["puppet"]["bones"][0].contains ("constraints"));
+    CHECK (source["puppet"]["bones"][0]["constraints"] == json::object ());
     CHECK (source["puppet"]["bones"][1]["constraints"]["preset"] == "gravityrotation");
 
     source["puppet"]["weights"] = automaticPuppetWeights (source, picture);
@@ -452,7 +480,7 @@ TEST_CASE ("a puppet with an IK chain compiles", "[editor]") {
 
     const auto mdl = compilePuppet (source, &picture);
 
-    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0023");
+    CHECK (std::string (mdl.begin (), mdl.begin () + 8) == "MDLV0026");
 }
 
 TEST_CASE ("lights of a 3D scene have the keys the editor saves for each kind", "[editor]") {
@@ -558,13 +586,16 @@ TEST_CASE ("a light changed to another kind keeps its own settings and swaps the
 
     CHECK_FALSE (sun.contains ("innercone"));
     CHECK_FALSE (sun.contains ("usecookie"));
-    CHECK_FALSE (sun.contains ("castvolumetrics"));
+    CHECK (sun["castvolumetrics"] == true);
+    CHECK (sun["castshadow"] == true);
     CHECK (sun["cascadedistance2"] == 100.0);
     CHECK (sun["intensity"] == 9.0);
 
     const json tube = ObjectTemplates::changeLightType (sun, "ltube", 1920, true);
 
     CHECK_FALSE (tube.contains ("cascadedistance0"));
+    CHECK (tube["castshadow"] == false);
+    CHECK_FALSE (tube.contains ("castvolumetrics"));
     CHECK (tube["controlpoint"] == "2.00000 0.00000 0.00000");
 
     const json again = ObjectTemplates::changeLightType (tube, "lpoint", 1920, true);
@@ -613,6 +644,23 @@ TEST_CASE ("the physics presets are the whole settings object the real window wr
 
 	CHECK (got == want);
     }
+}
+
+TEST_CASE ("a new model is scaled and placed for the view", "[editor]") {
+    const auto close = [] (const std::array<float, 3>& a, const std::array<float, 3>& b) {
+	return std::abs (a[0] - b[0]) + std::abs (a[1] - b[1]) + std::abs (a[2] - b[2]) < 1e-4f;
+    };
+
+    CHECK (close (ObjectTemplates::placeInView ({ 2, 2, 2 }, { 1, 1, 1 }), { 0, 0, 0 }));
+    CHECK (close (ObjectTemplates::placeInView ({ 0, -4, 0 }, { 0, -3, 1 }), { 0, 0, 4 }));
+    CHECK (close (ObjectTemplates::placeInView ({ 0, 1, 0 }, { 0, 2, 0 }), { 0, 11, 0 }));
+    CHECK (close (ObjectTemplates::placeInView ({ 0, 1, 0 }, { 5, 1, 0 }), { 10, 1, 0 }));
+    CHECK (close (ObjectTemplates::placeInView ({ 0, 50, 0 }, { 0, 0, 0 }), { 0, 40, 0 }));
+
+    CHECK (ObjectTemplates::autoScale (2.0f, 3.0f) == 1.0f);
+    CHECK (std::abs (ObjectTemplates::autoScale (27.0f, 3.0f) - 0.1f) < 1e-6f);
+    CHECK (std::abs (ObjectTemplates::autoScale (0.1f, 3.0f) - 6.0f) < 1e-5f);
+    CHECK (ObjectTemplates::autoScale (0.0f, 3.0f) == 1.0f);
 }
 
 TEST_CASE ("a skeleton's bones keep the names and the angles of the bone panel", "[editor]") {

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """compile_fbx_real.py [work dir] [fbx file...]: FBX files made by real modelling tools (the ones the Wallpaper Engine install ships in
 projects/defaultprojects/*/models) through the real resourcecompiler64.exe -mdl and through lwe-editor-tool obj, compared byte for byte
-(compile_fbx.compare), with the settings the editor's Import Model writes (normals and tangentspace). Without files it takes every .fbx of the install (WE_INSTALL, default the Steam library of this sandbox).
+(compile_fbx.compare), with the settings the editor's Import Model writes (normals and tangentspace). Without files it takes every .fbx of the
+install (LWE_WE_DIR, default the Steam library of this sandbox). WE_INSTALL picks the compiler, see we_compile.sh.
 """
 import glob
 import os
@@ -12,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import compile_fbx  # noqa: E402
 
-INSTALL = os.environ.get('WE_INSTALL', '/workspace/SteamLibrary/steamapps/common/wallpaper_engine')
+INSTALL = os.environ.get('LWE_WE_DIR', '/workspace/SteamLibrary/steamapps/common/wallpaper_engine')
 
 
 def main():

@@ -4,10 +4,15 @@ lwe-editor-tool skelmdl (the port: FBXConverter skins and animations, Assimp's p
 byte. Prints one line a case and, for a case that differs, the first differing lines of mdl_dump.py and of the scene compare. Needs the WineHQ 11.0
 rig (see we_compile.sh) and a built lwe-editor-tool.
 """
+import copy
+import io
+import json
+import math
 import os
 import random
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -32,6 +37,20 @@ def strip_scene(bones, anims=None, **extra):
     return scene
 
 
+def compile_scene(out, name, scene, options):
+    """<out>/models/<name>.mdl by the real compiler"""
+    folder = os.path.join(out, '_compile', 'models', name)
+    os.makedirs(folder, exist_ok=True)
+    fbx = os.path.join(folder, name + '.fbx')
+    open(fbx, 'wb').write(skel_fbx.build(scene, binary=True))
+    json.dump(options, open(os.path.join(folder, name + '.json'), 'w'))
+    os.makedirs(os.path.join(out, 'models'), exist_ok=True)
+    target = os.path.join(out, 'models', name + '.mdl')
+    result = subprocess.run([COMPILE, 'mdl', fbx, target], capture_output=True, text=True, env=ENV, timeout=300)
+    if not os.path.exists(target):
+        sys.exit('compile failed: ' + result.stdout[-500:] + result.stderr[-500:])
+
+
 def spin(axis, degrees, keys=3, span=1.0):
     out = []
     for k in range(keys):
@@ -51,6 +70,11 @@ def cases():
     out['trans'] = strip_scene(chain(3), {'move': {'b2': {'T': [(0, 0, 1, 0), (0.5, 0.5, 1.5, 0.25), (1, 0, 1, 0)]}}})
     out['scale'] = strip_scene(chain(3), {'grow': {'b1': {'S': [(0, 1, 1, 1), (0.5, 1.5, 2, 0.5), (1, 1, 1, 1)]}}})
     out['trs'] = strip_scene(chain(3), {'all': {'b1': {'T': [(0, 0, 1, 0), (1, 1, 1, 0)], 'R': spin(2, 30), 'S': [(0, 1, 1, 1), (1, 2, 2, 2)]}}})
+    # model option "separatedtrs" (WE 2.9 Model Editor "Transform composition"): only the v26 tail flag 2 changes
+    for name, value in (('separated', 'true'), ('separated_off', 'false')):
+        out[name] = strip_scene(chain(3), {'squash': {'b1': {'S': [(0, 1, 1, 1), (0.5, 2, 0.5, 1), (1, 1, 1, 1)]},
+                                                     'b2': {'R': spin(2, 45)}}})
+        out[name]['json'] = ', "separatedtrs": %s' % value
     out['two_clips'] = strip_scene(chain(3), {'a': {'b1': {'R': spin(2, 40)}}, 'b': {'b2': {'R': spin(0, -60, 4, 2.0)}}})
     out['fps30'] = strip_scene(chain(2), {'wave': {'b1': {'R': spin(2, 40, 3, 2.0)}}}, fps=6)
     out['fps60'] = strip_scene(chain(2), {'wave': {'b1': {'R': spin(2, 40, 3, 1.0)}}}, fps=3)
@@ -68,6 +92,11 @@ def cases():
     out['mesh_rot']['meshes'][0].pop('uvs')
     out['noskin'] = strip_scene(chain(2), {'wave': {'b1': {'R': spin(2, 40)}}})
     out['noskin']['noskin'] = True
+    # a clip of a single key has no length: the compiler keeps it with one frame per bone
+    out['onekey'] = strip_scene(chain(3), {'pose': {'b1': {'R': [(0, 10, 20, 40)]}, 'b2': {'T': [(0, 0.5, 1, 0)]}}})
+    out['onekey_late'] = strip_scene(chain(3), {'pose': {'b1': {'R': [(0.5, 0, 0, 40)]}}})
+    out['onekey_pair'] = strip_scene(chain(3), {'pose': {'b1': {'R': [(0, 0, 0, 40)]}}, 'wave': {'b1': {'R': spin(2, 40)}}})
+    out['onekey_close'] = strip_scene(chain(3), {'pose': {'b1': {'R': [(0, 0, 0, 40), (0.01, 0, 0, 50)]}}})
     out['tree'] = strip_scene(
         [dict(name='hip', parent=None), dict(name='spine', parent=0, t=(0, 1, 0)), dict(name='armL', parent=1, t=(-1, 1, 0)),
          dict(name='armR', parent=1, t=(1, 1, 0)), dict(name='head', parent=1, t=(0, 2, 0)), dict(name='legL', parent=0, t=(-0.5, -1, 0)),
@@ -299,6 +328,7 @@ def more_cases(out):
                        ('clip_two', '"clips": [{"id": 5, "name": "a", "animation": "idle", "start": 0, "end": 6}, {"id": 6, "name": "b", "animation": "run", "start": 10, "end": 30}]'),
                        ('clip_edge', '"clips": [{"id": 5, "name": "a", "animation": "idle", "start": 20, "end": 99}, {"id": 6, "name": "b", "animation": "idle", "start": 9, "end": 3}, {"id": 7, "name": "c", "animation": "nothere", "start": 0, "end": 3}, {"id": 8.0, "name": "d", "animation": "run", "start": -4, "end": 6.9, "frameoffset": 40}, {"id": 9, "name": "e", "animation": "run", "start": 2}]'),
                        ('clip_root', '"clips": [{"id": 5, "name": "cut", "animation": "idle", "start": 4, "end": 12, "rootmotion": "b2", "motionflags": 4294967295}, {"id": 6, "name": "x", "animation": "run", "start": 1, "end": 5, "rootmotion": "nobone", "motionflags": 4096}]'),
+                       ('clip_flags_ok', '"clips": [' + ', '.join('{"id": %d, "name": "f%d", "animation": "idle", "start": 1, "end": 5, "rootmotion": "b2", "motionflags": %s}' % (i + 5, i, v) for i, v in enumerate(['2048', '4294967295', '2048.0', '"2048"', 'true', '8192', '32768', '-4294967296'])) + ']'),
                        ('clip_flags', '"clips": [' + ', '.join('{"id": %d, "name": "f%d", "animation": "idle", "start": 1, "end": 5, "rootmotion": "b2", "motionflags": %s}' % (i + 5, i, v) for i, v in enumerate(['2048', '65536', '131071', '4294967295', '2147483647', '-1', '2048.0', '"2048"', '1e5', 'true'])) + ']'),
                        ('clip_loop', '"clips": [{"id": 5, "name": "cut", "animation": "idle", "start": 4, "end": 12, "matchloop": true}]')):
         scene = strip_scene(chain(3), {'run': {'b1': {'R': spin(2, 10, 3, 1.0)}}, 'idle': {'b1': {'R': spin(1, 20, 5, 1.0)}, 'b2': {'T': [(0, 0, 1, 0), (1, 1, 1, 0)]}}})
@@ -314,6 +344,14 @@ def more_cases(out):
     scene['meshes'][0]['shapes'] = [dict(name='smile', channel='smile', deltas={v: (0, 0.5, 0.1 * (v % 3)) for v in range(0, 240, 2)})]
     scene['json'] = ', "editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 2, "end": 20, "matchloop": true}]}'
     out['loop_morph'] = scene
+    scene = dict(scene, json=scene['json'].replace('20', '99'))
+    out['loop_morph_end'] = scene
+    scene = strip_scene(chain(2), {'wave': {'b1': {'R': [(0, 0, 0, 80.0), (0.2, 0, 0, 5.0), (1, 0, 0, 0.0)]}}})
+    scene['json'] = ', "editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 8, "end": 99}, {"id": 6, "name": "late", "animation": "wave", "start": 98, "end": 99}]}'
+    out['clip_end'] = scene
+    scene = strip_scene(chain(2), {'wave': {'b1': {'R': spin(2, 40)}}})
+    scene['meshes'][0].update(skel_fbx.quad_strip(35000, 0.01, 1.0, 2))
+    out['wide'] = scene
     for tag, extra in (('att', '"attachments": [{"name": "hand", "bone": "b2", "transform": "1 0 0 0 0 1 0 0 0 0 1 0 5 6 7 1"}, {"name": "far", "bone": "nobone", "transform": "1 2"}, {"name": "short", "bone": "b1", "transform": "1 2 3"}, {"name": "num", "bone": "b1", "transform": 5}, {"name": "spaced", "bone": "b1", "transform": "  2.5   0 0 0 0 2.5 0 0 0 0 2.5 0 1e1 -3 0.5 1  "}]'),
                        ('ev', '"events": [{"name": "step", "frame": 6, "clip": 2}, {"name": "anim", "frame": 3, "animation": "idle"}, {"name": "both", "frame": 5, "animation": "run", "clip": 1}, {"name": "nonum", "frame": "x", "clip": 1}, {"name": "neg", "frame": -4, "clip": 1}, {"name": 7, "frame": 1, "clip": 1}, {"name": "late", "frame": 1000, "clip": 2}, {"name": "real", "frame": 2.7, "clip": 2}]'),
                        ):
@@ -322,6 +360,7 @@ def more_cases(out):
         out[tag] = scene
     for tag, extra in (                       ('con_b', '"constraints": [{"bone": "zz", "config": {}}, {"bone": "b1", "config": 5}]'),
                                               ('con_d', '"constraints": [{"bone": "b1", "config": {"a": "\u00fc"}}]'),
+                       ('ev_type', '"events": [{"name": "a", "frame": 1, "clip": 1, "type": 1}, {"name": "", "frame": 2, "clip": 1, "type": 1}, {"name": "b", "frame": 3, "clip": 1, "type": 2}, {"name": "c", "frame": 4, "clip": 1, "type": 0}, {"name": "d", "frame": 5, "clip": 1, "type": 1.0}, {"name": "e", "frame": 6, "clip": 1, "type": -1}, {"name": "f", "frame": 7, "clip": 1, "type": true}, {"name": "g", "frame": 8, "clip": 1, "type": null}, {"name": "h", "frame": 9, "clip": 1, "type": "1"}, {"name": "i", "frame": 10, "clip": 1, "type": 0.5}, {"name": "", "frame": 11, "clip": 1}]'),
                        ('ev_names', '"events": [{"name": "r", "frame": 1, "animation": "run"}, {"name": "i", "frame": 2, "animation": "idle"}, {"name": "w", "frame": 3, "animation": "walk"}, {"name": "z", "frame": 4, "animation": "zzz"}, {"name": "e", "frame": 5, "animation": ""}, {"name": "c", "frame": 6, "clip": 0, "animation": "idle"}, {"name": "s", "frame": 7, "clip": "x", "animation": "walk"}]')):
         scene = strip_scene(chain(3), {'run': {'b1': {'R': spin(2, 10, 3, 1.0)}}, 'idle': {'b1': {'R': spin(1, 20, 5, 1.0)}}, 'walk': {'b1': {'R': spin(0, 20, 5, 1.0)}}})
         scene['json'] = ', "editor": {' + extra + '}'
@@ -334,11 +373,34 @@ def more_cases(out):
             scene['bones'][4]['t'] = (0.3, 0.5, 0.2)
         scene['json'] = ', "editor": {' + extra + '}'
         out[tag] = scene
+    # WE 2.9's tail fallbacks: a leaf whose skinned vertices sit around it (box), bones without skinned vertices
+    # (parent offset, then 1), a negative `s`
+    scene = strip_scene(chain(2), {'run': {'b1': {'R': spin(2, 10, 3, 1.0)}}})
+    scene['meshes'][0].update(skel_fbx.quad_strip(2, 1.0, 1.0, 2), t=(0, -2, 0))
+    scene['json'] = ', "editor": {"constraints": [{"bone": "b1", "config": {}}, {"bone": "b0", "config": {"s": -3, "a": "0 0 1"}}]}'
+    out['con_box'] = scene
+    scene = strip_scene(chain(4), {'run': {'b1': {'R': spin(2, 10, 3, 1.0)}}})
+    scene['meshes'][0].update(skel_fbx.quad_strip(2, 1.0, 1.0, 2))
+    scene['meshes'][0]['clusters'] = {
+        0: ([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        1: ([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1], [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1]),
+    }
+    scene['json'] = ', "editor": {"constraints": [{"bone": "b3", "config": {}}, {"bone": "b2", "config": {"a": "0 1 0"}}, {"bone": "b1", "config": {"s": -1}}]}'
+    out['con_leaf'] = scene
     def face(anims):
         face_scene = strip_scene(chain(2), anims)
         face_scene['meshes'][0].update(skel_fbx.quad_strip(300, 1.0, 1.0, 2))
         face_scene['meshes'][0]['shapes'] = [dict(name='smile', channel='smile', deltas={v: (0, 0.5, 0.1 * (v % 3)) for v in range(0, 240, 2)})]
         return face_scene
+    out['onekey_morph'] = face({'pose': {'b1': {'R': [(0, 0, 0, 40)]}, 'smile': {'D': [(0, 60.0)]}}})
+    out['onekey_morph_zero'] = face({'pose': {'b1': {'R': [(0, 0, 0, 40)]}, 'smile': {'D': [(0, 0.0)]}}})
+    scene = strip_scene(chain(3), {'pose': {'b1': {'R': [(0, 0, 0, 40)]}}, 'wave': {'b1': {'R': spin(2, 40)}}})
+    scene['json'] = ', "editor": {"clips": [{"id": 5, "name": "cut", "animation": "pose", "start": 0, "end": 5}, {"id": 6, "name": "still", "animation": "pose", "start": 0, "end": 0, "matchloop": true}], "events": [{"name": "e", "frame": 3, "animation": "pose"}]}'
+    out['onekey_cut'] = scene
+    for tag, offset in (('below', '-3'), ('real', '2.7'), ('text', '"4"')):
+        scene = strip_scene(chain(3), {'wave': {'b1': {'R': spin(2, 40)}}})
+        scene['json'] = ', "editor": {"clips": [{"id": 5, "name": "cut", "animation": "wave", "start": 2, "end": 9, "frameoffset": %s}]}' % offset
+        out['frameoffset_' + tag] = scene
     scene = face({'wave': {'b1': {'R': spin(2, 40)}, 'smile': {'D': [(0, 0.0), (1, 100.0)]}}})
     scene['extras'] = {'extra.fbx': face({'grin': {'b1': {'R': spin(1, 30)}, 'smile': {'D': [(0, 10.0), (0.5, 90.0), (1, 40.0)]}}})}
     scene['json'] = ', "editor": {"additionalfiles": ["models/{name}/extra.fbx"]}'
@@ -431,6 +493,146 @@ def random_case(seed):
     return scene
 
 
+def colour_cases():
+    """vertex colours of an animated file (LayerElementColor), with the option `vertexcolors` and without.
+    Not here: an index past the values, the real one drops that mesh and writes a file without any, ours paints it white"""
+    turn = {'wave': {'b1': {'R': spin(2, 40)}}}
+
+    def corners(scene, mesh=0):
+        return [i for polygon in scene['meshes'][mesh]['polygons'] for i in polygon]
+
+    def ramp(n):
+        return [(round(k / n, 3), round(1 - k / n, 3), 0.25, 1.0) for k in range(n)]
+
+    def by_point(scene, mesh=0):
+        return [(p % 2, 0.5, round(p / 9, 3), 1.0) for p in corners(scene, mesh)]
+
+    out = {}
+    for name, make in {
+        'point': lambda s: [{'values': by_point(s)}],
+        'corner': lambda s: [{'values': ramp(len(corners(s)))}],
+        'clamp': lambda s: [{'values': [((-0.2, 1.5, 0.999, 0.5), (0.2, 0.7, 1 / 3, 1.2))[k % 2] for k in corners(s)]}],
+        'unset': lambda s: [{'values': by_point(s), 'index': [-1 if k % 5 == 2 else k for k in range(len(corners(s)))]}],
+        'same': lambda s: [{'values': [(1, 0, 0, 1)], 'index': [0] * len(corners(s))}],
+        'second': lambda s: [{'values': by_point(s)}, {'values': ramp(len(corners(s)))}],
+    }.items():
+        for option in ('on', 'off'):
+            scene = strip_scene(chain(3), turn)
+            scene['meshes'][0]['colors'] = make(scene)
+            out['colour_%s_%s' % (name, option)] = scene
+    # colours on one mesh only: two rigid meshes of one node and material are merged when their layouts agree
+    for which in ('both', 'one', 'sets'):
+        scene = strip_scene(chain(2), turn)
+        scene['meshes'].append(box_mesh('left', 0.5, parent=1, t=(0, 0.5, 0)))
+        scene['meshes'].append(box_mesh('right', 0.4, parent=1, t=(0, 0.5, 0)))
+        scene['meshes'][1]['colors'] = [{'values': by_point(scene, 1)}]
+        if which != 'one':
+            scene['meshes'][2]['colors'] = [{'values': by_point(scene, 2)}] * (2 if which == 'sets' else 1)
+        out['colour_meshes_%s_on' % which] = scene
+    scene = strip_scene(chain(2), turn)
+    scene['meshes'][0]['shapes'] = [dict(name='smile', channel='smile', deltas={0: (0, 0.5, 0), 3: (0.2, 0, 0)})]
+    scene['meshes'][0]['colors'] = [{'values': ramp(len(corners(scene)))}]
+    out['colour_shape_on'] = scene
+    scene = strip_scene(chain(2), turn, materials=['red', 'blue'])
+    scene['meshes'][0]['materials'] = [k % 2 for k in range(len(scene['meshes'][0]['polygons']))]
+    scene['meshes'][0]['colors'] = [{'values': by_point(scene)}]
+    out['colour_materials_on'] = scene
+    scene = strip_scene(chain(2), turn)
+    scene['noskin'] = True
+    scene['meshes'][0]['colors'] = [{'values': by_point(scene)}]
+    out['colour_noskin_on'] = scene
+    for name, scene in out.items():
+        if name.endswith('_on'):
+            scene['json'] = scene.get('json', '') + ', "vertexcolors": true'
+    return out
+
+
+def odd_cases():
+    """files with a broken or doubled part: what the converter drops, and what it goes on with. Not in here: a curve without any key costs the
+    original the whole file (ours leaves the curve out), and with a bad index in one of two shapes it writes the same two in the other order"""
+    def records(tree, kind, sub=None):
+        return [n for n in tree[2].children if n.name == kind and (sub is None or n.props[2] == sub)]
+
+    def child(node, name):
+        return next(c for c in node.children if c.name == name)
+
+    def anywhere(node, name):
+        return [node] * (node.name == name) + [f for c in node.children for f in anywhere(c, name)]
+
+    def rig(**extra):
+        return strip_scene(chain(3), {'wave': {'b1': {'R': spin(2, 40)}, 'b2': {'T': [(0, 0, 1, 0), (1, 1, 1, 0)]}}}, **extra)
+
+    def two_materials(numbers):
+        def edit(tree):
+            mesh, second = records(tree, 'Model', 'Mesh')[0], records(tree, 'Material')[1]
+            tree[3].children.append(skel_fbx.connect('OO', second.props[0][1], mesh.props[0][1]))
+            anywhere(records(tree, 'Geometry', 'Mesh')[0], 'Materials')[0].props = [('i', numbers)]
+        return rig(materials=['one', 'two'], edit=edit)
+
+    def two_skins(tree):
+        skin, clusters = records(tree, 'Deformer', 'Skin')[0], records(tree, 'Deformer', 'Cluster')
+        geometry, bones = records(tree, 'Geometry', 'Mesh')[0], records(tree, 'Model', 'LimbNode')
+        other = copy.deepcopy(skin)
+        other.props[0] = skel_fbx.L(9000)
+        tree[2].children.append(other)
+        tree[3].children.append(skel_fbx.connect('OO', 9000, geometry.props[0][1]))
+        for i, cluster in enumerate(clusters):
+            turned = copy.deepcopy(cluster)
+            turned.props[0] = skel_fbx.L(9001 + i)
+            tree[2].children.append(turned)
+            tree[3].children.append(skel_fbx.connect('OO', 9001 + i, 9000))
+            tree[3].children.append(skel_fbx.connect('OO', bones[len(bones) - 1 - i].props[0][1], 9001 + i))
+
+    def no_bone(tree):
+        cluster = records(tree, 'Deformer', 'Cluster')[1].props[0]
+        tree[3].children = [c for c in tree[3].children if not (c.props[2] == cluster)]
+
+    def far_weight(tree):
+        child(records(tree, 'Deformer', 'Cluster')[1], 'Indexes').props[0][1][0] = 5000
+
+    def far_shape(tree):
+        child(records(tree, 'Geometry', 'Shape')[0], 'Indexes').props[0][1][-1] = 5000
+
+    def no_shape_normals(tree):
+        shape = records(tree, 'Geometry', 'Shape')[0]
+        shape.children = [c for c in shape.children if c.name != 'Normals']
+
+    def curve(times, values):
+        def edit(tree):
+            first = records(tree, 'AnimationCurve')[2]
+            child(first, 'KeyTime').props = [('l', [round(t * skel_fbx.KTIME) for t in times])]
+            child(first, 'KeyValueFloat').props = [('f', [float(v) for v in values])]
+        return edit
+
+    def shapes(edit, names=('open', 'shut')):
+        scene = rig(edit=edit)
+        scene['meshes'][0]['shapes'] = [dict(name=n, channel=n, deltas={v: (0.2 * k, 0, 0.1, 0, 0, 0) for v in (1, 2, 3)}) for k, n in enumerate(names, 1)]
+        return scene
+
+    def flat_mesh():
+        scene = rig()
+        helper = copy.deepcopy(scene['meshes'][0])
+        helper.update(name='helper', positions=[(0.0, 0.0, 0.0)] * len(helper['positions']))
+        scene['meshes'].insert(0, helper)
+        return scene
+
+    def frames(tangent, binormal):
+        scene = rig()
+        mesh = scene['meshes'][0]
+        corners = sum(len(p) for p in mesh['polygons'])
+        # different on every corner where nothing is asked for
+        turned = [(math.cos(c * 0.3), math.sin(c * 0.3), 0.0) for c in range(corners)]
+        mesh['tangents'] = [tangent] * corners if tangent else turned
+        mesh['binormals'] = [binormal] * corners if binormal else turned
+        return scene
+
+    return {'odd_material': two_materials([1]), 'odd_materials': two_materials([1, 1]), 'odd_skins': rig(edit=two_skins), 'odd_nobone': rig(edit=no_bone),
+            'odd_farweight': rig(edit=far_weight), 'odd_farshape': shapes(far_shape, ('open',)), 'odd_shapenormals': shapes(no_shape_normals),
+            'odd_uneven': rig(edit=curve([0, 0.5, 1], [0, 40])), 'odd_sametime': rig(edit=curve([0, 0.5, 0.5], [0, 180, 0])),
+            'odd_flatmesh': flat_mesh(), 'odd_notangent': frames((0, 0, 0), (0, 0, 0)), 'odd_sametangent': frames((1, 0, 0), None),
+            'odd_samebinormal': frames(None, (0, 1, 0)), 'odd_owntangents': frames(None, None)}
+
+
 def similar(a, b, tolerance=2e-6):
     """the same dump apart from float digits: every number within a relative `tolerance` (or 1e-6 absolute)"""
     if len(a) != len(b):
@@ -453,7 +655,7 @@ def similar(a, b, tolerance=2e-6):
     return True
 
 
-def run(work, name, scene):
+def run(work, name, scene, out=sys.stdout):
     folder = os.path.join(work, 'models', name)
     os.makedirs(folder, exist_ok=True)
     fbx = os.path.join(folder, name + '.fbx')
@@ -470,10 +672,14 @@ def run(work, name, scene):
     subprocess.run([COMPILE, 'mdl', fbx, real], capture_output=True, env=ENV, timeout=180)
     result = subprocess.run([TOOL, 'skelmdl', fbx, mine, 'materials/models/' + name] + (['noskin'] if noskin else []), capture_output=True, text=True)
     if not os.path.exists(real):
-        print('%-14s the real compiler wrote nothing' % name)
+        # a refusal of ours ends with 1, anything else is a crash
+        if not os.path.exists(mine) and result.returncode == 1:
+            print('%-14s both refuse' % name, file=out)
+            return True
+        print('%-14s the real compiler wrote nothing, ours ended with %d' % (name, result.returncode), file=out)
         return False
     if not os.path.exists(mine):
-        print('%-14s ours failed: %s' % (name, result.stderr.strip()[:200]))
+        print('%-14s ours failed: %s' % (name, result.stderr.strip()[:200]), file=out)
         return False
     same = open(real, 'rb').read() == open(mine, 'rb').read()
     close = same
@@ -481,15 +687,15 @@ def run(work, name, scene):
         a = subprocess.run([sys.executable, DUMP, real], capture_output=True, text=True).stdout.splitlines()
         b = subprocess.run([sys.executable, DUMP, mine], capture_output=True, text=True).stdout.splitlines()
         close = similar(a, b)
-    print('%-14s %s' % (name, 'identical' if same else ('float noise only (last bits of sin / cos)' if close else 'DIFFERS')))
+    print('%-14s %s' % (name, 'identical' if same else ('float noise only (last bits of sin / cos)' if close else 'DIFFERS')), file=out)
     if not same and not close:
         diff = subprocess.run([sys.executable, DUMP, real, mine], capture_output=True, text=True).stdout.splitlines()
         for line in diff[:int(os.environ.get('DIFF_LINES', '14'))]:
-            print('    ' + line[:200])
+            print('    ' + line[:200], file=out)
         scene_diff = subprocess.run([SCENE, fbx], capture_output=True, text=True, env=ENV).stdout.splitlines()
-        print('    scene: ' + (scene_diff[0] if scene_diff else '?'))
+        print('    scene: ' + (scene_diff[0] if scene_diff else '?'), file=out)
         for line in scene_diff[1:8]:
-            print('      ' + line[:160])
+            print('      ' + line[:160], file=out)
     return close
 
 
@@ -497,17 +703,20 @@ def main():
     work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '/tmp/we_skel')
     wanted = sys.argv[2:]
     os.makedirs(work, exist_ok=True)
-    ok = total = 0
-    table = cases()
-    for name, scene in table.items():
-        if wanted and name not in wanted:
-            continue
-        total += 1
-        ok += run(work, name, scene)
-    for seed in [int(w[6:]) for w in wanted if w.startswith('random')]:
-        total += 1
-        ok += run(work, 'random%d' % seed, random_case(seed))
-    print('%d of %d identical' % (ok, total))
+    table = {**cases(), **colour_cases(), **odd_cases()}
+    table = {name: scene for name, scene in table.items() if not wanted or name in wanted or name.split('_')[0] + '_*' in wanted}
+    table.update({w: random_case(int(w[6:])) for w in wanted if w.startswith('random')})
+
+    def quiet(item):
+        text = io.StringIO()
+        return run(work, *item, out=text), text.getvalue()
+
+    ok = 0
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as pool:
+        for same, text in pool.map(quiet, table.items()):
+            ok += same
+            print(text, end='', flush=True)
+    print('%d of %d identical' % (ok, len(table)))
 
 
 if __name__ == '__main__':

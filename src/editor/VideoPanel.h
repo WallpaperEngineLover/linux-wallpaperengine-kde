@@ -3,6 +3,7 @@
 #include <QList>
 #include <QWidget>
 
+#include "RatingBoxes.h"
 #include "WallpaperEngine/Editor/VideoWallpaper.h"
 
 class QComboBox;
@@ -41,7 +42,7 @@ private:
     QLineEdit* m_title = nullptr;
     QPlainTextEdit* m_description = nullptr;
     QLineEdit* m_tags = nullptr;
-    QComboBox* m_rating = nullptr;
+    RatingBoxes m_ratings;
     QPushButton* m_color = nullptr;
     QLabel* m_info = nullptr;
     QSlider* m_frame = nullptr;

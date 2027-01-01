@@ -1,170 +1,322 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-
 #include "WallpaperEngine/Editor/CharacterSheet.h"
+#include "WallpaperEngine/Editor/ObjectTemplates.h"
+#include "WallpaperEngine/Editor/SheetPuppet.h"
 
 using namespace WallpaperEngine::Editor;
 
 namespace {
-TextureImage block (int width, int height, uint8_t red, uint8_t green) {
+TextureImage rect (int width, int height, int x0, int y0, int x1, int y1, uint8_t red = 120, uint8_t alpha = 255) {
     TextureImage image { width, height, std::vector<uint8_t> (static_cast<size_t> (width) * height * 4, 0) };
 
-    for (size_t i = 0; i < static_cast<size_t> (width) * height; i++) {
-	image.rgba[i * 4] = red;
-	image.rgba[i * 4 + 1] = green;
-	image.rgba[i * 4 + 3] = 255;
-    }
+    for (int y = y0; y <= y1; y++) {
+	for (int x = x0; x <= x1; x++) {
+	    uint8_t* pixel = &image.rgba[(static_cast<size_t> (y) * width + x) * 4];
 
-    return image;
-}
-
-TextureImage ell (int size, int thickness) {
-    TextureImage image = block (size, size, 200, 10);
-
-    for (int y = 0; y < size; y++) {
-	for (int x = 0; x < size; x++) {
-	    if (x >= thickness && y < size - thickness) {
-		image.rgba[(static_cast<size_t> (y) * size + x) * 4 + 3] = 0;
-	    }
+	    pixel[0] = red;
+	    pixel[1] = 80;
+	    pixel[2] = 40;
+	    pixel[3] = alpha;
 	}
     }
 
     return image;
 }
+
+SheetSource source (std::string id, TextureImage image) {
+    SheetSource made;
+
+    made.id = std::move (id);
+    made.image = std::move (image);
+    made.anchor = true;
+
+    return made;
 }
 
-TEST_CASE ("the sheet border is an eighth of the largest limb within 30 and 200") {
-    CHECK (sheetBorder ({ block (40, 40, 0, 0) }) == 30);
-    CHECK (sheetBorder ({ block (400, 240, 0, 0), block (100, 100, 0, 0) }) == 40);
-    CHECK (sheetBorder ({ block (4000, 4000, 0, 0) }) == 200);
+bool rectIs (const SheetRect& r, int x, int y, int width, int height) {
+    return r.x == x && r.y == y && r.width == width && r.height == height;
+}
 }
 
-TEST_CASE ("a padded limb has a halo around the picture and nothing but zeros in it") {
-    const int border = 32;
-    const auto padded = padLimb (block (20, 20, 90, 30), border, false);
-
-    CHECK (padded.colour.width == 84);
-    CHECK (padded.colour.height == 84);
-    CHECK (padded.mask[42 * 84 + 42] == 255);
-    // in the halo straight above the picture: masked, and as transparent black as the border made it
-    CHECK (padded.mask[24 * 84 + 42] == 255);
-    CHECK (padded.colour.rgba[(24 * 84 + 42) * 4] == 0);
-    CHECK (padded.colour.rgba[(24 * 84 + 42) * 4 + 3] == 0);
-    // the halo is grown from the picture, not a rectangle: it takes up more than the picture and less than everything
-    size_t masked = 0;
-
-    for (const uint8_t value : padded.mask) {
-	masked += value != 0 ? 1 : 0;
-    }
-
-    CHECK (masked > 20 * 20);
-    CHECK (masked < 84 * 84);
+TEST_CASE ("the 2.9 sheet border is a sixteenth of the largest picture within 16 and 100") {
+    CHECK (sheetBorder ({ rect (40, 40, 0, 0, 1, 1) }) == 16);
+    CHECK (sheetBorder ({ rect (400, 240, 0, 0, 1, 1), rect (100, 100, 0, 0, 1, 1) }) == 20);
+    CHECK (sheetBorder ({ rect (4000, 4000, 0, 0, 1, 1) }) == 100);
 }
 
-TEST_CASE ("a faint alpha of 1 is not part of the silhouette") {
-    TextureImage faint = block (20, 20, 1, 1);
+TEST_CASE ("the sheet cut is max - min wide and high, alpha 1 counts") {
+    // WE 2.9.74 (probes/sheet_pack.py): the visible rectangle 10..59 x 20..79 is cut to 49 x 59
+    const auto cut = SheetDetail::cutVisible (rect (100, 100, 10, 20, 59, 79));
 
-    for (size_t i = 0; i < 400; i++) {
-	faint.rgba[i * 4 + 3] = 1;
-    }
+    CHECK (cut.x == 10);
+    CHECK (cut.y == 20);
+    CHECK (cut.image.width == 49);
+    CHECK (cut.image.height == 59);
 
-    const auto padded = padLimb (faint, 32, false);
+    auto faint = rect (100, 100, 10, 20, 59, 79);
 
-    CHECK (std::count (padded.mask.begin (), padded.mask.end (), uint8_t { 255 }) == 0);
+    faint.rgba[(50 * 100 + 70) * 4 + 3] = 1;
+    CHECK (SheetDetail::cutVisible (faint).image.width == 60);
 }
 
-TEST_CASE ("the hull closes the notch of a limb") {
-    const auto notch = padLimb (ell (300, 40), 30, false);
-    const auto hulled = padLimb (ell (300, 40), 30, true);
-    const size_t inNotch = static_cast<size_t> (30 + 150) * hulled.colour.width + 30 + 150;
+TEST_CASE ("a picture with a single visible pixel is refused") {
+    std::string error;
 
-    CHECK (notch.mask[inNotch] == 0);
-    CHECK (hulled.mask[inNotch] == 255);
+    CHECK (!packSheet ({ source ("one", rect (100, 100, 30, 30, 30, 30)) }, &error));
+    CHECK (error == "A character sheet component does not contain any visible pixels.");
 }
 
-TEST_CASE ("packed limbs never share a masked pixel and all of them are on the sheet") {
-    std::vector<PaddedLimb> limbs;
+TEST_CASE ("three pictures pack like WE 2.9's packer") {
+    // pinned against wallpaperui 2.9.74 under Wine (sheet_driver.c)
+    auto body = source ("sheet_body", rect (100, 100, 10, 20, 59, 79));
+    auto arm = source ("limb_1", rect (60, 40, 0, 0, 59, 39, 200));
+    auto leg = source ("limb_2", rect (30, 90, 5, 5, 24, 84, 0));
 
-    for (const int size : { 60, 40, 40, 25, 70, 10 }) {
-	limbs.push_back (padLimb (block (size, size + 7, static_cast<uint8_t> (size), 0), 32));
-    }
+    body.pivot = std::array<float, 2> { 0.5f, 0.5f };
+    leg.pivot = std::array<float, 2> { 0.25f, 0.75f };
 
-    const auto sheet = packSheet (limbs);
+    const auto sheet = packSheet ({ body, arm, leg });
 
-    REQUIRE (sheet.placements.size () == limbs.size ());
+    REQUIRE (sheet);
+    CHECK (sheet->border == 16);
+    CHECK (sheet->image.width == 123);
+    CHECK (sheet->image.height == 143);
+    REQUIRE (sheet->placements.size () == 3);
 
-    std::vector<int> used (static_cast<size_t> (sheet.image.width) * sheet.image.height, 0);
+    const auto& first = sheet->placements[0];
+    const auto& second = sheet->placements[1];
+    const auto& third = sheet->placements[2];
 
-    for (const auto& place : sheet.placements) {
-	const auto& limb = limbs[place.limb];
+    CHECK (first.id == "sheet_body");
+    CHECK (rectIs (first.source, -6, 4, 81, 91));
+    CHECK (rectIs (first.destination, 0, 0, 81, 91));
+    REQUIRE (first.pivot);
+    CHECK ((*first.pivot)[0] == Catch::Approx (0.455284566).epsilon (1e-7));
+    CHECK ((*first.pivot)[1] == Catch::Approx (0.321678311).epsilon (1e-7));
+    REQUIRE (first.anchor);
+    CHECK ((*first.anchor)[0] == Catch::Approx (0.344999999).epsilon (1e-7));
+    CHECK ((*first.anchor)[3] == Catch::Approx (0.318181813).epsilon (1e-7));
 
-	REQUIRE (place.x >= 0);
-	REQUIRE (place.y >= 0);
-	REQUIRE (place.x + place.width <= sheet.image.width);
-	REQUIRE (place.y + place.height <= sheet.image.height);
+    CHECK (second.id == "limb_1");
+    CHECK (rectIs (second.source, -16, -16, 91, 69));
+    CHECK (rectIs (second.destination, 0, 74, 91, 69));
+    CHECK (!second.pivot);
 
-	for (int y = 0; y < place.height; y++) {
-	    for (int x = 0; x < place.width; x++) {
-		if (limb.mask[static_cast<size_t> (y) * place.width + x] != 0) {
-		    used[static_cast<size_t> (place.y + y) * sheet.image.width + place.x + x]++;
-		}
-	    }
+    CHECK (third.id == "limb_2");
+    CHECK (rectIs (third.source, -11, -11, 50, 111));
+    CHECK (rectIs (third.destination, 73, 0, 50, 111));
+    REQUIRE (third.pivot);
+    CHECK ((*third.pivot)[0] == Catch::Approx (0.743902445).epsilon (1e-7));
+    CHECK ((*third.pivot)[1] == Catch::Approx (0.54895103).epsilon (1e-7));
+}
+
+TEST_CASE ("a reserved picture keeps its whole reservation and the sheet is not cut again") {
+    auto layer = source ("layer", rect (40, 40, 0, 0, 39, 39));
+
+    layer.offsetX = 100;
+    layer.offsetY = 50;
+    layer.reservation = { 80, 40, 90, 70 };
+
+    const auto sheet = packSheet ({ layer });
+
+    REQUIRE (sheet);
+
+    // the padded picture (100 - 16 .. 100 + 39 + 16) joined with the reservation grown by the border
+    CHECK (rectIs (sheet->placements[0].source, 64, 24, 122, 102));
+    CHECK (sheet->image.width == 122);
+    CHECK (sheet->image.height == 102);
+}
+
+TEST_CASE ("a locked layout keeps known placements and stacks new pictures at its right") {
+    const auto first = packSheet ({ source ("a", rect (100, 100, 10, 20, 59, 79)) });
+
+    REQUIRE (first);
+
+    LockedSheet locked { first->image.width, first->image.height, first->placements };
+    std::string error;
+    const auto again = packSheet (
+	{ source ("a", rect (100, 100, 10, 20, 59, 79)), source ("b", rect (30, 30, 0, 0, 29, 29)) }, &error, &locked
+    );
+
+    REQUIRE (again);
+    CHECK (rectIs (again->placements[0].destination, 0, 0, 81, 91));
+    CHECK (again->placements[1].destination.x == 81);
+    CHECK (again->placements[1].destination.y == 0);
+
+    locked.placements[0].destination.x = -40;
+    CHECK (!packSheet ({ source ("a", rect (100, 100, 10, 20, 59, 79)) }, &error, &locked));
+    CHECK (error == "The locked character sheet cannot grow left or upward.");
+}
+
+TEST_CASE ("the halo of a small picture is the hull dilated by the border") {
+    TextureImage padded = rect (60, 60, 20, 20, 39, 39);
+
+    for (int y = 20; y < 30; y++) {
+	for (int x = 30; x < 40; x++) {
+	    padded.rgba[(static_cast<size_t> (y) * 60 + x) * 4 + 3] = 0;
 	}
     }
 
-    for (const int count : used) {
-	REQUIRE (count <= 1);
-    }
+    const auto open = SheetDetail::halo (padded, 3, false);
+    const auto filled = SheetDetail::halo (padded, 3, true);
 
-    // the biggest limb starts the sheet, then they follow column by column: the second one is placed in the first
-    // column that has room, as far up as it goes
-    CHECK (sheet.placements.front ().x == 0);
-    CHECK (sheet.placements.front ().y == 0);
-    CHECK (sheet.placements.front ().limb == 4);
-    CHECK (sheet.image.rgba[((32 + 10) * sheet.image.width + 32 + 10) * 4] == 70);
+    CHECK (open[static_cast<size_t> (26) * 60 + 34] == 0);
+    CHECK (filled[static_cast<size_t> (26) * 60 + 34] != 0);
+    CHECK (filled[static_cast<size_t> (22) * 60 + 36] == 0);
+    CHECK (filled[static_cast<size_t> (20) * 60 + 19] != 0);
+    CHECK (filled[static_cast<size_t> (20) * 60 + 18] == 0);
 }
 
-TEST_CASE ("a limb never sits flush against the right or bottom edge of the sheet") {
-    // the original scans x below `sheet width - limb width` and y below `sheet height - limb height`, both exclusive
-    std::vector<PaddedLimb> limbs;
+TEST_CASE ("a puppet sheet puts a bone at every limb pivot and moves it back to the source") {
+    auto body = source ("sheet_body", rect (100, 100, 10, 20, 59, 79));
+    auto arm = source ("limb_1", rect (100, 100, 60, 30, 89, 49, 200));
 
-    for (const int size : { 50, 40, 40, 30 }) {
-	limbs.push_back (padLimb (block (size, size + 10, static_cast<uint8_t> (size), 1), 32));
+    arm.pivot = std::array<float, 2> { 0.6f, 0.4f };
+
+    const auto sheet = packSheet ({ body, arm });
+
+    REQUIRE (sheet);
+
+    const std::vector<SheetLimb> limbs { { "sheet_body", "", "Body", std::nullopt, false },
+					 { "limb_1", "sheet_body", "Arm", std::array<float, 2> { 0.6f, 0.4f },
+					   false } };
+    std::string error;
+    const auto puppet = sheetPuppet (limbs, *sheet, 100, 100, &error);
+
+    REQUIRE (puppet);
+    REQUIRE (puppet->bones.size () == 2);
+
+    const auto w = static_cast<float> (sheet->image.width), h = static_cast<float> (sheet->image.height);
+    const SheetPlacement* placed = nullptr;
+
+    for (const auto& p : sheet->placements) {
+	if (p.id == "limb_1") {
+	    placed = &p;
+	}
     }
 
-    const auto sheet = packSheet (limbs);
+    REQUIRE (placed);
+    REQUIRE (placed->pivot);
 
-    REQUIRE (sheet.placements.size () == limbs.size ());
+    const auto& bone = puppet->bones[1];
 
-    for (size_t i = 1; i < sheet.placements.size (); i++) {
-	const auto& place = sheet.placements[i];
+    CHECK (bone.parent == 0);
+    CHECK (bone.x == Catch::Approx (w * (*placed->pivot)[0] - w * 0.5f));
+    CHECK (bone.y == Catch::Approx (h * 0.5f - h * (*placed->pivot)[1]));
+    // back to (0.6, 0.4) of the 100 x 100 source: (10, 10) from its middle
+    CHECK (bone.x + bone.shift[0] == Catch::Approx (10.0f));
+    CHECK (bone.y + bone.shift[1] == Catch::Approx (10.0f));
 
-	CHECK (place.x + place.width < sheet.image.width);
-	CHECK (place.y + place.height < sheet.image.height);
+    for (size_t i = 0; i < puppet->owner.size (); i++) {
+	if (puppet->sheet.rgba[i * 4 + 3] != 0) {
+	    CHECK (puppet->owner[i] != 0);
+	}
     }
+
+    auto loop = limbs;
+
+    loop[1].parent = "limb_1";
+    CHECK (!sheetPuppet (loop, *sheet, 100, 100, &error));
+    CHECK (error == "The character sheet limb hierarchy contains a cycle.");
 }
 
-TEST_CASE ("limbs without a hull interlock") {
-    std::vector<PaddedLimb> limbs;
+TEST_CASE ("smooth joint weights give a limb's vertices near its joint some of the parent bone") {
+    // the arm overlaps the body (an underlap): the seam is where the arm ends inside the body
+    auto body = source ("sheet_body", rect (200, 120, 20, 20, 119, 99));
+    auto arm = source ("limb_1", rect (200, 120, 90, 50, 179, 69, 200));
 
-    limbs.push_back (padLimb (ell (300, 40), 30, false));
-    limbs.push_back (padLimb (block (20, 20, 5, 5), 30, false));
+    arm.pivot = std::array<float, 2> { 0.5f, 0.5f };
 
-    const auto sheet = packSheet (limbs);
+    const auto sheet = packSheet ({ body, arm });
 
-    REQUIRE (sheet.placements.size () == 2);
-    CHECK (sheet.image.width == limbs[0].colour.width);
-    CHECK (sheet.image.height == limbs[0].colour.height);
+    REQUIRE (sheet);
+
+    std::vector<SheetLimb> limbs { { "sheet_body", "", "Body", std::nullopt, false, true },
+				   { "limb_1", "sheet_body", "Arm", std::array<float, 2> { 0.5f, 0.5f }, false,
+				     true } };
+    std::string error;
+    const auto puppet = sheetPuppet (limbs, *sheet, 200, 120, &error);
+
+    REQUIRE (puppet);
+    REQUIRE (puppet->joints.size () == 1);
+    CHECK (puppet->joints[0].parent == 0);
+    CHECK (puppet->joints[0].child == 1);
+    CHECK (!puppet->joints[0].segments.empty ());
+    CHECK (!puppet->joints[0].outside);
+
+    {
+	std::vector<std::pair<float, float>> joints;
+	std::vector<int> parents;
+
+	for (const auto& bone : puppet->bones) {
+	    joints.emplace_back (bone.x, bone.y);
+	    parents.push_back (bone.parent);
+	}
+
+	const auto samples = PsdPuppet::weights (ObjectTemplates::skeletonPuppet (joints, parents, 2, 0.0, 0), *puppet);
+	int shared = 0, armOnly = 0;
+
+	for (const auto& sample : samples) {
+	    const std::string ids = sample["indices"], amounts = sample["weights"];
+
+	    if (ids.rfind ("0 1", 0) == 0 && amounts.rfind ("0.00000", 0) != 0) {
+		shared++;
+	    } else if (ids.rfind ("1 0 0 0", 0) == 0) {
+		armOnly++;
+	    }
+	}
+
+	CHECK (shared > 0);
+	CHECK (armOnly > 0);
+    }
+
+    limbs[1].smoothJointWeights = false;
+
+    const auto rigid = sheetPuppet (limbs, *sheet, 200, 120, &error);
+
+    REQUIRE (rigid);
+    CHECK (rigid->joints.empty ());
+
+    // a background limb sits 100 under its parent in the draw order
+    limbs[1].background = true;
+
+    const auto behind = sheetPuppet (limbs, *sheet, 200, 120, &error);
+
+    REQUIRE (behind);
+    CHECK (behind->bones[1].priorityOffset == -200);
+    CHECK (behind->hints.size () == 2);
 }
 
-TEST_CASE ("a sheet is made from plain pictures") {
-    const auto sheet = makeCharacterSheet ({ block (120, 80, 1, 2), block (60, 90, 3, 4), block (30, 30, 5, 6) });
+TEST_CASE ("a sheet update moves old weight samples from the limb's old picture to its new one", "[editor][sheet]") {
+    SheetMove move;
 
-    REQUIRE (sheet.has_value ());
-    CHECK (sheet->placements.size () == 3);
-    CHECK (sheet->image.width >= 120 + 2 * 30);
-    CHECK (sheet->image.height >= 80 + 2 * 30);
-    CHECK (!makeCharacterSheet ({}).has_value ());
-    CHECK (!makeCharacterSheet ({ TextureImage {} }).has_value ());
+    move.oldCorner = { -100.0f, 50.0f };
+    move.newCorner = { -150.0f, 60.0f };
+    move.limbs["limb_1"] = { SheetRect { 10, 20, 40, 30 }, SheetRect { 100, 50, 80, 15 } };
+
+    // the old picture's corners land on the new one's
+    const auto topLeft = move.moved ("limb_1", -90.0f, 30.0f);
+
+    REQUIRE (topLeft);
+    CHECK ((*topLeft)[0] == -50.0f);
+    CHECK ((*topLeft)[1] == 10.0f);
+
+    const auto bottomRight = move.moved ("limb_1", -50.0f, 0.0f);
+
+    REQUIRE (bottomRight);
+    CHECK ((*bottomRight)[0] == 30.0f);
+    CHECK ((*bottomRight)[1] == -5.0f);
+
+    // within the margin (2) a point still moves, farther away it is left out
+    CHECK (move.moved ("limb_1", -92.0f, 30.0f));
+    CHECK (!move.moved ("limb_1", -92.5f, 30.0f));
+    CHECK (!move.moved ("limb_1", -70.0f, 32.5f));
+
+    const auto kept = move.moved ("limb_2", 3.0f, 4.0f);
+
+    REQUIRE (kept);
+    CHECK ((*kept)[0] == 3.0f);
+    CHECK ((*kept)[1] == 4.0f);
 }

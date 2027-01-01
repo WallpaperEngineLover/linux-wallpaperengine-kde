@@ -1,19 +1,26 @@
 #include "TextureCompiler.h"
 
+#include "CharacterSheet.h"
+#include "FreeImagePng.h"
+
 #include "Bc7Encoder.h"
 #include "DxtEncoder.h"
+#include "FreeImageJpeg.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
 #include <lz4.h>
 
+#include "AssetJson.h"
 #include "ByteOut.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperEngine/Media/ThumbnailPalette.h"
@@ -30,9 +37,8 @@ namespace {
     constexpr uint32_t FLAG_NO_INTERPOLATION = 1;
     constexpr uint32_t FLAG_CLAMP_UVS = 2;
     constexpr uint32_t FLAG_SPRITE_SHEET = 4;
-    // mipmaps of more bytes than this are packed with LZ4 when that makes them smaller (a 16384 byte level yes, 8192
-    // no, checked on 30 levels of the original's output)
-    constexpr size_t COMPRESS_ABOVE_BYTES = 8192;
+    // a level of at least this many bytes is packed with LZ4 when that leaves less than 95 % of it
+    constexpr size_t COMPRESS_FROM_BYTES = 16384;
 
     struct Level {
 	int width;
@@ -43,16 +49,6 @@ namespace {
     bool compressed (TextureEncoding encoding) {
 	return encoding == TextureEncoding::Dxt5 || encoding == TextureEncoding::Dxt3
 	    || encoding == TextureEncoding::Dxt1 || encoding == TextureEncoding::Bc7;
-    }
-
-    int powerOfTwoAbove (int value) {
-	int result = 1;
-
-	while (result < value) {
-	    result *= 2;
-	}
-
-	return result;
     }
 
     int mipLevels (const TextureImage& image) {
@@ -323,7 +319,7 @@ namespace {
 	int frameHeight = 0;
 	int columns = 0;
 	int count = 0;
-	float duration = 0.0f;
+	std::vector<float> durations;
     };
 
     struct Padding {
@@ -333,15 +329,20 @@ namespace {
 	int headerHeight;
     };
 
-    Padding paddedSize (const TextureImage& image, const TextureOptions& options, const Sheet* sheet) {
-	// block compressed textures are padded to powers of two, the others keep the source size (unless mipmaps are
-	// off the same size is kept for both)
+    int roundedUp (int value, int multiple) {
+	return value % multiple != 0 ? value + multiple - value % multiple : value;
+    }
+
+    // block compressed textures are padded to a multiple of the block (2 ^ (levels + 1), 4 for one level), the others
+    // keep the source size (with one level the same size is kept for both)
+    Padding paddedSize (const TextureImage& image, const TextureOptions& options, int count, int block) {
 	int width = image.width;
 	int height = image.height;
+	const bool single = count <= 1;
 
-	if (compressed (options.encoding) && options.mipmaps) {
-	    width = sheet != nullptr ? (width + 15) / 16 * 16 : powerOfTwoAbove (width);
-	    height = sheet != nullptr ? (height + 15) / 16 * 16 : powerOfTwoAbove (height);
+	if (compressed (options.encoding) && !single) {
+	    width = roundedUp (width, block);
+	    height = roundedUp (height, block);
 	}
 
 	if (compressed (options.encoding)) {
@@ -349,24 +350,39 @@ namespace {
 	    height = std::max (height, 4);
 	}
 
-	// without mipmaps a block format still needs whole blocks: the image is padded to a multiple of four
-	if (compressed (options.encoding) && !options.mipmaps) {
-	    width = (width + 3) / 4 * 4;
-	    height = (height + 3) / 4 * 4;
+	// with one level a block format still needs whole blocks: the image is padded to a multiple of four
+	if (compressed (options.encoding) && single) {
+	    width = roundedUp (width, 4);
+	    height = roundedUp (height, 4);
 	}
 
-	const bool keepSize = compressed (options.encoding) && !options.mipmaps && sheet == nullptr;
-
-	return { width, height, keepSize ? image.width : width, keepSize ? image.height : height };
+	return { width, height, width, height };
     }
 
-    std::vector<Level> mipChain (const TextureImage& image, int width, int height, int count) {
+    // a picture that is not a multiple of the block stops making levels once a level, rounded up to the block, would
+    // be less than half the one before it rounded up (a 257 wide picture with 6 levels has a block of 128: none)
+    std::vector<Level> mipChain (const TextureImage& image, int width, int height, int count, int block) {
 	std::vector<Level> levels;
 
 	levels.push_back (padded (image, width, height));
 
+	const bool whole = width % block == 0 && height % block == 0;
+
 	for (int i = 1; i < count; i++) {
-	    levels.push_back (nextLevel (levels.back ()));
+	    const Level& before = levels.back ();
+	    const int nextWidth = before.width / 2, nextHeight = before.height / 2;
+
+	    if (nextWidth * nextHeight < 1) {
+		break;
+	    }
+
+	    if (!whole
+		&& (roundedUp (nextWidth, block) / 2 < (roundedUp (before.width, block) / 2 >> 1)
+		    || roundedUp (nextHeight, block) / 2 < (roundedUp (before.height, block) / 2 >> 1))) {
+		break;
+	    }
+
+	    levels.push_back (nextLevel (before));
 	}
 
 	return levels;
@@ -390,8 +406,10 @@ namespace {
 	}
     }
 
-    std::vector<std::vector<Level>>
-    variantChains (const TextureImage& image, const TextureOptions& options, const Padding& size, int count) {
+    std::vector<std::vector<Level>> variantChains (
+	const TextureImage& image, const TextureOptions& options, const Padding& size, int count, int block,
+	const std::function<TextureImage (const TextureImage&)>& fitted
+    ) {
 	std::vector<std::vector<Level>> chains;
 
 	for (const auto& group : options.variants) {
@@ -401,7 +419,9 @@ namespace {
 		    throw std::runtime_error ("a texture variant has to be the size of the texture");
 		}
 
-		chains.push_back (mipChain (variant.image, size.width, size.height, count));
+		chains.push_back (
+		    mipChain (fitted ? fitted (variant.image) : variant.image, size.width, size.height, count, block)
+		);
 	    }
 	}
 
@@ -439,7 +459,7 @@ namespace {
 
     void writeHeader (
 	std::vector<uint8_t>& out, const TextureImage& image, const TextureOptions& options, const Padding& size,
-	const Sheet* sheet, uint32_t color, size_t conditionCount
+	const Sheet* sheet, uint32_t color, size_t conditionCount, int32_t fileFormat
     ) {
 	uint32_t flags = sheet != nullptr ? FLAG_SPRITE_SHEET : 0;
 
@@ -449,6 +469,13 @@ namespace {
 
 	if (options.clampUvs) {
 	    flags |= FLAG_CLAMP_UVS;
+	} else {
+	    flags |= (options.clampU        ? 0x80u
+			  : options.mirrorU ? 0x200u
+					    : 0u)
+		| (options.clampV        ? 0x100u
+		       : options.mirrorV ? 0x400u
+					 : 0u);
 	}
 
 	putString (out, "TEXV0005");
@@ -462,7 +489,7 @@ namespace {
 	put32 (out, color);
 	putString (out, "TEXB0004");
 	put32 (out, 1);
-	put32 (out, 0xffffffffu);
+	put32 (out, static_cast<uint32_t> (fileFormat));
 	put32 (out, static_cast<uint32_t> (conditionCount));
 
 	uint32_t key = 0;
@@ -477,20 +504,23 @@ namespace {
 	}
     }
 
+    // `file`: the level as a picture file (PNG / JPEG), written instead of the pixels with an unpacked size of 0
     void writeLevel (
 	std::vector<uint8_t>& out, const Level& level, size_t levelIndex, const TextureOptions& options,
-	const std::vector<std::vector<Level>>& variantLevels
+	const std::vector<std::vector<Level>>& variantLevels, const std::vector<uint8_t>* file = nullptr
     ) {
 	std::vector<uint8_t> converted;
 
-	if (options.encoding != TextureEncoding::Rgba8888) {
+	if (options.encoding != TextureEncoding::Rgba8888 && file == nullptr) {
 	    converted = encodeLevel (level, options.encoding);
 	}
 
-	const std::vector<uint8_t>& data = options.encoding == TextureEncoding::Rgba8888 ? level.rgba : converted;
+	const std::vector<uint8_t>& data = file != nullptr  ? *file
+	    : options.encoding == TextureEncoding::Rgba8888 ? level.rgba
+							    : converted;
 	std::vector<uint8_t> packed;
 
-	if (data.size () > COMPRESS_ABOVE_BYTES) {
+	if (data.size () >= COMPRESS_FROM_BYTES) {
 	    packed.resize (static_cast<size_t> (LZ4_compressBound (static_cast<int> (data.size ()))));
 
 	    const int size = LZ4_compress_default (
@@ -501,12 +531,15 @@ namespace {
 	    packed.resize (size > 0 ? static_cast<size_t> (size) : 0);
 	}
 
-	const bool useLz4 = !packed.empty () && packed.size () < data.size ();
+	const bool useLz4 = !packed.empty ()
+	    && static_cast<float> (static_cast<int> (packed.size ()))
+		    / static_cast<float> (static_cast<int> (data.size ()))
+		< 0.94999999f;
 
 	put32 (out, static_cast<uint32_t> (level.width));
 	put32 (out, static_cast<uint32_t> (level.height));
 	put32 (out, useLz4 ? 1 : 0);
-	put32 (out, static_cast<uint32_t> (data.size ()));
+	put32 (out, static_cast<uint32_t> (file != nullptr && !useLz4 ? 0 : data.size ()));
 	put32 (out, static_cast<uint32_t> (useLz4 ? packed.size () : data.size ()));
 	out.insert (out.end (), useLz4 ? packed.begin () : data.begin (), useLz4 ? packed.end () : data.end ());
 
@@ -541,7 +574,7 @@ namespace {
 
 	for (int i = 0; i < sheet.count; i++) {
 	    put32 (out, 0);
-	    put32f (sheet.duration);
+	    put32f (sheet.durations[i]);
 	    put32f (static_cast<float> (i % sheet.columns * sheet.frameWidth));
 	    put32f (static_cast<float> (i / sheet.columns * sheet.frameHeight));
 	    put32f (static_cast<float> (sheet.frameWidth));
@@ -551,36 +584,196 @@ namespace {
 	}
     }
 
+    // the original's "native compression" (FreeImage format of the levels, -1 for pixels)
+    int32_t nativeFormat (const TextureImage& image, const TextureOptions& options, const Sheet* sheet) {
+	using Source = TextureOptions::SourceFile;
+
+	if (options.forceRaw || sheet != nullptr || !options.variants.empty ()
+	    || options.encoding != TextureEncoding::Rgba8888 || options.sourceFile == Source::Other
+	    || (static_cast<uint32_t> (image.width) * static_cast<uint32_t> (image.height) <= 16384
+		&& !options.nativeAnySize)) {
+	    return -1;
+	}
+
+	return options.sourceFile == Source::Png ? 13 : 2;
+    }
+
+    struct Bounds {
+	int left, top, right, bottom;
+    };
+
+    Bounds boundsOf (const TextureImage& image, const TextureCrop& crop) {
+	return { std::clamp (crop.x0 - crop.padding, 0, image.width),
+		 std::clamp (crop.y0 - crop.padding, 0, image.height),
+		 std::clamp (crop.x1 + crop.padding, 0, image.width),
+		 std::clamp (crop.y1 + crop.padding, 0, image.height) };
+    }
+
+    struct LinearStep {
+	int from = 0;
+	std::array<int, 2> weight { 2048, 0 };
+    };
+
+    // the ends of a row take one pixel alone, those of a column mix it with itself (which rounds differently)
+    std::vector<LinearStep> linearSteps (const int from, const int to, const bool endsAlone) {
+	const double scale = 1.0 / (static_cast<double> (to) / from);
+	std::vector<LinearStep> steps (static_cast<size_t> (to));
+
+	for (int at = 0; at < to; at++) {
+	    LinearStep& step = steps[static_cast<size_t> (at)];
+	    auto place = static_cast<float> ((at + 0.5) * scale - 0.5);
+
+	    step.from = static_cast<int> (std::floor (place));
+	    place -= static_cast<float> (step.from);
+
+	    if (endsAlone && (step.from < 0 || step.from >= from - 1)) {
+		step.from = std::clamp (step.from, 0, from - 1);
+		place = 0.0f;
+	    }
+
+	    step.weight = { static_cast<int> (std::lrint ((1.0f - place) * 2048.0f)),
+			    static_cast<int> (std::lrint (place * 2048.0f)) };
+	}
+
+	return steps;
+    }
+
+    // OpenCV's resize with INTER_LINEAR on bytes, which the compiler scales with: 11 bit weights, and the mean of four
+    // pixels when both sides are exactly halved
+    TextureImage scaledLinear (const TextureImage& image, const int width, const int height) {
+	TextureImage out { width, height, std::vector<uint8_t> (static_cast<size_t> (width) * height * 4) };
+	const auto pixel = [&image] (const int x, const int y, const int c) {
+	    return static_cast<int> (image.rgba[(static_cast<size_t> (y) * image.width + x) * 4 + c]);
+	};
+
+	if (image.width == width * 2 && image.height == height * 2) {
+	    for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+		    for (int c = 0; c < 4; c++) {
+			out.rgba[(static_cast<size_t> (y) * width + x) * 4 + c] = static_cast<uint8_t> (
+			    (pixel (x * 2, y * 2, c) + pixel (x * 2 + 1, y * 2, c) + pixel (x * 2, y * 2 + 1, c)
+			     + pixel (x * 2 + 1, y * 2 + 1, c) + 2)
+			    >> 2
+			);
+		    }
+		}
+	    }
+
+	    return out;
+	}
+
+	const std::vector<LinearStep> columns = linearSteps (image.width, width, true);
+	const std::vector<LinearStep> rows = linearSteps (image.height, height, false);
+
+	for (int y = 0; y < height; y++) {
+	    const LinearStep& row = rows[static_cast<size_t> (y)];
+	    const int above = std::clamp (row.from, 0, image.height - 1);
+	    const int below = std::clamp (row.from + 1, 0, image.height - 1);
+
+	    for (int x = 0; x < width; x++) {
+		const LinearStep& column = columns[static_cast<size_t> (x)];
+		const int right = std::min (column.from + 1, image.width - 1);
+
+		for (int c = 0; c < 4; c++) {
+		    const auto across = [&] (const int line) {
+			return pixel (column.from, line, c) * column.weight[0]
+			    + pixel (right, line, c) * column.weight[1];
+		    };
+		    const int sum = ((row.weight[0] * (across (above) >> 4)) >> 16)
+			+ ((row.weight[1] * (across (below) >> 4)) >> 16);
+
+		    out.rgba[(static_cast<size_t> (y) * width + x) * 4 + c]
+			= static_cast<uint8_t> (std::clamp ((sum + 2) >> 2, 0, 255));
+		}
+	    }
+	}
+
+	return out;
+    }
+
     std::vector<uint8_t> assemble (
-	const TextureImage& image, const TextureOptions& options, const TextureImage& colorSource, const Sheet* sheet
+	const TextureImage& source, const TextureOptions& options, const TextureImage& colorSource, const Sheet* sheet
     ) {
-	if (image.width <= 0 || image.height <= 0
-	    || image.rgba.size () != static_cast<size_t> (image.width) * static_cast<size_t> (image.height) * 4) {
+	if (source.width <= 0 || source.height <= 0
+	    || source.rgba.size () != static_cast<size_t> (source.width) * static_cast<size_t> (source.height) * 4) {
 	    throw std::runtime_error ("texture image has no pixels or the wrong size");
 	}
 
-	const Padding size = paddedSize (image, options, sheet);
-	int count = options.mipmaps ? mipLevels (image) : 1;
+	const bool cropped = options.crop && sheet == nullptr;
+	const bool covered = !cropped && options.cover && sheet == nullptr;
+	TextureImage changed;
 
-	if (options.halfMipmaps) {
-	    count = std::min (count, 2);
+	if (options.bleedTransparent) {
+	    changed = source;
+	    bleedTransparent (changed);
 	}
 
-	std::vector<Level> levels = mipChain (image, size.width, size.height, count);
+	// the colour, the number of levels and the limit for native files are those of the whole picture
+	const uint32_t color = colourWord (options.bleedTransparent && &colorSource == &source ? changed : colorSource);
+
+	std::function<TextureImage (const TextureImage&)> fitted;
+
+	if (cropped) {
+	    fitted = [&options] (const TextureImage& picture) { return croppedPicture (picture, *options.crop); };
+	} else if (covered) {
+	    fitted = [&options] (const TextureImage& picture) {
+		return coverResized (picture, options.cover->first, options.cover->second);
+	    };
+	}
+
+	if (fitted) {
+	    changed = fitted (options.bleedTransparent ? changed : source);
+	}
+
+	const TextureImage& image = options.bleedTransparent || cropped || covered ? changed : source;
+
+	// halfmip keeps half the levels; one level when that is one or none
+	int count = options.mipmaps ? mipLevels (source) : 1;
+
+	if (options.halfMipmaps && count / 2 <= 1) {
+	    count = 1;
+	} else if (options.halfMipmaps) {
+	    count /= 2;
+	}
+
+	const int block = count > 1 ? 1 << (count + 1) : 4;
+	const Padding size = paddedSize (image, options, count, block);
+	std::vector<Level> levels = mipChain (image, size.width, size.height, count, block);
 
 	if (options.normalizeVectors) {
 	    normalizeLevels (levels);
 	}
 
-	const auto variantLevels = variantChains (image, options, size, count);
-	const uint32_t color = colourWord (colorSource);
+	const auto variantLevels = variantChains (source, options, size, count, block, fitted);
+	const int32_t fileFormat = nativeFormat (source, options, sheet);
 	std::vector<uint8_t> out;
 
-	writeHeader (out, image, options, size, sheet, color, variantLevels.size ());
+	writeHeader (out, image, options, size, sheet, color, variantLevels.size (), fileFormat);
 	put32 (out, static_cast<uint32_t> (levels.size ()));
 
 	for (size_t levelIndex = 0; levelIndex < levels.size (); levelIndex++) {
-	    writeLevel (out, levels[levelIndex], levelIndex, options, variantLevels);
+	    if (fileFormat == 13) {
+		// FreeImage saves every level after the loader's bleed (the pixels with alpha 0 or 1)
+		TextureImage picture { levels[levelIndex].width, levels[levelIndex].height, levels[levelIndex].rgba };
+
+		bleedTransparent (picture);
+
+		const std::vector<uint8_t> file = freeImagePng (picture);
+
+		writeLevel (out, levels[levelIndex], levelIndex, options, variantLevels, &file);
+	    } else if (fileFormat == 2) {
+		// a JPEG picture is its own first level, the others are saved by FreeImage
+		const std::vector<uint8_t> file
+		    = levelIndex == 0 && !cropped && !covered && !options.sourceBytes.empty ()
+		    ? options.sourceBytes
+		    : freeImageJpeg (
+			  TextureImage { levels[levelIndex].width, levels[levelIndex].height, levels[levelIndex].rgba }
+		      );
+
+		writeLevel (out, levels[levelIndex], levelIndex, options, variantLevels, &file);
+	    } else {
+		writeLevel (out, levels[levelIndex], levelIndex, options, variantLevels);
+	    }
 	}
 
 	if (sheet != nullptr) {
@@ -728,10 +921,72 @@ namespace {
     }
 }
 
+std::vector<float> gifDelays (std::span<const uint8_t> gif) {
+    std::vector<float> delays;
+    const auto at = [gif] (size_t i) -> size_t { return i < gif.size () ? gif[i] : 0; };
+    const auto paletteSize = [] (size_t flags) { return (flags & 0x80) != 0 ? size_t { 3 } << ((flags & 7) + 1) : 0; };
+    size_t position = 13 + paletteSize (at (10));
+    float delay = 0.0f;
+    const auto skipBlocks = [&] {
+	while (at (position) != 0) {
+	    position += at (position) + 1;
+	}
+
+	position++;
+    };
+
+    while (position < gif.size ()) {
+	const size_t kind = at (position);
+
+	if (kind == 0x21) {
+	    if (at (position + 1) == 0xf9 && at (position + 2) == 4) {
+		delay = static_cast<float> (at (position + 4) | at (position + 5) << 8) * 10.0f / 1000.0f;
+	    }
+
+	    position += 2;
+	    skipBlocks ();
+	} else if (kind == 0x2c) {
+	    delays.push_back (delay);
+	    position += 10 + paletteSize (at (position + 9)) + 1;
+	    skipBlocks ();
+	} else {
+	    break;
+	}
+    }
+
+    return delays;
+}
+
 std::vector<uint8_t>
 compileSpriteSheet (const std::vector<TextureImage>& frames, float frameDuration, const TextureOptions& options) {
+    return compileSpriteSheet (frames, std::vector<float> (frames.size (), frameDuration), options);
+}
+
+std::vector<uint8_t> compileSpriteSheet (
+    const std::vector<TextureImage>& frames, const std::vector<float>& durations, const TextureOptions& options
+) {
     if (frames.empty ()) {
 	throw std::runtime_error ("an image sequence needs frames");
+    }
+
+    if (durations.size () != frames.size ()) {
+	throw std::runtime_error ("an image sequence needs a duration for each frame");
+    }
+
+    if (options.bleedTransparent) {
+	std::vector<TextureImage> bled = frames;
+	TextureOptions rest = options;
+	static constexpr std::string_view GIF = "GIF8";
+
+	// the frames of a GIF are not bled, whatever its settings say
+	if (options.sourceBytes.size () < GIF.size ()
+	    || !std::equal (GIF.begin (), GIF.end (), options.sourceBytes.begin ())) {
+	    std::ranges::for_each (bled, bleedTransparent);
+	}
+
+	rest.bleedTransparent = false;
+
+	return compileSpriteSheet (bled, durations, rest);
     }
 
     if (bilateralOn (options)) {
@@ -742,7 +997,7 @@ compileSpriteSheet (const std::vector<TextureImage>& frames, float frameDuration
 	    filtered.push_back (bilateralFiltered (frame, options.bilateralKernel, options.bilateralStrength));
 	}
 
-	return compileSpriteSheet (filtered, frameDuration, withoutBilateral (options));
+	return compileSpriteSheet (filtered, durations, withoutBilateral (options));
     }
 
     if (frames.size () == 1) {
@@ -790,9 +1045,178 @@ compileSpriteSheet (const std::vector<TextureImage>& frames, float frameDuration
     sheet.frameHeight = frameHeight;
     sheet.columns = columns;
     sheet.count = count;
-    sheet.duration = frameDuration;
+    sheet.durations = durations;
 
     return assemble (sheetImage, options, frames[0], &sheet);
+}
+
+TextureOptions::SourceFile sourceFileOf (const std::vector<uint8_t>& bytes) {
+    static constexpr uint8_t PNG[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+
+    if (bytes.size () >= sizeof (PNG) && std::equal (std::begin (PNG), std::end (PNG), bytes.begin ())) {
+	return TextureOptions::SourceFile::Png;
+    }
+
+    if (bytes.size () >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) {
+	return TextureOptions::SourceFile::Jpeg;
+    }
+
+    return TextureOptions::SourceFile::Other;
+}
+
+TextureImage croppedPicture (const TextureImage& image, const TextureCrop& crop) {
+    const auto [left, top, right, bottom] = boundsOf (image, crop);
+
+    if (right <= left || bottom <= top) {
+	throw std::runtime_error ("the crop leaves nothing of the picture");
+    }
+
+    TextureImage out { right - left, bottom - top, {} };
+
+    out.rgba.reserve (static_cast<size_t> (out.width) * out.height * 4);
+
+    for (int y = top; y < bottom; y++) {
+	const auto row
+	    = image.rgba.begin () + (static_cast<std::ptrdiff_t> (y) * image.width + left) * std::ptrdiff_t { 4 };
+
+	out.rgba.insert (out.rgba.end (), row, row + static_cast<std::ptrdiff_t> (out.width) * 4);
+    }
+
+    return out;
+}
+
+TextureOptions withSource (TextureOptions options, std::vector<uint8_t> bytes) {
+    options.sourceFile = sourceFileOf (bytes);
+    options.sourceBytes = std::move (bytes);
+
+    return options;
+}
+
+std::vector<uint8_t> sheetAlpha (
+    const TextureImage& sheet, const std::vector<TextureImage>& channels, const std::optional<TextureCrop>& crop
+) {
+    std::vector<uint8_t> alpha (static_cast<size_t> (sheet.width) * sheet.height);
+
+    for (size_t i = 0; i < alpha.size () && i * 4 + 3 < sheet.rgba.size (); i++) {
+	alpha[i] = sheet.rgba[i * 4 + 3] >= 8 ? 255 : 0;
+    }
+
+    for (const auto& channel : channels) {
+	if (crop
+	    && (crop->x0 >= channel.width || crop->y0 >= channel.height || crop->x1 > channel.width
+		|| crop->y1 > channel.height)) {
+	    throw std::runtime_error ("puppet compiler: A texture channel no longer matches the puppet crop.");
+	}
+
+	TextureImage fitted = crop ? croppedPicture (channel, *crop) : channel;
+
+	if (fitted.width != sheet.width || fitted.height != sheet.height) {
+	    fitted = scaledLinear (fitted, sheet.width, sheet.height);
+	}
+
+	for (size_t i = 0; i < alpha.size (); i++) {
+	    alpha[i] = std::max (alpha[i], fitted.rgba[i * 4 + 3]);
+	}
+    }
+
+    return alpha;
+}
+
+TextureImage coverResized (const TextureImage& image, const int width, const int height) {
+    if (image.width == width && image.height == height) {
+	return image;
+    }
+
+    const float shape = static_cast<float> (image.width) / static_cast<float> (image.height);
+    const bool tall = shape <= static_cast<float> (width) / static_cast<float> (height);
+    const TextureImage scaled = scaledLinear (
+	image, tall ? width : std::max (1, static_cast<int> (static_cast<float> (height) * shape)),
+	tall ? std::max (1, static_cast<int> (static_cast<float> (width) / shape)) : height
+    );
+    const int left = std::max (0, scaled.width - width) / 2, top = std::max (0, scaled.height - height) / 2;
+    TextureImage out { width, height, std::vector<uint8_t> (static_cast<size_t> (width) * height * 4) };
+
+    for (int y = 0; y < height; y++) {
+	for (int x = 0; x < width; x++) {
+	    // the cut size can come out a pixel short of what was asked for, its edge goes on then
+	    const int fromX = std::min (left + x, scaled.width - 1), fromY = std::min (top + y, scaled.height - 1);
+
+	    std::copy_n (
+		scaled.rgba.begin () + (static_cast<std::ptrdiff_t> (fromY) * scaled.width + fromX) * 4, 4,
+		out.rgba.begin () + (static_cast<std::ptrdiff_t> (y) * width + x) * 4
+	    );
+	}
+    }
+
+    return out;
+}
+
+std::pair<int, int> texturePictureSize (const TextureImage& image, const TextureOptions& options) {
+    if (!options.crop) {
+	return options.cover.value_or (std::pair { image.width, image.height });
+    }
+
+    const auto [left, top, right, bottom] = boundsOf (image, *options.crop);
+
+    return { right - left, bottom - top };
+}
+
+const char* textureEncodingName (const TextureEncoding encoding) {
+    switch (encoding) {
+	case TextureEncoding::Dxt3:
+	    return "dxt3";
+	case TextureEncoding::Dxt1:
+	    return "dxt1";
+	case TextureEncoding::Bc7:
+	    return "bc7";
+	case TextureEncoding::Rgba8888:
+	    return "rgba8888";
+	case TextureEncoding::Rg88:
+	    return "rg88";
+	case TextureEncoding::R8:
+	    return "r8";
+	default:
+	    return "dxt5";
+    }
+}
+
+nlohmann::json textureSettingsOf (const TextureOptions& options) {
+    nlohmann::json settings
+	= { { "format", options.normalizeVectors ? "rg88n" : textureEncodingName (options.encoding) },
+	    { "nonpoweroftwo", true } };
+
+    for (const auto& [on, key] :
+	 { std::pair { !options.mipmaps, "nomip" }, std::pair { options.halfMipmaps, "halfmip" },
+	   std::pair { options.bleedTransparent, "bleedtransparentcolors" },
+	   std::pair { options.forceRaw, "forcerawcompression" },
+	   std::pair { options.nativeAnySize, "ignoresizefornativecompression" },
+	   std::pair { options.clampUvs, "clampuvs" }, std::pair { options.clampU, "clampu" },
+	   std::pair { options.clampV, "clampv" }, std::pair { options.mirrorU, "mirroru" },
+	   std::pair { options.mirrorV, "mirrorv" }, std::pair { options.pointFilter, "nointerpolation" } }) {
+	if (on) {
+	    settings[key] = true;
+	}
+    }
+
+    if (options.bilateralKernel > 0) {
+	settings["bilateralfilterkernel"] = options.bilateralKernel;
+	settings["bilateralfilterstrength"] = options.bilateralStrength;
+    }
+
+    if (options.crop) {
+	settings["croptransparent"] = true;
+	settings["croppadding"] = options.crop->padding;
+	settings["cropx0"] = options.crop->x0;
+	settings["cropx1"] = options.crop->x1;
+	settings["cropy0"] = options.crop->y0;
+	settings["cropy1"] = options.crop->y1;
+    } else if (options.cover) {
+	settings["cropandresize"] = true;
+	settings["cropresizewidth"] = options.cover->first;
+	settings["cropresizeheight"] = options.cover->second;
+    }
+
+    return settings;
 }
 
 TextureEncoding textureEncodingFromName (std::string name) {
@@ -828,15 +1252,39 @@ TextureEncoding textureEncodingFromName (std::string name) {
 
 TextureOptions textureOptionsFromJson (const nlohmann::json& settings) {
     TextureOptions options;
+    // a number stands for a switch too
+    const auto on = [&settings] (const char* key) {
+	return boolField (settings, key, numberField<double> (settings, key, 0.0) != 0.0);
+    };
+    const auto number = [&settings] (const char* key) { return hasNumber (settings, key); };
+    const std::string format = stringField (settings, "format", "dxt5");
 
-    options.encoding = textureEncodingFromName (settings.value ("format", std::string ("dxt5")));
-    options.mipmaps = !settings.value ("nomip", false);
-    options.halfMipmaps = settings.value ("halfmip", false);
-    options.normalizeVectors = Data::Utils::lowerCase (settings.value ("format", std::string ())) == "rg88n";
-    options.clampUvs = settings.value ("clampuvs", false);
-    options.pointFilter = settings.value ("nointerpolation", false);
-    options.bilateralKernel = settings.value ("bilateralfilterkernel", 0);
-    options.bilateralStrength = settings.value ("bilateralfilterstrength", 0.0f);
+    options.encoding = textureEncodingFromName (format);
+    options.mipmaps = !on ("nomip");
+    options.halfMipmaps = on ("halfmip");
+    options.bleedTransparent = on ("bleedtransparentcolors");
+    options.forceRaw = on ("forcerawcompression");
+    options.nativeAnySize = on ("ignoresizefornativecompression");
+    options.normalizeVectors = Data::Utils::lowerCase (format) == "rg88n";
+    options.clampUvs = on ("clampuvs");
+    options.clampU = on ("clampu");
+    options.clampV = on ("clampv");
+    options.mirrorU = on ("mirroru");
+    options.mirrorV = on ("mirrorv");
+    options.pointFilter = on ("nointerpolation");
+    options.bilateralKernel = numberField<int> (settings, "bilateralfilterkernel", 0);
+    options.bilateralStrength = numberField<float> (settings, "bilateralfilterstrength", 0.0f);
+
+    if (on ("croptransparent") && number ("cropx0") && number ("cropx1") && number ("cropy0") && number ("cropy1")) {
+	options.crop = TextureCrop { settings["cropx0"].get<int> (), settings["cropy0"].get<int> (),
+				     settings["cropx1"].get<int> (), settings["cropy1"].get<int> (),
+				     number ("croppadding") ? settings["croppadding"].get<int> () : 0 };
+    } else if (
+	on ("cropandresize") && number ("cropresizewidth") && number ("cropresizeheight")
+	&& settings["cropresizewidth"].get<int> () > 0 && settings["cropresizeheight"].get<int> () > 0
+    ) {
+	options.cover = { settings["cropresizewidth"].get<int> (), settings["cropresizeheight"].get<int> () };
+    }
 
     return options;
 }

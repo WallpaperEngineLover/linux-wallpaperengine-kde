@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cmath>
+#include <limits>
 #include <string>
 
 #include "BareIsolate.h"
@@ -168,4 +170,19 @@ TEST_CASE ("A rad2deg constant holds an angle for an Int typed value too") {
     CHECK_FALSE (holdsAngleConstant (DynamicValue (0), false));
     CHECK_FALSE (holdsAngleConstant (DynamicValue (std::string ("0")), true));
     CHECK_FALSE (holdsAngleConstant (DynamicValue (glm::vec3 (0.0f)), true));
+}
+
+// live WE 2.9.74, tools/wecompare/probes/vector_digits.py
+TEST_CASE ("A setting's float becomes the decimal number it was written as") {
+    using WallpaperEngine::Scripting::decimalOf;
+
+    CHECK (decimalOf (0.42353f) == 0.42353);
+    CHECK (decimalOf (-0.1f) == -0.1);
+    CHECK (decimalOf (0.0f) == 0.0);
+    CHECK (decimalOf (100.0f) == 100.0);
+    CHECK (decimalOf (1e-7f) == 1e-7);
+    CHECK (decimalOf (16777216.0f) == 16777216.0);
+    CHECK (static_cast<float> (decimalOf (0.3333333432674408f)) == 0.3333333432674408f);
+    CHECK (std::isinf (decimalOf (std::numeric_limits<float>::infinity ())));
+    CHECK (std::isnan (decimalOf (std::numeric_limits<float>::quiet_NaN ())));
 }

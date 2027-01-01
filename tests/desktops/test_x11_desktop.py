@@ -1,6 +1,10 @@
 """What an X11 desktop needs from the engine besides the picture: its own desktop menu keeps working on top of the
 wallpaper, and a fullscreen window pauses rendering."""
+import json
 import os
+import shutil
+import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -156,3 +160,43 @@ def test_window_on_another_output_does_not_pause(desktop, engine, tmp_path):
             os.killpg(probe.pid, 9)
         process.terminate()
         process.wait(10)
+
+
+@pytest.mark.parametrize("desktop", ["xfce"], indirect=True)
+def test_a_mode_change_during_a_pause_is_drawn(desktop, engine, tmp_path):
+    """the picture is red on the left and blue on the right, on the smaller screen the middle is somewhere else"""
+    image = pytest.importorskip("PIL.Image")
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("no ffmpeg")
+    wallpaper = tmp_path / "halves"
+    wallpaper.mkdir()
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=c=red:s=1280x720:r=30:d=3,drawbox=x=640:w=640:h=720:color=blue:t=fill", "-pix_fmt", "yuv420p",
+                    str(wallpaper / "video.mp4")], check=True)
+    (wallpaper / "project.json").write_text(json.dumps({"file": "video.mp4", "type": "video", "title": "halves"}))
+    output = desktop.output_names()[0]
+    width, height = desktop.size
+    _x(desktop, "xrandr", "--output", output, "--mode", f"{width}x{height}")
+    time.sleep(2)
+    log, control = tmp_path / "engine.log", tmp_path / "control"
+    process = desktop.client([engine["binary"], "--assets-dir", engine["assets"], "--screen-root", output, "--silent",
+                              "--fps", "30", "--control-file", str(control), str(wallpaper)], log=log)
+
+    def colour():
+        desktop.shot(tmp_path / "shot.png")
+        return image.open(tmp_path / "shot.png").convert("RGB").getpixel((800, 360))
+
+    try:
+        time.sleep(6)
+        assert colour()[0] > 200, log.read_text(errors="replace")[-800:]
+        control.write_text("pause=on\n")
+        os.kill(process.pid, signal.SIGUSR1)
+        time.sleep(2)
+        assert "Paused: user" in log.read_text(errors="replace")
+        _x(desktop, "xrandr", "--fb", f"{width}x{height}", "--output", output, "--mode", "1280x720")
+        time.sleep(4)
+        assert colour()[2] > 200, "the wallpaper still has the layout of the old mode"
+    finally:
+        process.terminate()
+        process.wait(10)
+        _x(desktop, "xrandr", "--output", output, "--mode", f"{width}x{height}")

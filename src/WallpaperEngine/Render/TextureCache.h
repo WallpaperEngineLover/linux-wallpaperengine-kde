@@ -87,6 +87,7 @@ private:
     void startPrefetchThreads ();
     void prefetchWorker (const std::stop_token& stop);
     void runPrefetch (const std::shared_ptr<Prefetched>& job);
+    [[nodiscard]] Data::Utils::ReadStreamSharedPtr readPrefetched (const Prefetched& job);
     bool queueUpload (const std::shared_ptr<Prefetched>& job, Data::Assets::TextureUniquePtr& texture);
     void startUploadThread ();
     void uploadWorker (const std::stop_token& stop);
@@ -142,6 +143,8 @@ private:
     uint64_t m_prefetchGeneration LWE_GUARDED_BY (m_prefetchMutex) = 0;
     std::map<uint64_t, int> m_reduction LWE_GUARDED_BY (m_prefetchMutex) = {};
     unsigned int m_prefetchTracked LWE_GUARDED_BY (m_prefetchMutex) = 0;
+    /** jobs that are reading their texture from the project, which may go once endPrefetch () is back */
+    unsigned int m_prefetchReading LWE_GUARDED_BY (m_prefetchMutex) = 0;
     bool m_prefetchScanning LWE_GUARDED_BY (m_prefetchMutex) = false;
     std::condition_variable_any m_prefetchScanned = {};
     std::condition_variable_any m_prefetchWake = {};

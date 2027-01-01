@@ -22,6 +22,7 @@ namespace Detectors {
 
 	[[nodiscard]] bool anythingFullscreen () const override;
 	void reset () override;
+	void requestReset ();
 
     private:
 	void initialize ();
@@ -44,6 +45,8 @@ namespace Detectors {
 	std::map<std::string, glm::ivec4> m_screens = {};
 	VideoDriver& m_driver;
 	std::unique_ptr<Desktop::PantheonShell> m_gala;
+	bool m_resetPending = false;
+	int m_screenChangeEvent = 0;
     };
 }
 }

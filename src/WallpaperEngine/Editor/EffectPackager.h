@@ -2,7 +2,9 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,18 +27,27 @@ std::vector<std::string> listEffects (const std::filesystem::path& assets);
 // shaders,
 //   uniform float g_Amp; //
 //   {"material":"strength","label":"ui_editor_properties_strength","default":0.1,"range":[0.01, 0.5]}
-// `key` is what the scene stores it under (the label, the material name when there is no label)
+// `key` is what the scene stores it under (the material name, what a shader's uniform is found by), `label` its name
+// for the user, a translation key mostly
 struct Constant {
     size_t pass = 0;
     std::string key;
     std::string label;
     std::string glslType;
     nlohmann::json defaultValue;
+    bool color = false;
+    // "attachmentproject": a position that can follow an attachment, with the constant its angle goes to, if any
+    bool attachable = false;
+    std::string attachmentAngle;
     bool hasRange = false;
     double minimum = 0.0;
     double maximum = 0.0;
 };
 
+// a file by its package path, nothing when there is none
+using Reader = std::function<std::optional<std::string> (const std::string& path)>;
+
+std::vector<Constant> constants (const Reader& read, const std::string& file);
 std::vector<Constant> constants (const std::filesystem::path& assets, const std::string& name);
 
 // A texture slot of a pass that the editor lets the user paint (`"mode"` in the annotation of the sampler:
@@ -50,13 +61,36 @@ struct MaskSlot {
     std::string label;
     std::string mode;
     std::string defaultTexture;
+    // `painttexturescale`: a new mask is the layer's picture divided by it, 0 without one
+    int textureScale = 0;
 };
 
+std::vector<MaskSlot> maskSlots (const Reader& read, const std::string& file);
 std::vector<MaskSlot> maskSlots (const std::filesystem::path& assets, const std::string& name);
 
-// the mask texture of a painted picture: `masks/<effect>_mask_<40 hex digits>` is the library's naming; the
-// texture is 1024 x 1024 RGBA8888, no mipmaps, clamped (the library's masks are 1024 square, `ARGB8888`)
-constexpr int MASK_TEXTURE_SIZE = 1024;
+// every texture slot with a label, the ones to paint and the others (`mode` is empty then)
+std::vector<MaskSlot> textureSlots (const Reader& read, const std::string& file);
+
+// the blend modes of pictures: the end of their label (ui_editor_blending_<name>) and the number a shader knows
+const std::vector<std::pair<std::string, int>>& pictureBlendModes ();
+
+// an option of a pass, from the shaders' "// [COMBO] {...}" lines with a "material" name, in the
+// order they are offered (off and on when the line has none)
+struct Combo {
+    size_t pass = 0;
+    std::string key;
+    std::string label;
+    int defaultValue = 0;
+    std::vector<std::pair<std::string, int>> options;
+};
+
+std::vector<Combo> combos (const Reader& read, const std::string& file);
+
+Reader assetReader (const std::filesystem::path& assets, const std::string& file);
+
+// the size of a new mask for a picture of that size (2.9.74 wallpaperui `sub_180251180`): half of it, a quarter above
+// 4096, small ones and those of a slot with a `textureScale` have their own
+std::pair<int, int> maskSize (int width, int height, int textureScale);
 
 // Presets: `<assets>/presets/<name>/preset.json` lists variants, each with the objects it adds to a scene and the
 // files they need (inside the preset's folder: particle files, their materials). A variant is named after its
@@ -83,4 +117,12 @@ Preset makePreset (const std::filesystem::path& assets, const std::string& name,
 
 // throws std::runtime_error when the effect does not exist or a dependency cannot be read or converted
 Effect makeEffect (const std::filesystem::path& assets, const std::string& name);
+
+Effect makeEffectFile (const std::filesystem::path& assets, const std::string& file);
+Preset makePresetFolder (const std::filesystem::path& assets, const std::string& inside, size_t variant);
+
+// a file as the project gets it: a picture with a .tex-json becomes the .tex
+void addFile (
+    const std::filesystem::path& source, const std::string& path, std::map<std::string, std::vector<uint8_t>>& files
+);
 }

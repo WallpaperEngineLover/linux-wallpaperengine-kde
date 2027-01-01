@@ -2537,6 +2537,29 @@ TEST_CASE ("automatic weights of a bone outside the mesh give everything to the 
     }
 }
 
+TEST_CASE ("a weight island hint gives its piece to a bone whose joint lies off it", "[editor][weights]") {
+    std::vector<std::array<float, 2>> points { { 0, 0 },     { 10, 0 },    { 0, 10 },    { 10, 10 },
+					       { 100, 100 }, { 110, 100 }, { 100, 110 }, { 110, 110 } };
+    std::vector<std::array<uint32_t, 3>> faces { { 0, 1, 2 }, { 1, 3, 2 }, { 4, 5, 6 }, { 5, 7, 6 } };
+    std::vector<AutoWeightBone> bones { { 5, 5, -1 }, { 200, 200, 0 } };
+    const auto hinted = automaticWeights (points, faces, bones, { { 1, 105.0f, 104.0f } }, {});
+
+    for (size_t v = 0; v < 8; v++) {
+	REQUIRE (hinted[v].bones[0] == (v < 4 ? 0 : 1));
+	REQUIRE (hinted[v].weights[0] == 1.0f);
+    }
+
+    bones[1] = { 105, 105, 0 };
+
+    const auto plain = automaticWeights (points, faces, bones);
+    const auto same = automaticWeights (points, faces, bones, { { 1, 101.0f, 101.0f } }, {});
+
+    for (size_t v = 0; v < 8; v++) {
+	REQUIRE (same[v].bones == plain[v].bones);
+	REQUIRE (same[v].weights == plain[v].weights);
+    }
+}
+
 TEST_CASE ("smoothing the weights equals the editor's Smooth all Weights, once and twice", "[editor][weights]") {
     const int size = 512;
     std::vector<uint8_t> alpha (static_cast<size_t> (size) * size, 0);
@@ -2647,7 +2670,7 @@ void caseSource (const Oracle& oracle, std::vector<uint8_t>& alpha, json& source
 	bone["priorityoffset"] = 0;
     }
 
-    source = { { "version", "PUED0002" },
+    source = { { "version", "PUED0003" },
 	       { "skinning", true },
 	       { "materialbasedirectory", "" },
 	       { "puppet",
@@ -2661,15 +2684,15 @@ void caseSource (const Oracle& oracle, std::vector<uint8_t>& alpha, json& source
 }
 
 TEST_CASE ("a puppet locked for vertex editing compiles to what the real compiler writes", "[editor][weights]") {
-    // CRC32 of resourcecompiler64.exe's output (Wine) for the locked source of each case
+    // CRC32 of resourcecompiler64.exe's output (WE 2.9.50 under Wine) for the locked source of each case
     struct Pinned {
 	const Oracle& oracle;
 	size_t size;
 	uint32_t crc;
     };
 
-    for (const auto& pinned : { Pinned { lsh, 16852, 0x970a6002u }, Pinned { tsh, 20336, 0x5d132609u },
-				Pinned { csh, 13308, 0x291842a2u } }) {
+    for (const auto& pinned : { Pinned { lsh, 16860, 0x9d04ec58u }, Pinned { tsh, 20344, 0x87e9cf5du },
+				Pinned { csh, 13316, 0x9e04a064u } }) {
 	std::vector<uint8_t> alpha;
 	json source;
 

@@ -53,6 +53,7 @@ TexturePickerDialog::TexturePickerDialog (
 
     m_ok = new QPushButton ("OK");
     m_ok->setProperty ("primary", true);
+    m_ok->setDefault (true);
     m_ok->setEnabled (false);
     buttons->addWidget (file);
     buttons->addStretch (1);
@@ -77,6 +78,11 @@ TexturePickerDialog::TexturePickerDialog (
     connect (m_search, &QLineEdit::textChanged, this, &TexturePickerDialog::filter);
     connect (m_list, &QListWidget::itemClicked, this, [this] (QListWidgetItem* item) {
 	select (item->data (NAME_ROLE).toString ());
+    });
+    connect (m_list, &QListWidget::itemSelectionChanged, this, [this] {
+	for (const QListWidgetItem* item : m_list->selectedItems ()) {
+	    select (item->data (NAME_ROLE).toString ());
+	}
     });
     connect (m_list, &QListWidget::itemDoubleClicked, this, [this] (QListWidgetItem* item) {
 	select (item->data (NAME_ROLE).toString ());

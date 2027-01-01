@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WallpaperEngine/Data/JSON.h"
+#include "WallpaperEngine/Data/Model/ObjectIds.h"
 #include "WallpaperEngine/Data/Model/Types.h"
 
 namespace WallpaperEngine::Data::Parsers {
@@ -16,6 +17,6 @@ private:
     static VideoUniquePtr parseVideo (const JSON& file, Project& project);
     static StillImageUniquePtr parseStillImage (const JSON& file, Project& project);
     static WebUniquePtr parseWeb (const JSON& file, Project& project);
-    static ObjectList parseObjects (const JSON& objects, const Project& project);
+    static ObjectList parseObjects (const JSON& objects, const Project& project, ObjectIds& ids);
 };
 }

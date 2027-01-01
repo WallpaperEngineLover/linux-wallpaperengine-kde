@@ -1,9 +1,12 @@
 #include "SessionBus.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -266,6 +269,26 @@ int WallpaperEngine::Desktop::listenOnSocket (const std::string& path, std::stri
     }
 
     return listener;
+}
+
+int WallpaperEngine::Desktop::acceptWithin (const int listener, const std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+
+    while (true) {
+	const auto left
+	    = std::chrono::duration_cast<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
+	pollfd waiting = { .fd = listener, .events = POLLIN, .revents = 0 };
+	const int ready = poll (&waiting, 1, std::max (0, static_cast<int> (left.count ())));
+
+	if (ready == 1) {
+	    return accept4 (listener, nullptr, nullptr, SOCK_CLOEXEC);
+	}
+
+	// a control file signal that lands here interrupts the wait
+	if (ready == 0 || errno != EINTR) {
+	    return -1;
+	}
+    }
 }
 
 int WallpaperEngine::Desktop::connectUnixSocket (const std::string& socketPath, const long timeoutMicros) {

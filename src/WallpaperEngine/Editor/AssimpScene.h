@@ -39,6 +39,8 @@ struct AnimMesh {
     float weight = 1.0f;
 };
 
+using Color = std::array<float, 4>;
+
 struct Mesh {
     std::string name;
     unsigned primitiveTypes = 0;
@@ -47,20 +49,24 @@ struct Mesh {
     std::vector<Vec3> tangents;
     std::vector<Vec3> bitangents;
     std::array<std::vector<Vec3>, 2> uv;
+    // the colour sets in the file's order: the first is written, all of them keep vertices apart in the join
+    std::vector<std::vector<Color>> colors;
     std::vector<std::vector<uint32_t>> faces;
     std::vector<Bone> bones;
     std::vector<AnimMesh> animMeshes;
     unsigned material = 0;
-    // set by the vertex steps of postProcess: the handedness of each tangent (w of the file's tangent), and whether the
-    // mesh had faces with more than three corners before the triangulation (it is then not reordered for the vertex
-    // cache)
-    std::vector<float> handedness;
+    // whether the mesh had faces with more than three corners before the triangulation (it is then not reordered for
+    // the vertex cache)
     bool hadPolygons = false;
 };
 
 struct Material {
     std::string name;
     std::string texture;
+    // aiTextureType_NORMALS: the texture of "NormalMap", replaced by "Maya|NormalTexture" when the material has both
+    std::string normalTexture;
+    // the same for two materials that become one (Fbx::materialContent)
+    std::string content;
 };
 
 struct Node {
@@ -107,10 +113,19 @@ struct Animation {
     std::vector<MorphChannel> morphChannels;
 };
 
+// An FBX Video's embedded picture as FBXConverter::ConvertVideo keeps it (compressed: the file's bytes) with the
+// video's RelativeFilename, else its FileName
+struct EmbeddedTexture {
+    std::string fileName;
+    std::vector<uint8_t> data;
+};
+
 struct Scene {
     std::unique_ptr<Node> root;
     std::vector<Mesh> meshes;
     std::vector<Material> materials;
+    // in the order the materials' textures reach them (scene.mTextures); orphaned textures are not collected
+    std::vector<EmbeddedTexture> textures;
     std::vector<Animation> animations;
     std::vector<std::string> lightAndCameraNames;
 };

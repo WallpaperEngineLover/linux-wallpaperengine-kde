@@ -9,8 +9,11 @@
 #include "WallpaperEngine/Render/Shaders/Shader.h"
 
 #include "../TextureProvider.h"
+#include "PuppetCasterLocations.h"
 #include "PuppetClipping.h"
 #include "PuppetRig.h"
+#include "WallpaperEngine/Render/Objects/PathRibbonMesh.h"
+#include "WallpaperEngine/Render/PathRibbon.h"
 #include "WallpaperEngine/Scripting/ScriptableObject.h"
 
 #include <array>
@@ -50,7 +53,6 @@ struct DynamicBuffer {
 
 struct PuppetMeshFile;
 
-/** Morph texture of the first mesh */
 struct PuppetMorphTargets {
     float scale = 0.0f;
     uint32_t vertexCount = 0;
@@ -77,7 +79,8 @@ public:
     void setup () override;
     void render () override;
 
-    void updateTextures () const;
+    void updateTextures () const override;
+    void idleVideoTextures () const override;
     /** Cursor hit test: the layer's quad as it is drawn, rotation and parallax included, ndc in the
      *  scene buffer's clip space. Fullscreen layers are always hit */
     [[nodiscard]] bool hitTest (const glm::vec2& ndc);
@@ -106,6 +109,10 @@ public:
     [[nodiscard]] glm::vec2 getSize () const;
     /** Another object samples this layer's composite FBO, so its passes run even while it's hidden */
     void markAsDependency ();
+    /** a particle layer made by a script emits from this image, which then draws into its buffer while hidden too */
+    void markAsEmitterSource ();
+    /** a script gave this layer its first child, which a passthrough layer draws into its buffer */
+    void takePassthroughChild ();
     [[nodiscard]] bool copiesForReaders () const;
     [[nodiscard]] bool drawsPassthroughChildren () const { return this->m_hasPassthroughChildren; }
 
@@ -124,6 +131,14 @@ public:
     [[nodiscard]] bool showsUserTextureOnSolidLayer () const;
     [[nodiscard]] const glm::vec4& getColor4 () const override;
     [[nodiscard]] const glm::vec3& getCompositeColor () const override;
+
+    /** WE 2.9 object flags 0x1800: castshadow on a puppet layer that can be drawn into shadow maps */
+    [[nodiscard]] bool castsPuppetShadow () const;
+    /** shadowcasterpuppet into the bound shadow viewport, with WE's virtual depth when the layer has it */
+    void renderPuppetShadowCaster (
+	const PuppetCasterLocations& at, const glm::mat4& viewProjection, const glm::mat4& direct3D
+    );
+    [[nodiscard]] static PuppetCasterLocations puppetCasterLocations (GLuint program);
 
     void pinpongFramebuffer (std::shared_ptr<const CFBO>* drawTo, std::shared_ptr<const TextureProvider>* asInput);
 
@@ -202,7 +217,7 @@ private:
 
 private:
     bool loadPuppetMesh (const glm::vec2& size);
-    void uploadPuppetScaledTexCoords (const std::vector<GLfloat>& texcoords);
+    void uploadPuppetScaledTexCoords (const glm::vec2& size);
     void readPuppetPartRanges (const std::vector<char>& data, const PuppetMeshFile& mesh);
     void readPuppetClippingMasks (const std::vector<char>& data, const PuppetMeshFile& mesh);
     void loadPuppetSkeleton (const std::vector<char>& data, const PuppetMeshFile& mesh, const std::string& name);
@@ -220,7 +235,14 @@ private:
     );
     void addCompositeTintPass (const std::vector<int>& skipEffects);
     void addCompositePass (bool baseOnly);
+    void keepAlphaToCoverage (Material& material) const;
     void addLitPuppetMeshPass (bool lit);
+    [[nodiscard]] const Data::Model::MaterialPass& copyBasePass ();
+    [[nodiscard]] bool isPathDeformed () const;
+    [[nodiscard]] bool drawsPathRibbon () const;
+    void setupPathDeformPass ();
+    void updatePathDeform ();
+    Effects::CPass* replaceBasePass (const Data::Model::ImageEffectPassOverride& material);
     void choosePuppetMeshPass (size_t passCountBeforeTrailingPasses);
     void detectMorphShader ();
     void setupDirectLitPass ();
@@ -229,13 +251,15 @@ private:
     void setupPuppetClipping ();
     /** At the end of WE's update: sorts the parts by order + their bone's animated draw order, rebuilds the indices */
     void updatePuppetDrawOrder ();
+    bool showPuppetAppearance (std::vector<uint16_t> choices);
+    void rebuildPuppetPartIndices ();
     /** The mesh pass's draw split up like WE's command list */
     void renderPuppetClipped (Effects::CPass* meshPass);
     /** one record's mask into _rt_FullAlphaMask, or multiplied into it through the intermediate */
     void renderPuppetClipMask (const Effects::CPass& meshPass, int record, int draw, bool intermediate);
     void selectPuppetDraw (int draw);
     void loadPuppetBlendMesh (const std::vector<char>& data);
-    /** WE albedo buffer */
+    /** the blend map mesh, drawn into an albedo buffer of the layer's own */
     void setupPuppetBlendMap (bool offscreen);
     void setBlendMapMatrices (Effects::CPass* pass, const glm::mat4* projection);
     void createBlendMapCopyPass (
@@ -278,6 +302,12 @@ private:
     GLsizei m_puppetIndexCount = 0;
     bool m_hasPuppetMesh = false;
     Effects::CPass* m_puppetMeshPass = nullptr;
+    struct PathDeformDraw {
+	Effects::CPass* pass = nullptr;
+	Effects::CPass* prelight = nullptr;
+	std::unique_ptr<Data::Model::ImageEffectPassOverride> material;
+	PathRibbonMesh mesh;
+    } m_pathDeform;
     bool m_puppetMeshLast = false;
     GLuint m_puppetDrawBuffer = GL_NONE;
     GLsizei m_puppetDrawOffset = 0;
@@ -287,7 +317,26 @@ private:
     GLuint m_puppetClipIndices = GL_NONE;
     std::vector<PuppetClipping::Part> m_puppetParts = {};
     std::vector<uint32_t> m_puppetPartOrder = {};
+    std::vector<uint16_t> m_puppetAppearanceDefaults = {};
+    std::vector<uint16_t> m_puppetAppearance = {};
+    std::vector<uint32_t> m_puppetPartOwners = {};
+    std::vector<bool> m_puppetHiddenParts = {};
     std::vector<uint16_t> m_puppetMeshIndices = {};
+    /** WE 2.9 a_PuppetShadowData, two floats per vertex */
+    std::vector<GLfloat> m_puppetShadowData = {};
+    std::vector<GLfloat> m_puppetShadowHeightData = {};
+    DynamicBuffer m_puppetShadowHeight = {};
+    float m_puppetShadowHeightScale = 0.0f;
+    std::vector<GLfloat> m_puppetShadowPositionData = {};
+    DynamicBuffer m_puppetShadowPosition = {};
+    GLuint m_puppetShadowVAO = GL_NONE;
+    double m_puppetShadowTime = -1.0;
+    /** set by the pose update, cleared once the CPU skinning ran on it (shadow pass or draw, whichever is first) */
+    bool m_puppetSkinPending = true;
+    [[nodiscard]] bool puppetShadowEligible () const;
+    [[nodiscard]] glm::vec2 puppetModelSize () const;
+    [[nodiscard]] bool puppetVirtualDepth () const;
+    void updatePuppetShadow ();
     std::vector<Effects::CPass*> m_puppetClipMaskPasses = {};
     Effects::CPass* m_puppetClipTargetPass = nullptr;
     Effects::CPass* m_puppetClipComposePass = nullptr;
@@ -336,6 +385,7 @@ private:
     mutable bool m_puppetDrawErrorChecked = false;
     bool m_puppetPositionDiagnosticLogged = false;
     std::vector<GLfloat> m_puppetRawPositions = {};
+    std::vector<GLfloat> m_puppetRawTexCoords = {};
     std::vector<glm::uvec4> m_puppetBlendIndices = {};
     std::vector<glm::vec4> m_puppetBlendWeights = {};
 
@@ -383,7 +433,8 @@ private:
 	TextureFormat format = TextureFormat_ARGB8888;
 	uint32_t flags = 0;
     } m_layerBufferConfig;
-    /** redone on every pass rebuild */
+    [[nodiscard]] glm::uvec2 layerBufferSize () const;
+    [[nodiscard]] bool sharedBufferOutgrown () const;
     void assignLayerBuffers ();
     std::shared_ptr<const CFBO> m_currentMainFBO = nullptr;
     std::shared_ptr<const CFBO> m_currentSubFBO = nullptr;
@@ -416,13 +467,18 @@ private:
     struct SetupInputs {
 	std::vector<bool> puppetEffects;
 	int colorBlendMode = 0;
+	bool copyBackground = false;
 	bool copyForReaders = false;
+	bool pathRibbon = false;
+	bool virtualDepth = false;
 
 	bool operator== (const SetupInputs&) const = default;
     };
     [[nodiscard]] SetupInputs currentSetupInputs () const;
     void releasePasses ();
     SetupInputs m_setupInputs = {};
+    /** what scripts wrote to the passes of its own material, while those are built again */
+    std::vector<Effects::CPass::ScriptState> m_ownMaterialStates = {};
     void registerLayerProperties (const Image& image);
     [[nodiscard]] bool loadLayerTexture (glm::vec2& size);
     [[nodiscard]] glm::vec2 settleLayerSize (glm::vec2 size, bool placeholderTexture);
@@ -437,11 +493,13 @@ private:
     void uploadQuadBuffers (const glm::vec2& size);
     void setupLayerMatrices (const glm::vec2& size);
     void dropChildrenOnlyComposite ();
-    void dropHiddenSourceComposite ();
+    void dropHiddenComposite ();
+    void dropLastPass ();
     void moveBlendToLastPass ();
     void configurePassthroughComposite ();
     [[nodiscard]] bool isHiddenFromRender (const std::optional<bool>& visibility) const;
     [[nodiscard]] bool refreshPasses ();
+    bool rebuildPasses ();
     void drawPasses (bool effectBounds);
     void runEffectSwaps ();
     std::vector<bool> m_activePassMask = {};
@@ -452,7 +510,7 @@ private:
     glm::vec4 m_pos = {};
     glm::vec2 m_displaySize = {};
     std::optional<TextureAnimation> m_textureAnimation = std::nullopt;
-    float m_textureAnimationClock = -1.0f;
+    double m_textureAnimationClock = -1.0;
     /** Lit passes: scene/copy space vertices -> WE world (y up, bottom left origin), see CPass::setLightingTransform */
     glm::mat4 m_lightingSceneModel { 1.0f };
     glm::mat4 m_lightingCopyModel { 1.0f };
@@ -476,6 +534,7 @@ private:
     mutable CoverCache m_coverCache;
 
     bool m_initialized = false;
+    bool m_rebuildFailed = false;
     bool m_isDependency = false;
     bool m_readByOtherLayer = false;
     bool m_emitterImageSource = false;

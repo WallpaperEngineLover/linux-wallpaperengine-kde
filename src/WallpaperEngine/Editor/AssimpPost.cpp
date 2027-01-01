@@ -247,6 +247,27 @@ void preprocessScene (Scene& scene) {
 }
 
 namespace {
+    void removeRedundantMaterials (Scene& scene) {
+	std::vector<Material> kept;
+	std::vector<unsigned> place;
+
+	for (const Material& material : scene.materials) {
+	    const auto same = std::ranges::find (kept, material.content, &Material::content);
+
+	    place.push_back (static_cast<unsigned> (same - kept.begin ()));
+
+	    if (same == kept.end ()) {
+		kept.push_back (material);
+	    }
+	}
+
+	for (Mesh& mesh : scene.meshes) {
+	    mesh.material = place.at (mesh.material);
+	}
+
+	scene.materials = std::move (kept);
+    }
+
     // --- OptimizeGraph
 
     struct GraphState {
@@ -267,23 +288,7 @@ namespace {
     }
 
     void transformMesh (Mesh& mesh, const FMatrix& m) {
-	// aiMatrix3x3 (m).Inverse ().Transpose ()
-	const float a1 = m[0], a2 = m[1], a3 = m[2], b1 = m[4], b2 = m[5], b3 = m[6], c1 = m[8], c2 = m[9], c3 = m[10];
-	const float det = a1 * b2 * c3 - a1 * b3 * c2 + a2 * b3 * c1 - a2 * b1 * c3 + a3 * b1 * c2 - a3 * b2 * c1;
-	const float invdet = 1.0f / det;
-	float inverse[9]
-	    = { invdet * (b2 * c3 - b3 * c2),  -invdet * (a2 * c3 - a3 * c2), invdet * (a2 * b3 - a3 * b2),
-		-invdet * (b1 * c3 - b3 * c1), invdet * (a1 * c3 - a3 * c1),  -invdet * (a1 * b3 - a3 * b1),
-		invdet * (b1 * c2 - b2 * c1),  -invdet * (a1 * c2 - a2 * c1), invdet * (a1 * b2 - a2 * b1) };
-	const float it[9] = { inverse[0], inverse[3], inverse[6], inverse[1], inverse[4],
-			      inverse[7], inverse[2], inverse[5], inverse[8] };
-	const auto turn = [&it] (Vec3& v) {
-	    const float x = it[0] * v[0] + it[1] * v[1] + it[2] * v[2];
-	    const float y = it[3] * v[0] + it[4] * v[1] + it[5] * v[2];
-	    const float z = it[6] * v[0] + it[7] * v[1] + it[8] * v[2];
-
-	    v = { x, y, z };
-	};
+	const auto turned = fNormalMatrix (m);
 
 	for (size_t v = 0; v < mesh.positions.size (); v++) {
 	    const Vec3 p = mesh.positions[v];
@@ -293,12 +298,12 @@ namespace {
 		    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11] };
 
 	    if (!mesh.normals.empty ()) {
-		turn (mesh.normals[v]);
+		mesh.normals[v] = fTurn (turned, mesh.normals[v]);
 	    }
 
 	    if (!mesh.tangents.empty () && !mesh.bitangents.empty ()) {
-		turn (mesh.tangents[v]);
-		turn (mesh.bitangents[v]);
+		mesh.tangents[v] = fTurn (turned, mesh.tangents[v]);
+		mesh.bitangents[v] = fTurn (turned, mesh.bitangents[v]);
 	    }
 	}
     }
@@ -396,7 +401,6 @@ namespace {
 	    nodes.back () = std::move (nd);
 	}
 
-	// reassign the children
 	Node* self = nodes.back ().get ();
 
 	for (auto& child : childNodes) {
@@ -459,8 +463,6 @@ namespace {
 	scene.root->parent = nullptr;
     }
 
-    // --- Triangulate
-
     void triangulate (Scene& scene) {
 	for (Mesh& mesh : scene.meshes) {
 	    if (!(mesh.primitiveTypes & PolygonPrimitive)) {
@@ -501,7 +503,6 @@ namespace {
 
     using WeightsOf = std::vector<std::vector<std::pair<size_t, float>>>;
 
-    // the bone weights of every vertex of a mesh
     WeightsOf weightsPerVertex (const Mesh& mesh) {
 	WeightsOf weightsOf (mesh.positions.size ());
 
@@ -529,7 +530,7 @@ namespace {
 	piece.name = mesh.name;
 	piece.primitiveTypes = 1u << real;
 	piece.material = mesh.material;
-	piece.hadPolygons = mesh.hadPolygons;
+	piece.colors.resize (mesh.colors.size ());
 	piece.animMeshes.resize (mesh.animMeshes.size ());
 
 	// the rewritten anim meshes are new aiAnimMesh objects that keep neither name nor weight
@@ -571,6 +572,10 @@ namespace {
 		    }
 		}
 
+		for (size_t set = 0; set < mesh.colors.size (); set++) {
+		    piece.colors[set].push_back (mesh.colors[set][index]);
+		}
+
 		for (size_t k = 0; k < mesh.animMeshes.size (); k++) {
 		    piece.animMeshes[k].positions.push_back (mesh.animMeshes[k].positions[index]);
 
@@ -599,7 +604,6 @@ namespace {
 	return piece;
     }
 
-    // the nodes point at the new meshes
     void remapNodeMeshes (Node& node, const std::vector<std::array<unsigned, 4>>& replace, unsigned none) {
 	std::vector<unsigned> meshes;
 
@@ -683,13 +687,30 @@ namespace {
 
     // --- FindInvalidData
 
-    bool allIdentical (const std::vector<Vec3>& list, bool zeroAllowed, bool identicalAllowed, bool& zeroFound) {
+    std::vector<bool> usedVertices (const Mesh& mesh) {
+	std::vector<bool> used (mesh.positions.size (), mesh.faces.empty ());
+
+	for (const auto& face : mesh.faces) {
+	    for (const uint32_t index : face) {
+		used[index] = true;
+	    }
+	}
+
+	return used;
+    }
+
+    // of the vertices the faces use; one that is not finite, or without a length where that is not allowed, is as bad
+    bool allIdentical (
+	const std::vector<Vec3>& list, const std::vector<bool>& used, bool zeroAllowed, bool identicalAllowed
+    ) {
 	bool different = false;
 	size_t counted = 0;
 
-	zeroFound = false;
-
 	for (size_t i = 0; i < list.size (); i++) {
+	    if (!used[i]) {
+		continue;
+	    }
+
 	    counted++;
 
 	    if (!std::isfinite (list[i][0]) || !std::isfinite (list[i][1]) || !std::isfinite (list[i][2])) {
@@ -697,8 +718,6 @@ namespace {
 	    }
 
 	    if (!zeroAllowed && list[i][0] == 0.0f && list[i][1] == 0.0f && list[i][2] == 0.0f) {
-		zeroFound = true;
-
 		return true;
 	    }
 
@@ -710,16 +729,38 @@ namespace {
 	return counted > 1 && !different && !identicalAllowed;
     }
 
-    void findInvalidData (Scene& scene) {
-	for (Mesh& mesh : scene.meshes) {
-	    bool zero = false;
+    // a mesh whose vertices are all at one place is taken out of the scene
+    void dropShapelessMeshes (Scene& scene) {
+	constexpr unsigned none = 0xFFFFFFFFu;
+	std::vector<Mesh> kept;
+	std::vector<std::array<unsigned, 4>> place (scene.meshes.size (), { none, none, none, none });
 
-	    if (allIdentical (mesh.positions, true, false, zero)) {
-		throw std::runtime_error ("FindInvalidData would delete a mesh of the FBX model: not ported");
+	for (size_t i = 0; i < scene.meshes.size (); i++) {
+	    if (!allIdentical (scene.meshes[i].positions, usedVertices (scene.meshes[i]), true, false)) {
+		place[i][0] = static_cast<unsigned> (kept.size ());
+		kept.push_back (std::move (scene.meshes[i]));
 	    }
+	}
+
+	if (kept.empty ()) {
+	    throw std::runtime_error ("no meshes remaining in the FBX model");
+	}
+
+	if (kept.size () != scene.meshes.size ()) {
+	    remapNodeMeshes (*scene.root, place, none);
+	}
+
+	scene.meshes = std::move (kept);
+    }
+
+    void findInvalidData (Scene& scene) {
+	dropShapelessMeshes (scene);
+
+	for (Mesh& mesh : scene.meshes) {
+	    const std::vector<bool> used = usedVertices (mesh);
 
 	    for (size_t set = 0; set < 2; set++) {
-		if (!mesh.uv[set].empty () && allIdentical (mesh.uv[set], true, false, zero)) {
+		if (!mesh.uv[set].empty () && allIdentical (mesh.uv[set], used, true, false)) {
 		    mesh.uv[set].clear ();
 
 		    if (set == 0) {
@@ -730,8 +771,16 @@ namespace {
 		}
 	    }
 
-	    if (!mesh.normals.empty () && allIdentical (mesh.normals, false, true, zero)) {
+	    if (!mesh.normals.empty () && allIdentical (mesh.normals, used, false, true)) {
 		mesh.normals.clear ();
+	    }
+
+	    // tangents (or bitangents) that are all alike say nothing: both are calculated then
+	    if (!mesh.tangents.empty ()
+		&& (allIdentical (mesh.tangents, used, true, false)
+		    || allIdentical (mesh.bitangents, used, true, false))) {
+		mesh.tangents.clear ();
+		mesh.bitangents.clear ();
 	    }
 	}
 
@@ -780,8 +829,9 @@ namespace {
 
     // --- OptimizeMeshes (the unskinned meshes of one node with the same material and layout are one)
 
-    std::tuple<bool, bool, bool, bool> layoutOf (const Mesh& mesh) {
-	return { !mesh.normals.empty (), !mesh.tangents.empty (), !mesh.uv[0].empty (), !mesh.uv[1].empty () };
+    std::tuple<bool, bool, bool, bool, size_t> layoutOf (const Mesh& mesh) {
+	return { !mesh.normals.empty (), !mesh.tangents.empty (), !mesh.uv[0].empty (), !mesh.uv[1].empty (),
+		 mesh.colors.size () };
     }
 
     bool canMergeMeshes (const Mesh& ma, const Mesh& mb) {
@@ -799,6 +849,14 @@ namespace {
 
 	for (size_t set = 0; set < 2; set++) {
 	    merged.uv[set].insert (merged.uv[set].end (), source.uv[set].begin (), source.uv[set].end ());
+	}
+
+	merged.colors.resize (source.colors.size ());
+
+	for (size_t set = 0; set < source.colors.size (); set++) {
+	    merged.colors[set].insert (
+		merged.colors[set].end (), source.colors[set].begin (), source.colors[set].end ()
+	    );
 	}
 
 	for (const auto& face : source.faces) {
@@ -1028,6 +1086,14 @@ namespace {
 	    obj.givenBitangents = mesh.bitangents;
 	}
 
+	for (size_t set = 0; set < mesh.colors.size (); set++) {
+	    std::vector<float>& flatSet = set == 0 ? obj.colors : obj.moreColors.emplace_back ();
+
+	    for (const Color& rgba : mesh.colors[set]) {
+		flatSet.insert (flatSet.end (), rgba.begin (), rgba.end ());
+	    }
+	}
+
 	const std::vector<bool> flat (count, !hasNormals);
 	const std::vector<bool> textured (count, hasUv);
 	std::vector<uint32_t> remap;
@@ -1041,7 +1107,6 @@ namespace {
 	mesh.normals.assign (kept, { 0, 0, 0 });
 	mesh.tangents.assign (kept, { 0, 0, 0 });
 	mesh.bitangents = {};
-	mesh.handedness.assign (kept, 1.0f);
 
 	for (auto& set : mesh.uv) {
 	    set.clear ();
@@ -1053,7 +1118,6 @@ namespace {
 	    mesh.positions[v] = { vertex[0], vertex[1], vertex[2] };
 	    mesh.normals[v] = { vertex[3], vertex[4], vertex[5] };
 	    mesh.tangents[v] = { vertex[6], vertex[7], vertex[8] };
-	    mesh.handedness[v] = vertex[9];
 	    mesh.uv[0].push_back ({ vertex[10], obj.rawV[v], 0.0f });
 
 	    if (!obj.uv2.empty ()) {
@@ -1062,6 +1126,16 @@ namespace {
 	}
 
 	mesh.bitangents = std::move (bitangents);
+
+	for (size_t set = 0; set < mesh.colors.size (); set++) {
+	    const std::vector<float>& flatSet = set == 0 ? obj.colors : obj.moreColors[set - 1];
+
+	    mesh.colors[set].resize (kept);
+
+	    for (size_t v = 0; v < kept; v++) {
+		std::copy_n (&flatSet[v * 4], 4, mesh.colors[set][v].begin ());
+	    }
+	}
 
 	if (!hasUv) {
 	    mesh.uv[0].clear ();
@@ -1080,7 +1154,7 @@ namespace {
 	std::vector<bool> taken (kept, false);
 
 	for (size_t v = 0; v < count; v++) {
-	    if (!taken[remap[v]]) {
+	    if (remap[v] != Parts::UNUSED_VERTEX && !taken[remap[v]]) {
 		taken[remap[v]] = true;
 		firstOfGroup[v] = true;
 	    }
@@ -1125,9 +1199,9 @@ namespace {
 void postProcess (Scene& scene) {
     preprocessScene (scene);
 
-    // the order of Assimp's registry for flags 0x2629A4B (no RemoveRedundantMaterials: the flag 0x400 is not set,
-    // materials that differ only in name stay apart): OptimizeGraph, Triangulate, SortByPType, FindInvalidData,
-    // OptimizeMeshes, SplitByBoneCount, then the vertex steps
+    // the order of Assimp's registry for flags 0x2629A4B: RemoveRedundantMaterials, OptimizeGraph, Triangulate,
+    // SortByPType, FindInvalidData, OptimizeMeshes, SplitByBoneCount, then the vertex steps
+    removeRedundantMaterials (scene);
     optimizeGraph (scene);
     triangulate (scene);
     sortByPrimitiveType (scene);

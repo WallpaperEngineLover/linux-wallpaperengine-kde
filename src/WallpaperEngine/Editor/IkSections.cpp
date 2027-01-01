@@ -156,7 +156,7 @@ void writeSections (
 }
 
 std::pair<float, float> ikceLimits (float low, float high, float side) {
-    const float pi = glm::pi<float> ();
+    const auto pi = glm::pi<float> ();
 
     if (side >= 0.0f) {
 	return { pi - high, pi - low };

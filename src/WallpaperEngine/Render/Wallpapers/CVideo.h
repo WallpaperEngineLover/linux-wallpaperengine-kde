@@ -5,6 +5,7 @@
 #include "WallpaperEngine/Render/CWallpaper.h"
 #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
 
+#include <chrono>
 #include <filesystem>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,9 @@ public:
     /** a playlist with videosequence plays its videos to the end instead of looping them */
     void setLoop (bool loop);
     [[nodiscard]] bool hasEnded () const;
+    [[nodiscard]] bool hasFailed () const;
+    /** the first decoded frame is there, or none will come: the picture before it is black */
+    [[nodiscard]] bool hasContent () const override;
 
     void setSegments (const VideoPlayback::VideoSegments& segments);
 
@@ -71,6 +75,7 @@ private:
     void feedLeds ();
 
     GLPlayerUniquePtr m_player;
+    std::chrono::steady_clock::time_point m_created = std::chrono::steady_clock::now ();
     Led::VideoFeed m_ledFeed;
     std::filesystem::path m_path;
     CVideo* m_source = nullptr;

@@ -1,6 +1,7 @@
 #include "Volumetrics.h"
 #include "WallpaperEngine/Maths.h"
 #include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/GlStateScope.h"
 
 #include <bit>
 #include <cmath>
@@ -62,6 +63,7 @@ void main () {
 const char* kFrontFragment = R"(
 #extension GL_ARB_gpu_shader5 : enable
 #define mul(x, y) ((y) * (x))
+#define CAST2(x) vec2(x)
 uniform sampler2D u_Back;
 uniform sampler2D u_SceneDepth;
 uniform mat4 u_InverseViewProjection;
@@ -87,6 +89,7 @@ uniform bool u_ShadowValid;
 uniform mat4 u_ShadowMatrix;
 uniform vec4 u_ShadowTransform;
 uniform vec4 u_PointProjection;
+uniform vec2 u_PointScale;
 in vec4 v_ScreenPos;
 in vec2 v_HashPos;
 out vec4 fragColor;
@@ -98,106 +101,18 @@ vec4 CalculateProjectedCoordsPoint(vec3 worldPos, vec3 lightOrigin, vec4 project
 	vec3 lightDeltaAbs = abs(lightDelta);
 	vec2 viewportScale = vec2(0.5, 0.3333);
 
-#if LIGHTS_SHADOW_MAPPING_QUALITY == 2 || LIGHTS_SHADOW_MAPPING_QUALITY == 1
+#if SCATTERING
+	vec2 viewportPointCompensation = u_PointScale * vec2(0.5, -0.5);
+#elif LIGHTS_SHADOW_MAPPING_QUALITY == 2 || LIGHTS_SHADOW_MAPPING_QUALITY == 1
 	vec2 viewportPointCompensation = vec2(0.47, -0.47);
 #elif LIGHTS_SHADOW_MAPPING_QUALITY == 3
 	vec2 viewportPointCompensation = vec2(0.48, -0.48);
 #else
 	vec2 viewportPointCompensation = vec2(0.49, -0.49);
 #endif
-
-	vec2 viewportOffset;
-	vec2 viewportOffsetSteps = atlasTransform.zw * viewportScale;
-	mat4 viewMatrix;
-
-	if (lightDeltaAbs.x >= lightDeltaAbs.y && lightDeltaAbs.x >= lightDeltaAbs.z)
-	{
-		if (lightDelta.x >= 0.0)
-		{
-			viewMatrix = mat4(
-				0, 0, -1, 0,
-				0, 1, 0, 0,
-				1, 0, 0, 0,
-				-lightOrigin.z, -lightOrigin.y, lightOrigin.x, 1
-			);
-			viewportOffset = vec2(0.0, 0.0);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				0, 0, 1, 0,
-				0, 1, 0, 0,
-				-1, 0, 0, 0,
-				lightOrigin.z, -lightOrigin.y, -lightOrigin.x, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, 0.0);
-		}
-	}
-	else if (lightDeltaAbs.y >= lightDeltaAbs.x && lightDeltaAbs.y >= lightDeltaAbs.z)
-	{
-		if (lightDelta.y >= 0.0)
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 0, -1, 0,
-				0, 1, 0, 0,
-				-lightOrigin.x, -lightOrigin.z, lightOrigin.y, 1
-			);
-			viewportOffset = vec2(0.0, viewportOffsetSteps.y);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 0, 1, 0,
-				0, -1, 0, 0,
-				-lightOrigin.x, lightOrigin.z, -lightOrigin.y, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y);
-		}
-	}
-	else
-	{
-		if (lightDelta.z >= 0.0)
-		{
-			viewMatrix = mat4(
-				-1, 0, 0, 0,
-				0, 1, 0, 0,
-				0, 0, -1, 0,
-				lightOrigin.x, -lightOrigin.y, lightOrigin.z, 1
-			);
-			viewportOffset = vec2(0.0, viewportOffsetSteps.y * 2);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 1, 0, 0,
-				0, 0, 1, 0,
-				-lightOrigin.x, -lightOrigin.y, -lightOrigin.z, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y * 2);
-		}
-	}
-
-	mat4 project = mat4(
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, projectionInfo.x, projectionInfo.z,
-		0, 0, projectionInfo.y, projectionInfo.w
-	);
-
-	vec4 projectedCoords = mul(mul(vec4(worldPos, 1.0), viewMatrix), project);
-	projectedCoords.xyz /= projectedCoords.w;
-
-	projectedCoords.xy = projectedCoords.xy	* viewportPointCompensation + vec2(0.5);
-	projectedCoords.y = mix(projectedCoords.y, 2.0, step(projectedCoords.w, 0.0));
-
-	projectedCoords.xy *= atlasTransform.zw * viewportScale;
-	projectedCoords.xy += atlasTransform.xy + viewportOffset;
-	return projectedCoords;
-}
-#endif
+)"
+#include "WallpaperEngine/Render/Shaders/PointShadowProjection.inc"
+			     R"(#endif
 
 #ifndef GL_ARB_gpu_shader5
 #define fma(a, b, c) ((a) * (b) + (c))
@@ -221,21 +136,9 @@ float hash12 (vec2 p) {
 #endif
 }
 
-float fogAlpha (float alpha, float viewLength, float height) {
-    float fogDistance = 0.0;
-    float fogHeight = 0.0;
-#if FOG_DIST
-    fogDistance = clamp ((viewLength - g_FogDistanceParams.x) / g_FogDistanceParams.y, 0.0, 1.0);
-    fogDistance = g_FogDistanceParams.z + g_FogDistanceParams.w * fogDistance * fogDistance;
-#endif
-#if FOG_HEIGHT
-    fogHeight = clamp ((height - g_FogHeightParams.x) / g_FogHeightParams.y, 0.0, 1.0);
-    fogHeight = g_FogHeightParams.z + g_FogHeightParams.w * fogHeight * fogHeight;
-#endif
-    float fogFactor = clamp (max (fogDistance, fogHeight), 0.0, 1.0);
-    return alpha * (1.0 - fogFactor * fogFactor);
-}
-
+)"
+#include "WallpaperEngine/Render/Shaders/FogVisibility.inc"
+			     R"(
 void main () {
     vec3 screenDepth = v_ScreenPos.xyz / v_ScreenPos.w;
     vec2 screenUV = gl_FragCoord.xy / u_BufferSize;
@@ -327,7 +230,7 @@ void main () {
 	sampleValue *= smoothstep (u_SpotOuter, u_SpotInner, dot (normalize (lightDelta), u_SpotForward));
 #endif
 #if FOG_DIST || FOG_HEIGHT
-	sampleValue *= fogAlpha (sampleValue, length (u_EyePosition - position), position.y);
+	sampleValue *= sampleValue * fogVisibility (length (u_EyePosition - position), position.y);
 #endif
 #if COOKIE
 	shadowFactor = fma (vec3 (sampleValue), cookieColor, shadowFactor);
@@ -338,22 +241,22 @@ void main () {
 #endif
     }
 
+#if SCATTERING
+    // WE 2.9 (common_volumetrics.h): the light saturates with the optical depth of the ray through the volume
+    float opticalDistance = length (ray) * invRadius;
+#if POINTLIGHT
+    opticalDistance *= 0.5;
+#endif
+    float scattering = (1.0 - exp (-u_Density * opticalDistance)) * 0.25;
+    fragColor = vec4 (scattering * u_Intensity * (shadowFactor / sampleCount) * u_Color, 1.0);
+#else
 #if POINTLIGHT
     const float averageShare = 0.5 / sampleCount;
 #else
     const float averageShare = 1.0 / sampleCount;
 #endif
     fragColor = vec4 (((maxLightScale * shadowFactor) * averageShare) * u_Color * 0.1, 1.0);
-}
-)";
-
-const char* kQuadVertex = R"(
-out vec2 v_TexCoord;
-
-void main () {
-    vec2 corner = vec2 ((gl_VertexID << 1) & 2, gl_VertexID & 2);
-    v_TexCoord = corner;
-    gl_Position = vec4 (corner * 2.0 - 1.0, 0.0, 1.0);
+#endif
 }
 )";
 
@@ -381,13 +284,235 @@ void main () {
 }
 )";
 
+// WE 2.9: the eye depth of the scene's depth copy (common_depth.h LinearizeSceneDepth), shared by the combine and the
+// depth aware blur
+const char* kSceneEyeDepth = R"(
+uniform sampler2D u_SceneDepth;
+uniform mat4 u_InverseViewProjection;
+uniform vec3 u_Eye;
+uniform vec3 u_Forward;
+
+float sceneEyeDepth (vec2 uv) {
+#if REVERSED
+    float depth = texture (u_SceneDepth, uv).r;
+#else
+    float depth = texture (u_SceneDepth, uv).r * 2.0 - 1.0;
+#endif
+    vec4 world = u_InverseViewProjection * vec4 (uv * 2.0 - 1.0, depth, 1.0);
+    return dot (world.xyz / world.w - u_Eye, u_Forward);
+}
+
+// common_depth.h CalculateVolumetricsDepthWeight
+float depthWeight (float targetDepth, float sampleDepth) {
+    float threshold = max (abs (targetDepth) * 0.02, 0.01);
+    float delta = abs (sampleDepth - targetDepth) / threshold;
+    return 1.0 / (1.0 + delta * delta);
+}
+)";
+
+// assets/shaders/volumetricscombine.frag (WE 2.9): the light becomes a color and an opacity blended over the scene,
+// upscaled from the light buffer by the scene's depth with DEPTHAWARE (quality medium and up)
+const char* kCombineFragment = R"(
+uniform sampler2D g_Texture0;
+uniform vec2 u_LowResolution;
+in vec2 v_TexCoord;
+out vec4 fragColor;
+
+vec4 composeVolumetrics (vec3 color) {
+    float energy = max (color.r, max (color.g, color.b));
+    float opacity = 1.0 - exp (-energy);
+    return vec4 (color / max (energy, 0.0001), opacity);
+}
+
+void main () {
+#if DEPTHAWARE
+    vec2 lowTexel = 1.0 / u_LowResolution;
+    vec2 lowPosition = v_TexCoord * u_LowResolution - vec2 (0.5);
+    vec2 lowBase = floor (lowPosition);
+    vec2 lowFraction = fract (lowPosition);
+    vec2 uv00 = clamp ((lowBase + vec2 (0.5, 0.5)) * lowTexel, lowTexel * 0.5, 1.0 - lowTexel * 0.5);
+    vec2 uv10 = clamp ((lowBase + vec2 (1.5, 0.5)) * lowTexel, lowTexel * 0.5, 1.0 - lowTexel * 0.5);
+    vec2 uv01 = clamp ((lowBase + vec2 (0.5, 1.5)) * lowTexel, lowTexel * 0.5, 1.0 - lowTexel * 0.5);
+    vec2 uv11 = clamp ((lowBase + vec2 (1.5, 1.5)) * lowTexel, lowTexel * 0.5, 1.0 - lowTexel * 0.5);
+    float targetDepth = sceneEyeDepth (v_TexCoord);
+    vec4 weights = vec4 ((1.0 - lowFraction.x) * (1.0 - lowFraction.y), lowFraction.x * (1.0 - lowFraction.y),
+	(1.0 - lowFraction.x) * lowFraction.y, lowFraction.x * lowFraction.y);
+    weights *= vec4 (depthWeight (targetDepth, sceneEyeDepth (uv00)), depthWeight (targetDepth, sceneEyeDepth (uv10)),
+	depthWeight (targetDepth, sceneEyeDepth (uv01)), depthWeight (targetDepth, sceneEyeDepth (uv11)));
+    vec4 color = texture (g_Texture0, uv00) * weights.x + texture (g_Texture0, uv10) * weights.y
+	+ texture (g_Texture0, uv01) * weights.z + texture (g_Texture0, uv11) * weights.w;
+    color /= max (dot (weights, vec4 (1.0)), 0.00001);
+#else
+    vec4 color = texture (g_Texture0, v_TexCoord);
+#endif
+    fragColor = composeVolumetrics (color.rgb);
+}
+)";
+
+// assets/shaders/blur_k3.frag with DEPTHAWARE (WE 2.9, quality ultra): a 3x3 tent weighted by the scene's depth
+const char* kDepthAwareBlurFragment = R"(
+uniform sampler2D g_Texture0;
+uniform vec2 u_Texel;
+in vec2 v_TexCoord;
+out vec4 fragColor;
+
+vec4 tap (vec2 uv, vec2 offset, float spatialWeight, float targetDepth) {
+    vec2 sampleUv = clamp (uv + offset * u_Texel, u_Texel * 0.5, 1.0 - u_Texel * 0.5);
+    float weight = spatialWeight * depthWeight (targetDepth, sceneEyeDepth (sampleUv));
+    return vec4 (texture (g_Texture0, sampleUv).rgb * weight, weight);
+}
+
+void main () {
+    vec2 uv = v_TexCoord;
+    float targetDepth = sceneEyeDepth (uv);
+    vec4 color = vec4 (texture (g_Texture0, uv).rgb * 4.0, 4.0);
+    color += tap (uv, vec2 (-1.0, -1.0), 1.0, targetDepth);
+    color += tap (uv, vec2 (0.0, -1.0), 2.0, targetDepth);
+    color += tap (uv, vec2 (1.0, -1.0), 1.0, targetDepth);
+    color += tap (uv, vec2 (-1.0, 0.0), 2.0, targetDepth);
+    color += tap (uv, vec2 (1.0, 0.0), 2.0, targetDepth);
+    color += tap (uv, vec2 (-1.0, 1.0), 1.0, targetDepth);
+    color += tap (uv, vec2 (0.0, 1.0), 2.0, targetDepth);
+    color += tap (uv, vec2 (1.0), 1.0, targetDepth);
+    fragColor = vec4 (color.rgb / max (color.a, 0.00001), 1.0);
+}
+)";
+
+// assets/shaders/volumetricsdirectional.frag (WE 2.9): from the near plane to the scene's depth, at most the light's
+// distance, through the light's three shadow cascades (blended where one ends) with SHADOW
+const char* kDirectionalFragment = R"(
+uniform sampler2D u_SceneDepth;
+uniform mat4 u_InverseViewProjection;
+uniform vec3 u_Color;
+uniform float u_Thickness;
+uniform float u_Distance;
+uniform bool u_ShadowValid;
+uniform vec3 u_EyePosition;
+uniform vec4 g_FogDistanceParams;
+uniform vec4 g_FogHeightParams;
+#if SHADOW
+uniform sampler2DShadow u_ShadowAtlas;
+uniform mat4 u_Cascade[3];
+uniform vec4 u_CascadeTransform[3];
+#endif
+in vec2 v_TexCoord;
+out vec4 fragColor;
+
+float hash12 (vec2 p) {
+    vec3 p3 = fract (vec3 (p.xyx) * 43758.5453);
+    p3 += vec3 (dot (p3, p3.yzx + 19.19));
+    return fract ((p3.x + p3.y) * p3.z);
+}
+
+)"
+#include "WallpaperEngine/Render/Shaders/FogVisibility.inc"
+				   R"(
+#if SHADOW
+// the cascades are built for reversed depth (REVERSEDEPTH on every pass)
+vec4 cascadeCoords (vec3 worldPos, mat4 cascade) {
+    vec4 proj = cascade * vec4 (worldPos, 1.0);
+    proj.xyz /= proj.w;
+    proj.w = step (1.0, dot (vec3 (1.0), vec3 (step (vec2 (0.99), abs (proj.xy)), step (proj.z, 0.01))));
+    proj.xy = proj.xy * 0.5 + 0.5;
+    proj.y = 1.0 - proj.y;
+    return proj;
+}
+
+float sampleCascade (vec4 coords, vec4 atlasTransform) {
+    return texture (u_ShadowAtlas, vec3 (coords.xy * atlasTransform.zw + atlasTransform.xy, coords.z));
+}
+
+float cascadeShadow (vec3 worldPos, int first) {
+    vec4 projected = cascadeCoords (worldPos, u_Cascade[first]);
+    float shadow = sampleCascade (projected, u_CascadeTransform[first]);
+    float edge = max (abs (projected.x * 2.0 - 1.0), abs (projected.y * 2.0 - 1.0));
+
+    if (edge > 0.8) {
+	vec4 next = cascadeCoords (worldPos, u_Cascade[first + 1]);
+
+	if (next.w < 0.5) {
+	    shadow = mix (shadow, sampleCascade (next, u_CascadeTransform[first + 1]), smoothstep (0.8, 0.99, edge));
+	}
+    }
+
+    return shadow;
+}
+
+float directionalShadow (vec3 worldPos) {
+    if (cascadeCoords (worldPos, u_Cascade[0]).w < 0.5) {
+	return cascadeShadow (worldPos, 0);
+    }
+    if (cascadeCoords (worldPos, u_Cascade[1]).w < 0.5) {
+	return cascadeShadow (worldPos, 1);
+    }
+
+    vec4 last = cascadeCoords (worldPos, u_Cascade[2]);
+    return last.w < 0.5 ? sampleCascade (last, u_CascadeTransform[2]) : 1.0;
+}
+#endif
+
+void main () {
+    vec2 ndc = v_TexCoord * 2.0 - 1.0;
+#if REVERSED
+    float nearDepth = 1.0;
+    float backDepth = texture (u_SceneDepth, v_TexCoord).r;
+#else
+    float nearDepth = -1.0;
+    float backDepth = texture (u_SceneDepth, v_TexCoord).r * 2.0 - 1.0;
+#endif
+    vec4 start4 = u_InverseViewProjection * vec4 (ndc, nearDepth, 1.0);
+    vec4 end4 = u_InverseViewProjection * vec4 (ndc, backDepth, 1.0);
+    vec3 worldStart = start4.xyz / start4.w;
+    vec3 worldRay = end4.xyz / end4.w - worldStart;
+    float worldRayLength = length (worldRay);
+    float rayLength = min (worldRayLength, max (u_Distance, 0.0001));
+    vec3 rayDirection = worldRay / max (worldRayLength, 0.0001);
+    const float sampleCount = float (SAMPLES);
+    vec3 worldStep = rayDirection * (rayLength / (sampleCount + 1.0));
+    // WE's screen UV runs top down
+    worldStart += worldStep * hash12 (vec2 (v_TexCoord.x, 1.0 - v_TexCoord.y));
+    float lightFactor = 0.0;
+    float unshadowedFactor = 0.0;
+
+    for (int s = 0; s < SAMPLES; ++s) {
+	worldStart += worldStep;
+	float lightSample = 1.0;
+#if SHADOW
+	if (u_ShadowValid) {
+	    lightSample = directionalShadow (worldStart);
+	}
+#endif
+	float mediumVisibility = 1.0;
+#if FOG_DIST || FOG_HEIGHT
+	mediumVisibility = fogVisibility (length (u_EyePosition - worldStart), worldStart.y);
+#endif
+	lightFactor += lightSample * mediumVisibility;
+	unshadowedFactor += mediumVisibility;
+    }
+
+    float shadowVisibility = pow (clamp (lightFactor / max (unshadowedFactor, 0.0001), 0.0, 1.0), 1.5);
+    lightFactor = shadowVisibility * (unshadowedFactor / sampleCount);
+    float scattering = (1.0 - exp (-u_Thickness * rayLength * 0.03)) * 0.25;
+    fragColor = vec4 (scattering * lightFactor * u_Color, 1.0);
+}
+)";
+
+std::string shaderHeader (const std::string& defines) {
+    return std::string ("#version 330\n") + (DepthRange::supported () ? "#define REVERSED 1\n" : "") + defines;
+}
+
 GLuint compile (const std::string& defines, const char* vertex, const char* fragment) {
-    const std::string header
-	= std::string ("#version 330\n") + (DepthRange::supported () ? "#define REVERSED 1\n" : "") + defines;
+    const std::string header = shaderHeader (defines);
     const std::string vertexSource = header + vertex;
     const std::string fragmentSource = header + fragment;
 
     return Helpers::linkLogged (vertexSource.c_str (), fragmentSource.c_str (), "Volumetrics shader");
+}
+
+GLuint compileScreen (const std::string& defines, const std::string& fragment) {
+    return Helpers::linkLogged (
+	Helpers::kScreenVertex, (shaderHeader (defines) + fragment).c_str (), "Volumetrics shader"
+    );
 }
 
 // +1 when the triangles wind counterclockwise seen from outside the (convex) mesh, -1 when clockwise
@@ -405,24 +530,6 @@ float outwardWinding (
     return sum >= 0.0f ? 1.0f : -1.0f;
 }
 
-void createTarget (auto& target, const glm::ivec2 size, const GLenum format, const GLenum type, const GLenum layout) {
-    glGenTextures (1, &target.texture);
-    glBindTexture (GL_TEXTURE_2D, target.texture);
-    glTexImage2D (GL_TEXTURE_2D, 0, static_cast<GLint> (format), size.x, size.y, 0, layout, type, nullptr);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenFramebuffers (1, &target.framebuffer);
-    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, target.framebuffer);
-    glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
-}
-
-void destroyTarget (auto& target) {
-    glDeleteFramebuffers (1, &target.framebuffer);
-    glDeleteTextures (1, &target.texture);
-    target = {};
-}
 }
 
 Volumetrics::Volumetrics (Wallpapers::CScene& scene) :
@@ -431,25 +538,23 @@ Volumetrics::Volumetrics (Wallpapers::CScene& scene) :
 Volumetrics::~Volumetrics () {
     this->release ();
 
-    for (const GLuint program : { this->m_backProgram, this->m_blurProgram, this->m_compositeProgram }) {
+    for (const GLuint program :
+	 { this->m_backProgram, this->m_blurProgram, this->m_compositeProgram, this->m_combineProgram,
+	   this->m_depthAwareBlurProgram, this->m_directionalPrograms[0], this->m_directionalPrograms[1] }) {
 	if (program != GL_NONE) {
 	    glDeleteProgram (program);
 	}
     }
 
-    for (const auto& type : this->m_frontPrograms) {
-	for (const auto& shadow : type) {
-	    for (const GLuint program : shadow) {
-		if (program != GL_NONE) {
-		    glDeleteProgram (program);
-		}
+    for (const auto& kind : this->m_frontPrograms) {
+	for (const auto& programs : kind) {
+	    for (const GLuint program : programs.value_or (std::array<GLuint, 2> {})) {
+		glDeleteProgram (program);
 	    }
 	}
     }
 
-    if (this->m_sceneDepth.texture != GL_NONE) {
-	destroyTarget (this->m_sceneDepth);
-    }
+    destroyTarget (this->m_sceneDepth);
 
     for (auto* mesh : { &this->m_sphere, &this->m_cone, &this->m_box, &this->m_fullscreen }) {
 	if (mesh->vao != GL_NONE) {
@@ -567,11 +672,17 @@ void Volumetrics::setup () {
 	this->m_fullscreen, { { -1.0f, -1.0f, 0.0f }, { -1.0f, 3.0f, 0.0f }, { 3.0f, -1.0f, 0.0f } }, { 0, 1, 2 }
     );
 
-    // sample counts per quality, lights casting shadows take more and jitter the start (volumetricsfront.frag)
-    const int quality = std::clamp (this->m_quality, 1, 4);
-    const int plain[] = { 2, 3, 5, 8 };
-    const int shadowed[] = { 12, 24, 32, 64 };
-    std::string fog;
+    // WE 2.9's volumetricscombine composes instead of adding; older assets keep the plain addition
+    try {
+	const auto& assets = *this->m_scene.getScene ().project.assetLocator;
+
+	this->m_composes
+	    = assets.fragmentShader ("volumetricscombine").find ("ComposeVolumetrics") != std::string::npos;
+    } catch (const std::exception&) {
+	this->m_composes = false;
+    }
+
+    std::string fog = this->m_composes ? "#define SCATTERING 1\n" : "";
 
     if (this->m_scene.hasDistanceFog ()) {
 	fog += "#define FOG_DIST 1\n";
@@ -580,53 +691,35 @@ void Volumetrics::setup () {
 	fog += "#define FOG_HEIGHT 1\n";
     }
 
-    const std::string samples = "#define SAMPLES " + std::to_string (plain[quality - 1]) + "\n";
-    // LIGHTS_SHADOW_MAPPING_QUALITY only goes to point lights (renderer +428), the other shaders don't read it
-    const std::string shadowSamples = "#define SHADOW 1\n#define SAMPLES " + std::to_string (shadowed[quality - 1])
-	+ "\n#define LIGHTS_SHADOW_MAPPING_QUALITY "
-	+ std::to_string (this->m_scene.getContext ().getApp ().getContext ().settings.general.shadowQuality) + "\n";
+    this->m_fogDefines = fog;
 
     this->m_backProgram = compile ("", kVolumeVertex, kBackFragment);
 
-    // cookie lights take the shadowed sample counts too, but don't jitter
-    const std::string cookieSamples
-	= "#define COOKIE 1\n#define SAMPLES " + std::to_string (shadowed[quality - 1]) + "\n";
+    this->m_blurProgram = compileScreen ("", kBlurFragment);
+    this->m_compositeProgram = compileScreen ("", kCompositeFragment);
 
-    for (int kind = 0; kind < 3; kind++) {
-	for (int shadow = 0; shadow < 2; shadow++) {
-	    for (int fullscreen = 0; fullscreen < 2; fullscreen++) {
-		std::string defines = fog + (shadow ? shadowSamples : kind == 2 ? cookieSamples : samples);
+    if (this->m_composes) {
+	const std::string depthAware = this->m_quality >= 2 ? "#define DEPTHAWARE 1\n" : "";
 
-		if (shadow && kind == 2) {
-		    defines += "#define COOKIE 1\n";
-		}
-		if (kind == 0) {
-		    defines += "#define POINTLIGHT 1\n";
-		}
-		if (fullscreen) {
-		    defines += "#define FULLSCREEN 1\n";
-		}
+	this->m_combineProgram = compileScreen (depthAware, std::string (kSceneEyeDepth) + kCombineFragment);
 
-		this->m_frontPrograms[kind][shadow][fullscreen] = compile (defines, kVolumeVertex, kFrontFragment);
-	    }
+	if (this->m_quality >= 4) {
+	    this->m_depthAwareBlurProgram = compileScreen ("", std::string (kSceneEyeDepth) + kDepthAwareBlurFragment);
 	}
     }
-
-    this->m_blurProgram = compile ("", kQuadVertex, kBlurFragment);
-    this->m_compositeProgram = compile ("", kQuadVertex, kCompositeFragment);
 }
 
 void Volumetrics::allocate (const glm::ivec2 size) {
     this->release ();
     this->m_size = size;
-    // the light buffer is 8 bit unless the scene renders in HDR (format 1 or 15)
-    const bool hdr = this->m_scene.isHDR ();
-    createTarget (this->m_light, size, hdr ? GL_RGBA16F : GL_RGBA8, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, GL_RGBA);
-    createTarget (this->m_lightB, size, hdr ? GL_RGBA16F : GL_RGBA8, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, GL_RGBA);
+    // the light buffer is 8 bit unless the scene renders in HDR (format 1 or 15); WE 2.9 always takes format 15
+    const bool hdr = this->m_scene.isHDR () || this->m_composes;
+    for (RenderTarget* target : { &this->m_light, &this->m_lightB }) {
+	createTarget (
+	    *target, size, hdr ? GL_RGBA16F : GL_RGBA8, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, GL_RGBA, GL_LINEAR
+	);
+    }
     createTarget (this->m_back, size, GL_R32F, GL_FLOAT, GL_RED);
-    glBindTexture (GL_TEXTURE_2D, this->m_back.texture);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     // shared by the back pass and the light buffer
     glGenRenderbuffers (1, &this->m_backDepth);
     glBindRenderbuffer (GL_RENDERBUFFER, this->m_backDepth);
@@ -678,6 +771,10 @@ Volumetrics::spotViewProjection (const Data::Model::Light& light, const glm::mat
     view[3][1] = -glm::dot (y, origin);
     view[3][2] = glm::dot (x, origin);
 
+    return spotProjection (light, orthographic) * view;
+}
+
+glm::mat4 Volumetrics::spotProjection (const Data::Model::Light& light, const bool orthographic) {
     const float near = orthographic ? 1.0f : 0.05f;
     const float far = std::max (light.radius->value->getFloat (), near + 0.01f);
     const float height = 1.0f / std::tan (light.outerCone->value->getFloat () * Maths::DEG_TO_RAD);
@@ -690,10 +787,17 @@ Volumetrics::spotViewProjection (const Data::Model::Light& light, const glm::mat
     projection[2][3] = -1.0f;
     projection[3][2] = range * near;
 
-    return projection * view;
+    return projection;
 }
 
 void Volumetrics::copySceneDepth (const GLint framebuffer) {
+    // nothing was drawn since the light before this one
+    if (this->m_depthFrom == framebuffer) {
+	return;
+    }
+
+    this->m_depthFrom = framebuffer;
+
     // _rt_volumetricsBack is a depth only target the size of the output, filled from the bound target's depth before
     // every light (render target vtable slot 8 -> CopyResource). A target of another size (a layer buffer) can't be
     // copied, the texture keeps what it had
@@ -701,30 +805,19 @@ void Volumetrics::copySceneDepth (const GLint framebuffer) {
     const glm::ivec2 size (fbo->getRealWidth (), fbo->getRealHeight ());
 
     if (size != this->m_sceneDepthSize) {
-	if (this->m_sceneDepth.texture != GL_NONE) {
-	    destroyTarget (this->m_sceneDepth);
-	}
-
+	destroyTarget (this->m_sceneDepth);
 	this->m_sceneDepthSize = size;
-	glGenTextures (1, &this->m_sceneDepth.texture);
-	glBindTexture (GL_TEXTURE_2D, this->m_sceneDepth.texture);
-	glTexImage2D (
-	    GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, size.x, size.y, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr
-	);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glGenFramebuffers (1, &this->m_sceneDepth.framebuffer);
-	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneDepth.framebuffer);
-	glFramebufferTexture2D (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, this->m_sceneDepth.texture, 0);
+	createTarget (this->m_sceneDepth, size, GL_DEPTH_COMPONENT32F, GL_FLOAT, GL_DEPTH_COMPONENT);
 	glDrawBuffer (GL_NONE);
 	glReadBuffer (GL_NONE);
-	// passes leave their own depthwrite behind, and glClear honors it
+	// passes leave their own depthwrite behind, and clears honor it
 	glDepthMask (GL_TRUE);
-	glClearDepth (DepthRange::farDepth ());
-	glClear (GL_DEPTH_BUFFER_BIT);
+	clearDepth (static_cast<GLfloat> (DepthRange::farDepth ()));
 	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, framebuffer);
+    }
+
+    if (this->m_scene.copyMultisampleDepth (static_cast<GLuint> (framebuffer), this->m_sceneDepth.framebuffer, size)) {
+	return;
     }
 
     GLint type = GL_NONE;
@@ -817,15 +910,22 @@ void Volumetrics::drawBackSide (const LightDraw& draw, const bool nearIsFront) {
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_back.framebuffer);
-    glClearColor (WallpaperEngine::Data::Utils::isZero (DepthRange::farDepth ()) ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
-    glClearDepth (1.0 - DepthRange::farDepth ());
-    glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const auto far = static_cast<GLfloat> (DepthRange::farDepth ());
+    clearColor ({ far, 0.0f, 0.0f, 0.0f });
+    clearDepth (1.0f - far);
     glDepthFunc (DepthRange::depthFunc (GL_GREATER));
     DrawStats::useProgram (this->m_backProgram);
     glUniformMatrix4fv (this->locate (this->m_backProgram, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]);
     glUniformMatrix4fv (this->locate (this->m_backProgram, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
     glUniform3f (this->locate (this->m_backProgram, "u_MeshScale"), 1.0f, 1.0f, 1.0f);
     DrawStats::elements (GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+}
+
+void Volumetrics::startLightBuffer () {
+    if (!this->m_pending) {
+	clearColor ();
+	this->m_pending = true;
+    }
 }
 
 void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) {
@@ -846,15 +946,8 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
     const auto& fog = this->m_scene.getFog ();
 
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
-    glClearDepth (DepthRange::farDepth ());
-
-    if (!this->m_pending) {
-	glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-	glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	this->m_pending = true;
-    } else {
-	glClear (GL_DEPTH_BUFFER_BIT);
-    }
+    this->startLightBuffer ();
+    clearDepth (static_cast<GLfloat> (DepthRange::farDepth ()));
 
     glDepthFunc (DepthRange::depthFunc (GL_LESS));
     glCullFace (nearIsFront ? GL_BACK : GL_FRONT);
@@ -862,9 +955,10 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
     glBlendEquation (GL_FUNC_ADD);
     glBlendFunc (GL_ONE, GL_ONE);
 
-    const GLuint program = this->m_frontPrograms[cookie ? 2 : spot ? 1 : 0][shadowed][inside];
-    const glm::mat4 inverse = glm::inverse (viewProjection);
-    const glm::vec3 color = light.color->value->getVec3 ();
+    const GLuint program = this->frontProgram (cookie ? 2 : spot ? 1 : 0, shadowed, inside);
+    // WE 2.9 scales it by volumetricsscattering
+    const glm::vec3 color
+	= light.color->value->getVec3 () * (this->m_composes ? light.volumetricsScattering->value->getFloat () : 1.0f);
     const glm::vec3 spotForward (world[0]);
 
     DrawStats::useProgram (program);
@@ -878,9 +972,7 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
 
     if (cookie) {
 	// the light's own cookie texture (light +816)
-	const auto texture = this->m_scene.getContext ().resolveTexture (
-	    light.cookie.empty () ? "cookie/flashlight1" : light.cookie, this->m_scene.getScene ().project
-	);
+	const auto texture = this->m_scene.cookieTexture (light.cookie);
 
 	glActiveTexture (GL_TEXTURE2);
 	glBindTexture (GL_TEXTURE_2D, texture->getTextureID (0));
@@ -892,20 +984,24 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
     const bool shadowValid = shadowed && shadow != nullptr && shadow->atlasTransform != nullptr;
 
     glUniform1i (this->locate (program, "u_ShadowValid"), shadowValid ? 1 : 0);
+    // also when it is never read: a shadow sampler on the unit of a plain one makes the draw invalid
+    glUniform1i (this->locate (program, "u_ShadowAtlas"), 3);
 
     if (shadowValid) {
 	glActiveTexture (GL_TEXTURE3);
 	glBindTexture (GL_TEXTURE_2D, this->m_scene.getShadowAtlas ()->getTextureID (0));
 	glActiveTexture (GL_TEXTURE0);
-	glUniform1i (this->locate (program, "u_ShadowAtlas"), 3);
 	glUniformMatrix4fv (this->locate (program, "u_ShadowMatrix"), 1, GL_FALSE, &shadow->matrix[0][0]);
 	glUniform4fv (this->locate (program, "u_ShadowTransform"), 1, &(*shadow->atlasTransform)[0]);
 	glUniform4fv (this->locate (program, "u_PointProjection"), 1, &shadow->pointProjection[0]);
+	glUniform2fv (this->locate (program, "u_PointScale"), 1, &shadow->pointScale[0]);
     }
 
     glUniformMatrix4fv (this->locate (program, "u_ViewProjection"), 1, GL_FALSE, &viewProjection[0][0]);
     glUniformMatrix4fv (this->locate (program, "u_Volume"), 1, GL_FALSE, &volume[0][0]);
-    glUniformMatrix4fv (this->locate (program, "u_InverseViewProjection"), 1, GL_FALSE, &inverse[0][0]);
+    glUniformMatrix4fv (
+	this->locate (program, "u_InverseViewProjection"), 1, GL_FALSE, &this->m_inverseViewProjection[0][0]
+    );
     // volumetricsfront.vert pulls the cone's sides in a little, the sphere stays as it is
     glUniform3f (this->locate (program, "u_MeshScale"), spot ? 0.99f : 1.0f, spot ? 0.99f : 1.0f, 1.0f);
     glUniform2f (this->locate (program, "u_BufferSize"), static_cast<float> (size.x), static_cast<float> (size.y));
@@ -944,42 +1040,44 @@ void Volumetrics::drawFrontSide (const LightDraw& draw, const bool nearIsFront) 
 void Volumetrics::renderLight (
     const Data::Model::Light& light, const glm::mat4& world, const glm::mat4& viewProjection, const Shadow* shadow
 ) {
-    if (this->m_quality <= 0) {
+    using Data::Model::LightType;
+
+    const LightType type = light.type ();
+
+    // WE sends every light through the same code, but only point and spot lights get a volume matrix. Tubes would draw
+    // the cone through a matrix nothing sets, left out; WE 2.9 draws directional lights over the whole screen
+    if (this->m_quality <= 0
+	|| (type != LightType::Point && type != LightType::Spot && type != LightType::Directional)) {
 	return;
     }
+
+    const GlTargetScope target;
 
     if (this->m_sphere.vao == GL_NONE) {
 	this->setup ();
     }
 
-    // light buffer at an eighth of the output resolution, a quarter from high quality up
-    const glm::ivec2 size
-	= glm::max (this->m_scene.getOutputResolution () / (this->m_quality >= 3 ? 4 : 8), glm::ivec2 (1));
-
-    if (size != this->m_size) {
-	this->allocate (size);
+    if (type == LightType::Directional && !this->m_composes) {
+	return;
     }
 
-    GLint previousFramebuffer = 0;
-    GLint previousVao = 0;
-    GLint previousViewport[4] = {};
-    GLdouble previousClearDepth = 1.0;
-    glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
-    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &previousVao);
-    glGetIntegerv (GL_VIEWPORT, previousViewport);
-    glGetDoublev (GL_DEPTH_CLEAR_VALUE, &previousClearDepth);
+    const glm::ivec2 size = this->fitBuffers ();
 
-    this->copySceneDepth (previousFramebuffer);
+    this->copySceneDepth (target.framebuffer ());
+    this->setView (viewProjection);
 
-    const bool spot = light.type == Data::Model::LightType::Spot;
+    if (type == LightType::Directional) {
+	this->renderDirectional (light, shadow);
+	return;
+    }
+
+    const bool spot = type == LightType::Spot;
     const bool cookie = spot && light.useCookie->value->getBool ();
     const float radius = light.radius->value->getFloat ();
     const glm::vec3 origin (world[3]);
     const auto& fog = this->m_scene.getFog ();
     const auto& camera = this->m_scene.getCamera ();
-    const glm::vec3 forward = camera.isOrthogonal ()
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
+    const glm::vec3 forward = camera.getForward ();
     const glm::vec3 probe = fog.eyeWorld + forward * 0.2f - origin;
     const bool shadowed = light.castShadow->value->getBool ()
 	&& this->m_scene.getContext ().getApp ().getContext ().settings.general.shadowQuality > 0;
@@ -994,7 +1092,6 @@ void Volumetrics::renderLight (
     // (the depth remap of a reversed projection turns the determinant's sign, the screen's winding stays)
     const float depthSign = DepthRange::supported () ? -1.0f : 1.0f;
     const bool nearIsFront = depthSign * mesh.winding * glm::determinant (viewProjection * geometry.volume) < 0.0f;
-
     const LightDraw draw { light, world,  viewProjection, shadow, mesh,   geometry,
 			   size,  origin, radius,         spot,   cookie, shadowed };
 
@@ -1008,25 +1105,36 @@ void Volumetrics::renderLight (
     glDisable (GL_DEPTH_TEST);
     glDepthFunc (GL_LESS);
     glDisable (GL_BLEND);
-    glClearDepth (previousClearDepth);
-    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
-    glBindVertexArray (previousVao);
-    glViewport (previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+}
+
+// the light buffer has an eighth of the output resolution, a quarter from high quality up
+glm::ivec2 Volumetrics::fitBuffers () {
+    const glm::ivec2 size
+	= glm::max (this->m_scene.getOutputResolution () / (this->m_quality >= 3 ? 4 : 8), glm::ivec2 (1));
+
+    if (size != this->m_size) {
+	this->allocate (size);
+    }
+
+    return size;
+}
+
+void Volumetrics::setView (const glm::mat4& viewProjection) {
+    this->m_inverseViewProjection = glm::inverse (viewProjection);
+    this->m_eye = this->m_scene.getFog ().eyeWorld;
+    this->m_forward = this->m_scene.getCamera ().getForward ();
 }
 
 void Volumetrics::composite () {
+    this->forgetDepth ();
+
     if (!this->m_pending) {
 	return;
     }
 
     this->m_pending = false;
 
-    GLint previousFramebuffer = 0;
-    GLint previousVao = 0;
-    GLint previousViewport[4] = {};
-    glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
-    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &previousVao);
-    glGetIntegerv (GL_VIEWPORT, previousViewport);
+    const GlTargetScope target;
 
     glBindVertexArray (this->m_fullscreen.vao);
     glDisable (GL_DEPTH_TEST);
@@ -1055,16 +1163,154 @@ void Volumetrics::composite () {
 	DrawStats::arrays (GL_TRIANGLES, 0, 3);
     }
 
-    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
-    glViewport (previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+    // WE 2.9 at ultra: one depth aware blur into buffer B, which the combine reads
+    const RenderTarget* combined = &this->m_light;
+
+    if (this->m_composes && this->m_quality >= 4) {
+	glViewport (0, 0, this->m_size.x, this->m_size.y);
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_lightB.framebuffer);
+	this->useSceneDepth (this->m_depthAwareBlurProgram);
+	glUniform1i (this->locate (this->m_depthAwareBlurProgram, "g_Texture0"), 0);
+	glUniform2f (
+	    this->locate (this->m_depthAwareBlurProgram, "u_Texel"), 1.0f / static_cast<float> (this->m_size.x),
+	    1.0f / static_cast<float> (this->m_size.y)
+	);
+	glBindTexture (GL_TEXTURE_2D, this->m_light.texture);
+	DrawStats::arrays (GL_TRIANGLES, 0, 3);
+	combined = &this->m_lightB;
+    }
+
+    target.restoreTarget ();
     glEnable (GL_BLEND);
     glBlendEquation (GL_FUNC_ADD);
-    glBlendFuncSeparate (GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-    DrawStats::useProgram (this->m_compositeProgram);
-    glUniform1i (this->locate (this->m_compositeProgram, "g_Texture0"), 0);
-    glBindTexture (GL_TEXTURE_2D, this->m_light.texture);
+
+    if (this->m_composes) {
+	// volumetrics_combine is translucent
+	glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	this->useSceneDepth (this->m_combineProgram);
+	glUniform1i (this->locate (this->m_combineProgram, "g_Texture0"), 0);
+	glUniform2f (
+	    this->locate (this->m_combineProgram, "u_LowResolution"), static_cast<float> (this->m_size.x),
+	    static_cast<float> (this->m_size.y)
+	);
+    } else {
+	glBlendFuncSeparate (GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+	DrawStats::useProgram (this->m_compositeProgram);
+	glUniform1i (this->locate (this->m_compositeProgram, "g_Texture0"), 0);
+    }
+
+    glActiveTexture (GL_TEXTURE0);
+    glBindTexture (GL_TEXTURE_2D, combined->texture);
     DrawStats::arrays (GL_TRIANGLES, 0, 3);
 
     glDisable (GL_BLEND);
-    glBindVertexArray (previousVao);
+}
+
+void Volumetrics::useSceneDepth (const GLuint program) {
+    DrawStats::useProgram (program);
+    glActiveTexture (GL_TEXTURE1);
+    glBindTexture (GL_TEXTURE_2D, this->m_sceneDepth.texture);
+    glActiveTexture (GL_TEXTURE0);
+    glUniform1i (this->locate (program, "u_SceneDepth"), 1);
+    glUniformMatrix4fv (
+	this->locate (program, "u_InverseViewProjection"), 1, GL_FALSE, &this->m_inverseViewProjection[0][0]
+    );
+    glUniform3fv (this->locate (program, "u_Eye"), 1, &this->m_eye[0]);
+    glUniform3fv (this->locate (program, "u_Forward"), 1, &this->m_forward[0]);
+}
+
+GLuint Volumetrics::frontProgram (const int kind, const bool shadowed, const bool inside) {
+    auto& programs = this->m_frontPrograms[kind][shadowed ? 1 : 0];
+
+    if (!programs.has_value ()) {
+	// sample counts per quality, lights casting shadows take more and jitter the start (volumetricsfront.frag);
+	// cookie lights take the shadowed counts too, but don't jitter. WE 2.9 takes 48 at ultra
+	const int plain[] = { 2, 3, 5, 8 };
+	const int more[] = { 12, 24, 32, this->m_composes ? 48 : 64 };
+	const int quality = std::clamp (this->m_quality, 1, 4);
+	std::string defines = this->m_fogDefines + "#define SAMPLES "
+	    + std::to_string ((shadowed || kind == 2 ? more : plain)[quality - 1]) + "\n";
+
+	// LIGHTS_SHADOW_MAPPING_QUALITY only goes to point lights (renderer +428), the other shaders don't read it
+	if (shadowed) {
+	    defines += "#define SHADOW 1\n#define LIGHTS_SHADOW_MAPPING_QUALITY "
+		+ std::to_string (this->m_scene.getContext ().getApp ().getContext ().settings.general.shadowQuality)
+		+ "\n";
+	}
+	if (kind == 2) {
+	    defines += "#define COOKIE 1\n";
+	}
+	if (kind == 0) {
+	    defines += "#define POINTLIGHT 1\n";
+	}
+
+	programs = { compile (defines, kVolumeVertex, kFrontFragment),
+		     compile (defines + "#define FULLSCREEN 1\n", kVolumeVertex, kFrontFragment) };
+    }
+
+    return (*programs)[inside ? 1 : 0];
+}
+
+GLuint Volumetrics::directionalProgram (const bool shadowed) {
+    GLuint& program = this->m_directionalPrograms[shadowed ? 1 : 0];
+
+    if (program == GL_NONE) {
+	// volumetricsdirectional.frag sample counts per quality
+	constexpr int plain[] = { 2, 2, 3, 4 };
+	constexpr int shadow[] = { 12, 24, 32, 48 };
+	const int quality = std::clamp (this->m_quality, 1, 4);
+
+	program = compileScreen (
+	    this->m_fogDefines + (shadowed ? "#define SHADOW 1\n" : "") + "#define SAMPLES "
+		+ std::to_string ((shadowed ? shadow : plain)[quality - 1]) + "\n",
+	    kDirectionalFragment
+	);
+    }
+
+    return program;
+}
+
+void Volumetrics::renderDirectional (const Data::Model::Light& light, const Shadow* shadow) {
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_light.framebuffer);
+    glViewport (0, 0, this->m_size.x, this->m_size.y);
+
+    this->startLightBuffer ();
+
+    glDisable (GL_DEPTH_TEST);
+    glDisable (GL_CULL_FACE);
+    glEnable (GL_BLEND);
+    glBlendEquation (GL_FUNC_ADD);
+    glBlendFunc (GL_ONE, GL_ONE);
+
+    // SHADOW when the light casts one and has its cascades (lightconfig's directionalshadow, shadows on)
+    const bool shadowed = shadow != nullptr && shadow->cascades != nullptr;
+    const GLuint program = this->directionalProgram (shadowed);
+    // color * intensity * volumetricsscattering, density as the thickness
+    const glm::vec3 color = light.color->value->getVec3 () * light.intensity->value->getFloat ()
+	* light.volumetricsScattering->value->getFloat ();
+
+    const auto& fog = this->m_scene.getFog ();
+
+    this->useSceneDepth (program);
+    glUniform3fv (this->locate (program, "u_Color"), 1, &color[0]);
+    glUniform1f (this->locate (program, "u_Thickness"), light.density->value->getFloat ());
+    glUniform1f (this->locate (program, "u_Distance"), light.distance->value->getFloat ());
+    glUniform1i (this->locate (program, "u_ShadowValid"), shadowed ? 1 : 0);
+    glUniform3fv (this->locate (program, "u_EyePosition"), 1, &fog.eyeWorld[0]);
+    glUniform4fv (this->locate (program, "g_FogDistanceParams"), 1, &fog.distanceParams[0]);
+    glUniform4fv (this->locate (program, "g_FogHeightParams"), 1, &fog.heightParamsWorld[0]);
+
+    if (shadowed) {
+	glActiveTexture (GL_TEXTURE3);
+	glBindTexture (GL_TEXTURE_2D, this->m_scene.getShadowAtlas ()->getTextureID (0));
+	glActiveTexture (GL_TEXTURE0);
+	glUniform1i (this->locate (program, "u_ShadowAtlas"), 3);
+	glUniformMatrix4fv (this->locate (program, "u_Cascade"), 3, GL_FALSE, &shadow->cascades[0][0][0]);
+	glUniform4fv (this->locate (program, "u_CascadeTransform"), 3, &shadow->cascadeTransforms[0][0]);
+    }
+
+    glBindVertexArray (this->m_fullscreen.vao);
+    DrawStats::arrays (GL_TRIANGLES, 0, 3);
+
+    glDisable (GL_BLEND);
 }

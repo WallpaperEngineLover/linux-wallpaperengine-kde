@@ -5,8 +5,8 @@
 namespace WallpaperEngine::Audio {
 AudioContext::AudioContext (Drivers::AudioDriver& driver) : m_driver (driver) { }
 
-int AudioContext::addStream (AudioStream* stream, int volume, float left, float right) const {
-    return this->m_driver.addStream (stream, volume, left, right);
+int AudioContext::addStream (AudioStream* stream, int volume, float level, float left, float right, bool paused) const {
+    return this->m_driver.addStream (stream, volume, level, left, right, paused);
 }
 void AudioContext::removeStream (int streamId) const { this->m_driver.removeStream (streamId); }
 
@@ -14,8 +14,8 @@ void AudioContext::setStreamVolume (int streamId, int volume) const {
     this->m_driver.setStreamVolume (streamId, volume);
 }
 
-void AudioContext::setStreamGains (int streamId, float left, float right) const {
-    this->m_driver.setStreamGains (streamId, left, right);
+void AudioContext::setStreamGains (int streamId, float level, float left, float right) const {
+    this->m_driver.setStreamGains (streamId, level, left, right);
 }
 
 void AudioContext::setStreamPaused (int streamId, bool paused) const {

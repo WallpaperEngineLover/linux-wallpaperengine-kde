@@ -136,6 +136,7 @@ AddAssetDialog::AddAssetDialog (const QString& title, const std::vector<Group>& 
     browse->setEnabled (false);
     browse->setToolTip ("The Workshop is browsed in we_manager");
     m_browse = browse;
+    m_buttons = buttons;
     connect (browse, &QPushButton::clicked, this, [this] {
 	if (m_browseHandler) {
 	    m_browseHandler ();
@@ -143,6 +144,8 @@ AddAssetDialog::AddAssetDialog (const QString& title, const std::vector<Group>& 
     });
     m_ok = new QPushButton ("OK");
     m_ok->setProperty ("primary", true);
+    // Return in the search field pressed the first button there is, the one of the gallery
+    m_ok->setDefault (true);
     m_ok->setEnabled (false);
     m_ok->setMinimumWidth (100);
 
@@ -159,6 +162,10 @@ AddAssetDialog::AddAssetDialog (const QString& title, const std::vector<Group>& 
     connect (m_ok, &QPushButton::clicked, this, &QDialog::accept);
     connect (m_search, &QLineEdit::textChanged, this, &AddAssetDialog::filter);
     connect (m_galleryButton, &QPushButton::clicked, this, [this] {
+	if (m_galleryStale) {
+	    rebuildGallery ();
+	}
+
 	m_galleryButton->setChecked (true);
 	m_listButton->setChecked (false);
 	m_stack->setCurrentIndex (1);
@@ -179,6 +186,11 @@ AddAssetDialog::AddAssetDialog (const QString& title, const std::vector<Group>& 
 	}
 
 	choose (item->data (0, ID_ROLE).toString ());
+    });
+    connect (m_list, &QTreeWidget::itemSelectionChanged, this, [this] {
+	for (const QTreeWidgetItem* item : m_list->selectedItems ()) {
+	    choose (item->data (0, ID_ROLE).toString ());
+	}
     });
     connect (m_list, &QTreeWidget::itemDoubleClicked, this, [this] (QTreeWidgetItem* item) {
 	if (item->parent () != nullptr) {
@@ -227,17 +239,28 @@ void AddAssetDialog::filter (const QString& text) {
 	heading->setExpanded (true);
     }
 
-    rebuildGallery ();
+    m_galleryStale = true;
+
+    if (m_stack->currentIndex () == 1) {
+	rebuildGallery ();
+    }
 }
 
 QIcon AddAssetDialog::tileIcon (const Entry& entry) {
+    if (const auto known = m_icons.find (entry.picture); known != m_icons.end ()) {
+	return known->second;
+    }
+
+    if (QPixmap picture; picture.load (entry.picture)) {
+	const QIcon icon (picture.scaled (TILE_PICTURE, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+
+	return m_icons.emplace (entry.picture, icon).first->second;
+    }
+
+    // not there yet, `setPicture` brings it
     QPixmap tile (TILE_PICTURE);
 
     tile.fill (QColor ("#252830"));
-
-    if (QPixmap picture; picture.load (entry.picture)) {
-	tile = picture.scaled (TILE_PICTURE, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
 
     return QIcon (tile);
 }
@@ -263,6 +286,7 @@ void AddAssetDialog::setPicture (const QString& id, const QString& path) {
 }
 
 void AddAssetDialog::rebuildGallery () {
+    m_galleryStale = false;
     m_tiles.clear ();
 
     if (auto* old = m_gallery->layout ()) {
@@ -331,6 +355,11 @@ void AddAssetDialog::rebuildGallery () {
 	connect (cards, &QListWidget::itemClicked, this, [this] (QListWidgetItem* item) {
 	    choose (item->data (ID_ROLE).toString ());
 	});
+	connect (cards, &QListWidget::itemSelectionChanged, this, [this, cards] {
+	    for (const QListWidgetItem* item : cards->selectedItems ()) {
+		choose (item->data (ID_ROLE).toString ());
+	    }
+	});
 	connect (cards, &QListWidget::itemDoubleClicked, this, [this] (QListWidgetItem* item) {
 	    choose (item->data (ID_ROLE).toString ());
 	    accept ();
@@ -344,6 +373,11 @@ void AddAssetDialog::rebuildGallery () {
 void AddAssetDialog::choose (const QString& id) {
     m_picked = id;
     m_ok->setEnabled (true);
+
+    for (const auto& [button, takes] : m_entryButtons) {
+	button->setEnabled (takes (id));
+    }
+
     showDetail (id);
 }
 
@@ -382,6 +416,24 @@ void AddAssetDialog::showGallery () { m_galleryButton->click (); }
 void AddAssetDialog::setBrowseHandler (std::function<void ()> handler) {
     m_browseHandler = std::move (handler);
     m_browse->setEnabled (static_cast<bool> (m_browseHandler));
+}
+
+void AddAssetDialog::addEntryButton (
+    const QString& label, std::function<bool (const QString&)> takes, std::function<void (const QString&)> run
+) {
+    auto* button = new QPushButton (label);
+
+    button->setEnabled (takes ({}));
+    m_buttons->insertWidget (static_cast<int> (m_entryButtons.size ()) + 1, button);
+    connect (button, &QPushButton::clicked, this, [this, run = std::move (run)] {
+	run (m_picked.value_or (QString ()));
+    });
+    m_entryButtons.emplace_back (button, std::move (takes));
+}
+
+void AddAssetDialog::finishWith (const QString& id) {
+    m_picked = id;
+    accept ();
 }
 
 std::optional<QString> AddAssetDialog::pick (QWidget* parent, const QString& title, const std::vector<Group>& groups) {

@@ -58,6 +58,7 @@ struct HotswapRequest {
     std::optional<std::string> audioInputThreshold;
     std::optional<std::string> transition;
     std::optional<std::string> windowSize;
+    std::optional<std::string> timeline;
     std::optional<std::string> transitionDuration;
     std::optional<Switch> pause;
     std::optional<Switch> mute;
@@ -74,4 +75,8 @@ struct HotswapRequest {
 };
 
 [[nodiscard]] HotswapRequest parseHotswapRequest (std::istream& file);
+
+/** the editor's playhead over all timelines, in seconds: "1.5" holds them there, "play:1.5" goes on from there, "off"
+ */
+bool applyTimelinePreview (const std::string& value);
 }

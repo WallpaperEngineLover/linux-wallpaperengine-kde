@@ -77,6 +77,9 @@ TEST_CASE ("User shortcuts parse the real engine's JSON") {
     CHECK_FALSE (UserShortcut::parse (R"({"commandtype":"unknown","file":"x"})"));
     CHECK_FALSE (UserShortcut::parse (""));
     CHECK_FALSE (UserShortcut::parse ("{not json"));
+    CHECK_FALSE (UserShortcut::parse (R"({"isbound":1,"commandtype":"web","file":"x"})"));
+    CHECK_FALSE (UserShortcut::parse (R"({"commandtype":"web","file":null})"));
+    CHECK_FALSE (UserShortcut::parse (R"({"commandtype":3,"file":"x"})"));
 }
 
 TEST_CASE ("User shortcuts parse the string WE's property panel stores") {

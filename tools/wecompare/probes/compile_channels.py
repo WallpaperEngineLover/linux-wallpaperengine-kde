@@ -121,7 +121,7 @@ def main():
     for name, opt in cases.items():
         puppet = dict(texture='materials/c', material='c', bones=bones, vertices=quad, faces=[[0, 1, 2], [1, 3, 2]],
                       facepriorities=[0, 0])
-        doc = {'version': 'PUED0002', 'puppet': puppet, 'texturechannels': channels}
+        doc = {'version': 'PUED0003', 'puppet': puppet, 'texturechannels': channels}
         if opt.get('skin'):
             doc['skinning'] = True
         if opt.get('anim'):

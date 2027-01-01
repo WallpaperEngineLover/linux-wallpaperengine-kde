@@ -11,8 +11,8 @@ OVERLAY=${OVERLAY:-$HERE/../../../we_manager/src/main/services/desktop-icons-ove
 WP=${WP:-1111948150}
 sshv() { "$HERE/linuxvm.sh" ssh "$vm" "$@" </dev/null; }
 tmp=$(mktemp -d)
-key=$HOME/.local/share/linuxvm/id_ed25519
-port=$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")
+key=${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519
+port=$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")
 shot() {
     sshv '. ~/sessenv; rm -f /tmp/s.png; spectacle -b -f -n -o /tmp/s.png >/dev/null 2>&1'
     scp -q -i "$key" -P "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "lab@127.0.0.1:/tmp/s.png" "$tmp/$1.png"

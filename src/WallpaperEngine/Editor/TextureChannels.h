@@ -29,6 +29,7 @@ struct ChannelRect {
 std::vector<ChannelRect> channelCrops (const TextureImage& base, const TextureImage& channel);
 
 struct ChannelElement {
+    // the piece lies transposed in the atlas
     bool flipped = false;
     // in the puppet's picture space with y up (posy0 is the top edge of the piece: height - y0 of its rectangle)
     float posX0 = 0, posY0 = 0, posX1 = 0, posY1 = 0;
@@ -47,5 +48,9 @@ struct ChannelAtlas {
 // channel has another size than the base picture or the pieces do not fit in 8192 x 8192.
 std::optional<ChannelAtlas> buildChannelAtlas (
     const TextureImage& base, const std::vector<TextureImage>& channels, bool alphaWriting, std::string* error = nullptr
+);
+
+TextureImage channelPicture (
+    const TextureImage& base, const TextureImage& atlas, const std::vector<ChannelElement>& elements, bool alphaWriting
 );
 }

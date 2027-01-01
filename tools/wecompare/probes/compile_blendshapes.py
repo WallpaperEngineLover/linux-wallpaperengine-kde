@@ -75,7 +75,7 @@ def main():
     puppet = dict(texture='materials/c', material='c', bones=bones, vertices=quad, faces=[[0, 1, 2], [1, 3, 2]],
                   facepriorities=[0, 0], blendshapes=shapes)
     src = out + '/models/bs.json'
-    json.dump({'version': 'PUED0002', 'puppet': puppet}, open(src, 'w'))
+    json.dump({'version': 'PUED0003', 'puppet': puppet}, open(src, 'w'))
     mdl = out + '/out/bs.mdl'
     if os.path.exists(mdl):
         os.unlink(mdl)

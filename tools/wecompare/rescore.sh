@@ -14,6 +14,6 @@ print(' '.join(sorted(i for i, v in d.items() if v['info'].get('type') not in ('
 bash "$HERE/wine/we_display.sh" || exit 1
 REFS="$WORK/refs" python3 "$HERE/render_we.py" $ids
 missing=$(for i in $ids; do [ -f "$WORK/ours/$i.png" ] || echo $i; done)
-[ -n "$missing" ] && FPS=15 DELAY=300 JOBS=${JOBS:-4} "$HERE/render_ours.sh" "$WORK/ours" $missing
+[ -n "$missing" ] && FPS=15 DELAY=300 JOBS=${JOBS:-3} "$HERE/render_ours.sh" "$WORK/ours" $missing
 REFS="$WORK/refs" python3 "$HERE/compare.py" "$WORK/ours" "$WORK/review" > "$WORK/compare.log" 2>&1
 tail -3 "$WORK/compare.log"

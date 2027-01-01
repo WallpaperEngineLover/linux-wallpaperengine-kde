@@ -1,6 +1,8 @@
 #include "FbxModel.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <sstream>
 
 using namespace WallpaperEngine::Editor::Assimp;
 
@@ -10,17 +12,16 @@ std::string objectName (const Node& node) {
 	return std::string ();
     }
 
-    std::string name = node.properties[1].text;
-    const auto split = name.find ("::");
-
-    if (split != std::string::npos) {
-	return name.substr (split + 2);
-    }
+    const std::string& name = node.properties[1].text;
 
     // binary files: "name\0\1class"
-    const auto zero = name.find ('\0');
+    if (const auto zero = name.find ('\0'); zero != std::string::npos) {
+	return name.substr (0, zero);
+    }
 
-    return zero == std::string::npos ? name : name.substr (0, zero);
+    const auto split = name.find ("::");
+
+    return split == std::string::npos ? name : name.substr (split + 2);
 }
 
 const Node* findProperty (const Node& node, const std::string& wanted) {
@@ -53,6 +54,88 @@ int integerProperty (const Node& node, const std::string& wanted, int fallback) 
     const Node* p = findProperty (node, wanted);
 
     return p == nullptr || p->properties.size () < 5 ? fallback : static_cast<int> (p->properties[4].number);
+}
+
+std::optional<std::string>
+texturePath (const ObjectIndex& index, int64_t material, std::initializer_list<const char*> properties) {
+    const Node* chosen = nullptr;
+
+    for (const char* property : properties) {
+	const Node* texture = nullptr;
+
+	for (const Link& link : index.linksTo (material)) {
+	    const auto source = index.byId.find (link.source);
+
+	    if (link.property == property && source != index.byId.end () && source->second->name == "Texture") {
+		texture = source->second;
+	    }
+	}
+
+	chosen = texture != nullptr ? texture : chosen;
+    }
+
+    if (chosen == nullptr) {
+	return std::nullopt;
+    }
+
+    const Node* file = chosen->child ("RelativeFilename");
+
+    return file != nullptr && !file->properties.empty () ? file->properties[0].text : std::string ();
+}
+
+std::string materialTexture (const ObjectIndex& index, int64_t material) {
+    if (const auto diffuse = texturePath (index, material, { "DiffuseColor", "Maya|DiffuseTexture" })) {
+	return *diffuse;
+    }
+
+    return texturePath (
+	       index, material,
+	       { "Maya|baseColor", "Maya|TEX_color_map", "3dsMax|Parameters|base_color_map",
+		 "3dsMax|main|base_color_map" }
+    )
+	.value_or (std::string ());
+}
+
+std::string materialContent (const ObjectIndex& index, int64_t material) {
+    const Node& record = *index.byId.at (material);
+    std::ostringstream content;
+
+    if (!texturePath (
+	    index, material,
+	    { "DiffuseColor", "Maya|DiffuseTexture", "Maya|baseColor", "Maya|TEX_color_map",
+	      "3dsMax|Parameters|base_color_map", "3dsMax|main|base_color_map", "TransparentColor",
+	      "TransparencyFactor", "Maya|FalloffTexture", "3dsMax|main|opacity_map" }
+	)) {
+	content << objectName (record);
+    }
+
+    const auto add = [&content] (const Node& node) {
+	content << '\n' << node.name;
+
+	for (const Property& property : node.properties) {
+	    content << '\t' << property.text << ' ' << property.number;
+	}
+    };
+
+    if (const Node* model = record.child ("ShadingModel")) {
+	add (*model);
+    }
+
+    if (const Node* properties = record.child ("Properties70")) {
+	std::ranges::for_each (properties->children, add);
+    }
+
+    for (const Link& link : index.linksTo (material)) {
+	const auto texture = index.byId.find (link.source);
+
+	if (texture != index.byId.end () && texture->second->name == "Texture") {
+	    content << '\n'
+		    << link.property << '\t'
+		    << texturePath (index, material, { link.property.c_str () }).value_or (std::string ());
+	}
+    }
+
+    return content.str ();
 }
 
 // FBXConverter::GenerateTransformationNodeChain without preserved pivots (the original sets

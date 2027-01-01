@@ -3,7 +3,9 @@
 #include "FbxLayer.h"
 #include "FbxModel.h"
 #include "FbxTree.h"
+#include "PathSafety.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -14,7 +16,9 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <zlib.h>
@@ -26,40 +30,83 @@ namespace {
 
     using namespace Assimp;
 
+    // far more than a file has, and less than the call stack holds
+    constexpr int MOST_NESTED_MODELS = 1000;
+    constexpr size_t MOST_MODELS = 250000;
+
+    struct PlacedModel {
+	int64_t id = 0;
+	FMatrix world;
+    };
+
     struct Scene {
 	Fbx::ObjectIndex index;
-	std::vector<const Node*> models;
-	std::map<int64_t, FMatrix> world;
+	// in the order of the node tree
+	std::vector<PlacedModel> models;
+    };
 
-	static std::string nameOf (const Node& node) { return Fbx::objectName (node); }
-
-	[[nodiscard]] static FMatrix local (const Node& model) { return Fbx::localMatrix (model); }
-
-	FMatrix worldOf (int64_t id, int depth = 0) {
-	    const auto known = world.find (id);
-
-	    if (known != world.end ()) {
-		return known->second;
-	    }
-
-	    FMatrix m = local (*index.byId.at (id));
-
-	    if (depth < 64) {
-		for (const Fbx::Link& link : index.links) {
-		    const auto parent = index.byId.find (link.destination);
-
-		    if (link.source == id && link.destination != 0 && parent != index.byId.end ()
-			&& parent->second->name == "Model") {
-			m = fMultiply (worldOf (link.destination, depth + 1), m);
-
-			break;
-		    }
+    // the models as FBXConverter's nodes: down from the root, a model that hangs on nothing is none of them
+    class ModelTree {
+    public:
+	explicit ModelTree (Scene& scene) : scene (scene) {
+	    for (const Fbx::Link& link : scene.index.links) {
+		if (link.property.empty () && isModel (link.source)) {
+		    children[link.destination].push_back (link.source);
 		}
 	    }
 
-	    world[id] = m;
+	    placeChildren (0, fIdentity (), 0);
 
-	    return m;
+	    if (!scene.models.empty ()) {
+		return;
+	    }
+
+	    // a file without a root still has its models
+	    for (const Node& object : scene.index.objects->children) {
+		const bool hangs = std::ranges::any_of (children, [&object] (const auto& entry) {
+		    return !object.properties.empty ()
+			&& std::ranges::find (entry.second, object.properties[0].integer) != entry.second.end ();
+		});
+
+		if (object.name == "Model" && !object.properties.empty () && !hangs) {
+		    place (object.properties[0].integer, fIdentity (), 0);
+		}
+	    }
+	}
+
+    private:
+	Scene& scene;
+	std::map<int64_t, std::vector<int64_t>> children;
+
+	[[nodiscard]] bool isModel (int64_t id) const {
+	    const auto found = scene.index.byId.find (id);
+
+	    if (found == scene.index.byId.end () || found->second->name != "Model") {
+		return false;
+	    }
+
+	    const auto& properties = found->second->properties;
+
+	    return properties.size () < 3 || (properties[2].text != "IKEffector" && properties[2].text != "FKEffector");
+	}
+
+	void place (int64_t id, const FMatrix& above, int depth) {
+	    if (depth > MOST_NESTED_MODELS || scene.models.size () >= MOST_MODELS) {
+		throw std::runtime_error ("the models of the FBX file hang on each other in a circle or too deep");
+	    }
+
+	    const FMatrix world = fMultiply (above, Fbx::localMatrix (*scene.index.byId.at (id)));
+
+	    scene.models.push_back ({ id, world });
+	    placeChildren (id, world, depth + 1);
+	}
+
+	void placeChildren (int64_t id, const FMatrix& world, int depth) {
+	    if (const auto found = children.find (id); found != children.end ()) {
+		for (const int64_t child : found->second) {
+		    place (child, world, depth);
+		}
+	    }
 	}
     };
 
@@ -83,26 +130,29 @@ namespace {
 
     struct Layers {
 	Layer normals, tangents, binormals, uvs, uvs2, materials;
+	std::vector<Layer> colors;
 	// file tangents (the converter keeps them with the file's binormals or normal x tangent; the compiler then
 	// skips its own tangent calculation)
 	bool fileTangents = false;
 
 	explicit Layers (const Node& geometry) {
-	    normals = Fbx::layerOf (geometry, "LayerElementNormal", "Normals", "NormalsIndex");
+	    normals = Fbx::vertexLayer (geometry, "LayerElementNormal", "Normals", "NormalsIndex", 3);
 	    tangents = Fbx::tangentLayer (geometry, "LayerElementTangent", "Tangent");
 	    binormals = Fbx::tangentLayer (geometry, "LayerElementBinormal", "Binormal");
 
 	    fileTangents = tangents.values != nullptr && normals.values != nullptr;
-	    uvs = Fbx::layerOf (geometry, "LayerElementUV", "UV", "UVIndex");
-	    uvs2 = Fbx::layerOf (geometry, "LayerElementUV", "UV", "UVIndex", 1);
+	    uvs = Fbx::vertexLayer (geometry, "LayerElementUV", "UV", "UVIndex", 2);
+	    uvs2 = uvs.values != nullptr ? Fbx::vertexLayer (geometry, "LayerElementUV", "UV", "UVIndex", 2, 1)
+					 : Layer {};
 	    materials = Fbx::layerOf (geometry, "LayerElementMaterial", "Materials", nullptr);
+	    colors = Fbx::colorLayers (geometry);
 	}
 
 	// the compiler's mesh for a material object and vertex layout (Assimp's GetMeshVFormatUnique)
 	[[nodiscard]] unsigned vertexFormat () const {
 	    return 1u | (normals.values != nullptr ? 0x2u : 0u) | (fileTangents ? 0x4u : 0u)
-		| (uvs.values != nullptr ? 0x100u : 0u)
-		| (uvs.values != nullptr && uvs2.values != nullptr ? 0x200u : 0u);
+		| (uvs.values != nullptr ? 0x100u : 0u) | (uvs2.values != nullptr ? 0x200u : 0u)
+		| ((1u << colors.size ()) - 1) << 24;
 	}
     };
 
@@ -112,22 +162,12 @@ namespace {
     struct NodeTransform {
 	FMatrix world;
 	bool identity;
-	FMatrix normalMatrix = fIdentity ();
+	std::array<float, 9> normalMatrix {};
 
 	explicit NodeTransform (const FMatrix& matrix) : world (matrix), identity (fIsIdentity (matrix)) {
-	    if (identity) {
-		return;
+	    if (!identity) {
+		normalMatrix = fNormalMatrix (world);
 	    }
-
-	    FMatrix inverseTranspose = fInverse (world);
-
-	    for (size_t row = 0; row < 4; row++) {
-		for (size_t column = row + 1; column < 4; column++) {
-		    std::swap (inverseTranspose[row * 4 + column], inverseTranspose[column * 4 + row]);
-		}
-	    }
-
-	    normalMatrix = inverseTranspose;
 	}
 
 	// aiMatrix3x3 * vector, then Normalize (a multiplication by the reciprocal of the length)
@@ -136,9 +176,8 @@ namespace {
 		return raw;
 	    }
 
-	    Vec3f turned = { normalMatrix[0] * raw[0] + normalMatrix[1] * raw[1] + normalMatrix[2] * raw[2],
-			     normalMatrix[4] * raw[0] + normalMatrix[5] * raw[1] + normalMatrix[6] * raw[2],
-			     normalMatrix[8] * raw[0] + normalMatrix[9] * raw[1] + normalMatrix[10] * raw[2] };
+	    Vec3f turned = fTurn (normalMatrix, raw);
+
 	    const float length = std::sqrt (turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2]);
 
 	    if (length != 0.0f) {
@@ -153,7 +192,7 @@ namespace {
 
     // where the elements of the models before the current one end, the obj numbers them across the whole file
     struct Bases {
-	size_t vertex = 0, uv = 0, uv2 = 0, normal = 0, tangent = 0;
+	size_t vertex = 0, uv = 0, uv2 = 0, normal = 0, tangent = 0, color = 0;
     };
 
     void writeVector (std::ostream& out, const char* key, const Vec3f& v) {
@@ -168,7 +207,12 @@ namespace {
 	for (size_t u = 0; u + 1 < uvs.values->size (); u += 2) {
 	    out << key << ' ' << number ((*uvs.values)[u]) << ' ' << number ((*uvs.values)[u + 1]) << '\n';
 	}
+
+	// what a corner without a place in the list has
+	out << key << " 0 0\n";
     }
+
+    size_t textureCoordinates (const Layer& uvs) { return uvs.values != nullptr ? uvs.values->size () / 2 : 0; }
 
     void writeVertices (std::ostream& out, const std::vector<double>& coordinates, const NodeTransform& transform) {
 	for (size_t v = 0; v < coordinates.size () / 3; v++) {
@@ -187,64 +231,76 @@ namespace {
 	Scene scene;
 
 	scene.index = Fbx::indexObjects (roots);
-
-	for (const Node& object : scene.index.objects->children) {
-	    if (!object.properties.empty () && object.name == "Model") {
-		scene.models.push_back (&object);
-	    }
-	}
+	const ModelTree tree { scene };
 
 	return scene;
     }
 
-    struct ModelParts {
-	const Node* geometry = nullptr;
-	std::vector<std::string> materials;
+    struct FbxMaterial {
+	std::string name;
+	// the name in the obj: two materials of the file can have one name and different pictures
+	std::string written;
+	std::string texture;
+	// the same for materials the compiler makes one of
+	std::string id;
+	std::string content;
     };
 
-    void findDiffuseTexture (
-	const Scene& scene, int64_t material, const std::string& name, std::map<std::string, std::string>& textures
-    ) {
-	for (const Fbx::Link& link : scene.index.links) {
-	    const auto texture = scene.index.byId.find (link.source);
+    struct ModelParts {
+	std::vector<const Node*> geometries;
+	std::vector<const FbxMaterial*> materials;
+    };
 
-	    if (link.destination != material || texture == scene.index.byId.end () || texture->second->name != "Texture"
-		|| link.property.find ("DiffuseColor") == std::string::npos) {
-		continue;
-	    }
+    const FbxMaterial& materialAt (const Scene& scene, int64_t id, std::map<int64_t, FbxMaterial>& materials) {
+	const auto known = materials.find (id);
 
-	    const Node& picture = *texture->second;
-	    const Node* file = picture.child ("RelativeFilename");
-
-	    if (file == nullptr || file->properties.empty () || file->properties[0].text.empty ()) {
-		file = picture.child ("FileName");
-	    }
-
-	    if (file != nullptr && !file->properties.empty ()) {
-		textures[name] = file->properties[0].text;
-	    }
+	if (known != materials.end ()) {
+	    return known->second;
 	}
+
+	const std::string content = Fbx::materialContent (scene.index, id);
+	const auto same = std::ranges::find_if (materials, [&content] (const auto& other) {
+	    return other.second.content == content;
+	});
+
+	if (same != materials.end ()) {
+	    return materials.emplace (id, FbxMaterial { same->second }).first->second;
+	}
+
+	const std::string name = Fbx::objectName (*scene.index.byId.at (id));
+	FbxMaterial made { name, name, Fbx::materialTexture (scene.index, id), {}, content };
+	const auto taken = [&materials, &made] {
+	    return std::ranges::any_of (materials, [&made] (const auto& other) {
+		return other.second.written == made.written && other.second.texture != made.texture;
+	    });
+	};
+
+	// the stem, what a material without a picture is called by, stays the same
+	for (int number = 2; taken (); number++) {
+	    made.written = fileStem (name) + "." + std::to_string (number);
+	}
+
+	made.id = made.name + '|' + made.texture + '|' + std::to_string (materials.size ());
+
+	return materials.emplace (id, std::move (made)).first->second;
     }
 
-    ModelParts findModelParts (const Scene& scene, int64_t modelId, std::map<std::string, std::string>& textures) {
+    ModelParts findModelParts (const Scene& scene, int64_t modelId, std::map<int64_t, FbxMaterial>& materials) {
 	ModelParts parts;
 
-	for (const Fbx::Link& link : scene.index.links) {
+	for (const Fbx::Link& link : scene.index.linksTo (modelId)) {
 	    const auto found = scene.index.byId.find (link.source);
 
-	    if (link.destination != modelId || found == scene.index.byId.end ()) {
+	    if (found == scene.index.byId.end ()) {
 		continue;
 	    }
 
 	    const Node& linked = *found->second;
 
-	    if (linked.name == "Geometry" && parts.geometry == nullptr) {
-		parts.geometry = &linked;
+	    if (linked.name == "Geometry" && linked.properties.size () > 2 && linked.properties[2].text == "Mesh") {
+		parts.geometries.push_back (&linked);
 	    } else if (linked.name == "Material") {
-		const std::string name = Scene::nameOf (linked);
-
-		parts.materials.push_back (name);
-		findDiffuseTexture (scene, link.source, name, textures);
+		parts.materials.push_back (&materialAt (scene, link.source, materials));
 	    }
 	}
 
@@ -257,10 +313,17 @@ namespace {
     public:
 	FaceWriter (
 	    std::ostream& obj, const Layers& layers, const NodeTransform& transform, const ModelParts& parts,
-	    const std::map<std::string, std::string>& textures, const Bases& bases
-	) : obj (obj), layers (layers), transform (transform), parts (parts), textures (textures), bases (bases) { }
+	    const Bases& bases
+	) : obj (obj), layers (layers), transform (transform), parts (parts), bases (bases) { }
 
+	// the converter makes a mesh of each material, in the order the polygons first name them
 	void write (const std::vector<double>& polygonIndex) {
+	    struct MaterialMesh {
+		long material = -1;
+		std::vector<std::vector<size_t>> polygons;
+	    };
+
+	    std::vector<MaterialMesh> meshes;
 	    std::vector<size_t> current;
 
 	    for (size_t i = 0; i < polygonIndex.size (); i++) {
@@ -270,11 +333,20 @@ namespace {
 		    continue;
 		}
 
-		writePolygon (polygonIndex, current);
-		corner += current.size ();
-		polygon++;
-		polygons++;
-		current.clear ();
+		const long material = materialOf (polygons++);
+		auto mesh = std::ranges::find (meshes, material, &MaterialMesh::material);
+
+		if (mesh == meshes.end ()) {
+		    mesh = meshes.insert (mesh, { material, {} });
+		}
+
+		mesh->polygons.push_back (std::exchange (current, {}));
+	    }
+
+	    for (const MaterialMesh& mesh : meshes) {
+		for (const auto& corners : mesh.polygons) {
+		    writePolygon (polygonIndex, corners, mesh.material);
+		}
 	    }
 	}
 
@@ -286,118 +358,138 @@ namespace {
 
 	size_t tangentCount () const { return tangentsWritten; }
 
+	size_t colorCount () const { return colorsWritten; }
+
     private:
 	std::ostream& obj;
 	const Layers& layers;
 	const NodeTransform& transform;
 	const ModelParts& parts;
-	const std::map<std::string, std::string>& textures;
 	const Bases& bases;
 
 	std::ostringstream faces;
-	size_t normalsWritten = 0, tangentsWritten = 0;
-	size_t corner = 0, polygon = 0, polygons = 0;
+	size_t normalsWritten = 0, tangentsWritten = 0, colorsWritten = 0;
+	size_t polygons = 0;
 	std::string currentMaterial = "\x01";
 	std::string currentMaterialId = "\x01";
 
-	long materialOf () const {
+	long materialOf (size_t polygon) const {
 	    const Layer& layer = layers.materials;
 
+	    // the converter wants one number here, a longer list means the model's first material
 	    if (layer.mapping == "AllSame" && layer.values != nullptr && !layer.values->empty ()) {
-		return layer.index != nullptr && !layer.index->empty () ? static_cast<long> ((*layer.index)[0])
-									: static_cast<long> ((*layer.values)[0]);
+		return layer.values->size () > 1 ? 0 : static_cast<long> ((*layer.values)[0]);
 	    }
 
-	    if (layer.mapping == "ByPolygon" && layer.values != nullptr && polygon < layer.values->size ()) {
-		return static_cast<long> ((*layer.values)[polygon]);
+	    if (layer.mapping == "ByPolygon" && layer.values != nullptr) {
+		return polygon < layer.values->size () ? static_cast<long> ((*layer.values)[polygon]) : 0;
 	    }
 
 	    return -1;
 	}
 
-	void writePolygon (const std::vector<double>& polygonIndex, const std::vector<size_t>& current) {
-	    const long material = materialOf ();
-	    const std::string name = material >= 0 && static_cast<size_t> (material) < parts.materials.size ()
-		? parts.materials[static_cast<size_t> (material)]
-		: std::string ();
+	void writePolygon (const std::vector<double>& polygonIndex, const std::vector<size_t>& corners, long at) {
+	    static const FbxMaterial none { {}, {}, {}, "-", {} };
+	    const FbxMaterial& material = at >= 0 && static_cast<size_t> (at) < parts.materials.size ()
+		? *parts.materials[static_cast<size_t> (at)]
+		: none;
+	    const std::string& name = material.written;
 
-	    // RemoveRedundantMaterials folds materials that are the same in everything, so the name (with the texture)
-	    // stands for the material
-	    const auto texture = textures.find (name);
-	    const std::string materialId = material >= 0
-		? name + '|' + (texture != textures.end () ? texture->second : std::string ())
-		: std::string ("-");
-
-	    if (name != currentMaterial || materialId != currentMaterialId) {
-		faces << "lwegroup " << materialId << ' ' << layers.vertexFormat () << '\n';
+	    if (name != currentMaterial || material.id != currentMaterialId) {
+		faces << "lwegroup " << material.id << ' ' << layers.vertexFormat () << '\n';
 		faces << "usemtl " << name << '\n';
 		currentMaterial = name;
-		currentMaterialId = materialId;
+		currentMaterialId = material.id;
 	    }
 
 	    faces << 'f';
 
-	    for (const size_t k : current) {
-		const long code = static_cast<long> (polygonIndex[k]);
+	    for (const size_t corner : corners) {
+		const long code = static_cast<long> (polygonIndex[corner]);
 
-		writeCorner (corner + (k - current.front ()), static_cast<size_t> (code < 0 ? ~code : code));
+		writeCorner (corner, static_cast<size_t> (code < 0 ? ~code : code));
 	    }
 
 	    faces << '\n';
 	}
 
-	void writeCorner (size_t cornerNumber, size_t vertex) {
-	    const long uv = slotOf (layers.uvs, cornerNumber, polygon, vertex);
-	    const long normal = slotOf (layers.normals, cornerNumber, polygon, vertex);
-	    const long uv2 = slotOf (layers.uvs2, cornerNumber, polygon, vertex);
+	// an index of -1 is black and clear, one past the values white
+	void writeColor (const Layer& layer, long at) {
+	    for (size_t i = 0; i < 4; i++) {
+		const size_t slot = static_cast<size_t> (std::max (at, 0L)) * 4 + i;
 
-	    faces << ' ' << bases.vertex + vertex + 1;
-
-	    if (uv >= 0 || normal >= 0 || uv2 >= 0) {
-		faces << '/';
-
-		if (uv >= 0) {
-		    faces << bases.uv + static_cast<size_t> (uv) + 1;
-		}
+		obj << ' ' << number (at < 0 ? 0.0 : slot < layer.values->size () ? (*layer.values)[slot] : 1.0);
 	    }
+	}
 
-	    bool normalWritten = false;
+	// v/vt/vn/vt2/vtan/vbit/vc, empty slots at the end left out
+	void writeCorner (size_t cornerNumber, size_t vertex) {
+	    const long uv = slotOf (layers.uvs, cornerNumber, vertex);
+	    const long normal = slotOf (layers.normals, cornerNumber, vertex);
+	    const long uv2 = slotOf (layers.uvs2, cornerNumber, vertex);
+	    std::string slots[7];
+
+	    slots[0] = std::to_string (bases.vertex + vertex + 1);
+
+	    if (layers.uvs.values != nullptr) {
+		const size_t place = uv >= 0 ? static_cast<size_t> (uv) : textureCoordinates (layers.uvs);
+
+		slots[1] = std::to_string (bases.uv + place + 1);
+	    }
 
 	    if (normal >= 0 && layers.normals.values != nullptr
 		&& static_cast<size_t> (normal) * 3 + 2 < layers.normals.values->size ()) {
-		normalWritten = true;
 		writeVector (obj, "vn", transform.turn (vectorAt (layers.normals, normal)));
-		faces << '/' << bases.normal + normalsWritten + 1;
+		slots[2] = std::to_string (bases.normal + normalsWritten + 1);
 		normalsWritten++;
-	    } else if (uv2 >= 0) {
-		faces << '/';
+
+		if (layers.fileTangents) {
+		    writeTangent (cornerNumber, vertex, normal);
+		    slots[4] = slots[5] = std::to_string (bases.tangent + tangentsWritten);
+		}
 	    }
 
 	    if (uv2 >= 0) {
-		faces << '/' << bases.uv2 + static_cast<size_t> (uv2) + 1;
+		slots[3] = std::to_string (bases.uv2 + static_cast<size_t> (uv2) + 1);
 	    }
 
-	    if (layers.fileTangents && normalWritten) {
-		writeTangent (cornerNumber, vertex, normal, uv2 < 0);
+	    if (!layers.colors.empty ()) {
+		for (size_t set = 0; set < layers.colors.size (); set++) {
+		    obj << (set == 0 ? "vc" : set == 1 ? "vcmore" : "");
+		    writeColor (layers.colors[set], slotOf (layers.colors[set], cornerNumber, vertex));
+
+		    if (set == 0 || set + 1 == layers.colors.size ()) {
+			obj << '\n';
+		    }
+		}
+
+		slots[6] = std::to_string (bases.color + colorsWritten + 1);
+		colorsWritten++;
+	    }
+
+	    size_t used = 7;
+
+	    while (used > 1 && slots[used - 1].empty ()) {
+		used--;
+	    }
+
+	    faces << ' ' << slots[0];
+
+	    for (size_t k = 1; k < used; k++) {
+		faces << '/' << slots[k];
 	    }
 	}
 
 	// the binormal is the file's or normal x tangent
-	void writeTangent (size_t cornerNumber, size_t vertex, long normal, bool closeUv2) {
+	void writeTangent (size_t cornerNumber, size_t vertex, long normal) {
 	    const Vec3f n = vectorAt (layers.normals, normal);
-	    const Vec3f t = vectorAt (layers.tangents, slotOf (layers.tangents, cornerNumber, polygon, vertex));
+	    const Vec3f t = vectorAt (layers.tangents, slotOf (layers.tangents, cornerNumber, vertex));
 	    const Vec3f b = layers.binormals.values != nullptr
-		? vectorAt (layers.binormals, slotOf (layers.binormals, cornerNumber, polygon, vertex))
+		? vectorAt (layers.binormals, slotOf (layers.binormals, cornerNumber, vertex))
 		: Vec3f { n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0] };
 
 	    writeVector (obj, "vtan", transform.turn (t));
 	    writeVector (obj, "vbit", transform.turn (b));
-
-	    if (closeUv2) {
-		faces << '/';
-	    }
-
-	    faces << '/' << bases.tangent + tangentsWritten + 1 << '/' << bases.tangent + tangentsWritten + 1;
 	    tangentsWritten++;
 	}
     };
@@ -405,51 +497,56 @@ namespace {
 
 std::string fbxToObj (const std::string& fbx, std::string& mtl) {
     const std::vector<Node> roots = Fbx::parseTree (fbx);
-    Scene scene = readScene (roots);
+    const Scene scene = readScene (roots);
     std::ostringstream obj;
-    std::map<std::string, std::string> textures;
+    std::map<int64_t, FbxMaterial> materials;
     Bases bases;
     size_t polygons = 0;
 
-    for (const Node* model : scene.models) {
-	const int64_t modelId = model->properties[0].integer;
-	const ModelParts parts = findModelParts (scene, modelId, textures);
+    for (const PlacedModel& model : scene.models) {
+	const ModelParts parts = findModelParts (scene, model.id, materials);
+	const NodeTransform transform (model.world);
 
-	if (parts.geometry == nullptr) {
-	    continue;
+	for (const Node* geometry : parts.geometries) {
+	    const auto* coordinates = arrayOf (geometry->child ("Vertices"));
+	    const auto* corners = arrayOf (geometry->child ("PolygonVertexIndex"));
+
+	    if (coordinates == nullptr || corners == nullptr) {
+		continue;
+	    }
+
+	    const Layers layers (*geometry);
+
+	    writeVertices (obj, *coordinates, transform);
+
+	    // texture coordinates are written once; normals per corner, already turned
+	    writeTextureCoordinates (obj, "vt", layers.uvs);
+	    writeTextureCoordinates (obj, "vt2", layers.uvs2);
+
+	    FaceWriter faces (obj, layers, transform, parts, bases);
+
+	    faces.write (*corners);
+	    obj << faces.text ();
+	    polygons += faces.polygonCount ();
+	    bases.vertex += coordinates->size () / 3;
+	    bases.uv += layers.uvs.values != nullptr ? textureCoordinates (layers.uvs) + 1 : 0;
+	    bases.uv2 += layers.uvs2.values != nullptr ? textureCoordinates (layers.uvs2) + 1 : 0;
+	    bases.normal += faces.normalCount ();
+	    bases.tangent += faces.tangentCount ();
+	    bases.color += faces.colorCount ();
 	}
-
-	const auto* coordinateValues = arrayOf (parts.geometry->child ("Vertices"));
-	const auto* cornerValues = arrayOf (parts.geometry->child ("PolygonVertexIndex"));
-
-	if (coordinateValues == nullptr || cornerValues == nullptr) {
-	    continue;
-	}
-
-	const NodeTransform transform (scene.worldOf (modelId));
-	const Layers layers (*parts.geometry);
-	const auto& coordinates = *coordinateValues;
-
-	writeVertices (obj, coordinates, transform);
-
-	// texture coordinates are written once; normals per corner, already turned
-	writeTextureCoordinates (obj, "vt", layers.uvs);
-	writeTextureCoordinates (obj, "vt2", layers.uvs2);
-
-	FaceWriter faces (obj, layers, transform, parts, textures, bases);
-
-	faces.write (*cornerValues);
-	obj << faces.text ();
-	polygons += faces.polygonCount ();
-	bases.vertex += coordinates.size () / 3;
-	bases.uv += layers.uvs.values != nullptr ? layers.uvs.values->size () / 2 : 0;
-	bases.uv2 += layers.uvs2.values != nullptr ? layers.uvs2.values->size () / 2 : 0;
-	bases.normal += faces.normalCount ();
-	bases.tangent += faces.tangentCount ();
     }
 
     if (polygons == 0) {
 	throw std::runtime_error ("the FBX file has no polygons");
+    }
+
+    std::map<std::string, std::string> textures;
+
+    for (const auto& [id, material] : materials) {
+	if (!material.texture.empty ()) {
+	    textures[material.written] = material.texture;
+	}
     }
 
     for (const auto& [name, file] : textures) {

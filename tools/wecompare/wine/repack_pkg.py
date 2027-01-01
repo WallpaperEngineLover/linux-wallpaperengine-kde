@@ -1,5 +1,5 @@
 import struct,sys
-# repack.py in.pkg out.pkg name=replacementfile ...
+# repack_pkg.py in.pkg out.pkg name=replacementfile ...
 src,dst=sys.argv[1],sys.argv[2]
 repl=dict(a.split('=',1) for a in sys.argv[3:])
 f=open(src,'rb');r=lambda:struct.unpack('<I',f.read(4))[0]

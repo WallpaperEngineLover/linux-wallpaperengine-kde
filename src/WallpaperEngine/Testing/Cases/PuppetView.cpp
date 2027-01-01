@@ -152,6 +152,14 @@ TEST_CASE ("vertex normals of a flat mesh look toward +z whatever the winding", 
 
     CHECK (slope[0][0] < 0.0f);
     CHECK (slope[0][2] > 0.0f);
+
+    // a flat face and one ten times its size that stands on end: the edge they share lies halfway
+    const auto corner = vertexNormals (
+	{ { 0, 0 }, { 0, 1 }, { -1, 0 }, { 0.001f, 0 } }, { 0, 0, 0, 10 }, { { 0, 1, 2 }, { 0, 3, 1 } }
+    );
+
+    CHECK_THAT (corner[0][0], WithinAbs (-0.7071, 1e-3));
+    CHECK_THAT (corner[0][2], WithinAbs (0.7071, 1e-3));
 }
 
 TEST_CASE ("orbits match the real editor's pictures: orthographic, one turn per pointer event", "[editor]") {
@@ -197,4 +205,35 @@ TEST_CASE ("orbits match the real editor's pictures: orthographic, one turn per 
 	CHECK_THAT (screen (view, 131, 115)[0], WithinAbs (730 - 615, 2.0));
 	CHECK_THAT (screen (view, 131, 115)[1], WithinAbs (349 - 237, 2.0));
     }
+}
+
+TEST_CASE ("a 3D scene's camera keeps the flat picture in place and draws near parts larger", "[editor]") {
+    PuppetView view;
+    Mat4 layer;
+
+    layer.at (3, 0) = 10.0f;
+    view.lookFrom (layer, { 10, 0, 100 }, { 10, 0, 0 }, { 0, 1, 0 });
+
+    REQUIRE (view.eye.has_value ());
+    CHECK_THAT (view.forward[2], WithinAbs (-1.0, 1e-5));
+    CHECK_THAT (view.right[0], WithinAbs (1.0, 1e-5));
+
+    const auto flat = view.seen ({ 30, -20, 0 });
+    const auto raised = view.seen ({ 30, -20, 50 });
+
+    REQUIRE ((flat && raised));
+    CHECK_THAT ((*flat)[0], WithinAbs (30.0, 1e-4));
+    CHECK_THAT ((*flat)[1], WithinAbs (-20.0, 1e-4));
+    CHECK_THAT ((*raised)[0], WithinAbs (60.0, 1e-4));
+    CHECK_THAT ((*raised)[1], WithinAbs (-40.0, 1e-4));
+    CHECK ((*raised)[2] > (*flat)[2]);
+    CHECK_THAT (view.unseen (*raised)[0], WithinAbs (30.0, 1e-4));
+    CHECK_THAT (view.unseen (*raised)[2], WithinAbs (50.0, 1e-3));
+    CHECK_FALSE (view.seen ({ 0, 0, 100 }).has_value ());
+
+    // a camera that looks at the layer's back gives no perspective
+    PuppetView back;
+
+    back.lookFrom (layer, { 10, 0, -100 }, { 10, 0, 0 }, { 0, 1, 0 });
+    CHECK_FALSE (back.eye.has_value ());
 }

@@ -24,7 +24,7 @@ start() {
 }
 
 expect() {
-    seen=$(grep -E "^(Paused: user|Resumed)$" "$work/log" | tr '\n' ',')
+    seen=$(grep -E "^(Paused: user|Resumed)$" "$work/log" | tr '\n' ',' || true)
 
     if [ "$seen" != "$2" ]; then
         echo "$1: FAIL, saw $seen"

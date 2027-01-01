@@ -79,3 +79,25 @@ TEST_CASE ("the conditions of the library read", "[editor][condition]") {
     CHECK (!check ("visual_audio_model.value == 2", values));
     CHECK (check ("particles.value && settingslevel.value >= 1", values));
 }
+
+TEST_CASE ("a number in a property condition is written like JavaScript does", "[editor][condition]") {
+    const std::map<std::string, Value> values
+	= { { "half", 0.5 }, { "tiny", 1.5e-7 }, { "small", 0.00001 }, { "big", 1e21 }, { "long", 123456789.25 } };
+
+    CHECK (check ("half.value.toString() === '0.5'", values));
+    CHECK (check ("half.value + 'x' === '0.5x'", values));
+    CHECK (check ("(-half.value).toString() === '-0.5'", values));
+    CHECK (check ("tiny.value.toString() === '1.5e-7'", values));
+    CHECK (check ("small.value.toString() === '0.00001'", values));
+    CHECK (check ("big.value.toString() === '1e+21'", values));
+    CHECK (check ("long.value.toString() === '123456789.25'", values));
+    CHECK (check ("(1200).toString() === '1200'", values));
+    CHECK (check ("(1 / 0) + '' === 'Infinity'", values));
+}
+
+TEST_CASE ("a property condition that nests without end shows the row", "[editor][condition]") {
+    CHECK (check (std::string (1000000, '('), {}));
+    CHECK (check (std::string (1000000, '!') + "false", {}));
+    CHECK (check (std::string (100, '(') + "true" + std::string (100, ')'), {}));
+    CHECK (!check (std::string (100, '(') + "false" + std::string (100, ')'), {}));
+}

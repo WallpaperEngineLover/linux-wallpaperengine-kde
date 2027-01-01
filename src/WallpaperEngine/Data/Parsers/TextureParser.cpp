@@ -124,6 +124,10 @@ MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Text
 	if (bytes < 0) {
 	    sLog.exception ("Cannot decompress texture data, LZ4_decompress_safe returned an error");
 	}
+
+	std::fill (
+	    result->uncompressedData.get () + bytes, result->uncompressedData.get () + result->uncompressedSize, 0
+	);
     } else {
 	file.next (result->uncompressedData.get (), result->uncompressedSize);
     }
@@ -174,12 +178,13 @@ FrameSharedPtr TextureParser::parseFrameV1 (const BinaryReader& file) {
 
     result->frameNumber = file.nextUInt32 ();
     result->frametime = file.nextFloat ();
-    result->x = static_cast<float> (file.nextUInt32 ());
-    result->y = static_cast<float> (file.nextUInt32 ());
-    result->width1 = static_cast<float> (file.nextUInt32 ());
-    result->width2 = static_cast<float> (file.nextUInt32 ());
-    result->height2 = static_cast<float> (file.nextUInt32 ());
-    result->height1 = static_cast<float> (file.nextUInt32 ());
+    // signed: a frame packed on its side has a negative width2 or height2
+    result->x = static_cast<float> (file.nextInt ());
+    result->y = static_cast<float> (file.nextInt ());
+    result->width1 = static_cast<float> (file.nextInt ());
+    result->width2 = static_cast<float> (file.nextInt ());
+    result->height2 = static_cast<float> (file.nextInt ());
+    result->height1 = static_cast<float> (file.nextInt ());
 
     return result;
 }

@@ -27,7 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
-extern float g_RealTime;
+extern double g_RealTime;
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -310,6 +310,12 @@ bool RenderContext::settled () const {
     });
 }
 
+bool RenderContext::inTransition () const {
+    return std::ranges::any_of (this->m_heldFrames, [this] (const auto& entry) {
+	return entry.second.transitionStart >= 0.0 && this->findDrawTarget (entry.first).has_value ();
+    });
+}
+
 void RenderContext::setWallpaper (
     const std::string& display, std::shared_ptr<CWallpaper> wallpaper, const bool holdPrevious, const bool animate
 ) {
@@ -353,9 +359,9 @@ void RenderContext::holdFrame (const std::string& display, const bool animate) {
 	return;
     }
 
-    // keep the older frame when switching again before content arrived
+    // keep the older frame when switching again before content arrived, or before anything was drawn at all
     if (const auto older = this->m_heldFrames.find (display);
-	older != this->m_heldFrames.end () && !current->second->hasContent ()) {
+	older != this->m_heldFrames.end () && (!current->second->hasContent () || !current->second->wasDrawn ())) {
 	older->second.animate = animate;
 	older->second.transition.clear ();
 	return;
@@ -751,12 +757,52 @@ void RenderContext::queueBackgroundTask (std::function<void ()> task) const {
     this->m_textureCache->queueBackgroundTask (std::move (task));
 }
 
-void RenderContext::setPause (const bool newState) const {
+void RenderContext::holdUnplugged () {
+    const auto& viewports = this->getOutput ().getViewports ();
+    std::map<std::shared_ptr<CWallpaper>, bool> plugged;
+
+    for (const auto& [display, wallpaper] : this->m_wallpapers) {
+	const auto* split = this->m_app.getContext ().findSplitScreen (display);
+
+	plugged[wallpaper] |= viewports.contains (split != nullptr ? split->screen : display);
+    }
+
+    std::erase_if (this->m_unplugged, [] (const auto& wallpaper) { return wallpaper.expired (); });
+
+    for (const auto& [wallpaper, there] : plugged) {
+	const auto held = this->m_unplugged.find (wallpaper);
+
+	if (there == (held == this->m_unplugged.end ())) {
+	    continue;
+	}
+
+	wallpaper->setPause (!there);
+
+	if (there) {
+	    this->m_unplugged.erase (held);
+	} else {
+	    this->m_unplugged.insert (wallpaper);
+	}
+    }
+}
+
+bool RenderContext::isUnplugged (const std::shared_ptr<CWallpaper>& wallpaper) const {
+    return this->m_unplugged.contains (wallpaper);
+}
+
+void RenderContext::setPause (const bool newState) {
+    this->m_unplugged.clear ();
+
     for (const auto& wallpaper : this->m_wallpapers | std::views::values) {
 	wallpaper->setPause (newState);
     }
 
     VideoPlayback::MPV::GLPlayer::setGlobalPause (newState);
+
+    // what is not on any monitor stays silent, a wallpaper that loads right after the pause can take seconds
+    if (!newState) {
+	this->holdUnplugged ();
+    }
 }
 
 Input::InputContext& RenderContext::getInputContext () const { return this->m_driver.getInputContext (); }

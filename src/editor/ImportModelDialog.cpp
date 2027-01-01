@@ -1,16 +1,20 @@
 #include "ImportModelDialog.h"
+#include "EditorHelpers.h"
 #include "EditorTheme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 using WallpaperEngine::Editor::TextureEncoding;
@@ -22,13 +26,17 @@ struct ImportModelDialog::Row {
     QLabel* normalName = nullptr;
     QLabel* normalPicture = nullptr;
     QPushButton* removeNormal = nullptr;
+    QComboBox* format = nullptr;
+    QCheckBox* pixelArt = nullptr;
+    QCheckBox* noMip = nullptr;
+    QCheckBox* clamp = nullptr;
 };
 
 namespace {
     const char* PICTURES = "Textures (*.png *.jpg *.jpeg *.bmp *.tga *.gif)";
 
     void showPicture (QLabel* label, const QString& file) {
-	const QImage picture (file);
+	const QImage picture = file.isEmpty () ? QImage () : importedPicture (file);
 
 	label->setPixmap (
 	    picture.isNull ()
@@ -38,8 +46,9 @@ namespace {
     }
 }
 
-ImportModelDialog::ImportModelDialog (const QString& file, const std::vector<Material>& materials, QWidget* parent) :
-    QDialog (parent), m_materials (materials), m_texture (materials.size ()), m_normal (materials.size ()) {
+ImportModelDialog::ImportModelDialog (
+    const QString& file, const std::vector<Material>& materials, const Offer& offer, QWidget* parent
+) : QDialog (parent), m_materials (materials), m_texture (materials.size ()), m_normal (materials.size ()) {
     setWindowTitle ("Import Model " + QFileInfo (file).fileName ());
     setMinimumWidth (560);
 
@@ -48,74 +57,135 @@ ImportModelDialog::ImportModelDialog (const QString& file, const std::vector<Mat
     }
 
     auto* layout = new QVBoxLayout (this);
-    auto* columns = new QHBoxLayout;
-    auto* left = new QVBoxLayout;
-    auto* right = new QVBoxLayout;
 
-    left->addWidget (formHeading ("Materials"));
+    if (offer.placement || offer.vertexColors) {
+	layout->addWidget (formHeading ("Layer settings"));
+    }
+
+    if (offer.placement) {
+	m_autoScale = new QCheckBox ("Auto scale");
+	m_placeInView = new QCheckBox ("Place in view");
+
+	for (QCheckBox* box : { m_autoScale, m_placeInView }) {
+	    box->setChecked (true);
+	    layout->addWidget (box);
+	}
+
+	auto* place = new QWidget;
+	auto* fields = new QHBoxLayout (place);
+
+	fields->setContentsMargins (0, 0, 0, 0);
+	fields->addWidget (new QLabel ("Origin"));
+
+	for (QDoubleSpinBox*& field : m_origin) {
+	    field = new QDoubleSpinBox;
+	    field->setRange (-1e6, 1e6);
+	    field->setDecimals (3);
+	    fields->addWidget (field, 1);
+	}
+
+	place->setVisible (false);
+	layout->addWidget (place);
+	connect (m_placeInView, &QCheckBox::toggled, place, [place] (bool on) { place->setVisible (!on); });
+    }
+
+    if (offer.vertexColors) {
+	m_vertexColors = new QCheckBox (offer.vertexAlpha ? "Import vertex colors and alpha" : "Import vertex colors");
+	m_vertexColors->setChecked (true);
+	layout->addWidget (m_vertexColors);
+    }
+
+    auto* list = new QWidget;
+    auto* grid = new QGridLayout (list);
+    auto* scroll = new QScrollArea;
+
+    grid->addWidget (formHeading ("Material name"), 0, 0);
+    grid->addWidget (formHeading ("Settings"), 0, 1);
+    grid->setColumnStretch (0, 1);
+    grid->setColumnStretch (1, 2);
 
     for (size_t i = 0; i < materials.size (); i++) {
-	auto* row = new Row;
-	auto* select = new QPushButton ("Select Texture");
-	auto* selectNormal = new QPushButton ("Select Normal Map");
-
-	row->name = new QLabel;
-	row->picture = new QLabel;
-	row->normalName = new QLabel;
-	row->normalPicture = new QLabel;
-	row->removeNormal = new QPushButton ("Remove Normal Map");
-	row->removeNormal->setProperty ("danger", true);
-	m_rows.push_back (row);
-	left->addWidget (row->name);
-	left->addWidget (row->picture);
-	left->addWidget (row->normalName);
-	left->addWidget (row->normalPicture);
-	left->addWidget (select);
-	left->addWidget (selectNormal);
-	left->addWidget (row->removeNormal);
-	connect (select, &QPushButton::clicked, this, [this, i] {
-	    const QString chosen = QFileDialog::getOpenFileName (this, "Select Texture", {}, PICTURES);
-
-	    if (!chosen.isEmpty ()) {
-		pickTexture (i, chosen);
-	    }
-	});
-	connect (selectNormal, &QPushButton::clicked, this, [this, i] {
-	    const QString chosen = QFileDialog::getOpenFileName (this, "Select Normal Map", {}, PICTURES);
-
-	    if (!chosen.isEmpty ()) {
-		pickNormalMap (i, chosen);
-	    }
-	});
-	connect (row->removeNormal, &QPushButton::clicked, this, [this, i] { pickNormalMap (i, QString ()); });
+	grid->addLayout (pictureColumn (i), static_cast<int> (i) + 1, 0);
+	grid->addLayout (settingsColumn (i), static_cast<int> (i) + 1, 1);
 	refresh (i);
     }
 
-    left->addStretch (1);
-    right->addWidget (formHeading ("Settings"));
-    m_format = new QComboBox;
-    m_format->addItem ("Good Performance - Minor Compression (DXT5)", static_cast<int> (TextureEncoding::Dxt5));
-    m_format->addItem ("High Performance - Medium Compression (DXT1)", static_cast<int> (TextureEncoding::Dxt1));
-    m_format->addItem ("High Quality - Uncompressed (RGBA 8888)", static_cast<int> (TextureEncoding::Rgba8888));
-    m_format->addItem ("High Quality - Uncompressed Dual Channel (RG 88)", static_cast<int> (TextureEncoding::Rg88));
-    m_format->addItem ("High Quality - Uncompressed Single Channel (R 8)", static_cast<int> (TextureEncoding::R8));
-    m_pixelArt = new QCheckBox ("Pixel Art Optimization - (Disable Bilinear Filtering)");
-    m_noMip = new QCheckBox ("No mip maps");
-    m_clamp = new QCheckBox ("Clamp UVs");
-    right->addWidget (m_format);
-    right->addWidget (m_pixelArt);
-    right->addWidget (m_noMip);
-    right->addWidget (m_clamp);
-    right->addStretch (1);
-    columns->addLayout (left, 1);
-    columns->addLayout (right, 2);
-    layout->addLayout (columns);
+    grid->setRowStretch (static_cast<int> (materials.size ()) + 1, 1);
+    scroll->setWidgetResizable (true);
+    scroll->setFrameShape (QFrame::NoFrame);
+    scroll->setWidget (list);
+    scroll->setMinimumHeight (std::min (list->sizeHint ().height (), 460));
+    layout->addWidget (scroll, 1);
 
     auto* buttons = new QDialogButtonBox (QDialogButtonBox::Ok | QDialogButtonBox::Close);
 
     layout->addWidget (buttons);
     connect (buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect (buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+}
+
+QLayout* ImportModelDialog::pictureColumn (size_t material) {
+    auto* column = new QVBoxLayout;
+    auto* row = new Row;
+    auto* select = new QPushButton ("Select Texture");
+    auto* selectNormal = new QPushButton ("Select Normal Map");
+
+    row->name = new QLabel;
+    row->picture = new QLabel;
+    row->normalName = new QLabel;
+    row->normalPicture = new QLabel;
+    row->removeNormal = new QPushButton ("Remove Normal Map");
+    row->removeNormal->setProperty ("danger", true);
+    m_rows.push_back (row);
+
+    for (QWidget* widget : std::initializer_list<QWidget*> {
+	     row->name, row->picture, row->normalName, row->normalPicture, select, selectNormal, row->removeNormal }) {
+	column->addWidget (widget);
+    }
+
+    column->addStretch (1);
+    connect (select, &QPushButton::clicked, this, [this, material] {
+	const QString chosen = QFileDialog::getOpenFileName (this, "Select Texture", {}, PICTURES);
+
+	if (!chosen.isEmpty ()) {
+	    pickTexture (material, chosen);
+	}
+    });
+    connect (selectNormal, &QPushButton::clicked, this, [this, material] {
+	const QString chosen = QFileDialog::getOpenFileName (this, "Select Normal Map", {}, PICTURES);
+
+	if (!chosen.isEmpty ()) {
+	    pickNormalMap (material, chosen);
+	}
+    });
+    connect (row->removeNormal, &QPushButton::clicked, this, [this, material] {
+	pickNormalMap (material, QString ());
+    });
+
+    return column;
+}
+
+QLayout* ImportModelDialog::settingsColumn (size_t material) {
+    auto* column = new QVBoxLayout;
+    Row* row = m_rows[material];
+
+    row->format = new QComboBox;
+    row->format->addItem ("Good Performance - Minor Compression (DXT5)", static_cast<int> (TextureEncoding::Dxt5));
+    row->format->addItem ("High Performance - Medium Compression (DXT1)", static_cast<int> (TextureEncoding::Dxt1));
+    row->format->addItem ("High Quality - Uncompressed (RGBA 8888)", static_cast<int> (TextureEncoding::Rgba8888));
+    row->format->addItem ("High Quality - Uncompressed Dual Channel (RG 88)", static_cast<int> (TextureEncoding::Rg88));
+    row->format->addItem ("High Quality - Uncompressed Single Channel (R 8)", static_cast<int> (TextureEncoding::R8));
+    row->pixelArt = new QCheckBox ("Pixel Art Optimization - (Disable Bilinear Filtering)");
+    row->noMip = new QCheckBox ("No mip maps");
+    row->clamp = new QCheckBox ("Clamp UVs");
+
+    for (QWidget* widget : std::initializer_list<QWidget*> { row->format, row->pixelArt, row->noMip, row->clamp }) {
+	column->addWidget (widget);
+    }
+
+    column->addStretch (1);
+
+    return column;
 }
 
 void ImportModelDialog::refresh (size_t material) {
@@ -153,25 +223,42 @@ void ImportModelDialog::pickNormalMap (size_t material, const QString& file) {
     }
 }
 
+WallpaperEngine::Editor::TextureOptions ImportModelDialog::options (size_t material) const {
+    WallpaperEngine::Editor::TextureOptions out;
+    const Row* row = m_rows[material];
+
+    out.encoding = static_cast<TextureEncoding> (row->format->currentData ().toInt ());
+    out.pointFilter = row->pixelArt->isChecked ();
+    out.mipmaps = !row->noMip->isChecked ();
+    out.clampUvs = row->clamp->isChecked ();
+
+    return out;
+}
+
 ImportModelDialog::Result ImportModelDialog::result () const {
     Result out;
 
-    out.options.encoding = static_cast<TextureEncoding> (m_format->currentData ().toInt ());
-    out.options.pointFilter = m_pixelArt->isChecked ();
-    out.options.mipmaps = !m_noMip->isChecked ();
-    out.options.clampUvs = m_clamp->isChecked ();
+    out.vertexColors = m_vertexColors != nullptr && m_vertexColors->isChecked ();
+    out.autoScale = m_autoScale == nullptr || m_autoScale->isChecked ();
+    out.placeInView = m_placeInView == nullptr || m_placeInView->isChecked ();
+
+    if (!out.placeInView) {
+	out.origin = { static_cast<float> (m_origin[0]->value ()), static_cast<float> (m_origin[1]->value ()),
+		       static_cast<float> (m_origin[2]->value ()) };
+    }
 
     for (size_t i = 0; i < m_materials.size (); i++) {
 	out.picks[m_materials[i].name]
-	    = { m_texture[i] != m_materials[i].picture ? m_texture[i] : QString (), m_normal[i] };
+	    = { m_texture[i] != m_materials[i].picture ? m_texture[i] : QString (), m_normal[i], options (i) };
     }
 
     return out;
 }
 
-std::optional<ImportModelDialog::Result>
-ImportModelDialog::ask (QWidget* parent, const QString& file, const std::vector<Material>& materials) {
-    ImportModelDialog dialog (file, materials, parent);
+std::optional<ImportModelDialog::Result> ImportModelDialog::ask (
+    QWidget* parent, const QString& file, const std::vector<Material>& materials, const Offer& offer
+) {
+    ImportModelDialog dialog (file, materials, offer, parent);
 
     if (dialog.exec () != QDialog::Accepted) {
 	return std::nullopt;

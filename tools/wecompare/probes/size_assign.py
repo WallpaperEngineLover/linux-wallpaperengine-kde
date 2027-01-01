@@ -16,7 +16,7 @@ HOST = """
 let frames = 0;
 export function update(value) {
   if (++frames === 3) {
-    thisScene.getLayer('a').size = new Vec2(300, 200);
+    try { thisScene.getLayer('a').size = new Vec2(300, 200); } catch (e) { }
     thisScene.getLayer('c').scale = new Vec3(2, 2, 1);
   }
   return value;

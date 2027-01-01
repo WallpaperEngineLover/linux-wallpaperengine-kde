@@ -9,9 +9,11 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
 
+#include "TestSupport.h"
 #include "WallpaperEngine/Application/ApplicationContext.h"
 
 using Catch::Approx;
@@ -126,6 +128,17 @@ TEST_CASE ("Every --screen-root has its own background and scaling and zoom and 
     CHECK (parsed.context->isScreenRequested ("DP-1"));
     CHECK (parsed.context->isScreenRequested ("HDMI-1"));
     CHECK_FALSE (parsed.context->isScreenRequested ("eDP-1"));
+}
+
+TEST_CASE ("A background before the first screen belongs to no screen") {
+    const auto parsed = parse ({ "--bg", "/lwe/a", "--screen-root", "DP-1", "--bg", "/lwe/b" });
+
+    CHECK (parsed.general ().screenBackgrounds.size () == 1);
+    CHECK (parsed.general ().screenBackgrounds.at ("DP-1") == "/lwe/b");
+}
+
+TEST_CASE ("The frame limit is at least one frame a second") {
+    CHECK (parse ({ "--fps", "0", "/lwe/a" }).render ().maximumFPS == 1);
 }
 
 TEST_CASE ("A screen can only be given once and the render scale stays between 0.1 and 1") {
@@ -265,6 +278,30 @@ TEST_CASE ("Alignment and corner color and color options go to the screen they f
     CHECK (second.filter == "");
     CHECK (second.colorEnabled == false);
     CHECK_FALSE (second.brightness.has_value ());
+}
+
+TEST_CASE ("A screen's first wallpaper starts with what the command line says about it") {
+    const auto parsed = parse (
+	{ "--video-start", "5", "--set-property", "speed=3", "--screen-root", "DP-1", "--bg", "/lwe/a", "--brightness",
+	  "60", "--screen-span", "DP-2,DP-3", "--bg", "/lwe/b", "--hue", "10" }
+    );
+    const auto screen = parsed.context->launchOverrides ("DP-1");
+    const auto span = parsed.context->launchOverrides ("span:DP-2");
+
+    CHECK (screen.imageAdjustments.brightness == 60.0f);
+    CHECK_FALSE (screen.imageAdjustments.hue.has_value ());
+    CHECK (span.imageAdjustments.hue == 10.0f);
+    CHECK_FALSE (span.imageAdjustments.brightness.has_value ());
+    CHECK (screen.properties.at ("speed") == "3");
+    REQUIRE (span.videoSegments.size () == 1);
+    CHECK (span.videoSegments.front ().start == Approx (5.0));
+}
+
+TEST_CASE ("A page's host is handed the saved preset") {
+    const auto parsed = parse ({ "/lwe/a", "--web-host-preset", "text=a=b", "--web-host-preset", "speed=2" });
+
+    CHECK (parsed.general ().webHostPreset.at ("text") == "a=b");
+    CHECK (parsed.general ().webHostPreset.at ("speed") == "2");
 }
 
 TEST_CASE ("Sliders and alignments are checked against their ranges") {
@@ -444,6 +481,14 @@ TEST_CASE ("LED options turn the output on and read the server") {
     CHECK_FALSE (picked.context->settings.leds.scene);
     CHECK_FALSE (picked.context->settings.leds.video);
     CHECK (picked.context->settings.leds.sourceMonitor == "DP-2");
+
+    const auto devices = parse (
+	{ "--leds-skip-device", "Logitech G733", "--leds-skip-device", "Mouse, left", "--leds-off-device", "Strip",
+	  "/lwe/a" }
+    );
+
+    CHECK (devices.context->settings.leds.skipDevices == std::vector<std::string> { "Logitech G733", "Mouse, left" });
+    CHECK (devices.context->settings.leds.offDevices == std::vector<std::string> { "Strip" });
     CHECK (parse ({ "--leds-monitor", "auto", "/lwe/a" }).context->settings.leds.sourceMonitor.empty ());
     CHECK (leds.brightness == Approx (0.25f));
 
@@ -457,6 +502,14 @@ TEST_CASE ("LED options turn the output on and read the server") {
 
     CHECK (both.context->settings.leds.host == "192.168.1.5");
     CHECK (both.context->settings.leds.port == 7000);
+
+    for (const auto& [value, host, port] : std::vector<std::tuple<std::string, std::string, int>> {
+	     { "::1", "::1", 6742 }, { "[fe80::2]", "fe80::2", 6742 }, { "[::1]:7000", "::1", 7000 } }) {
+	const auto address = parse ({ "--leds-server", value, "/lwe/a" });
+
+	CHECK (address.context->settings.leds.host == host);
+	CHECK (address.context->settings.leds.port == port);
+    }
 
     refuses ({ "--leds-server", "", "/lwe/a" }, "Invalid --leds-server value");
     refuses ({ "--leds-server", "host:abc", "/lwe/a" }, "Invalid port in --leds-server value: host:abc");
@@ -520,6 +573,9 @@ TEST_CASE ("Screenshots need a known image format and a delay of at most 5000 fr
     CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%d_%d.bmp"));
     CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%s.bmp"));
     CHECK_FALSE (WallpaperEngine::Application::screenshotPatternValid ("/tmp/f_%99999d.bmp"));
+    CHECK (WallpaperEngine::Application::screenshotPatternPath ("/tmp/f_%d.bmp", 7) == "/tmp/f_7.bmp");
+    CHECK (WallpaperEngine::Application::screenshotPatternPath ("/tmp/f_%06d.png", 42) == "/tmp/f_000042.png");
+    CHECK (WallpaperEngine::Application::screenshotPatternPath ("/tmp/f_%3d.png", 5) == "/tmp/f_  5.png");
     refuses ({ "--screenshot", "/tmp/f.bmp", "--screenshot-sequence", "/lwe/a" }, "one integer conversion");
 
     refuses ({ "--screenshot", "/tmp/shot", "/lwe/a" }, "Cannot determine screenshot format");
@@ -672,19 +728,20 @@ TEST_CASE ("Listing and properties and per object switches are collected") {
     CHECK (general.disabledEffects == std::vector<std::string> { "blur" });
     CHECK (general.enabledEffects == std::vector<std::string> { "glow" });
 
-    const auto& context = *parsed.context;
+    const auto overrides = parsed.context->launchOverrides ("default");
 
-    CHECK (context.resolveObjectVisibility (12, "anything") == false);
-    CHECK (context.resolveObjectVisibility (1, "stars") == false);
-    CHECK (context.resolveObjectVisibility (99, "other") == true);
-    CHECK_FALSE (context.resolveObjectVisibility (5, "other").has_value ());
-    CHECK (context.resolveEffectVisibility (1, "blur") == false);
-    CHECK (context.resolveEffectVisibility (1, "glow") == true);
-    CHECK_FALSE (context.resolveEffectVisibility (1, "other").has_value ());
-    CHECK (context.resolveAudioSensitivity (7, "x") == Approx (2.5f));
-    CHECK (context.resolveAudioSensitivity (8, "x") == Approx (0.5f));
-    CHECK (context.resolveSoundVolume (3, "rain") == Approx (0.25f));
-    CHECK_FALSE (context.resolveSoundVolume (3, "wind").has_value ());
+    CHECK (overrides.properties == general.properties);
+    CHECK (overrides.objectVisibility (12, "anything") == false);
+    CHECK (overrides.objectVisibility (1, "stars") == false);
+    CHECK (overrides.objectVisibility (99, "other") == true);
+    CHECK_FALSE (overrides.objectVisibility (5, "other").has_value ());
+    CHECK (overrides.effectVisibility (1, "blur") == false);
+    CHECK (overrides.effectVisibility (1, "glow") == true);
+    CHECK_FALSE (overrides.effectVisibility (1, "other").has_value ());
+    CHECK (overrides.objectAudioSensitivity (7, "x") == Approx (2.5f));
+    CHECK (overrides.objectAudioSensitivity (8, "x") == Approx (0.5f));
+    CHECK (overrides.objectSoundVolume (3, "rain") == Approx (0.25f));
+    CHECK_FALSE (overrides.objectSoundVolume (3, "wind").has_value ());
 
     refuses ({ "--audio-sensitivity", "nope", "/lwe/a" }, "--audio-sensitivity expects <id-or-name>=<multiplier>");
     refuses ({ "--audio-sensitivity", "7=loud", "/lwe/a" }, "'loud' is not a valid number");
@@ -728,28 +785,11 @@ TEST_CASE ("Turning desktop icons off is passed on through the environment") {
 
 namespace {
 struct FakeSteam {
-    FakeSteam () :
-	home (std::filesystem::temp_directory_path () / ("lwe-playlist-test-" + std::to_string (getpid ()))) {
-	if (const char* previous = getenv ("HOME"); previous != nullptr) {
-	    oldHome = previous;
-	}
-
-	std::filesystem::remove_all (home);
+    FakeSteam () {
 	std::filesystem::create_directories (steamApp ());
 	std::filesystem::create_directories (home / "items/a");
 	std::filesystem::create_directories (home / "items/b");
 	std::ofstream (home / "items/a/project.json") << "{}";
-	setenv ("HOME", home.c_str (), 1);
-    }
-
-    ~FakeSteam () {
-	if (oldHome.empty ()) {
-	    unsetenv ("HOME");
-	} else {
-	    setenv ("HOME", oldHome.c_str (), 1);
-	}
-
-	std::filesystem::remove_all (home);
     }
 
     [[nodiscard]] std::filesystem::path steamApp () const {
@@ -760,8 +800,9 @@ struct FakeSteam {
 
     [[nodiscard]] std::string item (const char* name) const { return (home / "items" / name).string (); }
 
-    std::filesystem::path home;
-    std::string oldHome;
+    WallpaperEngine::Testing::TempDir folder { "lwe-playlist-test" };
+    WallpaperEngine::Testing::EnvGuard variable { "HOME", folder.root.string () };
+    const std::filesystem::path& home = folder.root;
 };
 
 std::string wholeConfig (const FakeSteam& steam) {
@@ -894,6 +935,45 @@ TEST_CASE ("A missing playlist item keeps its place in a scheduled playlist") {
     CHECK (day.general ().defaultPlaylist->scheduleEnds () == std::vector<float> { 0.25f, 1.0f });
 }
 
+TEST_CASE ("A daynight playlist runs its day list in the daynighttiming mode") {
+    const FakeSteam steam;
+
+    steam.config (
+	R"({"steamuser":{"general":{"user":{"geolocation":{"latitude":52.5,"longitude":13.4,"timestamp":1}},"playlists":[
+	{"name":"dn","items":[{"file":")"
+	+ steam.item ("a") + R"("},{"file":")" + steam.item ("b")
+	+ R"(","tag":"night"}],"settings":{"mode":"daynight","daynighttiming":"daytime","daynightsource":"timer","sunrise":300.7,"sunset":300}},
+	{"name":"lg","items":[")"
+	+ steam.item ("a")
+	+ R"("],"settings":{"mode":"daynight","daynighttiming":"logon","daynightsource":"location","sunrise":-60}}
+    ]}}})"
+    );
+
+    const auto parsed = parse ({ "--playlist", "dn" });
+    const auto& playlist = parsed.general ().defaultPlaylist;
+
+    REQUIRE (playlist.has_value ());
+    REQUIRE (playlist->settings.dayNight.has_value ());
+    CHECK (playlist->settings.mode == "timer");
+    CHECK (playlist->settings.dayNight->source == WallpaperEngine::Application::DayNightSettings::Source::Times);
+    CHECK (playlist->settings.dayNight->sunrise == 300);
+    CHECK (playlist->settings.dayNight->sunset == 300);
+    CHECK (playlist->showingNight == false);
+    CHECK (playlist->items == std::vector<std::filesystem::path> { steam.item ("a") });
+    CHECK (playlist->allItems.size () == 2);
+    REQUIRE (playlist->settings.place.has_value ());
+    CHECK (playlist->settings.place->latitude == 52.5);
+
+    const auto logon = parse ({ "--playlist", "lg" });
+
+    CHECK (logon.general ().defaultPlaylist->settings.mode == "logon");
+    CHECK (
+	logon.general ().defaultPlaylist->settings.dayNight->source
+	== WallpaperEngine::Application::DayNightSettings::Source::Location
+    );
+    CHECK (logon.general ().defaultPlaylist->settings.dayNight->sunrise == 1380);
+}
+
 TEST_CASE ("Unknown and unusable playlists are refused and the others listed") {
     const FakeSteam steam;
 
@@ -917,30 +997,8 @@ TEST_CASE ("A config.json that is missing or broken has no playlists") {
 	refuses ({ "--playlist", "mix" }, "Cannot find steamuser section in config.json");
     }
 
-    struct EmptyHome {
-	std::filesystem::path path
-	    = std::filesystem::temp_directory_path () / ("lwe-playlist-no-steam-" + std::to_string (getpid ()));
-	std::optional<std::string> saved;
-
-	EmptyHome () {
-	    if (const char* previous = getenv ("HOME"); previous != nullptr) {
-		saved = previous;
-	    }
-
-	    std::filesystem::create_directories (path);
-	    setenv ("HOME", path.c_str (), 1);
-	}
-
-	~EmptyHome () {
-	    if (saved) {
-		setenv ("HOME", saved->c_str (), 1);
-	    } else {
-		unsetenv ("HOME");
-	    }
-
-	    std::filesystem::remove_all (path);
-	}
-    } emptyHome;
+    const WallpaperEngine::Testing::TempDir folder ("lwe-playlist-no-steam");
+    const WallpaperEngine::Testing::EnvGuard home ("HOME", folder.root.string ());
 
     refuses ({ "--playlist", "mix" }, "Cannot locate wallpaper engine installation");
 }
@@ -985,44 +1043,13 @@ TEST_CASE ("A playlist item's preset name is looked up in the saved presets of i
 
 TEST_CASE ("A logon playlist starts with the item after the one the last session showed") {
     const FakeSteam steam;
-    const auto state = std::filesystem::temp_directory_path () / ("lwe-logon-args-" + std::to_string (getpid ()));
-
-    struct RestoreEnvironment {
-	std::optional<std::string> stateHome;
-	std::optional<std::string> runtimeDir;
-	std::optional<std::string> sessionId;
-	std::filesystem::path dir;
-
-	static std::optional<std::string> read (const char* name) {
-	    const char* value = std::getenv (name);
-	    return value != nullptr ? std::optional<std::string> { value } : std::nullopt;
-	}
-
-	static void put (const char* name, const std::optional<std::string>& value) {
-	    if (value.has_value ()) {
-		setenv (name, value->c_str (), 1);
-	    } else {
-		unsetenv (name);
-	    }
-	}
-
-	~RestoreEnvironment () {
-	    put ("XDG_STATE_HOME", stateHome);
-	    put ("XDG_RUNTIME_DIR", runtimeDir);
-	    put ("XDG_SESSION_ID", sessionId);
-	    std::error_code ignored;
-	    std::filesystem::remove_all (dir, ignored);
-	}
-    } restore { RestoreEnvironment::read ("XDG_STATE_HOME"), RestoreEnvironment::read ("XDG_RUNTIME_DIR"),
-		RestoreEnvironment::read ("XDG_SESSION_ID"), state };
-
-    std::filesystem::remove_all (state);
-    setenv ("XDG_STATE_HOME", state.c_str (), 1);
+    const WallpaperEngine::Testing::TempDir folder ("lwe-logon-args");
+    const auto& state = folder.root;
+    const WallpaperEngine::Testing::EnvGuard stateHome ("XDG_STATE_HOME", state.string ());
     // a runtime dir that cannot be read leaves the session id to tell the logins apart
-    const auto session = [&state] (const char* name) {
-	setenv ("XDG_RUNTIME_DIR", (state / "missing").c_str (), 1);
-	setenv ("XDG_SESSION_ID", name, 1);
-    };
+    const WallpaperEngine::Testing::EnvGuard runtimeDir ("XDG_RUNTIME_DIR", (state / "missing").string ());
+    const WallpaperEngine::Testing::EnvGuard sessionId ("XDG_SESSION_ID", nullptr);
+    const auto session = [] (const char* name) { setenv ("XDG_SESSION_ID", name, 1); };
 
     session ("run11");
 

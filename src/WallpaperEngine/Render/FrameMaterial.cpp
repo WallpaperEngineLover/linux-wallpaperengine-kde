@@ -47,12 +47,10 @@ FrameMaterial::FrameMaterial (
 	}
     }
 
-    static const ShaderConstantMap noConstants;
-
     try {
 	this->m_shader = std::make_unique<Shaders::Shader> (
 	    *project.assetLocator, this->m_pass->shader, this->m_combos, this->m_overrideCombos, this->m_pass->textures,
-	    this->m_noTextures, noConstants
+	    this->m_noTextures
 	);
 	const auto sources = WallpaperEngine::Render::Shaders::GLSLContext::toGlsl (
 	    this->m_shader->vertex (), this->m_shader->fragment (), this->m_pass->shader

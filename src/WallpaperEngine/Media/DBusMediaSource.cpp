@@ -4,23 +4,41 @@
 #include "WallpaperEngine/Desktop/SessionBus.h"
 #include "WallpaperEngine/Logging/Log.h"
 
+#include <algorithm>
 #include <system_error>
 #include <thread>
+#include <tuple>
 
 using namespace WallpaperEngine::Media;
 
 namespace {
+std::string basicString (DBusMessageIter& value) {
+    const char* text = nullptr;
+
+    // libdbus ends the process over a wrong type, and players do send them
+    if (dbus_message_iter_get_arg_type (&value) == DBUS_TYPE_STRING) {
+	dbus_message_iter_get_basic (&value, &text);
+    }
+
+    return text ?: "";
+}
+
+// an entry that is no string with a variant has no key
 std::string dictEntry (DBusMessageIter& dict, DBusMessageIter& value) {
     DBusMessageIter entry;
     dbus_message_iter_recurse (&dict, &entry);
 
-    const char* key = nullptr;
-    dbus_message_iter_get_basic (&entry, &key);
+    std::string key = basicString (entry);
 
     dbus_message_iter_next (&entry);
+
+    if (dbus_message_iter_get_arg_type (&entry) != DBUS_TYPE_VARIANT) {
+	return {};
+    }
+
     dbus_message_iter_recurse (&entry, &value);
 
-    return key ?: "";
+    return key;
 }
 
 template <typename Number> double basicNumber (DBusMessageIter& value) {
@@ -48,81 +66,36 @@ double readNumber (DBusMessageIter& value) {
     }
 }
 
-struct MetadataChange {
-    bool metadata = false;
-    bool album = false;
-};
-
-std::string basicString (DBusMessageIter& value) {
-    const char* text = nullptr;
-
-    dbus_message_iter_get_basic (&value, &text);
-
-    return text ?: "";
-}
-
-std::optional<std::string> firstArrayString (DBusMessageIter& value) {
-    DBusMessageIter arr;
-
-    dbus_message_iter_recurse (&value, &arr);
-
-    if (dbus_message_iter_get_arg_type (&arr) != DBUS_TYPE_STRING) {
-	return std::nullopt;
+// xesam:artist and the like are lists, some players send plain text
+std::string firstString (DBusMessageIter& value) {
+    if (dbus_message_iter_get_arg_type (&value) != DBUS_TYPE_ARRAY) {
+	return basicString (value);
     }
 
-    return basicString (arr);
+    DBusMessageIter list;
+
+    dbus_message_iter_recurse (&value, &list);
+
+    return basicString (list);
 }
 
-bool replaceIfChanged (std::string& target, std::string text) {
-    if (target == text) {
-	return false;
-    }
-
-    target = std::move (text);
-
-    return true;
-}
-
-bool replaceArtUrl (std::optional<std::string>& url, const std::string& artUrl) {
-    if (artUrl.empty () && url.has_value ()) {
-	url.reset ();
-
-	return true;
-    }
-
-    if (!url.has_value () || artUrl != *url) {
-	url = artUrl;
-
-	return true;
-    }
-
-    return false;
-}
-
-void applyMetadataEntry (
-    MediaSource::MediaInfo& info, const std::string& key, DBusMessageIter& value, MetadataChange& change
-) {
+void readMetadataEntry (MediaSource::MediaInfo& track, const std::string& key, DBusMessageIter& value) {
     if (key == "xesam:title") {
-	change.metadata |= replaceIfChanged (info.title, basicString (value));
+	track.title = basicString (value);
     } else if (key == "xesam:artist") {
-	if (const auto artist = firstArrayString (value)) {
-	    change.metadata |= replaceIfChanged (info.artist, *artist);
-	}
-    } else if (key == "xesam:albumArtist" || key == "xesam:genre") {
-	if (const auto text = firstArrayString (value)) {
-	    change.metadata |= replaceIfChanged (key == "xesam:albumArtist" ? info.albumArtist : info.genres, *text);
-	}
+	track.artist = firstString (value);
+    } else if (key == "xesam:albumArtist") {
+	track.albumArtist = firstString (value);
+    } else if (key == "xesam:genre") {
+	track.genres = firstString (value);
     } else if (key == "xesam:album") {
-	change.album |= replaceIfChanged (info.album, basicString (value));
+	track.album = basicString (value);
     } else if (key == "mpris:artUrl") {
-	change.album |= replaceArtUrl (info.url, basicString (value));
-    } else if (key == "mpris:length") {
-	const double length = readNumber (value);
-
-	if (!WallpaperEngine::Data::Utils::sameFloat (info.duration, length)) {
-	    info.duration = length;
-	    change.metadata = true;
+	if (auto url = basicString (value); !url.empty ()) {
+	    track.url = std::move (url);
 	}
+    } else if (key == "mpris:length") {
+	track.duration = readNumber (value);
     }
 }
 
@@ -134,21 +107,15 @@ std::optional<std::string> statusOf (DBusMessage* reply) {
 	return std::nullopt;
     }
 
-    const char* status = nullptr;
-    dbus_message_iter_get_basic (&variant, &status);
-
-    if (status == nullptr) {
-	return std::nullopt;
-    }
-
-    return std::string (status);
+    return basicString (variant);
 }
 }
 
 static DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMessage* message, void* user_data) {
     const auto mediaSource = static_cast<DBusMediaSource*> (user_data);
 
-    if (!dbus_message_is_signal (message, "org.freedesktop.DBus.Properties", "PropertiesChanged")) {
+    if (!dbus_message_is_signal (message, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+	|| !dbus_message_has_signature (message, "sa{sv}as")) {
 	return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
 
@@ -181,20 +148,10 @@ static DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMe
 	bool startedPlaying = false;
 
 	while (dbus_message_iter_get_arg_type (&scan) == DBUS_TYPE_DICT_ENTRY) {
-	    DBusMessageIter entry;
-	    dbus_message_iter_recurse (&scan, &entry);
+	    DBusMessageIter value;
 
-	    const char* key = nullptr;
-	    dbus_message_iter_get_basic (&entry, &key);
-
-	    if (key != nullptr && std::string_view (key) == "PlaybackStatus") {
-		DBusMessageIter value;
-		dbus_message_iter_next (&entry);
-		dbus_message_iter_recurse (&entry, &value);
-
-		const char* status = nullptr;
-		dbus_message_iter_get_basic (&value, &status);
-		startedPlaying = status != nullptr && std::string_view (status) == "Playing";
+	    if (dictEntry (scan, value) == "PlaybackStatus") {
+		startedPlaying = basicString (value) == "Playing";
 	    }
 
 	    dbus_message_iter_next (&scan);
@@ -344,18 +301,41 @@ void DBusMediaSource::tryReconnect () {
 }
 
 void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+    if (dbus_message_iter_get_arg_type (&variant) != DBUS_TYPE_ARRAY) {
+	return;
+    }
+
     DBusMessageIter dict;
     dbus_message_iter_recurse (&variant, &dict);
 
-    MetadataChange change;
+    if (dbus_message_iter_get_arg_type (&dict) != DBUS_TYPE_DICT_ENTRY) {
+	return;
+    }
+
+    // the dict is the whole track: what it leaves out is not the last track's artist or cover
+    MediaInfo track {};
 
     while (dbus_message_iter_get_arg_type (&dict) == DBUS_TYPE_DICT_ENTRY) {
 	DBusMessageIter value;
 	const std::string keyStr = dictEntry (dict, value);
 
-	applyMetadataEntry (this->m_mediaInfo, keyStr, value, change);
+	readMetadataEntry (track, keyStr, value);
 	dbus_message_iter_next (&dict);
     }
+
+    auto& info = this->m_mediaInfo;
+    const bool metadataChanged = std::tie (info.title, info.artist, info.albumArtist, info.genres)
+	    != std::tie (track.title, track.artist, track.albumArtist, track.genres)
+	|| !WallpaperEngine::Data::Utils::sameFloat (info.duration, track.duration);
+    const bool albumChanged = std::tie (info.album, info.url) != std::tie (track.album, track.url);
+
+    info.title = std::move (track.title);
+    info.artist = std::move (track.artist);
+    info.albumArtist = std::move (track.albumArtist);
+    info.genres = std::move (track.genres);
+    info.duration = track.duration;
+    info.album = std::move (track.album);
+    info.url = std::move (track.url);
 
     // sLog.debug is empty in a release build, its arguments (the url copy) are not
 #if !NDEBUG
@@ -366,19 +346,17 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
     );
 #endif
 
-    if (change.metadata) {
+    if (metadataChanged) {
 	this->fireMetadataListeners ();
     }
 
-    if (change.album) {
+    if (albumChanged) {
 	this->fireAlbumArtListeners ();
     }
 }
 
 void DBusMediaSource::parsePlaybackStatus (DBusMessageIter& variant) {
-    const char* status = nullptr;
-    dbus_message_iter_get_basic (&variant, &status);
-    this->setPlaybackStatus (status ?: "");
+    this->setPlaybackStatus (basicString (variant));
 }
 
 void DBusMediaSource::setPlaybackStatus (const std::string& status) {
@@ -595,7 +573,9 @@ void DBusMediaSource::finishCall (InFlight* flight) {
 	    || dbus_error_has_name (&err, DBUS_ERROR_UNKNOWN_OBJECT)
 	) {
 	    sLog.debug ("DBus player ", busName, " went away: ", err.message);
-	} else {
+	} else if (this->m_reportedErrors.size () < 64 && this->m_reportedErrors.emplace (busName, err.name).second) {
+	    // the players are asked again every two seconds, and one like playerctld answers with the same error for as
+	    // long as nothing plays
 	    sLog.error ("DBus error: ", err.message, " (", err.name, ")");
 	}
 
@@ -611,6 +591,18 @@ void DBusMediaSource::finishCall (InFlight* flight) {
 
     if (reply != nullptr) {
 	dbus_message_unref (reply);
+    }
+}
+
+// most players say nothing when they quit, the wallpaper would show their last track as playing until another one
+// starts. One that is there and only slow to answer is most likely playing on
+void DBusMediaSource::noteNoPlayer (const Names& players) {
+    const bool silent = std::ranges::any_of (players, [this] (const std::string& name) {
+	return this->m_unresponsive.contains (name);
+    });
+
+    if (!silent && !this->m_currentPlayer.has_value ()) {
+	this->setPlaybackStatus ("Stopped");
     }
 }
 
@@ -695,6 +687,11 @@ void DBusMediaSource::detectPlayer () {
 
 	    if (round->players.empty ()) {
 		this->m_detecting = false;
+
+		if (reply != nullptr) {
+		    this->noteNoPlayer (round->players);
+		}
+
 		return;
 	    }
 
@@ -765,6 +762,7 @@ void DBusMediaSource::claimPlayer (const std::shared_ptr<DetectRound>& round, si
 
     if (round->previous.has_value () || !round->paused.has_value ()) {
 	this->m_detecting = false;
+	this->noteNoPlayer (round->players);
 	return;
     }
 

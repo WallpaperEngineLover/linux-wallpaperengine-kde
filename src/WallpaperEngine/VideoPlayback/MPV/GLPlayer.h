@@ -48,6 +48,10 @@ public:
     void setSegments (const VideoSegments& segments);
     void seek (double seconds);
     [[nodiscard]] bool hasEnded () const { return this->m_ended; }
+    /** mpv could not open or decode the file, no frame and no end will come */
+    [[nodiscard]] bool hasFailed () const { return this->m_failed; }
+    /** a decoded frame was there to draw, what is drawn before it is black */
+    [[nodiscard]] bool hasFrame () const { return this->m_hasFrame; }
     [[nodiscard]] bool isPaused () const { return this->m_paused; }
     [[nodiscard]] bool isLooping () const { return this->m_loop; }
     double getDuration () const;
@@ -58,6 +62,8 @@ public:
     void setRenderOnlyNew (bool value) { this->m_renderOnlyNew = value; }
     /** The texture was bound for a draw this frame, keeps playback running (WE's transfer on bind) */
     void markUsed () const;
+    /** Paused like a texture that went unused, until the next markUsed */
+    void setIdle () const;
     /**
      * Once per scene frame, like the counter WE bumps. A video whose texture went
      * unused for 30 of them is paused until it's drawn again
@@ -84,18 +90,24 @@ private:
     /** mpv keeps seeking back to an A past the end, so those parts are dropped once the length is known */
     bool dropSegmentsPastEnd () const;
     void observePosition () const;
+    void applyLoopPoints () const;
     std::optional<double> skipTarget (double position) const;
     void init ();
     /** seeks to this scene frame's video time and waits for mpv's frame, the flags mpv_render_context_update gave
      * meanwhile */
     uint64_t stepToFrame () const;
     bool frameWanted (uint64_t updateFlags) const;
+    /** false while mpv only has redraws of nothing, which are taken from it without being drawn */
+    bool firstFrameReady () const;
     void drawQueuedFrames (mpv_render_param* params) const;
+    /** the frame mpv would draw next is a decoded one and no redraw of the last */
+    [[nodiscard]] bool newFrameQueued () const;
     bool pumpEvents (double timeout) const;
     void onPropertyChange (const mpv_event& event) const;
     void onTimePosition (const mpv_event_property& property) const;
     void onFileLoaded () const;
     void applyPause () const;
+    void retryAudio () const;
     void play ();
     void setSource (MemoryStreamProtocolUniquePtr source);
     void setSource (const std::filesystem::path& file);
@@ -116,6 +128,7 @@ protected:
     bool m_paused = false;
     mutable bool m_enginePaused = false;
     mutable uint64_t m_lastUsedFrame = 0;
+    mutable bool m_idle = false;
     mutable double m_position = 0.0;
     mutable int64_t m_displayWidth = 0;
     mutable int64_t m_displayHeight = 0;
@@ -128,6 +141,11 @@ protected:
     /** mpv drew a decoded frame since init, before that its redraws are an empty black picture */
     mutable bool m_hasFrame = false;
     mutable bool m_ended = false;
+    mutable bool m_failed = false;
+    mutable bool m_audioOpen = false;
+    mutable int64_t m_audioTrack = 1;
+    mutable std::chrono::steady_clock::time_point m_nextAudioTry {};
+    mutable std::chrono::seconds m_audioRetryDelay { 2 };
     mutable std::optional<double> m_pendingSeek;
     mutable VideoSegments m_segments;
     mutable bool m_skipping = false;

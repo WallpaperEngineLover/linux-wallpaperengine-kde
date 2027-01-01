@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <mutex>
+#include <set>
 #include <sstream>
 
 #include "MimeTypes.h"
@@ -23,6 +25,17 @@ using namespace WallpaperEngine::WebBrowser::CEF;
 namespace {
 // pages build "file:///" + property URLs a custom scheme can't load, SubprocessApp's scripts rewrite them to this
 constexpr auto LOCAL_FILE_PREFIX = "__lwe_file__/";
+
+// called from several threads; a slideshow, a looping video or a page that polls asks for the same files for days
+void logOnce (const std::string& line) {
+    static std::mutex lock;
+    static std::set<std::string> said;
+    const std::lock_guard guard (lock);
+
+    if (said.size () < 512 && said.insert (line).second) {
+	std::cout << line << std::endl;
+    }
+}
 
 // A file the user picked through one of the wallpaper's own file properties, or anything inside a directory property
 bool isPropertyFile (const Project& project, const std::filesystem::path& path) {
@@ -111,16 +124,23 @@ bool WPSchemeHandler::Open (CefRefPtr<CefRequest> request, bool& handle_request,
 
 	if (file.starts_with (LOCAL_FILE_PREFIX)) {
 	    // only files picked through (or inside folders of) this wallpaper's properties
-	    const std::filesystem::path local = "/" + file.substr (std::char_traits<char>::length (LOCAL_FILE_PREFIX));
+	    std::filesystem::path local = "/" + file.substr (std::char_traits<char>::length (LOCAL_FILE_PREFIX));
+	    std::error_code error;
 
-	    if (!isPropertyFile (this->m_project, local) || !std::filesystem::is_regular_file (local)) {
+	    // the scripts escape '?' because a file name can have one, a "?123" the page put behind it is none
+	    if (const auto query = local.native ().rfind ('?');
+		query != std::string::npos && !std::filesystem::exists (local, error)) {
+		local = local.native ().substr (0, query);
+	    }
+
+	    if (!isPropertyFile (this->m_project, local) || !std::filesystem::is_regular_file (local, error)) {
 		throw AssetLoadException (
 		    "Not a file or directory property of this wallpaper", local,
 		    std::make_error_code (std::errc::permission_denied)
 		);
 	    }
 
-	    std::cout << "--web-host: serving " << local.string () << " to the page" << std::endl;
+	    logOnce ("--web-host: serving " + local.string () + " to the page");
 	    this->m_contents = std::make_shared<std::ifstream> (local, std::ios::binary);
 	} else {
 	    this->m_contents = this->m_assetLoader.read (file);
@@ -159,8 +179,8 @@ bool WPSchemeHandler::Open (CefRefPtr<CefRequest> request, bool& handle_request,
 	}
 
 	callback->Continue ();
-    } catch (AssetLoadException& e) {
-	std::cout << "Cannot read file " << file << ": " << e.what () << std::endl;
+    } catch (const std::exception& e) {
+	logOnce ("Cannot read file " + file + ": " + e.what ());
     }
 
     handle_request = true;

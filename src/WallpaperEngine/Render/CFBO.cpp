@@ -1,9 +1,11 @@
 #include "CFBO.h"
+#include "RenderTarget.h"
 #include "WallpaperEngine/Render/DrawStats.h"
-
-#include <utility>
+#include "WallpaperEngine/Render/TextureWrap.h"
 
 #include <algorithm>
+#include <charconv>
+#include <utility>
 
 #include "WallpaperEngine/Logging/Log.h"
 
@@ -38,6 +40,16 @@ GLint internalFormat (const TextureFormat format) {
 	    return GL_RGBA8;
     }
 }
+
+// passes leave their color mask behind
+void clearTransparent () {
+    GLboolean mask[4] = {};
+
+    glGetBooleanv (GL_COLOR_WRITEMASK, mask);
+    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    clearColor ();
+    glColorMask (mask[0], mask[1], mask[2], mask[3]);
+}
 }
 
 CFBO::CFBO (
@@ -52,7 +64,13 @@ CFBO::CFBO (
     glBindTexture (GL_TEXTURE_2D, this->m_texture);
 
     if (format == TextureFormat_D32f) {
-	this->setupDepthOnly (textureWidth, textureHeight);
+	try {
+	    this->setupDepthOnly (textureWidth, textureHeight);
+	} catch (...) {
+	    this->release ();
+	    throw;
+	}
+
 	this->m_resolution = { textureWidth, textureHeight, realWidth, realHeight };
 	this->m_frames.push_back (
 	    std::make_shared<Frame> (Frame {
@@ -80,17 +98,14 @@ CFBO::CFBO (
 #if !NDEBUG
     glObjectLabel (GL_TEXTURE, this->m_texture, -1, this->m_name.c_str ());
 #endif
-    if (flags & TextureFlags_ClampUVs) {
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else if (flags & TextureFlags_ClampUVsBorder) {
+    if ((flags & TextureFlags_ClampUVsBorder) && !(flags & TextureFlags_ClampUVs)) {
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
 	// an opaque border, else GL_LINEAR smears transparent black into the edge texels (letterboxing, zoomed out)
 	glTexParameterfv (GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, &borderColor.x);
     } else {
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, textureWrapS (flags));
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, textureWrapT (flags));
     }
 
     if (flags & TextureFlags_NoInterpolation) {
@@ -125,15 +140,13 @@ CFBO::CFBO (
     }
 
     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-	sLog.exception ("Framebuffers are not properly set");
+	// the destructor does not run for a constructor that throws
+	this->release ();
+	sLog.exception ("Framebuffer ", this->m_name, " of ", textureWidth, "x", textureHeight, " is not complete");
     }
 
     // start transparent, an opaque scene clear color would make empty layer areas solid
-    GLfloat previousClearColor[4] = {};
-    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
-    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-    glClear (GL_COLOR_BUFFER_BIT);
-    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+    clearTransparent ();
 
     this->m_resolution = { textureWidth, textureHeight, realWidth, realHeight };
 
@@ -161,13 +174,23 @@ void CFBO::setupDepthOnly (const uint32_t width, const uint32_t height) {
 	GL_DEPTH_COMPONENT, GL_FLOAT, nullptr
     );
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-    glTexParameterfv (GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_GREATER);
+
+    // a clamped depth target (WE's _rt_FullDepthBuffer, flags 3) is read as plain values
+    if (this->m_flags & TextureFlags_ClampUVs) {
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    } else {
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+	glTexParameterfv (GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_GREATER);
+    }
 #if !NDEBUG
     glObjectLabel (GL_TEXTURE, this->m_texture, -1, this->m_name.c_str ());
 #endif
@@ -179,15 +202,13 @@ void CFBO::setupDepthOnly (const uint32_t width, const uint32_t height) {
 	sLog.exception ("Depth framebuffer ", this->m_name, " is not complete");
     }
 
-    GLdouble previousClearDepth = 1.0;
-    glGetDoublev (GL_DEPTH_CLEAR_VALUE, &previousClearDepth);
     glDepthMask (GL_TRUE);
-    glClearDepth (0.0);
-    glClear (GL_DEPTH_BUFFER_BIT);
-    glClearDepth (previousClearDepth);
+    clearDepth (0.0f);
 }
 
-CFBO::~CFBO () {
+CFBO::~CFBO () { this->release (); }
+
+void CFBO::release () {
     if (this->m_depthbuffer != GL_NONE) {
 	glDeleteRenderbuffers (1, &this->m_depthbuffer);
     }
@@ -264,11 +285,7 @@ void CFBO::resize (uint32_t width, uint32_t height, const uint32_t mipLevels) {
 	}
 
 	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_framebuffer);
-	GLfloat previousClearColor[4] = {};
-	glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
-	glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-	glClear (GL_COLOR_BUFFER_BIT);
-	glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+	clearTransparent ();
 	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previous);
     }
 
@@ -344,16 +361,11 @@ std::optional<glm::vec4> CFBO::parseColor (const std::string& value) {
 	return std::nullopt;
     }
 
-    unsigned long parsed;
+    uint32_t parsed = 0;
+    const char* end = hex.data () + hex.size ();
 
-    try {
-	std::size_t consumed = 0;
-	parsed = std::stoul (hex, &consumed, 16);
-
-	if (consumed != hex.size ()) {
-	    return std::nullopt;
-	}
-    } catch (const std::exception&) {
+    if (const auto result = std::from_chars (hex.data (), end, parsed, 16);
+	result.ec != std::errc () || result.ptr != end) {
 	return std::nullopt;
     }
 

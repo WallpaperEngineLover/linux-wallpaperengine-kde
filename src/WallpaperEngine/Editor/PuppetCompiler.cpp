@@ -8,8 +8,11 @@
 #include "MaskCoverage.h"
 #include "NearestSample.h"
 #include "ObjectTemplates.h"
+#include "PuppetAppearances.h"
 #include "PuppetMath.h"
+#include "PuppetSplice.h"
 #include "SpacedFloats.h"
+#include "StyledJsonWriter.h"
 #include "UcrtMath.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 
@@ -17,7 +20,6 @@
 #include <array>
 #include <bit>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -64,6 +67,8 @@ namespace {
 	std::vector<BlendRule> blendRules;
 	// the matrix of the reference pose (`puppet.referencepose`) in glm's layout: the file's rows are its columns
 	std::optional<glm::mat4> pose;
+	// its opacity there, for the clips that have no opacity keys of the bone
+	float poseAlpha = 1.0f;
 	// where the reference pose puts the bone (its origin without one): the IK lengths and directions are measured
 	// there
 	std::optional<Vec3> posedPlace;
@@ -73,6 +78,7 @@ namespace {
 
     struct Controller {
 	uint32_t bone = 0;
+	int64_t boneId = 0;
 	uint32_t type = 0;
 	Vec3 origin;
 	Vec3 angles;
@@ -99,6 +105,9 @@ namespace {
 	std::array<float, 4> weights {};
 	uint64_t island = 0;
 	std::array<bool, 4> named { true, true, true, true };
+	PuppetAppearances::Owner owner;
+	// a drawing with its own mesh is moved onto the reference one, this is where the source has it
+	std::optional<Vec3> unmoved;
     };
 
     [[noreturn]] void refuse (const std::string& what) { throw std::runtime_error ("puppet compiler: " + what); }
@@ -149,9 +158,9 @@ namespace {
 
     std::array<std::array<float, 3>, 3> rotationOf (const Vec3& angles) {
 	// the closed form of WE (rows for row vectors), kept here as the column vector rotation
-	const float cz = std::cos (angles.z), sz = std::sin (angles.z);
-	const float cy = std::cos (angles.y), sy = std::sin (angles.y);
-	const float cx = std::cos (angles.x), sx = std::sin (angles.x);
+	const float cz = Ucrt::cosf (angles.z), sz = Ucrt::sinf (angles.z);
+	const float cy = Ucrt::cosf (angles.y), sy = Ucrt::sinf (angles.y);
+	const float cx = Ucrt::cosf (angles.x), sx = Ucrt::sinf (angles.x);
 	const float rows[3][3] = { { cy * cz, cy * sz, -sy },
 				   { ((sy * cz) * sx) - (cx * sz), ((sy * sz) * sx) + (cx * cz), sx * cy },
 				   { ((cx * cz) * sy) + (sx * sz), ((cx * sz) * sy) - (sx * cz), cx * cy } };
@@ -186,11 +195,22 @@ namespace {
 	    const size_t a = indices[t], b = indices[t + 1], c = indices[t + 2];
 	    const Vec3 e1 = sub (vertices[b].position, vertices[a].position);
 	    const Vec3 e2 = sub (vertices[c].position, vertices[a].position);
+	    const auto empty = [] (const Vec3& of) { return !((of.y * of.y + of.x * of.x) + of.z * of.z > 0.0f); };
+
+	    if (empty (e1) || empty (e2)) {
+		continue;
+	    }
+
 	    const float i1 = 1.0f / length (e1);
 	    const float i2 = 1.0f / length (e2);
 	    const Vec3 u = scale (e1, i1);
 	    const Vec3 v = scale (e2, i2);
 	    const Vec3 cross = { v.z * u.y - v.y * u.z, v.x * u.z - v.z * u.x, v.y * u.x - v.x * u.y };
+
+	    if (empty (cross)) {
+		continue;
+	    }
+
 	    const float inverse = 1.0f / length (cross);
 	    const Vec3 n = scale (cross, inverse);
 
@@ -201,70 +221,126 @@ namespace {
 	    }
 	}
 
-	// normalised once for the tangents' orthogonalisation; the stored normals are normalised once more (which
-	// matters in the last bit)
-	for (auto& n : normals) {
-	    n = scale (n, 1.0f / length (n));
+	// the tangents see the normals normalised once, the written ones are normalised twice (which matters in the
+	// last bit)
+	std::vector<Vec3> once;
+
+	for (int pass = 0; pass < 2; pass++) {
+	    for (auto& n : normals) {
+		const float square = (n.y * n.y + n.x * n.x) + n.z * n.z;
+
+		n = square <= 0.0f ? Vec3 { 0.0f, 0.0f, 1.0f } : scale (n, 1.0f / std::sqrt (square));
+	    }
+
+	    if (pass == 0) {
+		once = normals;
+	    }
 	}
 
-	const std::vector<Vec3> unitNormals = normals;
-
+	// WE 2.9: per face the uv derivatives (faces without area, a uv determinant within the epsilon or any infinite
+	// part add nothing), summed per vertex unnormalised
+	const float epsilon = std::numeric_limits<float>::epsilon ();
+	const auto finite = [] (float value) { return (std::bit_cast<uint32_t> (value) & 0x7F800000u) != 0x7F800000u; };
 	std::vector<Vec3> tangent (count), bitangent (count);
 
 	for (size_t t = 0; t + 2 < indices.size (); t += 3) {
 	    const size_t a = indices[t], b = indices[t + 1], c = indices[t + 2];
 	    const Vec3 e1 = sub (vertices[b].position, vertices[a].position);
 	    const Vec3 e2 = sub (vertices[c].position, vertices[a].position);
-	    const float v15 = vertices[a].tangentV - vertices[c].tangentV;
-	    const float v17 = vertices[a].tangentV - vertices[b].tangentV;
-	    const float v16 = vertices[b].u - vertices[a].u;
-	    const float v18 = vertices[c].u - vertices[a].u;
-	    const float r = 1.0f / (v15 * v16 - v17 * v18);
+	    const float cx = e1.y * e2.z - e1.z * e2.y;
+	    const float cy = e1.z * e2.x - e2.z * e1.x;
+	    const float cz = e2.y * e1.x - e1.y * e2.x;
+
+	    if (!((cx * cx + cy * cy) + cz * cz > epsilon)) {
+		continue;
+	    }
+
+	    // the uv array these see holds the v as read, before the flip the written uvs get
+	    const float dv1 = vertices[b].tangentV - vertices[a].tangentV;
+	    const float du1 = vertices[b].u - vertices[a].u;
+	    const float dv2 = vertices[c].tangentV - vertices[a].tangentV;
+	    const float du2 = vertices[c].u - vertices[a].u;
+	    const float determinant = dv2 * du1 - dv1 * du2;
+
+	    if (!finite (determinant) || !(std::fabs (determinant) > epsilon)) {
+		continue;
+	    }
+
+	    const float r = 1.0f / determinant;
 	    const Vec3 tan
-		= { (v15 * e1.x - v17 * e2.x) * r, (v15 * e1.y - v17 * e2.y) * r, (v15 * e1.z - v17 * e2.z) * r };
+		= { (e1.x * dv2 - e2.x * dv1) * r, (e1.y * dv2 - e2.y * dv1) * r, (e1.z * dv2 - e2.z * dv1) * r };
 	    const Vec3 bit
-		= { (v16 * e2.x - v18 * e1.x) * r, (v16 * e2.y - v18 * e1.y) * r, (v16 * e2.z - v18 * e1.z) * r };
+		= { (e2.x * du1 - e1.x * du2) * r, (e2.y * du1 - e1.y * du2) * r, (e2.z * du1 - e1.z * du2) * r };
+
+	    if (!finite (tan.x) || !finite (tan.y) || !finite (tan.z) || !finite (bit.x) || !finite (bit.y)
+		|| !finite (bit.z)) {
+		continue;
+	    }
 
 	    for (const size_t k : { a, b, c }) {
-		tangent[k].x += tan.x;
-		tangent[k].y += tan.y;
-		tangent[k].z += tan.z;
-		bitangent[k].x += bit.x;
-		bitangent[k].y += bit.y;
-		bitangent[k].z += bit.z;
+		tangent[k] = { tan.x + tangent[k].x, tan.y + tangent[k].y, tan.z + tangent[k].z };
+		bitangent[k] = { bit.x + bitangent[k].x, bit.y + bitangent[k].y, bit.z + bitangent[k].z };
 	    }
 	}
 
-	for (auto* list : { &tangent, &bitangent }) {
-	    for (auto& v : *list) {
-		v = scale (v, 1.0f / length (v));
-	    }
-	}
-
+	// per vertex: both made perpendicular to the normal (normalised once more), the tangent from the bitangent when
+	// it has nothing left, from an axis when neither has; the handedness from the bitangent
 	tangents.assign (count, {});
 
 	for (size_t k = 0; k < count; k++) {
-	    const Vec3& n = unitNormals[k];
+	    const Vec3& stored = once[k];
+	    const float square = (stored.y * stored.y + stored.x * stored.x) + stored.z * stored.z;
+	    Vec3 n { 0.0f, 1.0f, 0.0f };
 
-	    for (auto* list : { &tangent, &bitangent }) {
-		Vec3& v = (*list)[k];
-		const float d = (n.y * v.y + v.x * n.x) + n.z * v.z;
+	    if (square > epsilon) {
+		const float inverse = 1.0f / std::sqrt (square);
 
-		v = { v.x - n.x * d, v.y - n.y * d, v.z - n.z * d };
-		v = scale (v, 1.0f / length (v));
-		v = scale (v, 1.0f / length (v));
+		n = { inverse * stored.x, inverse * stored.y, inverse * stored.z };
 	    }
 
-	    const Vec3& t = tangent[k];
-	    const Vec3& b = bitangent[k];
-	    const float handed
-		= ((n.z * t.x - t.z * n.x) * b.y + (t.z * n.y - t.y * n.z) * b.x) + (t.y * n.x - n.y * t.x) * b.z;
+	    const Vec3& tv = tangent[k];
+	    const Vec3& bv = bitangent[k];
+	    const float td = (tv.y * n.y + n.x * tv.x) + tv.z * n.z;
+	    Vec3 t { tv.x - td * n.x, tv.y - td * n.y, tv.z - td * n.z };
+	    const float bd = (bv.y * n.y + bv.x * n.x) + bv.z * n.z;
+	    const Vec3 b { bv.x - bd * n.x, bv.y - bd * n.y, bv.z - bd * n.z };
+	    const float bSquare = (b.y * b.y + b.x * b.x) + b.z * b.z;
 
-	    tangents[k] = { t.x, t.y, t.z, handed >= 0.0f ? 1.0f : -1.0f };
-	}
+	    if ((t.y * t.y + t.x * t.x) + t.z * t.z <= epsilon && bSquare > epsilon) {
+		t = { b.z * n.y - b.y * n.z, b.x * n.z - b.z * n.x, b.y * n.x - b.x * n.y };
+	    }
 
-	for (auto& n : normals) {
-	    n = scale (n, 1.0f / length (n));
+	    const float tSquare = (t.y * t.y + t.x * t.x) + t.z * t.z;
+
+	    if (tSquare > epsilon) {
+		const float inverse = 1.0f / std::sqrt (tSquare);
+
+		t = { t.x * inverse, t.y * inverse, t.z * inverse };
+	    } else {
+		const float ux = std::fabs (n.x) >= 0.89999998f ? 0.0f : 1.0f;
+		const float uy = std::fabs (n.x) >= 0.89999998f ? 1.0f : 0.0f;
+		const float z = ux * n.y - uy * n.x;
+		const float y = n.x * 0.0f - ux * n.z;
+		const float x = uy * n.z - n.y * 0.0f;
+		const float inverse = 1.0f / std::sqrt ((y * y + x * x) + z * z);
+
+		t = { inverse * x, inverse * y, inverse * z };
+	    }
+
+	    float handed = 1.0f;
+
+	    if (bSquare > epsilon) {
+		const float inverse = 1.0f / std::sqrt (bSquare);
+		const float side
+		    = ((n.z * t.x - n.x * t.z) * (inverse * b.y) + (n.y * t.z - n.z * t.y) * (inverse * b.x))
+		    + (n.x * t.y - n.y * t.x) * (inverse * b.z);
+
+		handed = side < 0.0f ? 1.0f : -1.0f;
+	    }
+
+	    // written normalised once more, like the normals
+	    t = scale (t, 1.0f / length (t));
+	    tangents[k] = { t.x, t.y, t.z, handed };
 	}
     }
 
@@ -376,9 +452,7 @@ namespace {
 		bone.constraints = entry["constraints"];
 	    }
 
-	    if (entry.contains ("blendrules") && entry["blendrules"].is_array ()) {
-		bone.blendRules = readBlendRules (entry["blendrules"]);
-	    }
+	    bone.blendRules = readBlendRules (listField (entry, "blendrules"));
 
 	    if (entry.contains ("id")) {
 		bone.hasId = true;
@@ -392,12 +466,49 @@ namespace {
 	// `parent` is a position in the list whatever the ids say (the compiler keeps the bones in order and never maps
 	// it)
 	for (const auto& bone : bones) {
-	    if (bone.parent >= static_cast<int> (bones.size ())) {
+	    if (bone.parent < -1 || bone.parent >= static_cast<int> (bones.size ())) {
 		refuse ("bone '" + bone.name + "' has a parent that does not exist");
 	    }
 	}
 
 	return bones;
+    }
+
+    // a PUED0002 source has its physics in the units from before WE 2.9. An MDLV0026 file is taken as it is, so they
+    // get the conversion WE does on loading older files (PuppetBonePhysics::convertFromBefore29)
+    void convertPhysicsFromBefore29 (json& constraints) {
+	const auto on = [&constraints] (const char* key) {
+	    const auto found = constraints.find (key);
+	    return found != constraints.end () && found->is_boolean () && found->get<bool> ();
+	};
+	const auto scale = [&constraints] (const char* key, double factor) {
+	    if (const auto found = constraints.find (key); found != constraints.end () && found->is_number ()) {
+		*found = found->get<double> () * factor;
+	    }
+	};
+
+	if (!on ("r") || (!on ("re") && !on ("se"))) {
+	    return;
+	}
+
+	const auto found = constraints.find ("ri");
+	const double inertia
+	    = 1.0 - (found != constraints.end () && found->is_number () ? found->get<double> () : 0.0) / 100.0;
+
+	if (on ("re")) {
+	    if (on ("ge")) {
+		if (!on ("t")) {
+		    scale ("m", inertia * 6.0);
+		}
+
+		scale ("rf", 2.0 / 3.0);
+	    }
+
+	    constraints["ri"] = 100.0 - inertia * 50.0;
+	} else {
+	    constraints["ri"] = 100.0 - inertia * 70.0;
+	    scale ("rs", 0.75);
+	}
     }
 
     uint32_t boneIndex (const json& value, size_t count, const char* what) {
@@ -409,7 +520,7 @@ namespace {
 	return value.get<uint32_t> ();
     }
 
-    // controllers and iksets name bones by their position in the list, like the compiler does
+    // controllers name bones by id, iksets by the position in the list
     Rig readRig (const json& puppet, const std::vector<Bone>& bones) {
 	const size_t boneCount = bones.size ();
 	Rig rig;
@@ -424,7 +535,17 @@ namespace {
 
 	    Controller controller;
 
-	    controller.bone = boneIndex (entry["id"], boneCount, "a controller");
+	    controller.boneId = numberField<int64_t> (entry, "id", 0);
+
+	    const auto bone = std::ranges::find_if (bones, [&controller] (const Bone& one) {
+		return (one.hasId ? static_cast<int64_t> (one.id) : 0) == controller.boneId;
+	    });
+
+	    if (bone == bones.end ()) {
+		refuse ("a controller names a bone that does not exist");
+	    }
+
+	    controller.bone = static_cast<uint32_t> (bone - bones.begin ());
 	    controller.type = entry["type"].get<uint32_t> ();
 	    controller.origin = vec3 (entry, "origin");
 	    controller.angles = vec3 (entry, "angles");
@@ -448,27 +569,55 @@ namespace {
 
     using Key = PuppetMath::Key;
 
-    float handle (const json& key, const char* side, const char* axis) {
+    // WE 2.9: a handle counts unless it says "enabled": false
+    bool handleEnabled (const json& key, const char* side) {
 	const auto found = key.find (side);
 
-	if (found == key.end () || !found->is_object () || !found->value ("enabled", false)) {
+	if (found == key.end () || !found->is_object ()) {
+	    return false;
+	}
+
+	const auto enabled = found->find ("enabled");
+
+	return enabled == found->end () || !enabled->is_boolean () || enabled->get<bool> ();
+    }
+
+    float handle (const json& key, const char* side, const char* axis) {
+	if (!handleEnabled (key, side)) {
 	    return 0.0f;
 	}
 
-	return found->value (axis, 0.0f);
+	const auto& found = key[side];
+	const auto value = found.find (axis);
+
+	return value != found.end () && value->is_number () ? value->get<float> () : 0.0f;
     }
 
+    // keys with a number frame and value, from frame 0 on and each later than the one before it (the others are
+    // dropped)
     std::vector<Key> readKeys (const json& list) {
 	std::vector<Key> keys;
 
 	for (const auto& entry : list) {
-	    checkKeys (entry, { "frame", "value", "back", "front", "step" }, "a keyframe");
+	    checkKeys (entry, { "frame", "value", "back", "front", "step", "lockangle", "locklength" }, "a keyframe");
+
+	    if (!entry.contains ("frame") || !entry["frame"].is_number () || !entry.contains ("value")
+		|| !entry["value"].is_number ()) {
+		continue;
+	    }
 
 	    Key key;
 
-	    key.frame = entry.value ("frame", 0);
-	    key.value = entry.value ("value", 0.0f);
-	    key.step = entry.value ("step", false);
+	    key.frame = entry["frame"].get<int> ();
+
+	    if (key.frame <= (keys.empty () ? -1 : keys.back ().frame)) {
+		continue;
+	    }
+
+	    key.value = entry["value"].get<float> ();
+	    key.step = entry.contains ("step") && entry["step"].is_boolean () && entry["step"].get<bool> ();
+	    key.backEnabled = handleEnabled (entry, "back");
+	    key.frontEnabled = handleEnabled (entry, "front");
 	    key.backX = handle (entry, "back", "x");
 	    key.backY = handle (entry, "back", "y");
 	    key.frontX = handle (entry, "front", "x");
@@ -476,103 +625,178 @@ namespace {
 	    keys.push_back (key);
 	}
 
-	std::stable_sort (keys.begin (), keys.end (), [] (const Key& a, const Key& b) { return a.frame < b.frame; });
-
 	return keys;
     }
 
-    // the value between two keys: a cubic Bezier through their handles, its x solved against the frame by the
-    // compiler's bisection: the step starts at 0.999 and halves, the loop ends within 0.01 of the
-    // frame, so the curve is only reproduced to about 1e-3, as in the original
+    // WE 2.9's value between two keys: a straight line when the handles are zero or lie on it, else the cubic Bezier
+    // through them, its x solved for the frame by Newton steps kept inside a bisection bracket (24 steps at most,
+    // within 0.01 of a frame)
     float between (const Key& a, const Key& b, int frame) {
-	const float half = static_cast<float> (b.frame - a.frame) * 0.5f;
-	const float p1 = half * a.frontX + static_cast<float> (a.frame);
-	const float p2 = half * b.backX + static_cast<float> (b.frame);
-	const auto target = static_cast<float> (frame);
-	auto t = static_cast<float> ((frame - a.frame) / (b.frame - a.frame));
-	float step = 0.99900001f;
+	const float epsilon = std::numeric_limits<float>::epsilon ();
+	const float inverse = 1.0f / static_cast<float> (b.frame - a.frame);
+	const float delta = b.value - a.value;
+	const float x1 = a.frontX * 0.5f;
+	const float x2 = b.backX * 0.5f + 1.0f;
+	const float y1 = a.value + a.frontY;
+	const float y2 = b.value + b.backY;
+	const float x = static_cast<float> (frame - a.frame) * inverse;
 
-	for (int i = 0; i < 1000; i++) {
+	if ((a.frontX == 0.0f && a.frontY == 0.0f && b.backX == 0.0f && b.backY == 0.0f)
+	    || (y1 == x1 * delta + a.value && y2 == x2 * delta + a.value)) {
+	    return x * delta + a.value;
+	}
+
+	const float tolerance = std::max (inverse * 0.0099999998f, epsilon);
+	float low = 0.0f;
+	float high = 1.0f;
+	float t = x;
+
+	for (int step = 0; step < 24; step++) {
 	    const float u = 1.0f - t;
-	    const float x = (p1 * (((u * 3.0f) * u) * t) + ((u * u) * u) * static_cast<float> (a.frame))
-		+ (((u * 3.0f) * t) * t) * p2 + ((t * t) * t) * static_cast<float> (b.frame);
+	    const float u3 = u * 3.0f;
+	    const float b1 = u3 * u;
+	    const float f = (((((u * u) * u) * 0.0f) + ((b1 * t) * x1)) + (((u3 * t) * t) * x2)) + ((t * t) * t) - x;
 
-	    if (std::fabs (x - target) < 0.01f) {
+	    if (tolerance >= std::fabs (f)) {
 		break;
 	    }
 
-	    step *= 0.5f;
-	    t = x <= target ? t + step : t - step;
-	}
-
-	t = std::max (std::min (t, 1.0f), 0.0f);
-
-	const float u = 1.0f - t;
-	const float y1 = a.value + a.frontY;
-	const float y2 = b.value + b.backY;
-
-	return (y1 * (((u * 3.0f) * u) * t) + ((u * u) * u) * a.value) + y2 * (((u * 3.0f) * t) * t)
-	    + ((t * t) * t) * b.value;
-    }
-
-    // `length + 1` samples of one channel component. A looping clip gets a closing key one frame after the last sample
-    // with the first key's value (its incoming handle is the first key's outgoing one, mirrored), keys past it are
-    // dropped, and sample 0 is the value of the last sample (transform channels only)
-    std::vector<float> bake (std::vector<Key> keys, int length, bool loop, bool copyFirst = true) {
-	std::vector<float> out (static_cast<size_t> (length) + 1, 0.0f);
-
-	if (keys.empty ()) {
-	    return out;
-	}
-
-	if (loop) {
-	    const int closing = length + 1;
-
-	    while (!keys.empty () && keys.back ().frame > closing) {
-		keys.pop_back ();
+	    if (f >= 0.0f) {
+		high = t;
+	    } else {
+		low = t;
 	    }
 
-	    if (keys.empty ()) {
-		return out;
-	    }
+	    float next = (high + low) * 0.5f;
+	    const float slope
+		= ((((u * 6.0f) * t) * (x2 - x1)) + ((x1 - 0.0f) * b1)) + (((t * 3.0f) * t) * (1.0f - x2));
 
-	    const Key first = keys.front ();
+	    if (std::fabs (slope) > epsilon) {
+		const float newton = t - f / slope;
 
-	    if (keys.size () < 2 || keys.back ().frame != closing) {
-		Key key;
-
-		key.frame = closing;
-		key.frontX = 0.0f;
-		keys.push_back (key);
-	    }
-
-	    keys.back ().value = first.value;
-	    keys.back ().backX = -first.frontX;
-	    keys.back ().backY = -first.frontY;
-	}
-
-	for (int frame = 0; frame <= length; frame++) {
-	    float value = keys.front ().value;
-
-	    if (frame > keys.front ().frame) {
-		value = keys.back ().value;
-
-		if (frame < keys.back ().frame) {
-		    for (size_t i = 1; i < keys.size (); i++) {
-			if (keys[i - 1].frame <= frame && frame < keys[i].frame) {
-			    value = keys[i - 1].frame == frame || keys[i].step ? keys[i - 1].value
-									       : between (keys[i - 1], keys[i], frame);
-			    break;
-			}
-		    }
+		if (newton > low && high > newton) {
+		    next = newton;
 		}
 	    }
 
-	    out[frame] = value;
+	    if (next == t) {
+		break;
+	    }
+
+	    t = next;
 	}
 
-	if (loop && copyFirst) {
-	    out[0] = out[length];
+	const float u = 1.0f - t;
+
+	return (((((u * 3.0f) * u) * t) * y1 + ((u * u) * u) * a.value) + (((u * 3.0f) * t) * t) * y2)
+	    + ((t * t) * t) * b.value;
+    }
+
+    // a clip's `smoothing` / `stiffness`: a spring over the samples of a transform channel, nothing at smoothing 0
+    struct Spring {
+	float fps = 30.0f;
+	float smoothing = 0.0f;
+	float stiffness = 1.0f;
+    };
+
+    void smoothSamples (std::vector<float>& samples, const Spring& spring) {
+	if (samples.empty ()) {
+	    return;
+	}
+
+	const float step = 1.0f / spring.fps;
+	float current = samples.front ();
+	float previous = current;
+
+	for (float& sample : samples) {
+	    const float coasting = current * 1.9f - previous * 0.89999998f;
+
+	    previous = current;
+	    current = ((((sample - current) * step) * step) * spring.stiffness + coasting - sample) * spring.smoothing
+		+ sample;
+	    sample = current;
+	}
+    }
+
+    // the samples of one channel component: `length + 1`, or `length` for a looping clip (mode loop with wraploop).
+    // A looping clip with two keys or more ends in a closing key at the sample count with the first key's value and
+    // step (incoming handle the first key's outgoing one mirrored when that is enabled), keys past it are dropped,
+    // and sample 0 is the last sample's value (transform channels only)
+    std::vector<float>
+    bake (std::vector<Key> keys, int length, bool loop, bool copyFirst = true, const Spring& spring = {}) {
+	const int count = loop ? length : length + 1;
+	std::vector<float> out (static_cast<size_t> (std::max (count, 0)), 0.0f);
+
+	if (keys.empty () || out.empty ()) {
+	    return out;
+	}
+
+	if (loop && keys.size () > 1) {
+	    while (keys.size () > 1 && keys.back ().frame > count) {
+		keys.pop_back ();
+	    }
+
+	    if (keys.size () > 1) {
+		const Key first = keys.front ();
+
+		if (keys.back ().frame != count) {
+		    Key closing;
+
+		    closing.frame = count;
+		    closing.backX = closing.backY = closing.frontX = closing.frontY = 0.0f;
+		    closing.backEnabled = closing.frontEnabled = false;
+		    keys.push_back (closing);
+		}
+
+		Key& last = keys.back ();
+
+		if (first.frontEnabled) {
+		    last.backEnabled = true;
+		    last.backX = -first.frontX;
+		    last.backY = -first.frontY;
+		} else {
+		    last.backEnabled = false;
+		}
+
+		last.step = first.step;
+		last.value = first.value;
+	    }
+	}
+
+	size_t next = 0;
+
+	for (int frame = 0; frame < count; frame++) {
+	    if (keys.size () == 1) {
+		out[frame] = keys.front ().value;
+		continue;
+	    }
+
+	    while (next < keys.size () && keys[next].frame <= frame) {
+		next++;
+	    }
+
+	    if (next == 0) {
+		out[frame] = keys.front ().value;
+	    } else if (next == keys.size ()) {
+		out[frame] = keys.back ().value;
+	    } else {
+		const Key& a = keys[next - 1];
+		const Key& b = keys[next];
+
+		out[frame] = a.frame == frame || b.step ? a.value : between (a, b, frame);
+	    }
+	}
+
+	// transform channels: sample 0 of a looping clip is the last of a smoothed copy, then all are smoothed
+	if (copyFirst) {
+	    if (loop) {
+		std::vector<float> copy = out;
+
+		smoothSamples (copy, spring);
+		out[0] = copy.back ();
+	    }
+
+	    smoothSamples (out, spring);
 	}
 
 	return out;
@@ -674,15 +898,7 @@ namespace {
 	return world;
     }
 
-    // The trailing JSON of a bone with `constraints`: the user's keys (not preset, presetresponsiveness and layout)
-    // next to A float as the shortest decimal that reads back as that float, kept as a double so the JSON dump prints
-    // it the same way (the compiler writes its float limits like that, 2.9415927)
-    json floatNumber (float value) {
-	char text[32];
-	const auto end = std::to_chars (text, text + sizeof (text), value).ptr;
-
-	return json (std::strtod (std::string (text, end).c_str (), nullptr));
-    }
+    std::vector<glm::mat4> skinWorldsOf (const std::vector<Bone>& bones, bool posed = false);
 
     // a bone with `ikce` true and a child gets ikrminl / ikrmaxl, the limits turned around the direction
     // the parent points at it: `ikrmin` / `ikrmax` are replaced by an explicit ikrminl / ikrmaxl when those are
@@ -714,27 +930,33 @@ namespace {
 	    return;
 	}
 
-	const float low = numberField (given, "ikrminl", numberField (given, "ikrmin", 0.0f));
-	const float high = numberField (given, "ikrmaxl", numberField (given, "ikrmax", 0.0f));
+	// a bone with physics has none
+	const bool simulated = (boolField (given, "r") || boolField (given, "t"))
+	    && (boolField (given, "re") || boolField (given, "se"));
+	const auto limit = [&] (const char* own, const char* plain) {
+	    return simulated ? 0.0f : numberField (given, own, numberField (given, plain, 0.0f));
+	};
+	const float low = limit ("ikrminl", "ikrmin");
+	const float high = limit ("ikrmaxl", "ikrmax");
 
-	const Bone& parent = bones[bone.parent];
-	const glm::mat4 parentWorld = worldOf (parent);
-	const float dx = bone.origin.x - parent.origin.x, dy = bone.origin.y - parent.origin.y,
-		    dz = bone.origin.z - parent.origin.z;
+	const std::vector<glm::mat4> worlds = skinWorldsOf (bones, true);
+	const glm::mat4& above = worlds[static_cast<size_t> (bone.parent)];
+	const glm::vec4& at = worlds[index][3];
+	const glm::vec4& tip = worlds[static_cast<size_t> (child)][3];
+	const float dx = at.x - above[3].x, dy = at.y - above[3].y, dz = at.z - above[3].z;
 	const float inverse = 1.0f / std::sqrt ((dx * dx + dy * dy) + dz * dz);
 	const float nx = dx * inverse, ny = dy * inverse, nz = dz * inverse;
-	const float zx = parentWorld[2][0] + 0.0f, zy = parentWorld[2][1] + 0.0f, zz = parentWorld[2][2] + 0.0f;
-	const Vec3& tip = bones[child].origin;
+	const float zx = above[2].x + 0.0f, zy = above[2].y + 0.0f, zz = above[2].z + 0.0f;
 	const float side
-	    = (((zz * nx - zx * nz) * (tip.y - bone.origin.y) + (zy * nz - zz * ny) * (tip.x - bone.origin.x))
-	       + (zx * ny - zy * nx) * (tip.z - bone.origin.z));
+	    = (((zz * nx - zx * nz) * (tip.y - at.y) + (zy * nz - zz * ny) * (tip.x - at.x))
+	       + (zx * ny - zy * nx) * (tip.z - at.z));
 	const auto [min, max] = Ik::ikceLimits (low, high, side);
 
-	result["ikrminl"] = floatNumber (min);
-	result["ikrmaxl"] = floatNumber (max);
+	result["ikrminl"] = min;
+	result["ikrmaxl"] = max;
     }
 
-    std::vector<glm::mat4> skinWorldsOf (const std::vector<Bone>& bones, bool posed = false);
+    std::vector<glm::mat4> placedWorldsOf (const std::vector<Bone>& bones);
     glm::mat4 localOf (const std::vector<Bone>& bones, size_t index);
 
     std::array<float, 3> wordsOf (const std::string& text) { return spacedFloats<3> (text); }
@@ -778,16 +1000,21 @@ namespace {
 	} };
     }
 
-    // the defaults a bone always gets (a, lamax, lamin, rax, ray, raz, s as null, tm 10.0, tp). `tp` is where the
-    // bone's tail is: the direction to its farthest child in the bone's own frame (+x for none or several), turned
-    // by the rotation that takes the x axis onto the bone's `a` axis and as long as `s` (else the distance to the
-    // farthest child, else 100). A bone without a string `a` reuses the unscaled direction the bone before it ended
-    // with (`carry`, state of the compiler's loop over the bones: this is what made the old rule fit only chains
-    // whose axes are the default). A user `tp` is ignored and so is a `tm` that is not a positive number
+    std::string compilerNumber (float value) { return ObjectTemplates::compactNumber (value); }
+
+    std::string compilerVector (float x, float y, float z) {
+	return compilerNumber (x) + " " + compilerNumber (y) + " " + compilerNumber (z);
+    }
+
     // the keys the compiler reads are there as null, and the limit angles the editor writes as the z component of the
     // three axes the bone may turn about move into the slots of the enabled axes
-    void nullKeysAndLimits (json& result) {
+    void nullKeysAndLimits (json& result, bool tipGiven) {
 	for (const char* key : { "a", "lamax", "lamin", "rax", "ray", "raz", "s" }) {
+	    // with a usable `tipposition` the compiler never reads `a` and `s`
+	    if (tipGiven && (std::string_view (key) == "a" || std::string_view (key) == "s")) {
+		continue;
+	    }
+
 	    if (!result.contains (key)) {
 		result[key] = nullptr;
 	    }
@@ -801,26 +1028,21 @@ namespace {
 	    if (low != 0.0f && high != 0.0f) {
 		const bool x = result["rax"].get<bool> (), y = result["ray"].get<bool> (),
 			   z = result["raz"].get<bool> ();
-		result["lamin"] = ObjectTemplates::vector3 (x ? low : 0.0f, y ? low : 0.0f, z ? low : 0.0f);
-		result["lamax"] = ObjectTemplates::vector3 (x ? high : 0.0f, y ? high : 0.0f, z ? high : 0.0f);
+		result["lamin"] = compilerVector (x ? low : 0.0f, y ? low : 0.0f, z ? low : 0.0f);
+		result["lamax"] = compilerVector (x ? high : 0.0f, y ? high : 0.0f, z ? high : 0.0f);
 	    }
 	}
     }
 
-    void toleranceOf (json& result) {
-	result["tm"] = numberField<double> (result, "tm", 10.0);
+    void toleranceOf (json& result, const json& given) {
+	const float tolerance = numberField (given, "tm", 10.0f);
 
-	if (static_cast<float> (result["tm"].get<double> ()) <= 0.0f) {
-	    result["tm"] = 10.0;
-	}
+	result["tm"] = tolerance <= 0.0f ? 10.0f : tolerance;
     }
 
-    // the direction of the bone's tail in its own frame, times the scale (`s`, else the longest child distance, else
-    // 100)
-    std::string
-    tailPoint (const json& given, const Vec3* childOffset, float longest, bool several, std::array<float, 3>& carry) {
-	auto scale = numberField<float> (given, "s", 0.0f);
-	std::array<float, 3> axis = carry;
+    // the constraint's axis `a`, normalised twice as the compiler does; none or a zero one is the x axis
+    std::array<float, 3> constraintAxis (const json& given) {
+	std::array<float, 3> axis = { 0.0f, 0.0f, 0.0f };
 
 	if (hasString (given, "a")) {
 	    axis = wordsOf (given["a"].get<std::string> ());
@@ -839,17 +1061,37 @@ namespace {
 	const float again = std::sqrt ((axis[1] * axis[1] + axis[0] * axis[0]) + axis[2] * axis[2]);
 	const auto again1 = static_cast<float> (1.0 / again);
 
-	axis = { again1 * axis[0], again1 * axis[1], again1 * axis[2] };
+	return { again1 * axis[0], again1 * axis[1], again1 * axis[2] };
+    }
 
+    std::array<float, 3> unitOf (float x, float y, float z) {
+	const float norm = std::sqrt ((y * y + x * x) + z * z);
+	const auto inverse = static_cast<float> (1.0 / norm);
+
+	return { x * inverse, y * inverse, z * inverse };
+    }
+
+    // the direction turned from the x axis onto the constraint's axis, times the scale
+    std::string turnedTail (const json& given, const std::array<float, 3>& direction, float scale) {
+	const auto turn = rotationFromX (constraintAxis (given));
+
+	const std::array<float, 3> tail = {
+	    ((turn[0][0] * direction[0] + turn[1][0] * direction[1]) + turn[2][0] * direction[2]) + 0.0f,
+	    ((turn[0][1] * direction[0] + turn[1][1] * direction[1]) + turn[2][1] * direction[2]) + 0.0f,
+	    ((turn[0][2] * direction[0] + turn[1][2] * direction[1]) + turn[2][2] * direction[2]) + 0.0f,
+	};
+
+	return compilerVector (tail[0] * scale, tail[1] * scale, tail[2] * scale);
+    }
+
+    // the direction of the bone's tail in its own frame, times the scale (`s`, else the longest child distance, else
+    // 100)
+    std::string tailPoint (const json& given, const Vec3* childOffset, float longest, bool several) {
+	auto scale = numberField<float> (given, "s", 0.0f);
 	std::array<float, 3> direction = { 1.0f, 0.0f, 0.0f };
 
 	if (!several && childOffset != nullptr && longest != 0.0f) {
-	    const float norm = std::sqrt (
-		(childOffset->y * childOffset->y + childOffset->x * childOffset->x) + childOffset->z * childOffset->z
-	    );
-	    const auto inverse = static_cast<float> (1.0 / norm);
-
-	    direction = { childOffset->x * inverse, childOffset->y * inverse, childOffset->z * inverse };
+	    direction = unitOf (childOffset->x, childOffset->y, childOffset->z);
 	}
 
 	if (scale == 0.0f) {
@@ -860,70 +1102,144 @@ namespace {
 	    scale = 100.0f;
 	}
 
-	const auto turn = rotationFromX (axis);
-
-	carry = {
-	    ((turn[0][0] * direction[0] + turn[1][0] * direction[1]) + turn[2][0] * direction[2]) + 0.0f,
-	    ((turn[0][1] * direction[0] + turn[1][1] * direction[1]) + turn[2][1] * direction[2]) + 0.0f,
-	    ((turn[0][2] * direction[0] + turn[1][2] * direction[1]) + turn[2][2] * direction[2]) + 0.0f,
-	};
-
-	// the Windows runtime writes a NaN as nan, -nan or -nan(ind) (the indefinite one an invalid operation makes)
-	const auto fixed = [] (float value) {
-	    if (std::isnan (value)) {
-		const auto bits = std::bit_cast<uint32_t> (value);
-
-		return std::string (bits == 0xFFC00000u ? "-nan(ind)" : ((bits >> 31) != 0 ? "-nan" : "nan"));
-	    }
-
-	    char text[200];
-
-	    std::snprintf (text, sizeof (text), "%.5f", static_cast<double> (value));
-
-	    return std::string (text);
-	};
-
-	return fixed (carry[0] * scale) + " " + fixed (carry[1] * scale) + " " + fixed (carry[2] * scale);
+	return turnedTail (given, direction, scale);
     }
 
-    // the rest of the compiler's per bone constraint text: the nulls for
-    // the keys it reads, the limit angles moved into the enabled axes, `tm`, `beforeTail` (what only puppets do) and
-    // `tp`
+    // WE 2.9's tail of a model bone: the skin's tip when it has a length (its direction, and its length without a
+    // positive `s`); else the farthest child's direction (x for none or several) and distance, a bone without
+    // children falling back to its box, then to its offset from the parent; 1 when all of these are zero
+    std::string modelTailPoint (const json& given, const ModelBoneReach& reach) {
+	auto scale = numberField<float> (given, "s", 0.0f);
+	const auto& tip = reach.skinTip;
+	const float tipSquared = (tip[1] * tip[1] + tip[0] * tip[0]) + tip[2] * tip[2];
+
+	if (std::isfinite (tip[0]) && std::isfinite (tip[1]) && std::isfinite (tip[2]) && std::isfinite (tipSquared)
+	    && tipSquared > 0.0f) {
+	    const float length = std::sqrt (tipSquared);
+
+	    if (scale <= 0.0f) {
+		scale = length;
+	    }
+
+	    return turnedTail (given, { tip[0] / length, tip[1] / length, tip[2] / length }, scale);
+	}
+
+	if (scale == 0.0f) {
+	    scale = reach.longest;
+	}
+
+	if (!(scale > 0.0f) && reach.children == 0) {
+	    scale = reach.boxReach;
+
+	    if (!(scale > 0.0f) && reach.hasParent) {
+		scale = reach.parentOffset;
+	    }
+	}
+
+	if (!(scale > 0.0f)) {
+	    scale = 1.0f;
+	}
+
+	std::array<float, 3> direction = { 1.0f, 0.0f, 0.0f };
+
+	if (reach.longest != 0.0f && reach.children == 1) {
+	    direction = unitOf (reach.childOffset[0], reach.childOffset[1], reach.childOffset[2]);
+	}
+
+	return turnedTail (given, direction, scale);
+    }
+
+    // WE 2.9's `tipposition` ("x y z", three words): the tail as given when all three are finite and not all zero
+    std::optional<std::array<float, 3>> tipPosition (const json& given) {
+	if (!hasString (given, "tipposition")) {
+	    return std::nullopt;
+	}
+
+	const std::string text = given["tipposition"].get<std::string> ();
+	std::array<float, 3> tip {};
+	const char* at = text.c_str ();
+
+	for (size_t k = 0; k < 3; k++) {
+	    if (*at == '\0') {
+		return std::nullopt;
+	    }
+
+	    tip[k] = static_cast<float> (std::strtod (at, nullptr));
+
+	    if (k == 2) {
+		break;
+	    }
+
+	    while (*at != '\0' && *at != ' ') {
+		at++;
+	    }
+
+	    if (*at == '\0') {
+		return std::nullopt;
+	    }
+
+	    while (*at == ' ') {
+		at++;
+	    }
+	}
+
+	const float square = (tip[0] * tip[0] + tip[1] * tip[1]) + tip[2] * tip[2];
+
+	if (!std::isfinite (tip[0]) || !std::isfinite (tip[1]) || !std::isfinite (tip[2]) || !std::isfinite (square)
+	    || !(square > 0.0f)) {
+	    return std::nullopt;
+	}
+
+	return tip;
+    }
+
+    // the rest of the compiler's per bone constraint text: the nulls for the keys it reads, the limit angles moved into
+    // the enabled axes, `tm`, `beforeTail` (what only puppets do) and `tp`
+    // the defaults a bone always gets (a, lamax, lamin, rax, ray, raz, s as null, tm 10.0, tp). `tp` is where the
+    // bone's tail is: the direction to its farthest child in the bone's own frame (+x for none or several), turned
+    // by the rotation that takes the x axis onto the bone's `a` axis and as long as `s` (else the distance to the
+    // farthest child, else 100); a bone without a string `a` turns by nothing (2.8.42 reused the direction the bone
+    // before it ended with). A user `tp` is ignored and so is a `tm` that is not a positive number
     std::string physicsTail (
-	json result, const json& given, const Vec3* childOffset, float longest, bool several,
-	std::array<float, 3>& carry, const std::function<void (json&)>& beforeTail
+	json result, const json& given, const std::function<std::string ()>& tail,
+	const std::function<void (json&)>& beforeTail
     ) {
-	nullKeysAndLimits (result);
-	toleranceOf (result);
+	const auto tip = tipPosition (given);
+
+	result.erase ("tipposition");
+	nullKeysAndLimits (result, tip.has_value ());
+	toleranceOf (result, given);
 
 	if (beforeTail) {
 	    beforeTail (result);
 	}
 
-	result["tp"] = tailPoint (given, childOffset, longest, several, carry);
+	result["tp"] = tip.has_value () ? compilerVector ((*tip)[0], (*tip)[1], (*tip)[2]) : tail ();
 
-	return result.dump ();
+	return writeCompact (result);
     }
 
-    std::string physicsOf (
-	const std::vector<Bone>& bones, size_t index, const Vec3* childOffset, float longest, bool several,
-	std::array<float, 3>& carry
-    ) {
+    std::string
+    physicsOf (const std::vector<Bone>& bones, size_t index, const Vec3* childOffset, float longest, bool several) {
 	json result = json::object ();
-
-	const json& given = *bones[index].constraints;
+	const json& own = *bones[index].constraints;
+	// what the compiler works with it reads back from a text of 8 digits
+	const json given = json::parse (writeCompact (own));
 	const bool ikse = boolField (given, "ikse");
-	const bool rope = !ikse && hasString (given, "ikm") && given["ikm"].get<std::string> () == "rope";
+	const bool rope = !ikse && stringField (given, "ikm") == "rope";
 
-	// ikm is never kept, ikfe only for a rope bone (parser at WE line 4347)
-	for (const auto& [key, value] : given.items ()) {
+	// the user's keys without the editor's own (preset, presetresponsiveness, layout); ikm is never kept, ikfe only
+	// for a rope bone
+	for (const auto& [key, value] : own.items ()) {
 	    if (key != "preset" && key != "presetresponsiveness" && key != "layout" && key != "tp" && key != "ikm"
 		&& (key != "ikfe" || rope)) {
 		result[key] = value;
 	    }
 	}
 
-	return physicsTail (std::move (result), given, childOffset, longest, several, carry, [&] (json& value) {
+	const auto tail = [&] { return tailPoint (given, childOffset, longest, several); };
+
+	return physicsTail (std::move (result), given, tail, [&] (json& value) {
 	    addIkceLimits (value, given, bones, index);
 	});
     }
@@ -991,11 +1307,13 @@ namespace {
 	    lengths[i] = length ({ local[3].x, local[3].y, local[3].z });
 	}
 
+	controllers.reserve (rig.controllers.size ());
 	for (const Controller& controller : rig.controllers) {
 	    controllers.push_back ({ controller.bone, controller.type });
 	}
 
-	const auto place = [&bones] (size_t i) { return bones[i].posedPlace.value_or (bones[i].origin); };
+	const std::vector<glm::mat4> placed = placedWorldsOf (bones);
+	const auto place = [&placed] (size_t i) { return Vec3 { placed[i][3].x, placed[i][3].y, placed[i][3].z }; };
 
 	Ik::writeSections (
 	    out, parents, lengths,
@@ -1262,10 +1580,25 @@ namespace {
     Capsule defaultCapsule () { return { 0.5f, 0.5f, 0.5f, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5f, 0.5f, 0.5f, 1 }; }
 
     // the vertices each bone carries: the ones with a weight above 0.3 on it plus the ones it weighs most
-    std::vector<std::vector<Vec3>> carriedVertices (const std::vector<Vertex>& vertices, const size_t boneCount) {
+    // (a vertex on no written face is left out)
+    std::vector<std::vector<Vec3>> carriedVertices (
+	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& faceVertices, const size_t boneCount
+    ) {
 	std::vector<std::vector<Vec3>> carried (boneCount);
+	std::vector<bool> used (vertices.size (), false);
 
-	for (const Vertex& vertex : vertices) {
+	for (const uint16_t vertex : faceVertices) {
+	    if (vertex < used.size ()) {
+		used[vertex] = true;
+	    }
+	}
+
+	for (size_t v = 0; v < vertices.size (); v++) {
+	    if (!used[v]) {
+		continue;
+	    }
+
+	    const Vertex& vertex = vertices[v];
 	    int best = -1;
 	    float bestWeight = 0.0f;
 
@@ -1297,10 +1630,10 @@ namespace {
 
 	std::vector<IntPoint> points;
 
-	const glm::mat4 toBone = glm::inverse (worldOf (bone));
+	const glm::mat4 toBone = compilerInverse (worldOf (bone));
 
 	for (const Vec3& p : carried) {
-	    const glm::vec4 local = toBone * glm::vec4 (p.x, p.y, p.z, 1.0f);
+	    const glm::vec4 local = transformPoint (toBone, glm::vec4 (p.x, p.y, p.z, 1.0f));
 
 	    points.push_back ({ static_cast<int> (local.x), static_cast<int> (local.y) });
 	}
@@ -1386,9 +1719,17 @@ namespace {
 	const Vec3 size { chosen.high.x - chosen.low.x, chosen.high.y - chosen.low.y, chosen.high.z - chosen.low.z };
 	const float depth = size.x > size.y ? size.y : size.x;
 	const glm::vec3 centre (chosen.low.x + size.x * 0.5f, chosen.low.y + size.y * 0.5f, chosen.low.z + 0.0f);
-	const float angle = std::atan2 (turned.direction.y, turned.direction.x);
-	const glm::mat4 matrix = glm::rotate (glm::mat4 (1.0f), angle, glm::vec3 (0.0f, 0.0f, 1.0f))
-	    * glm::translate (glm::mat4 (1.0f), centre);
+	const float angle = Ucrt::atan2f (turned.direction.y, turned.direction.x);
+	const float cosine = Ucrt::cosf (angle);
+	const float sine = Ucrt::sinf (angle);
+	glm::mat4 turn (1.0f);
+
+	turn[0] = { cosine, sine, 0.0f, 0.0f };
+	turn[1] = { -sine, cosine, 0.0f, 0.0f };
+	// as glm::rotate does it, not always 1
+	turn[2].z = cosine + (1.0f - cosine);
+
+	const glm::mat4 matrix = turn * glm::translate (glm::mat4 (1.0f), centre);
 	Capsule capsule = defaultCapsule ();
 
 	capsule[0] = size.x * 0.5f;
@@ -1408,8 +1749,10 @@ namespace {
     // weight above 0.3 on it plus the vertices it weighs most, as integer x / y points, their convex hull, then the
     // rotation of the hull that gives the smallest half squared diagonal of the bounding box (the unrotated box is the
     // start: when no hull edge beats it the 0.5 box stays)
-    std::vector<Capsule> fitCapsules (const std::vector<Vertex>& vertices, const std::vector<Bone>& bones) {
-	const auto carried = carriedVertices (vertices, bones.size ());
+    std::vector<Capsule> fitCapsules (
+	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& faceVertices, const std::vector<Bone>& bones
+    ) {
+	const auto carried = carriedVertices (vertices, faceVertices, bones.size ());
 	std::vector<Capsule> capsules (bones.size (), defaultCapsule ());
 
 	for (size_t bone = 0; bone < bones.size (); bone++) {
@@ -1476,12 +1819,10 @@ namespace {
 	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const std::vector<bool>& skinned,
 	const std::vector<bool>& joint
     ) {
-	std::array<float, 3> carry = { 0.0f, 0.0f, 0.0f };
 	const std::vector<glm::mat4> worlds = skinWorldsOf (bones);
 
 	for (size_t i = 0; i < bones.size (); i++) {
 	    const Bone& bone = bones[i];
-	    const Bone* parent = bone.parent >= 0 ? &bones[bone.parent] : nullptr;
 
 	    putText (out, bone.name);
 	    // bit 0: some vertex has a weight on this bone, bit 1: the bone is a joint of an ik chain
@@ -1489,13 +1830,10 @@ namespace {
 	    put<int32_t> (out, bone.parent);
 	    put<uint32_t> (out, 64);
 
-	    // local = inverse (parent world) * world, written row by row for row vectors (glm keeps columns); in the
-	    // reference pose the bone's pose matrix follows it
-	    glm::mat4 local = parent != nullptr ? glm::inverse (worldOf (*parent)) * worldOf (bone) : worldOf (bone);
-
-	    if (bone.pose) {
-		local = multiplyMatrices (local, *bone.pose);
-	    }
+	    // local = inverse (parent world) * world, written row by row for row vectors (glm keeps columns); the
+	    // bone's matrix in the reference pose follows it, that of a bone at rest too (a minus zero can become a
+	    // zero)
+	    const glm::mat4 local = multiplyMatrices (localOf (bones, i), bone.pose.value_or (glm::mat4 (1.0f)));
 
 	    for (int r = 0; r < 4; r++) {
 		for (int c = 0; c < 4; c++) {
@@ -1536,10 +1874,7 @@ namespace {
 		}
 
 		putText (
-		    out,
-		    physicsOf (
-			bones, i, children.size () == 1 ? &offset : nullptr, longest, children.size () > 1, carry
-		    )
+		    out, physicsOf (bones, i, children.size () == 1 ? &offset : nullptr, longest, children.size () > 1)
 		);
 	    } else {
 		out.push_back (0);
@@ -1641,30 +1976,6 @@ namespace {
 	std::memcpy (out.data () + nextAt, &next, sizeof (next));
     }
 
-    struct Rest {
-	Vec3 origin;
-	Vec3 angles;
-    };
-
-    // a bone's rest pose in its parent's space as the MDLA tracks hold it: the bone matrix's translation and the Euler
-    // angles minus the parent's (component by component, as the compiler does)
-    Rest restOf (const std::vector<Bone>& bones, size_t index) {
-	const Bone& bone = bones[index];
-	const Bone* parent = bone.parent >= 0 ? &bones[bone.parent] : nullptr;
-	const glm::mat4 local = parent != nullptr ? glm::inverse (worldOf (*parent)) * worldOf (bone) : worldOf (bone);
-
-	Vec3 angles = parent != nullptr ? Vec3 { bone.angles.x - parent->angles.x, bone.angles.y - parent->angles.y,
-						 bone.angles.z - parent->angles.z }
-					: bone.angles;
-
-	// the compiler gets the angles back from the matrix, a zero y comes out as minus zero
-	if (angles.y == 0.0f) {
-	    angles.y = -0.0f;
-	}
-
-	return { { local[3][0], local[3][1], local[3][2] }, angles };
-    }
-
     struct Clip {
 	int id = 0;
 	std::string name;
@@ -1672,6 +1983,8 @@ namespace {
 	float fps = 30.0f;
 	int length = 1;
 	bool loop = false;
+	float smoothing = 0.0f;
+	float stiffness = 1.0f;
 	std::vector<std::array<std::array<std::vector<Key>, 3>, 3>> channels;
 	std::vector<bool> animated;
 	std::vector<bool> disabled;
@@ -1691,7 +2004,18 @@ namespace {
 	};
 	std::vector<ControllerTrack> controllers;
 	std::vector<RuleTrack> rules;
+	std::vector<PuppetAppearances::Selection> selections;
+	// blend shape (its place among the written ones) -> its weight per sample
+	std::map<uint16_t, std::vector<float>> morphs;
+	float morphScale = 1.0f;
     };
+
+    // samples per track: `length + 1`, `length` for a looping clip (WE 2.9 clip flag 4)
+    int sampleCount (const Clip& clip) { return clip.loop ? clip.length : clip.length + 1; }
+
+    std::vector<float> bakeChannel (const std::vector<Key>& keys, const Clip& clip) {
+	return bake (keys, clip.length, clip.loop, true, { clip.fps, clip.smoothing, clip.stiffness });
+    }
 
     // `texturechannels` of the source: a material for the channel mesh and channels `{id, elements}`; the channel's
     // counter is its place in the list of the channels that have a numeric id above 0 and a list of elements
@@ -1728,33 +2052,41 @@ namespace {
 	}
     }
 
-    void readBoneTrack (const json& track, Clip& clip, const std::map<int, uint32_t>& positionOfId) {
-	checkKeys (
-	    track, { "id", "origin", "angles", "scale", "alpha", "priorityoffset", "enabled" }, "an animation's bone"
-	);
-
-	const auto found = positionOfId.find (track.value ("id", 0));
-
-	if (found == positionOfId.end ()) {
-	    refuse ("an animation names a bone id that does not exist");
+    // a bone moves with the first track that has its id, one that names no bone is left out
+    void readBoneTracks (const json& list, const std::vector<Bone>& bones, Clip& clip) {
+	for (const auto& track : list) {
+	    checkKeys (
+		track, { "id", "origin", "angles", "scale", "alpha", "priorityoffset", "enabled" },
+		"an animation's bone"
+	    );
 	}
 
-	const size_t bone = found->second;
 	const char* names[3] = { "origin", "angles", "scale" };
 
-	clip.animated[bone] = true;
-	clip.disabled[bone] = !track.value ("enabled", true);
+	for (size_t bone = 0; bone < bones.size (); bone++) {
+	    const int id = bones[bone].hasId ? bones[bone].id : 0;
+	    const auto track = std::ranges::find_if (list, [id] (const json& one) {
+		return numberField<int64_t> (one, "id", 0) == id;
+	    });
 
-	if (track.contains ("alpha")) {
-	    clip.alpha[bone] = readKeys (track["alpha"]);
-	}
+	    if (track == list.end ()) {
+		continue;
+	    }
 
-	if (track.contains ("priorityoffset")) {
-	    clip.offset[bone] = readKeys (track["priorityoffset"]);
-	}
+	    clip.animated[bone] = true;
+	    clip.disabled[bone] = !boolField (*track, "enabled", true);
 
-	for (int channel = 0; channel < 3; channel++) {
-	    readComponents (track, names[channel], clip.channels[bone][channel]);
+	    if (track->contains ("alpha")) {
+		clip.alpha[bone] = readKeys ((*track)["alpha"]);
+	    }
+
+	    if (track->contains ("priorityoffset")) {
+		clip.offset[bone] = readKeys ((*track)["priorityoffset"]);
+	    }
+
+	    for (int channel = 0; channel < 3; channel++) {
+		readComponents (*track, names[channel], clip.channels[bone][channel]);
+	    }
 	}
     }
 
@@ -1771,12 +2103,11 @@ namespace {
 		continue;
 	    }
 
-	    const int64_t id = numberField<int64_t> (track, "id", 0);
+	    const auto id = numberField<int64_t> (track, "id", 0);
 	    const double type = track["type"].get<double> ();
 
 	    for (size_t k = 0; k < rig.controllers.size (); k++) {
-		if (static_cast<int64_t> (rig.controllers[k].bone) != id
-		    || static_cast<double> (rig.controllers[k].type) != type) {
+		if (rig.controllers[k].boneId != id || static_cast<double> (rig.controllers[k].type) != type) {
 		    continue;
 		}
 
@@ -1805,8 +2136,8 @@ namespace {
 		continue;
 	    }
 
-	    const int64_t id = numberField<int64_t> (track, "id", 0);
-	    const int64_t target = numberField<int64_t> (track, "target", 0);
+	    const auto id = numberField<int64_t> (track, "id", 0);
+	    const auto target = numberField<int64_t> (track, "target", 0);
 	    int64_t bone = -1, aimed = -1;
 
 	    for (size_t k = 0; k < bones.size (); k++) {
@@ -1839,33 +2170,32 @@ namespace {
 		    out.disabled = clip.disabled[static_cast<size_t> (bone)];
 		}
 
-		out.keys = track.contains ("animation") && track["animation"].is_array ()
-		    ? readKeys (track["animation"])
-		    : std::vector<Key> {};
+		out.keys = readKeys (listField (track, "animation"));
 
 		break;
 	    }
 	}
     }
 
+    // the events with a name and a frame, by their time
     void readClipEvents (const json& entry, Clip& clip) {
-	for (const auto& event : entry.value ("events", json::array ())) {
-	    if (!event.is_object () || !event.contains ("frame")) {
-		refuse ("an event needs a frame");
+	for (const auto& event : listField (entry, "events")) {
+	    if (hasString (event, "name") && hasNumber (event, "frame")) {
+		clip.events.emplace_back (event["frame"].get<float> () * (1.0f / clip.fps), writeCompact (event));
 	    }
-
-	    clip.events.emplace_back (event["frame"].get<float> () * (1.0f / clip.fps), event.dump ());
 	}
+
+	std::ranges::stable_sort (clip.events, {}, &std::pair<float, std::string>::first);
     }
 
     Clip readClip (
-	const json& entry, const std::vector<Bone>& bones, const std::map<int, uint32_t>& positionOfId,
-	const Channels& channels, const Rig& rig, const std::vector<RuleRecord>& records
+	const json& entry, const std::vector<Bone>& bones, const Channels& channels, const Rig& rig,
+	const std::vector<RuleRecord>& records
     ) {
 	checkKeys (
 	    entry,
 	    { "id", "name", "mode", "wraploop", "fps", "length", "bones", "smoothing", "stiffness", "events",
-	      "texturechannels", "controllers", "blendrules" },
+	      "texturechannels", "controllers", "blendrules", "appearanceselections", "expressionchannels" },
 	    "an animation"
 	);
 
@@ -1876,7 +2206,7 @@ namespace {
 	clip.mode = entry.value ("mode", std::string ());
 	clip.fps = entry.value ("fps", 30.0f);
 	clip.length = entry.value ("length", 1);
-	clip.loop = clip.mode == "loop" && entry.value ("wraploop", false);
+	clip.loop = clip.mode == "loop" && boolField (entry, "wraploop");
 	clip.channels.resize (bones.size ());
 	clip.animated.assign (bones.size (), false);
 	clip.disabled.assign (bones.size (), false);
@@ -1887,13 +2217,16 @@ namespace {
 	    refuse ("an animation needs fps above 0 and a length of at least 1 frame");
 	}
 
-	if (entry.value ("smoothing", 0.0) != 0.0 || entry.value ("stiffness", 1.0) != 1.0) {
-	    refuse ("smoothing and stiffness are not supported yet");
+	if (!PuppetMath::fitsModelFile (clip.length, bones.size ())) {
+	    refuse ("an animation is too long for a model file");
 	}
 
-	for (const auto& track : member (entry, "bones")) {
-	    readBoneTrack (track, clip, positionOfId);
-	}
+	clip.smoothing
+	    = entry.contains ("smoothing") && entry["smoothing"].is_number () ? entry["smoothing"].get<float> () : 0.0f;
+	clip.stiffness
+	    = entry.contains ("stiffness") && entry["stiffness"].is_number () ? entry["stiffness"].get<float> () : 1.0f;
+
+	readBoneTracks (listField (entry, "bones"), bones, clip);
 
 	// `texturechannels: [{id, animation: [keys]}]`: the keys of the channel with that id (an id that names no
 	// channel is left out, like the compiler does)
@@ -1917,10 +2250,8 @@ namespace {
 	return clip;
     }
 
-    std::vector<Clip> readClips (
-	const json& list, const std::vector<Bone>& bones, const std::map<int, uint32_t>& positionOfId,
-	const Channels& channels, const Rig& rig
-    ) {
+    std::vector<Clip>
+    readClips (const json& list, const std::vector<Bone>& bones, const Channels& channels, const Rig& rig) {
 	if (!list.is_array ()) {
 	    refuse ("animations has to be a list");
 	}
@@ -1929,24 +2260,41 @@ namespace {
 	std::vector<Clip> clips;
 
 	for (const auto& entry : list) {
-	    clips.push_back (readClip (entry, bones, positionOfId, channels, rig, records));
+	    clips.push_back (readClip (entry, bones, channels, rig, records));
 	}
 
 	return clips;
     }
 
-    // a bone with a reference pose: a clip that leaves it out holds it at local * pose, one that animates it adds the
-    // pose's translation and angles to the components it has no keys for
-    void
-    writePosedBoneTrack (std::vector<uint8_t>& out, const std::vector<Bone>& bones, size_t bone, const Clip& clip) {
-	// the compiler's own local matrix (its inverse of the parent's world times the bone's), read back for the base
-	const int parent = bones[bone].parent;
-	const glm::mat4 local = parent >= 0
-	    ? multiplyMatrices (compilerInverse (worldOf (bones[static_cast<size_t> (parent)])), worldOf (bones[bone]))
-	    : worldOf (bones[bone]);
+    using TrackSamples = std::array<std::array<std::vector<float>, 3>, 3>;
+
+    // the head of a bone's track, and the values of the channels that have keys
+    TrackSamples beginBoneTrack (std::vector<uint8_t>& out, const Clip& clip, size_t bone) {
+	TrackSamples samples;
+
+	for (int channel = 0; channel < 3; channel++) {
+	    for (int component = 0; component < 3; component++) {
+		const auto& keys = clip.channels[bone][channel][component];
+
+		if (!keys.empty ()) {
+		    samples[channel][component] = bakeChannel (keys, clip);
+		}
+	    }
+	}
+
+	put<uint32_t> (out, clip.disabled[bone] ? 1 : 0);
+	put<uint32_t> (out, static_cast<uint32_t> (sampleCount (clip) * 36));
+
+	return samples;
+    }
+
+    // a clip that leaves a bone out holds it at local * pose, one that animates it adds the pose's translation and
+    // angles to the components it has no keys for. A bone at rest has a pose too, one that moves nothing
+    void writeBoneTrack (std::vector<uint8_t>& out, const std::vector<Bone>& bones, size_t bone, const Clip& clip) {
+	const glm::mat4 local = localOf (bones, bone);
 	const std::array<float, 3> localAngles = PuppetMath::eulerOf (local);
-	const glm::mat4& pose = *bones[bone].pose;
-	const glm::mat4 posedLocal = multiplyMatrices (localOf (bones, bone), pose);
+	const glm::mat4 pose = bones[bone].pose.value_or (glm::mat4 (1.0f));
+	const glm::mat4 posedLocal = multiplyMatrices (local, pose);
 	const std::array<float, 3> posedAngles = PuppetMath::eulerOf (posedLocal);
 	const std::array<float, 3> poseAngles = PuppetMath::eulerOf (pose);
 	const float base[2][3]
@@ -1955,41 +2303,21 @@ namespace {
 	    = { { pose[3].x, pose[3].y, pose[3].z }, { poseAngles[0], poseAngles[1], poseAngles[2] } };
 	const float held[2][3] = { { posedLocal[3].x, posedLocal[3].y, posedLocal[3].z },
 				   { posedAngles[0], posedAngles[1], posedAngles[2] } };
-	std::vector<float> samples[3][3];
-	bool keyed[3] = { false, false, false };
+	const auto samples = beginBoneTrack (out, clip, bone);
 
-	for (int channel = 0; channel < 3; channel++) {
-	    for (int component = 0; component < 3; component++) {
-		const auto& keys = clip.channels[bone][channel][component];
-
-		if (!keys.empty ()) {
-		    samples[channel][component] = bake (keys, clip.length, clip.loop);
-		    keyed[channel] = true;
-		}
-	    }
-	}
-
-	// in a channel with keys the compiler gives a component without any the default's x for c0 and c1 and its z for
-	// c2 (the compiler hands c1 the first component too); a channel without keys takes the default as it is
-	const auto fallback
-	    = [&keyed] (int channel, int component) { return keyed[channel] && component == 1 ? 0 : component; };
-
-	put<uint32_t> (out, clip.disabled[bone] ? 1 : 0);
-	put<uint32_t> (out, static_cast<uint32_t> ((clip.length + 1) * 36));
-
-	for (int frame = 0; frame <= clip.length; frame++) {
+	for (int frame = 0; frame < sampleCount (clip); frame++) {
 	    for (int channel = 0; channel < 3; channel++) {
 		for (int component = 0; component < 3; component++) {
 		    const auto& values = samples[channel][component];
 		    float value = 1.0f;
 
-		    if (!clip.animated[bone]) {
-			value = channel == 2 ? 1.0f : held[channel][component];
-		    } else if (channel == 2) {
+		    if (channel == 2) {
 			value = values.empty () ? 1.0f : values[frame];
+		    } else if (!clip.animated[bone]) {
+			value = held[channel][component];
 		    } else {
-			value = base[channel][component]
-			    + (values.empty () ? shift[channel][fallback (channel, component)] : values[frame]);
+			value
+			    = base[channel][component] + (values.empty () ? shift[channel][component] : values[frame]);
 		    }
 
 		    put<float> (out, value);
@@ -2000,94 +2328,74 @@ namespace {
 
     void writeBoneTracks (std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Clip& clip) {
 	for (size_t bone = 0; bone < bones.size (); bone++) {
-	    if (bones[bone].pose) {
-		writePosedBoneTrack (out, bones, bone, clip);
-		continue;
-	    }
-
-	    const Rest rest = restOf (bones, bone);
-	    const float base[3][3] = { { rest.origin.x, rest.origin.y, rest.origin.z },
-				       { rest.angles.x, rest.angles.y, rest.angles.z },
-				       { 0.0f, 0.0f, 0.0f } };
-	    std::vector<float> samples[3][3];
-	    bool channelKeyed[3] = { false, false, false };
-
-	    for (int channel = 0; channel < 3; channel++) {
-		for (int component = 0; component < 3; component++) {
-		    const auto& keys = clip.channels[bone][channel][component];
-
-		    if (!keys.empty ()) {
-			samples[channel][component] = bake (keys, clip.length, clip.loop);
-			channelKeyed[channel] = true;
-		    }
-		}
-	    }
-
-	    put<uint32_t> (out, clip.disabled[bone] ? 1 : 0);
-	    put<uint32_t> (out, static_cast<uint32_t> ((clip.length + 1) * 36));
-
-	    for (int frame = 0; frame <= clip.length; frame++) {
-		for (int channel = 0; channel < 3; channel++) {
-		    for (int component = 0; component < 3; component++) {
-			const auto& values = samples[channel][component];
-			float value = channel == 2 ? 1.0f : base[channel][component];
-
-			if (!values.empty ()) {
-			    value = channel == 2 ? values[frame] : base[channel][component] + values[frame];
-			} else if (channelKeyed[channel] && channel != 2) {
-			    // a channel with keys adds 0 for its other components (which turns a minus zero into a
-			    // zero)
-			    value = base[channel][component] + 0.0f;
-			}
-
-			put<float> (out, value);
-		    }
-		}
-	    }
+	    writeBoneTrack (out, bones, bone, clip);
 	}
     }
 
-    // alpha and priority offset tracks: a bone without keys takes its parent's samples, a root the default (1
-    // for alpha, 0)
-    void writeInheritedTracks (
-	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Clip& clip,
-	const std::vector<std::vector<Key>>& keys, float fallback
-    ) {
+    // the opacity (or depth offset) of every bone in a clip, times (plus) the one of its parent. Opacities from 0.99 on
+    // count as 1 and offsets below 1 as 0; nothing when no bone has any left, the file goes without the tracks then
+    std::vector<std::vector<float>> inheritedSamples (const std::vector<Bone>& bones, const Clip& clip, bool opacity) {
+	const auto& keys = opacity ? clip.alpha : clip.offset;
 	std::vector<std::vector<float>> samples (bones.size ());
-	std::vector<bool> done (bones.size (), false);
 	bool any = false;
 
-	for (const auto& list : keys) {
-	    any = any || !list.empty ();
+	for (size_t bone = 0; bone < bones.size (); bone++) {
+	    if (keys[bone].empty ()) {
+		samples[bone].assign (static_cast<size_t> (sampleCount (clip)), opacity ? bones[bone].poseAlpha : 0.0f);
+	    } else {
+		samples[bone] = bake (keys[bone], clip.length, clip.loop, false);
+	    }
+
+	    for (float& value : samples[bone]) {
+		if (opacity) {
+		    value = std::clamp (value, 0.0f, 1.0f);
+		    value = value >= 0.99f ? 1.0f : value;
+		    any = any || value < 1.0f;
+		} else {
+		    value = std::abs (value) < 1.0f ? 0.0f : value;
+		    any = any || value != 0.0f;
+		}
+	    }
 	}
 
 	if (!any) {
-	    out.push_back (0);
-	    return;
+	    return {};
 	}
 
-	const std::function<const std::vector<float>&(size_t)> resolve
-	    = [&] (size_t bone) -> const std::vector<float>& {
-	    if (!done[bone]) {
-		done[bone] = true;
-
-		if (!keys[bone].empty ()) {
-		    samples[bone] = bake (keys[bone], clip.length, clip.loop, false);
-		} else if (bones[bone].parent >= 0) {
-		    samples[bone] = resolve (static_cast<size_t> (bones[bone].parent));
-		} else {
-		    samples[bone].assign (static_cast<size_t> (clip.length) + 1, fallback);
-		}
+	for (size_t bone = 0; bone < bones.size (); bone++) {
+	    if (bones[bone].parent < 0) {
+		continue;
 	    }
 
-	    return samples[bone];
-	};
+	    const auto& above = samples[static_cast<size_t> (bones[bone].parent)];
 
-	out.push_back (1);
+	    for (size_t i = 0; i < samples[bone].size (); i++) {
+		samples[bone][i] = opacity ? above[i] * samples[bone][i] : above[i] + samples[bone][i];
+	    }
+	}
 
-	for (size_t bone = 0; bone < bones.size (); bone++) {
-	    const auto& values = resolve (bone);
+	return samples;
+    }
 
+    // once a clip fades a bone, the others have opacity tracks as well
+    bool anyFades (const std::vector<Bone>& bones, const std::vector<Clip>& clips) {
+	return std::ranges::any_of (clips, [&bones] (const Clip& clip) {
+	    return !inheritedSamples (bones, clip, true).empty ();
+	});
+    }
+
+    void writeInheritedTracks (
+	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Clip& clip, bool opacity, bool always
+    ) {
+	auto samples = inheritedSamples (bones, clip, opacity);
+
+	if (samples.empty () && always) {
+	    samples.assign (bones.size (), std::vector (static_cast<size_t> (sampleCount (clip)), 1.0f));
+	}
+
+	out.push_back (samples.empty () ? 0 : 1);
+
+	for (const auto& values : samples) {
 	    put<uint32_t> (out, 0);
 	    put<uint32_t> (out, static_cast<uint32_t> (values.size () * 4));
 
@@ -2110,7 +2418,7 @@ namespace {
 	    if (listed) {
 		for (size_t channel = 0; channel < 2; channel++) {
 		    for (size_t component = 0; component < 3; component++) {
-			samples[channel][component] = bake (track.keys[channel][component], clip.length, clip.loop);
+			samples[channel][component] = bakeChannel (track.keys[channel][component], clip);
 		    }
 		}
 	    }
@@ -2126,9 +2434,9 @@ namespace {
 	    };
 
 	    put<uint32_t> (out, listed && track.disabled ? 1 : 0);
-	    put<uint32_t> (out, static_cast<uint32_t> ((clip.length + 1) * 36));
+	    put<uint32_t> (out, static_cast<uint32_t> (sampleCount (clip) * 36));
 
-	    for (int frame = 0; frame <= clip.length; frame++) {
+	    for (int frame = 0; frame < sampleCount (clip); frame++) {
 		for (size_t channel = 0; channel < 2; channel++) {
 		    for (size_t component = 0; component < 3; component++) {
 			put<float> (
@@ -2160,18 +2468,74 @@ namespace {
 	}
     }
 
-    // MDLA0006: clips of baked per frame tracks (origin, angles, scale per bone and frame, `length + 1` frames); a
+    // version 7: a clip's typed blocks, here only type 3, the drawing each appearance group shows per sample
+    void writeSelections (std::vector<uint8_t>& out, const std::vector<PuppetAppearances::Selection>& selections) {
+	put<uint32_t> (out, selections.empty () ? 0u : 1u);
+
+	if (selections.empty ()) {
+	    return;
+	}
+
+	size_t bytes = sizeof (uint32_t);
+
+	for (const auto& selection : selections) {
+	    bytes += sizeof (uint32_t) + selection.options.size () * sizeof (uint16_t);
+	}
+
+	put<uint32_t> (out, 3);
+	put<uint32_t> (out, 1);
+	put<uint32_t> (out, static_cast<uint32_t> (bytes));
+	put<uint32_t> (out, static_cast<uint32_t> (selections.size ()));
+
+	for (const auto& selection : selections) {
+	    put<uint32_t> (out, selection.group);
+
+	    for (const uint16_t option : selection.options) {
+		put<uint16_t> (out, option);
+	    }
+	}
+    }
+
+    // a flag byte, then for every mesh its blend shape tracks
+    void writeMorphTracks (std::vector<uint8_t>& out, const Clip& clip, bool channelMesh) {
+	out.push_back (clip.morphs.empty () ? 0 : 1);
+
+	if (clip.morphs.empty ()) {
+	    return;
+	}
+
+	put<uint32_t> (out, 1);
+	put<float> (out, clip.morphScale);
+	put<uint16_t> (out, static_cast<uint16_t> (clip.morphs.size ()));
+
+	for (const auto& [shape, samples] : clip.morphs) {
+	    put<uint16_t> (out, shape);
+	    put<uint32_t> (out, static_cast<uint32_t> (samples.size () * 4));
+
+	    for (const float value : samples) {
+		put<float> (out, value);
+	    }
+	}
+
+	if (channelMesh) {
+	    put<uint32_t> (out, 0);
+	}
+    }
+
+    // MDLA0007: clips of baked per frame tracks (origin, angles, scale per bone and frame, `sampleCount` frames); a
     // keyed component adds to the rest value for origin and angles and stands for the scale
     void writeAnimations (
 	std::vector<uint8_t>& out, const std::vector<Bone>& bones, const Rig& rig, const std::vector<Clip>& clips,
 	bool sectionFollows, size_t channelCount = 0
     ) {
-	putText (out, "MDLA0006");
+	putText (out, "MDLA0007");
 
 	const size_t nextAt = out.size ();
 
 	put<uint32_t> (out, 0);
 	put<uint32_t> (out, static_cast<uint32_t> (clips.size ()));
+
+	const bool fades = anyFades (bones, clips);
 
 	for (const auto& clip : clips) {
 	    put<uint32_t> (out, static_cast<uint32_t> (clip.id));
@@ -2180,7 +2544,8 @@ namespace {
 	    putText (out, clip.mode);
 	    put<float> (out, clip.fps);
 	    put<uint32_t> (out, static_cast<uint32_t> (clip.length));
-	    put<uint32_t> (out, 0);
+	    // 4: a looping clip, `length` samples instead of `length + 1`
+	    put<uint32_t> (out, clip.loop ? 4u : 0u);
 	    put<uint32_t> (out, static_cast<uint32_t> (bones.size ()));
 
 	    writeBoneTracks (out, bones, clip);
@@ -2203,15 +2568,15 @@ namespace {
 		}
 	    }
 
-	    writeInheritedTracks (out, bones, clip, clip.alpha, 1.0f);
+	    writeInheritedTracks (out, bones, clip, true, fades);
 
-	    out.push_back (0);
+	    writeMorphTracks (out, clip, channelCount > 0);
 
 	    for (int i = 0; i < 24; i++) {
 		out.push_back (0);
 	    }
 
-	    writeInheritedTracks (out, bones, clip, clip.offset, 0.0f);
+	    writeInheritedTracks (out, bones, clip, false, false);
 
 	    put<uint32_t> (out, static_cast<uint32_t> (clip.events.size ()));
 
@@ -2219,6 +2584,13 @@ namespace {
 		put<float> (out, time);
 		putText (out, text);
 	    }
+
+	    writeSelections (out, clip.selections);
+	}
+
+	// version 7: state machines, blend parameters and blend animations, none here
+	for (int list = 0; list < 3; list++) {
+	    put<uint32_t> (out, 0);
 	}
 
 	if (!sectionFollows) {
@@ -2261,55 +2633,231 @@ namespace {
 	uint64_t id = 0;
 	std::string name;
 	std::vector<std::tuple<size_t, Vec3, float>> vertices;
+	// `settings`: the shape fades with the distance to a bone (1) or to its axis (2)
+	uint32_t bone = 0;
+	uint32_t mode = 0;
+	float start = -1.0f;
+	float end = 0.0f;
     };
 
-    // Blend shapes: only those with `scriptaccess` are written (the compiler also takes shapes an expression uses,
-    // which is not supported). A vertex of a shape needs `id`, `offset` and `alpha`
-    std::vector<Shape> readShapes (const json& list, const std::map<int, uint16_t>& slot) {
+    // the longest offset, at least 1: what the written offsets are divided by
+    float morphScaleOf (const std::vector<Shape>& shapes) {
+	float scale = 1.0f;
+
+	for (const auto& shape : shapes) {
+	    for (const auto& vertex : shape.vertices) {
+		scale = std::max (scale, length (std::get<1> (vertex)));
+	    }
+	}
+
+	return scale;
+    }
+
+    // `expressions`: which shapes a value of the expression shows. The compiler only looks at x
+    struct Expression {
+	uint64_t id = 0;
+	std::map<std::pair<int, int>, std::map<uint64_t, float>> cells;
+    };
+
+    std::vector<Expression> readExpressions (const json& list) {
+	std::vector<Expression> expressions;
+
+	if (!list.is_array ()) {
+	    return expressions;
+	}
+
+	for (const auto& entry : list) {
+	    if (!entry.is_object () || !hasInteger (entry, "id") || !member (entry, "blendshapematrix").is_array ()) {
+		continue;
+	    }
+
+	    Expression expression;
+
+	    expression.id = entry["id"].get<uint64_t> ();
+
+	    for (const auto& cell : member (entry, "blendshapematrix")) {
+		const std::pair place { numberField<int16_t> (cell, "x", 0), numberField<int16_t> (cell, "y", 0) };
+		const json& shown = member (cell, "blendshapes");
+
+		if (!shown.is_object ()) {
+		    continue;
+		}
+
+		for (const auto& [shape, weight] : shown.items ()) {
+		    if (weight.is_number () && weight.get<float> () > 0.001f) {
+			expression.cells[place][std::strtoull (shape.c_str (), nullptr, 10)]
+			    = std::min (weight.get<float> (), 1.0f);
+		    }
+		}
+	    }
+
+	    if (!expression.cells.empty ()) {
+		expressions.push_back (std::move (expression));
+	    }
+	}
+
+	return expressions;
+    }
+
+    bool usedBy (const std::vector<Expression>& expressions, uint64_t shape) {
+	return std::ranges::any_of (expressions, [shape] (const Expression& expression) {
+	    return std::ranges::any_of (expression.cells, [shape] (const auto& cell) {
+		return cell.second.contains (shape);
+	    });
+	});
+    }
+
+    // how much a sample shows the column `x`: one between two columns shows both
+    float columnWeight (float value, int x) {
+	const float part = std::fmod (value, 1.0f);
+
+	if (x == static_cast<int> (std::floor (value))) {
+	    return 1.0f - part;
+	}
+
+	return x == static_cast<int> (std::ceil (value)) ? part : 0.0f;
+    }
+
+    void bakeExpression (const Expression& expression, const json& keys, const std::vector<Shape>& shapes, Clip& clip) {
+	const std::vector<float> values
+	    = bake (keys.is_array () ? readKeys (keys) : std::vector<Key> {}, clip.length, clip.loop, false);
+
+	for (const auto& [place, shown] : expression.cells) {
+	    for (const auto& [id, weight] : shown) {
+		const auto found = std::ranges::find (shapes, id, &Shape::id);
+
+		if (found == shapes.end ()) {
+		    continue;
+		}
+
+		auto& samples = clip.morphs[static_cast<uint16_t> (found - shapes.begin ())];
+		const bool first = samples.empty ();
+
+		samples.resize (values.size ());
+
+		for (size_t i = 0; i < values.size (); i++) {
+		    const float shows = columnWeight (values[i], place.first) * weight;
+
+		    samples[i] = first ? shows : std::max (samples[i], shows);
+		}
+	    }
+	}
+    }
+
+    // `expressionchannels` of an animation: the value of each expression over time, written as weights of its shapes
+    void bakeExpressions (
+	const json& channels, const std::vector<Expression>& expressions, const std::vector<Shape>& shapes, Clip& clip
+    ) {
+	if (!channels.is_array ()) {
+	    return;
+	}
+
+	for (const auto& channel : channels) {
+	    const auto expression = std::ranges::find_if (expressions, [&channel] (const Expression& one) {
+		return hasInteger (channel, "id") && one.id == channel["id"].get<uint64_t> ();
+	    });
+
+	    if (expression != expressions.end ()) {
+		bakeExpression (*expression, member (channel, "animation"), shapes, clip);
+	    }
+	}
+
+	clip.morphScale = morphScaleOf (shapes);
+	std::erase_if (clip.morphs, [] (const auto& track) {
+	    return std::ranges::none_of (track.second, [] (float value) { return value > 0.001f; });
+	});
+    }
+
+    void readShapeSettings (const json& settings, const std::vector<Bone>& bones, Shape& shape) {
+	if (!settings.is_object () || !member (settings, "modifierbone").is_string ()) {
+	    return;
+	}
+
+	const int64_t id = std::strtoll (settings["modifierbone"].get<std::string> ().c_str (), nullptr, 10);
+
+	for (size_t k = 0; k < bones.size (); k++) {
+	    if (bones[k].hasId && bones[k].id == id) {
+		shape.bone = static_cast<uint32_t> (k);
+		shape.mode = member (settings, "modifiermode") == "axis" ? 2 : 1;
+	    }
+	}
+
+	if (shape.mode != 0) {
+	    shape.start = numberField<float> (settings, "modifierstartdistance", shape.start);
+	    shape.end = numberField<float> (settings, "modifierenddistance", shape.end);
+	}
+    }
+
+    // what a blend shape does to one vertex; an entry without `id`, `offset` or `alpha` counts for nothing
+    std::optional<std::tuple<size_t, Vec3, float>>
+    readShapeVertex (const json& vertex, const std::map<int, uint16_t>& slot) {
+	checkKeys (vertex, { "id", "offset", "alpha" }, "a blend shape vertex");
+
+	if (!hasInteger (vertex, "id") || !hasString (vertex, "offset") || !hasNumber (vertex, "alpha")) {
+	    return std::nullopt;
+	}
+
+	const auto found = slot.find (vertex["id"].get<int> ());
+
+	if (found == slot.end ()) {
+	    refuse ("a blend shape names a vertex id that does not exist");
+	}
+
+	return std::tuple { size_t { found->second }, vec3 (vertex, "offset"), vertex["alpha"].get<float> () };
+    }
+
+    // Blend shapes: the ones with `scriptaccess` or used by an expression say which vertices move, every shape that
+    // has one of those is written with what it does to them
+    std::vector<Shape> readShapes (
+	const json& list, const std::map<int, uint16_t>& slot, const std::vector<Expression>& expressions,
+	const std::vector<Bone>& bones
+    ) {
 	if (!list.is_array ()) {
 	    refuse ("blendshapes has to be a list");
 	}
 
 	std::vector<Shape> shapes;
+	std::set<size_t> moved;
 
 	for (const auto& entry : list) {
 	    checkKeys (entry, { "id", "name", "scriptaccess", "vertices", "settings", "alpha" }, "a blend shape");
-
-	    if (!entry.value ("scriptaccess", false)) {
-		continue;
-	    }
 
 	    Shape shape;
 
 	    shape.id = entry.value ("id", 0ull);
 	    shape.name = entry.value ("name", std::string ());
+	    readShapeSettings (member (entry, "settings"), bones, shape);
 
 	    for (const auto& vertex : entry.value ("vertices", json::array ())) {
-		checkKeys (vertex, { "id", "offset", "alpha" }, "a blend shape vertex");
-
-		if (!vertex.contains ("id") || !vertex.contains ("offset") || !vertex.contains ("alpha")) {
-		    refuse ("a blend shape vertex needs id, offset and alpha");
-		}
-
-		const auto found = slot.find (vertex["id"].get<int> ());
-
-		if (found == slot.end ()) {
-		    refuse ("a blend shape names a vertex id that does not exist");
-		}
-
-		const Vec3 offset = vec3 (vertex, "offset");
-
-		if (length (offset) > 0.001f) {
-		    shape.vertices.emplace_back (found->second, offset, vertex["alpha"].get<float> ());
+		if (const auto read = readShapeVertex (vertex, slot)) {
+		    shape.vertices.push_back (*read);
 		}
 	    }
 
-	    if (!shape.vertices.empty ()) {
-		shapes.push_back (std::move (shape));
+	    const bool used = boolField (entry, "scriptaccess") || usedBy (expressions, shape.id);
+
+	    for (const auto& [vertex, offset, alpha] : shape.vertices) {
+		if (used && (length (offset) > 0.001f || alpha < 0.99f)) {
+		    moved.insert (vertex);
+		}
 	    }
+
+	    shapes.push_back (std::move (shape));
 	}
 
+	for (Shape& shape : shapes) {
+	    std::erase_if (shape.vertices, [&moved] (const auto& vertex) {
+		return !moved.contains (std::get<0> (vertex));
+	    });
+	}
+
+	std::erase_if (shapes, [] (const Shape& shape) { return shape.vertices.empty (); });
+
 	return shapes;
+    }
+
+    bool fadesWithBones (const std::vector<Shape>& shapes) {
+	return std::ranges::any_of (shapes, [] (const Shape& shape) { return shape.mode != 0; });
     }
 
     // MDMP0001: u16 shapes, f32 scale (the longest offset), u32 slots, per shape u64 id, name, the int16 offsets of
@@ -2317,7 +2865,7 @@ namespace {
     // elsewhere)
     void writeMorphs (
 	std::vector<uint8_t>& out, const std::vector<Shape>& shapes, const std::vector<uint32_t>& morphSlot,
-	size_t slots, bool sectionFollows
+	size_t slots, bool channelMesh, bool sectionFollows
     ) {
 	putText (out, "MDMP0001");
 
@@ -2326,13 +2874,8 @@ namespace {
 	put<uint32_t> (out, 0);
 	put<uint16_t> (out, static_cast<uint16_t> (shapes.size ()));
 
-	float scale = 0.0f;
-
-	for (const auto& shape : shapes) {
-	    for (const auto& vertex : shape.vertices) {
-		scale = std::max (scale, length (std::get<1> (vertex)));
-	    }
-	}
+	const bool faded = fadesWithBones (shapes);
+	const float scale = morphScaleOf (shapes);
 
 	put<float> (out, scale);
 	put<uint32_t> (out, static_cast<uint32_t> (slots));
@@ -2361,6 +2904,18 @@ namespace {
 	    for (const uint16_t alpha : alphas) {
 		put<uint16_t> (out, alpha);
 	    }
+
+	    if (faded) {
+		put<uint32_t> (out, shape.bone);
+		put<uint32_t> (out, shape.mode);
+		put<float> (out, shape.start);
+		put<float> (out, shape.end);
+	    }
+	}
+
+	// the channel mesh has a list of its own
+	if (channelMesh) {
+	    put<uint16_t> (out, 0);
 	}
 
 	if (!sectionFollows) {
@@ -2426,6 +2981,13 @@ namespace {
 
     std::optional<float>
     exactDepth (const std::vector<DepthSample>& samples, const float x, const float y, const float topScale) {
+	// WE 2.9: a sample exactly at the vertex first, then the first within 0.001
+	for (const auto& sample : samples) {
+	    if (sample[0] == x && sample[1] == y) {
+		return topScale * sample[2];
+	    }
+	}
+
 	for (const auto& sample : samples) {
 	    if (std::fabs (sample[0] - x) < 0.001f && std::fabs (sample[1] - y) < 0.001f) {
 		return topScale * sample[2];
@@ -2435,20 +2997,32 @@ namespace {
 	return std::nullopt;
     }
 
+    // the three nearest samples (WE 2.9 keeps them sorted, a later sample at the same distance stays behind), each with
+    // a depth of 0 or more weighted by its distance over their summed distance
     float blendedDepth (const std::vector<DepthSample>& samples, const float x, const float y) {
-	float distance[3] = { 3.4e38f, 3.4e38f, 3.4e38f };
+	float distance[3] = { std::numeric_limits<float>::max (), std::numeric_limits<float>::max (),
+			      std::numeric_limits<float>::max () };
 	const DepthSample* slot[3] = { nullptr, nullptr, nullptr };
 
 	for (const auto& sample : samples) {
 	    const float d2 = (sample[0] - x) * (sample[0] - x) + (sample[1] - y) * (sample[1] - y);
+	    int at = 0;
 
-	    for (int j = 0; j < 3; j++) {
-		if (distance[j] > d2) {
-		    distance[j] = d2;
-		    slot[j] = &sample;
-		    break;
-		}
+	    while (at < 3 && !(distance[at] > d2)) {
+		at++;
 	    }
+
+	    if (at == 3) {
+		continue;
+	    }
+
+	    for (int j = 2; j > at; j--) {
+		distance[j] = distance[j - 1];
+		slot[j] = slot[j - 1];
+	    }
+
+	    distance[at] = d2;
+	    slot[at] = &sample;
 	}
 
 	float lengths[3] = { 0, 0, 0 };
@@ -2458,17 +3032,15 @@ namespace {
 	    if (slot[j] != nullptr && (*slot[j])[2] >= 0.0f) {
 		lengths[j]
 		    = std::sqrt (((*slot[j])[0] - x) * ((*slot[j])[0] - x) + ((*slot[j])[1] - y) * ((*slot[j])[1] - y));
-		total += lengths[j];
+		total = j == 2 ? lengths[j] + total : total + lengths[j];
 	    }
 	}
 
 	float z = 0.0f;
 
-	if (total > 0.0f) {
-	    for (int j = 0; j < 3; j++) {
-		if (slot[j] != nullptr && (*slot[j])[2] >= 0.0f) {
-		    z += lengths[j] / total * (*slot[j])[2];
-		}
+	for (int j = 0; j < 3; j++) {
+	    if (slot[j] != nullptr && (*slot[j])[2] >= 0.0f) {
+		z = lengths[j] / total * (*slot[j])[2] + z;
 	    }
 	}
 
@@ -2501,17 +3073,71 @@ namespace {
 	}
     }
 
+    float triangleDistance (const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
+
+    // which drawing of a mesh group a weight sample was painted on: what it names, else that of the nearest face
+    PuppetAppearances::Owner sampleOwner (
+	const json& entry, const std::array<float, 3>& position, const PuppetAppearances::Groups& groups,
+	const std::vector<Vertex>& vertices, const json& faces
+    ) {
+	const auto idIn = [&entry] (const char* key) {
+	    return hasInteger (entry, key) ? entry[key].get<uint64_t> () : uint64_t { 0 };
+	};
+
+	for (size_t place = 0; place < groups.list.size (); place++) {
+	    const auto& group = groups.list[place];
+
+	    for (size_t option = 0; group.mesh && group.id == idIn ("group") && option < group.options.size ();
+		 option++) {
+		if (group.options[option].id == idIn ("appearance")) {
+		    return { static_cast<int> (place), static_cast<int> (option) };
+		}
+	    }
+	}
+
+	PuppetAppearances::Owner owner;
+
+	if (!groups.hasMeshGroup ()) {
+	    return owner;
+	}
+
+	const Vec3 point { position[0], position[1], 0.0f };
+	float nearest = std::numeric_limits<float>::max ();
+
+	for (const auto& face : faces) {
+	    std::array<Vec3, 3> corners;
+
+	    for (size_t corner = 0; corner < 3; corner++) {
+		const Vertex& vertex = vertices[face[corner].get<size_t> ()];
+
+		corners[corner] = vertex.unmoved.value_or (vertex.position);
+	    }
+
+	    if (const float away = triangleDistance (point, corners[0], corners[1], corners[2]); nearest > away) {
+		nearest = away;
+		owner = vertices[face[0].get<size_t> ()].owner;
+
+		if (away == 0.0f) {
+		    break;
+		}
+	    }
+	}
+
+	return owner.option < 0 ? PuppetAppearances::Owner {} : owner;
+    }
+
     // `weights` samples {indices, localpos, weights}: every vertex takes the nearest sample's bone ids (mapped to bone
     // positions) and weights as they are
     bool applyWeights (
 	const json& puppet, std::vector<Vertex>& vertices, const std::map<int, uint32_t>& positionOfId,
-	std::vector<bool>& skinned
+	std::vector<bool>& skinned, const PuppetAppearances::Groups& groups, const json& faces
     ) {
 	if (!puppet.contains ("weights") || !puppet["weights"].is_array ()) {
 	    return false;
 	}
 
 	struct Sample {
+	    PuppetAppearances::Owner owner;
 	    std::array<float, 3> position;
 	    std::array<uint32_t, 4> indices;
 	    std::array<float, 4> weights;
@@ -2539,6 +3165,7 @@ namespace {
 		sample.weights[k] = weights[k];
 	    }
 
+	    sample.owner = sampleOwner (entry, sample.position, groups, vertices, faces);
 	    samples.push_back (sample);
 	}
 
@@ -2546,20 +3173,41 @@ namespace {
 	    return false;
 	}
 
-	std::vector<std::array<float, 3>> positions;
+	// a drawing with its own mesh takes its own samples only
+	struct Pool {
+	    std::vector<std::array<float, 3>> positions;
+	    std::vector<size_t> samples;
+	    std::optional<NearestSample> nearest;
+	};
 
-	positions.reserve (samples.size ());
-	for (const Sample& sample : samples) {
-	    positions.push_back (sample.position);
+	std::map<std::pair<int, int>, Pool> pools;
+	const auto poolOf = [] (const PuppetAppearances::Owner& owner) {
+	    return owner.option < 0 ? std::pair { -1, -1 } : std::pair { owner.group, owner.option };
+	};
+
+	for (size_t i = 0; i < samples.size (); i++) {
+	    Pool& pool = pools[poolOf (samples[i].owner)];
+
+	    pool.positions.push_back (samples[i].position);
+	    pool.samples.push_back (i);
 	}
 
-	const NearestSample nearestSample (positions);
+	for (auto& [owner, pool] : pools) {
+	    pool.nearest.emplace (pool.positions);
+	}
 
 	for (auto& vertex : vertices) {
-	    const size_t best = nearestSample.nearest (vertex.position.x, vertex.position.y, vertex.position.z);
+	    const auto pool = pools.find (poolOf (vertex.owner));
 
-	    vertex.indices = samples[best].indices;
-	    vertex.weights = samples[best].weights;
+	    if (pool == pools.end ()) {
+		continue;
+	    }
+
+	    const Vec3 at = vertex.unmoved.value_or (vertex.position);
+	    const Sample& best = samples[pool->second.samples[pool->second.nearest->nearest (at.x, at.y, at.z)]];
+
+	    vertex.indices = best.indices;
+	    vertex.weights = best.weights;
 
 	    for (int k = 0; k < 4; k++) {
 		if (vertex.weights[k] > 0.0f) {
@@ -2590,15 +3238,17 @@ namespace {
     };
 
     const json& checkedPuppet (const json& source, bool& automatic) {
-	if (!source.is_object () || source.value ("version", std::string ()) != "PUED0002") {
-	    refuse ("the source has to be a PUED0002 file");
+	const std::string version = source.is_object () ? source.value ("version", std::string ()) : std::string ();
+
+	if (version != "PUED0003" && version != "PUED0002") {
+	    refuse ("the source has to be a PUED0003 file");
 	}
 
 	// `editor` (picture size, reference size) is what the editor adds for itself
 	checkKeys (
 	    source,
 	    { "version", "puppet", "skinning", "animations", "materialbasedirectory", "materialdirectory", "editor",
-	      "texturechannels" },
+	      "texturechannels", "poses" },
 	    "the source"
 	);
 
@@ -2610,35 +3260,51 @@ namespace {
 
 	const json& puppet = *puppetFound;
 
-	automatic = !puppet.contains ("vertices") && !puppet.contains ("faces");
-
-	if (!automatic && (!puppet.contains ("vertices") || !puppet.contains ("faces"))) {
-	    refuse ("give vertices and faces, or neither for an automatic mesh");
-	}
+	// like WE: missing or empty vertices or faces make the mesh automatic, whatever the other list holds
+	automatic = listField (puppet, "vertices").empty () || listField (puppet, "faces").empty ();
 
 	checkKeys (
 	    puppet,
-	    { "texture",     "material",           "bones",          "vertices",      "faces",         "facepriorities",
-	      "blendshapes", "controllers",        "iksets",         "subdivision",   "padding",       "holes",
-	      "extrusion",   "extrusionsmoothing", "extrusionscale", "depth",         "weights",       "contours",
-	      "expressions", "clippingmasks",      "referencepose",  "vertexislands", "vertexuniqueid" },
+	    { "texture",
+	      "material",
+	      "bones",
+	      "vertices",
+	      "faces",
+	      "facepriorities",
+	      "blendshapes",
+	      "controllers",
+	      "iksets",
+	      "subdivision",
+	      "padding",
+	      "holes",
+	      "extrusion",
+	      "extrusionsmoothing",
+	      "extrusionscale",
+	      "depth",
+	      "weights",
+	      "contours",
+	      "expressions",
+	      "clippingmasks",
+	      "referencepose",
+	      "vertexislands",
+	      "vertexuniqueid",
+	      "incompletevertices",
+	      "incompletefaces",
+	      "spliceedges",
+	      "duplicatedvertices",
+	      "virtualshadowgeometry",
+	      "appearancegroups",
+	      "weightislandhints" },
 	    "the puppet"
 	);
 
-	// the editor writes these with nothing in them for a puppet without clipping masks or expressions; anything
-	// they hold is not understood yet
-	for (const char* name : { "contours", "expressions" }) {
-	    if (puppet.contains (name) && !puppet[name].is_null ()
-		&& !(puppet[name].is_array () && puppet[name].empty ())) {
-		refuse (std::string ("'") + name + "' with content in the puppet is not supported yet");
-	    }
+	if (const json& contours = member (puppet, "contours"); !contours.empty ()) {
+	    refuse ("'contours' with content in the puppet is not supported yet");
 	}
 
-	if (puppet.contains ("vertexislands") && puppet["vertexislands"].is_array ()) {
-	    for (const auto& island : puppet["vertexislands"]) {
-		if (!island.is_object ()) {
-		    refuse ("a vertex island is an object");
-		}
+	for (const auto& island : listField (puppet, "vertexislands")) {
+	    if (!island.is_object ()) {
+		refuse ("a vertex island is an object");
 	    }
 	}
 
@@ -2656,7 +3322,8 @@ namespace {
     // `puppet.referencepose`: {id, alpha, transform} per bone that is not at rest, `transform` the 16 numbers of the
     // matrix as the file stores it (row by row for row vectors). The bone's matrix in the file becomes its local one
     // times the pose, the vertices follow the posed bones, and the file keeps the bind pose in an MDLE section. `alpha`
-    // is not in the file. Returns whether an entry named a bone (an unknown id leaves the file as it was)
+    // only gets there through the clips. Returns whether an entry named a bone (an unknown id leaves the file as it
+    // was)
     bool applyReferencePose (const json& puppet, std::vector<Bone>& bones) {
 	if (!puppet.contains ("referencepose") || !puppet["referencepose"].is_array ()
 	    || puppet["referencepose"].empty ()) {
@@ -2682,6 +3349,7 @@ namespace {
 	    for (auto& bone : bones) {
 		if ((bone.hasId ? bone.id : 0) == entry["id"].get<int> ()) {
 		    bone.pose = pose;
+		    bone.poseAlpha = hasNumber (entry, "alpha") ? entry["alpha"].get<float> () : 1.0f;
 		    found = true;
 		}
 	    }
@@ -2693,8 +3361,9 @@ namespace {
     glm::mat4 localOf (const std::vector<Bone>& bones, size_t index) {
 	const int parent = bones[index].parent;
 
-	return parent >= 0 ? glm::inverse (worldOf (bones[static_cast<size_t> (parent)])) * worldOf (bones[index])
-			   : worldOf (bones[index]);
+	return parent >= 0
+	    ? multiplyMatrices (compilerInverse (worldOf (bones[static_cast<size_t> (parent)])), worldOf (bones[index]))
+	    : worldOf (bones[index]);
     }
 
     std::vector<glm::mat4> skinWorldsOf (const std::vector<Bone>& bones, bool posed) {
@@ -2738,28 +3407,68 @@ namespace {
 	return worlds;
     }
 
-    // the automatic mesh: the vertices are the triangles' corners in first seen order, position (x - w / 2, y - h / 2)
-    // and uv (x / w, 1 - y / h) in the compiler's flipped plane (checked bit for bit against the real compiler)
-    void addAutomaticVertices (const json& puppet, const PuppetPicture* picture, MeshBuild& build) {
-	if (picture == nullptr || picture->alpha == nullptr || picture->width <= 0 || picture->height <= 0) {
-	    refuse ("an automatic mesh needs the picture");
+    // where the picture's bottom left corner lies from the puppet's middle: `editor.textureorigin` keeps the geometry
+    // in place when the sheet grew
+    std::array<float, 2> sheetMiddle (const json& source, const PuppetPicture& picture) {
+	std::array<float, 2> middle { static_cast<float> (picture.width) * 0.5f,
+				      static_cast<float> (picture.height) * 0.5f };
+	const json& editor = member (source, "editor");
+
+	if (source["puppet"].contains ("appearancegroups") && hasString (editor, "textureorigin")) {
+	    std::istringstream in (editor["textureorigin"].get<std::string> ());
+	    float x = 0.0f, y = 0.0f;
+
+	    if (in >> x >> y && std::isfinite (x) && std::isfinite (y)) {
+		middle = { -x, static_cast<float> (picture.height) - y };
+	    }
 	}
 
+	return middle;
+    }
+
+    void moveToReference (Vertex& vertex, const PuppetAppearances::Groups& groups) {
+	if (groups.hasMeshGroup ()) {
+	    const auto [x, y] = groups.moveOf (vertex.owner);
+
+	    vertex.position.x += x;
+	    vertex.position.y += y;
+	    vertex.unmoved = Vec3 { vertex.position.x - x, vertex.position.y - y, vertex.position.z };
+	}
+    }
+
+    AutoMeshOptions meshOptionsOf (const json& puppet) {
 	AutoMeshOptions options;
 
 	options.subdivision = puppet.value ("subdivision", 0);
 	options.padding = puppet.value ("padding", 0);
 	options.holes = boolField (puppet, "holes", true);
 
-	const auto triangles = autoMeshTriangles (picture->alpha, picture->width, picture->height, options);
-	std::map<std::pair<float, float>, uint16_t> seen;
+	return options;
+    }
+
+    // the automatic mesh: the vertices are the triangles' corners in first seen order, position (x - w / 2, y - h / 2)
+    // and uv (x / w, 1 - y / h) in the compiler's flipped plane (checked bit for bit against the real compiler)
+    void addAutomaticVertices (
+	const json& source, const PuppetPicture* picture, const PuppetAppearances::Groups& groups,
+	const PuppetAppearances::Sheet& sheet, MeshBuild& build
+    ) {
+	const json& puppet = source["puppet"];
+
+	if (picture == nullptr || picture->alpha == nullptr || picture->width <= 0 || picture->height <= 0) {
+	    refuse ("an automatic mesh needs the picture");
+	}
+
+	const auto triangles = PuppetAppearances::automaticMesh (*picture, meshOptionsOf (puppet), groups, sheet);
+	const auto [middleX, middleY] = sheetMiddle (source, *picture);
+	std::map<std::tuple<float, float, int, int>, uint16_t> seen;
 	const auto w = static_cast<float> (picture->width), h = static_cast<float> (picture->height);
 
-	for (const auto& triangle : triangles) {
+	for (const auto& [points, owner] : triangles) {
 	    json face = json::array ();
 
 	    for (int corner = 0; corner < 3; corner++) {
-		const std::pair<float, float> key { triangle[corner * 2], triangle[corner * 2 + 1] };
+		const float x = points[corner * 2], y = points[corner * 2 + 1];
+		const std::tuple key { x, y, owner.group, owner.option };
 		auto found = seen.find (key);
 
 		if (found == seen.end ()) {
@@ -2769,11 +3478,13 @@ namespace {
 
 		    Vertex vertex;
 
-		    vertex.position = { key.first - w / 2.0f, key.second - h / 2.0f, 0.0f };
-		    vertex.base = { key.first, key.second, 0.0f };
-		    vertex.u = key.first / w;
-		    vertex.v = 1.0f - key.second / h;
+		    vertex.position = { x - middleX, y - middleY, 0.0f };
+		    vertex.base = { x, y, 0.0f };
+		    vertex.u = x / w;
+		    vertex.v = 1.0f - y / h;
 		    vertex.tangentV = vertex.v;
+		    vertex.owner = owner;
+		    moveToReference (vertex, groups);
 		    found = seen.emplace (key, static_cast<uint16_t> (build.vertices.size ())).first;
 		    build.slot[static_cast<int> (build.vertices.size ())] //-V1029
 			= static_cast<uint16_t> (build.vertices.size ());
@@ -2787,87 +3498,183 @@ namespace {
 	}
 
 	if (build.automaticFaces.empty ()) {
-	    refuse ("the picture has no pixel with an alpha above 8");
+	    refuse ("the picture has no pixel with an alpha of 8 or more");
 	}
     }
 
-    // a skinned vertex goes through each bone it has weight on: the inverse of the
-    // bone's world matrix, the inverse times the world again without its translation, the world matrix, weighted
-    // and added; not the identity in float, a bone turned about more than z shows it in the last bits of the
-    // position (the tangents see the original one)
+    // per bone what WE 2.9 skins a hand made vertex with: the inverse of the bind world, the turn of (that inverse
+    // times the posed world) without its move, the bind world and the move from the bind origin to the posed one
     struct SkinRest {
 	glm::mat4 inverse;
-	glm::mat4 rest;
+	glm::mat4 turn;
+	glm::mat4 bind;
+	glm::mat4 move;
     };
 
-    std::vector<SkinRest> skinRestsOf (const std::vector<glm::mat4>& skinWorlds) {
+    std::vector<SkinRest> skinRestsOf (const std::vector<glm::mat4>& skinWorlds, const std::vector<glm::mat4>& posed) {
 	std::vector<SkinRest> rests;
 
-	rests.reserve (skinWorlds.size ());
+	for (size_t i = 0; i < skinWorlds.size (); i++) {
+	    SkinRest bone { compilerInverse (skinWorlds[i]), {}, skinWorlds[i], glm::mat4 (1.0f) };
 
-	for (const glm::mat4& world : skinWorlds) {
-	    SkinRest bone { compilerInverse (world), {} };
-
-	    bone.rest = multiplyMatrices (bone.inverse, world);
-	    bone.rest[3] = glm::vec4 (0.0f, 0.0f, 0.0f, 1.0f);
+	    bone.turn = multiplyMatrices (bone.inverse, posed[i]);
+	    bone.turn[3] = glm::vec4 (0.0f, 0.0f, 0.0f, 1.0f);
+	    bone.move[3] = glm::vec4 (
+		posed[i][3][0] - skinWorlds[i][3][0], posed[i][3][1] - skinWorlds[i][3][1],
+		posed[i][3][2] - skinWorlds[i][3][2], 1.0f
+	    );
 	    rests.push_back (bone);
 	}
 
 	return rests;
     }
 
-    void writeSkinnedPosition (
-	Vertex& vertex, const std::vector<SkinRest>& skinRests, const std::vector<glm::mat4>& posedWorlds
-    ) {
-	Vec3 sum { 0.0f, 0.0f, 0.0f };
-	float total = 0.0f;
+    struct PoseWeights {
+	std::array<uint32_t, 4> indices {};
+	std::array<float, 4> weights {};
+    };
 
-	for (int k = 0; k < 4; k++) {
-	    if (vertex.weights[k] > 0.0f) {
-		total = total + vertex.weights[k];
+    // the weights a vertex is posed with (the written ones stay): only the bones of its piece's set, made to add up
+    // to 1 ((w1 + w0) + w2 + w3; nothing when that is within the epsilon); a corner left without weight takes the
+    // first corner of its face that has some, face after face until a pass changes nothing; one still without takes
+    // its piece's bone when that piece went to its nearest bone, else its own weights again
+    std::vector<PoseWeights> poseWeights (
+	const std::vector<Vertex>& vertices, const std::vector<std::array<uint16_t, 3>>& faces,
+	const std::vector<int>& piece, const std::vector<int>& pieceBone,
+	const std::vector<std::set<uint32_t>>& pieceSets, const std::vector<bool>& nearestOwned
+    ) {
+	const float epsilon = std::numeric_limits<float>::epsilon ();
+	std::vector<PoseWeights> pose (vertices.size ());
+	const auto sumOf = [] (const std::array<float, 4>& w) { return ((w[1] + w[0]) + w[2]) + w[3]; };
+
+	for (size_t v = 0; v < vertices.size (); v++) {
+	    auto& [indices, weights] = pose[v];
+	    const auto& set = pieceSets[static_cast<size_t> (piece[v])];
+
+	    indices = vertices[v].indices;
+	    weights = vertices[v].weights;
+
+	    for (size_t k = 0; k < 4; k++) {
+		if (!set.contains (indices[k])) {
+		    weights[k] = 0.0f;
+		}
+	    }
+
+	    if (const float sum = sumOf (weights); sum != 1.0f) {
+		for (float& weight : weights) {
+		    weight = sum <= epsilon ? 0.0f : weight / sum;
+		}
 	    }
 	}
 
-	for (int k = 0; k < 4; k++) {
-	    if (!(vertex.weights[k] > 0.0f)) {
+	for (bool changed = true; changed;) {
+	    changed = false;
+
+	    for (const auto& face : faces) {
+		int from = -1;
+		std::array<uint16_t, 3> empty {};
+		size_t count = 0;
+
+		for (const uint16_t corner : face) {
+		    if (sumOf (pose[corner].weights) > epsilon) {
+			if (from < 0) {
+			    from = corner;
+			}
+		    } else {
+			empty[count++] = corner;
+		    }
+		}
+
+		if (from >= 0 && count > 0) {
+		    changed = true;
+
+		    for (size_t k = 0; k < count; k++) {
+			pose[empty[k]] = pose[static_cast<size_t> (from)];
+		    }
+		}
+	    }
+	}
+
+	for (size_t v = 0; v < vertices.size (); v++) {
+	    if (sumOf (pose[v].weights) > epsilon) {
 		continue;
 	    }
 
-	    const SkinRest& bone = skinRests[vertex.indices[k]];
+	    const auto p = static_cast<size_t> (piece[v]);
+
+	    if (nearestOwned[p] && pieceBone[p] != -1) {
+		const auto bone = static_cast<uint32_t> (pieceBone[p]);
+
+		pose[v] = { { bone, bone, bone, bone }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+	    } else {
+		pose[v].weights = vertices[v].weights;
+	    }
+	}
+
+	return pose;
+    }
+
+    // a skinned vertex goes through each bone it has weight on: the inverse of the
+    // bone's world matrix, the inverse times the world again without its translation, the world matrix, weighted
+    // and added; not the identity in float, a bone turned about more than z shows it in the last bits of the
+    // position (the tangents see the original one)
+    // the written position is the weighted sum of what each bone makes of the vertex
+    void writeSkinnedPosition (Vertex& vertex, const std::vector<SkinRest>& skinRests, const PoseWeights& pose) {
+	const auto& weights = pose.weights;
+	Vec3 total { 0.0f, 0.0f, 0.0f };
+	float used = 0.0f;
+
+	for (int k = 0; k < 4; k++) {
+	    if (!(weights[k] > 0.0f)) {
+		continue;
+	    }
+
+	    const SkinRest& bone = skinRests[pose.indices[k]];
 	    glm::vec4 point = transformPoint (
 		bone.inverse, glm::vec4 (vertex.position.x, vertex.position.y, vertex.position.z, 1.0f)
 	    );
 
-	    point = transformPoint (bone.rest, glm::vec4 (point.x, point.y, point.z, 1.0f));
-	    point = transformPoint (posedWorlds[vertex.indices[k]], glm::vec4 (point.x, point.y, point.z, 1.0f));
-	    // weights that do not add up to 1 (the editor writes five decimals) count as their share of the sum:
-	    // written positions then stay exact (checked against the real compiler)
-	    sum = { sum.x + point.x * (vertex.weights[k] / total), sum.y + point.y * (vertex.weights[k] / total),
-		    sum.z + point.z * (vertex.weights[k] / total) };
+	    point = transformPoint (bone.turn, glm::vec4 (point.x, point.y, point.z, 0.0f));
+	    point = transformPoint (bone.bind, glm::vec4 (point.x, point.y, point.z, 1.0f));
+	    point = transformPoint (bone.move, glm::vec4 (point.x, point.y, point.z, 1.0f));
+	    total = { point.x * weights[k] + total.x, point.y * weights[k] + total.y, weights[k] * point.z + total.z };
+	    used = used + weights[k];
 	}
 
-	if (total > 0.00000011920929f) {
-	    vertex.written = sum;
+	if (used > std::numeric_limits<float>::epsilon ()) {
+	    vertex.written = total;
 	}
     }
 
-    void addPuppetVertices (
-	const json& puppet, bool skinning, const std::vector<glm::mat4>& skinWorlds,
-	const std::vector<glm::mat4>& posedWorlds, MeshBuild& build
-    ) {
-	const std::vector<SkinRest> skinRests = skinning ? skinRestsOf (skinWorlds) : std::vector<SkinRest> {};
-
+    void addPuppetVertices (const json& puppet, const PuppetAppearances::Groups& groups, MeshBuild& build) {
 	for (const auto& entry : puppet["vertices"]) {
-	    checkKeys (entry, { "id", "position", "offset", "uvs", "indices", "weights", "vertexisland" }, "a vertex");
+	    checkKeys (
+		entry,
+		{ "id", "position", "offset", "uvs", "indices", "weights", "vertexisland", "adjacentvertexids",
+		  "duplicatedvertices" },
+		"a vertex"
+	    );
 
 	    Vertex vertex;
 	    const Vec3 position = vec3 (entry, "position");
 	    const Vec3 offset = vec3 (entry, "offset");
 	    const auto uv = numbers (entry.value ("uvs", json ("0 0")), 2, "uvs");
 
-	    vertex.base = position;
 	    vertex.island = hasInteger (entry, "vertexisland") ? entry["vertexisland"].get<uint64_t> () : 0;
 	    vertex.position = { position.x + offset.x, position.y + offset.y, position.z + offset.z };
+
+	    if (const auto owner = groups.owners.find (vertex.island); owner != groups.owners.end ()) {
+		vertex.owner = owner->second;
+	    }
+
+	    moveToReference (vertex, groups);
+
+	    const auto [x, y] = groups.moveOf (vertex.owner);
+
+	    // taken from the moved vertex, not always the number in the file
+	    vertex.base = { (vertex.position.x - offset.x) - x, (vertex.position.y - offset.y) - y,
+			    vertex.position.z - offset.z };
+
 	    build.offsetUsed = build.offsetUsed || offset.x != 0.0f || offset.y != 0.0f || offset.z != 0.0f;
 	    vertex.u = uv[0];
 	    const float flipped = 1.0f - uv[1];
@@ -2894,10 +3701,6 @@ namespace {
 		}
 	    }
 
-	    if (skinning) {
-		writeSkinnedPosition (vertex, skinRests, posedWorlds);
-	    }
-
 	    build.slot[entry.value ("id", static_cast<int> (build.vertices.size ()))] //-V1029
 		= static_cast<uint16_t> (build.vertices.size ());
 	    build.vertices.push_back (vertex);
@@ -2905,8 +3708,8 @@ namespace {
     }
 
     void readFaces (
-	const json& faceList, const json& priorityList, const std::map<int, uint16_t>& slot,
-	std::vector<std::array<uint16_t, 3>>& faces, std::vector<int>& priorities
+	const json& faceList, const json& priorityList, size_t vertexCount, std::vector<std::array<uint16_t, 3>>& faces,
+	std::vector<int>& priorities
     ) {
 	for (size_t f = 0; f < faceList.size (); f++) {
 	    if (!faceList[f].is_array () || faceList[f].size () != 3) {
@@ -2920,7 +3723,7 @@ namespace {
 		// and the faces from 0; shuffled ids give the same file from the real compiler)
 		const int position = faceList[f][k].get<int> ();
 
-		if (position < 0 || static_cast<size_t> (position) >= slot.size ()) {
+		if (position < 0 || static_cast<size_t> (position) >= vertexCount) {
 		    refuse ("a face uses a vertex that does not exist");
 		}
 
@@ -2929,10 +3732,6 @@ namespace {
 
 	    faces.push_back (face);
 	    priorities.push_back (f < priorityList.size () ? priorityList[f].get<int> () : 0);
-	}
-
-	if (faces.empty ()) {
-	    refuse ("a mesh needs at least one face");
 	}
     }
 
@@ -2993,115 +3792,459 @@ namespace {
 	return v9 == 0.0f || (v9 < 0.0f) == ((v8 + v7) <= 0.0f);
     }
 
-    // The bone each face leans on, like the compiler's part splitter: the bone with
-    // the most weight over its three vertices (the lower bone on a tie), raised to the first bone whose joint (the
-    // bone's `origin` as written, in the plane of the vertices) lies in a triangle of the face's connected piece when
-    // there is one. Faces are ordered by that bone, priority, then depth (sum of z), each stable; each run of one bone
-    // becomes a mesh record
-    void leaningBones (
+    // squared distance from p to the segment a b in the picture plane; a segment shorter than the epsilon is the point
+    // a
+    float segmentDistance (const Vec3& p, const Vec3& a, const Vec3& b) {
+	const float dx = b.x - a.x;
+	const float dy = b.y - a.y;
+	const float px = p.x - a.x;
+	const float py = p.y - a.y;
+	const float length = dx * dx + dy * dy;
+
+	if (length <= std::numeric_limits<float>::epsilon ()) {
+	    return px * px + py * py;
+	}
+
+	const float t = (px * dx + py * dy) / length;
+	const float along = t >= 1.0f ? 1.0f : (t >= 0.0f ? t : 0.0f);
+	const float x = p.x - (a.x + dx * along);
+	const float y = p.y - (a.y + dy * along);
+
+	return x * x + y * y;
+    }
+
+    // 0 inside the triangle (picture plane), else the squared distance to its nearest edge
+    float triangleDistance (const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c) {
+	if (pointInTriangle (p, a, b, c)) {
+	    return 0.0f;
+	}
+
+	return std::min ({ segmentDistance (p, b, c), segmentDistance (p, c, a), segmentDistance (p, a, b) });
+    }
+
+    struct IslandVotes {
+	int top = 0;
+	int count = 0;
+	float weight = 0.0f;
+    };
+
+    // The bone each connected piece of the mesh belongs to (-1 none), WE 2.9's weight islands. Every bone picks a
+    // piece: its `weightislandhints` entry (the piece of the face nearest to the hinted point), else among the pieces
+    // its joint lies in, else among the pieces it weighs the one nearest its joint, each tie going to the piece the
+    // bone weighs most. A piece then goes to the best of the bones that picked it whose parent did not pick it too, and
+    // a piece no bone picked to the bone whose joint is nearest
+    std::vector<int> pieceBones (
 	const std::vector<std::array<uint16_t, 3>>& faces, const std::vector<Vertex>& vertices,
-	const std::vector<Bone>& bones, std::vector<float>& depth, std::vector<size_t>& leaning
+	const std::vector<Bone>& bones, const std::vector<int>& piece, size_t pieceCount, const std::vector<int>& hint,
+	const std::vector<bool>& alternative, std::vector<std::set<uint32_t>>& sets, std::vector<bool>& nearestOwned
     ) {
-	const std::vector<int> piece = meshPieces (faces, vertices.size ());
-	std::vector<int> jointPiece (bones.size (), -1);
+	const size_t boneCount = bones.size ();
+	const float epsilon = std::numeric_limits<float>::epsilon ();
+	std::vector<int> owner (pieceCount, -1);
 
-	for (size_t bone = 0; bone < bones.size (); bone++) {
-	    for (const auto& face : faces) {
-		if (pointInTriangle (
-			bones[bone].origin, vertices[face[0]].position, vertices[face[1]].position,
-			vertices[face[2]].position
-		    )) {
-		    jointPiece[bone] = piece[face[0]];
+	sets.assign (pieceCount, {});
+	nearestOwned.assign (pieceCount, false);
 
-		    break;
+	if (pieceCount == 0 || boneCount == 0) {
+	    return owner;
+	}
+
+	std::vector<uint32_t> pieceSize (pieceCount, 0);
+	std::vector<std::vector<IslandVotes>> votes (boneCount, std::vector<IslandVotes> (pieceCount));
+
+	for (size_t i = 0; i < vertices.size (); i++) {
+	    const auto p = static_cast<size_t> (piece[i]);
+
+	    if (p >= pieceCount || alternative[p]) {
+		continue;
+	    }
+
+	    pieceSize[p]++;
+
+	    std::array<uint32_t, 4> named {};
+	    std::array<float, 4> summed {};
+	    int found = 0;
+
+	    for (int k = 0; k < 4; k++) {
+		const float weight = vertices[i].weights[k];
+		const uint32_t bone = vertices[i].indices[k];
+
+		if (!(weight > 0.0f) || bone >= boneCount) {
+		    continue;
+		}
+
+		int at = 0;
+
+		while (at < found && named[at] != bone) {
+		    at++;
+		}
+
+		if (at == found) {
+		    named[found] = bone;
+		    summed[found++] = weight;
+		} else {
+		    summed[at] = weight + summed[at];
+		}
+	    }
+
+	    float top = 0.0f;
+
+	    for (int k = 0; k < found; k++) {
+		top = std::max (top, summed[k]);
+	    }
+
+	    for (int k = 0; k < found; k++) {
+		IslandVotes& vote = votes[named[k]][p];
+
+		vote.count++;
+		vote.weight = summed[k] + vote.weight;
+
+		if (summed[k] == top) {
+		    vote.top++;
 		}
 	    }
 	}
 
-	for (const auto& face : faces) {
-	    depth.push_back (
-		(vertices[face[0]].position.z + vertices[face[1]].position.z) + vertices[face[2]].position.z
-	    );
+	std::vector<std::vector<float>> distance (
+	    boneCount, std::vector<float> (pieceCount, std::numeric_limits<float>::max ())
+	);
+	std::vector<std::set<int>> touching (boneCount);
 
-	    std::vector<float> total (bones.size (), 0.0f);
+	for (size_t bone = 0; bone < boneCount; bone++) {
+	    for (const auto& face : faces) {
+		const int p = piece[face[0]];
+		const float d = triangleDistance (
+		    bones[bone].origin, vertices[face[0]].position, vertices[face[1]].position,
+		    vertices[face[2]].position
+		);
 
-	    for (const uint16_t corner : face) {
-		for (int k = 0; k < 4; k++) {
-		    total[vertices[corner].indices[k]] += vertices[corner].weights[k];
+		distance[bone][p] = std::min (distance[bone][p], d);
+
+		if (d <= epsilon && !alternative[p]) {
+		    touching[bone].insert (p);
+		}
+	    }
+	}
+
+	// a piece the bone weighs more for its size: share of top votes, of weight, of votes, then the lower piece
+	const auto weighsMore = [&] (size_t bone, int candidate, int current) {
+	    const auto& a = votes[bone][candidate];
+	    const auto& b = votes[bone][current];
+	    const auto sizeA = static_cast<float> (std::max<uint32_t> (pieceSize[candidate], 1));
+	    const auto sizeB = static_cast<float> (std::max<uint32_t> (pieceSize[current], 1));
+
+	    for (const auto& [x, y] :
+		 { std::pair { static_cast<float> (a.top) / sizeA, static_cast<float> (b.top) / sizeB },
+		   std::pair { a.weight / sizeA, b.weight / sizeB },
+		   std::pair { static_cast<float> (a.count) / sizeA, static_cast<float> (b.count) / sizeB } }) {
+		if (x != y) {
+		    return x > y;
 		}
 	    }
 
-	    size_t lean = static_cast<size_t> (std::max_element (total.begin (), total.end ()) - total.begin ());
+	    return candidate < current;
+	};
 
-	    for (size_t bone = 0; bone < bones.size (); bone++) {
-		if (jointPiece[bone] == piece[face[0]]) {
-		    lean = std::max (lean, bone);
+	// a bone that weighs the piece more than another: top votes, weight, votes, then the lower bone
+	const auto ownsMore = [&] (int piece, int bone, int current) {
+	    const auto& a = votes[bone][piece];
+	    const auto& b = votes[current][piece];
 
-		    break;
+	    if (a.top != b.top) {
+		return a.top > b.top;
+	    }
+
+	    if (a.weight != b.weight) {
+		return a.weight > b.weight;
+	    }
+
+	    if (a.count != b.count) {
+		return a.count > b.count;
+	    }
+
+	    return bone < current;
+	};
+
+	std::vector<int> picked (boneCount, -1);
+
+	for (size_t bone = 0; bone < boneCount; bone++) {
+	    int p = bone < hint.size () ? hint[bone] : -1;
+
+	    if (p < 0 || static_cast<size_t> (p) >= pieceCount || alternative[p]) {
+		p = -1;
+
+		if (!touching[bone].empty ()) {
+		    for (const int q : touching[bone]) {
+			if (p == -1 || weighsMore (bone, q, p)) {
+			    p = q;
+			}
+		    }
+		} else {
+		    for (int q = 0; q < static_cast<int> (pieceCount); q++) {
+			if (!(epsilon < votes[bone][q].weight)) {
+			    continue;
+			}
+
+			if (p == -1) {
+			    p = q;
+			} else if (distance[bone][q] != distance[bone][p]) {
+			    if (distance[bone][p] > distance[bone][q]) {
+				p = q;
+			    }
+			} else if (weighsMore (bone, q, p)) {
+			    p = q;
+			}
+		    }
 		}
+	    }
+
+	    picked[bone] = p;
+	}
+
+	for (int p = 0; p < static_cast<int> (pieceCount); p++) {
+	    for (size_t bone = 0; bone < boneCount; bone++) {
+		if (picked[bone] != p) {
+		    continue;
+		}
+
+		const int parent = bones[bone].parent;
+
+		if (parent >= 0 && static_cast<size_t> (parent) < boneCount && picked[parent] == p) {
+		    continue;
+		}
+
+		if (owner[p] == -1 || ownsMore (p, static_cast<int> (bone), owner[p])) {
+		    owner[p] = static_cast<int> (bone);
+		}
+	    }
+	}
+
+	for (int p = 0; p < static_cast<int> (pieceCount); p++) {
+	    if (owner[p] != -1) {
+		continue;
+	    }
+
+	    float nearest = std::numeric_limits<float>::max ();
+
+	    for (size_t bone = 0; bone < boneCount; bone++) {
+		const float d = distance[bone][p];
+
+		if (nearest > d
+		    || (d == nearest && (owner[p] == -1 || ownsMore (p, static_cast<int> (bone), owner[p])))) {
+		    owner[p] = static_cast<int> (bone);
+		    nearest = d;
+		}
+	    }
+
+	    nearestOwned[static_cast<size_t> (p)] = owner[p] != -1;
+	}
+
+	// a piece moves with its bone and the bones below that one that picked it as well
+	for (int p = 0; p < static_cast<int> (pieceCount); p++) {
+	    if (owner[p] == -1) {
+		continue;
+	    }
+
+	    sets[p].insert (static_cast<uint32_t> (owner[p]));
+
+	    for (size_t bone = 0; bone < boneCount; bone++) {
+		int at = static_cast<int> (bone);
+
+		for (size_t hops = 0; at >= 0 && at != owner[p] && picked[at] == p; hops++) {
+		    if (hops == boneCount) {
+			refuse ("the parents of the bones form a loop");
+		    }
+
+		    at = bones[at].parent;
+		}
+
+		if (at == owner[p] && picked[bone] == p) {
+		    sets[p].insert (static_cast<uint32_t> (bone));
+		}
+	    }
+	}
+
+	return owner;
+    }
+
+    // `weightislandhints`: a bone (by id) and a point; the piece of the first face nearest to the point
+    std::vector<int> islandHints (
+	const json& puppet, const std::map<int, uint32_t>& positionOfId,
+	const std::vector<std::array<uint16_t, 3>>& faces, const std::vector<Vertex>& vertices,
+	const std::vector<int>& piece, size_t boneCount
+    ) {
+	std::vector<int> hint (boneCount, -1);
+
+	if (!puppet.contains ("weightislandhints") || !puppet["weightislandhints"].is_array ()) {
+	    return hint;
+	}
+
+	for (const auto& entry : puppet["weightislandhints"]) {
+	    if (!entry.is_object () || !entry.contains ("boneid") || !entry["boneid"].is_number_integer ()
+		|| !entry.contains ("position") || !entry["position"].is_string ()) {
+		continue;
+	    }
+
+	    const auto bone = positionOfId.find (entry["boneid"].get<int> ());
+
+	    if (bone == positionOfId.end () || bone->second >= boneCount) {
+		continue;
+	    }
+
+	    const std::vector<float> at = numbers (entry["position"], 2, "a weight island hint");
+	    const Vec3 point { !at.empty () ? at[0] : 0.0f, at.size () > 1 ? at[1] : 0.0f, 0.0f };
+	    float nearest = std::numeric_limits<float>::max ();
+	    int found = -1;
+
+	    for (const auto& face : faces) {
+		const float d = triangleDistance (
+		    point, vertices[face[0]].position, vertices[face[1]].position, vertices[face[2]].position
+		);
+
+		if (nearest > d) {
+		    found = piece[face[0]];
+
+		    if (d <= std::numeric_limits<float>::epsilon ()) {
+			break;
+		    }
+
+		    nearest = d;
+		}
+	    }
+
+	    hint[bone->second] = found;
+	}
+
+	return hint;
+    }
+
+    // The bone each face leans on (WE 2.9): the most weight summed over its corners, the lower bone on a tie, raised
+    // to the bone of the face's piece (pieceBones) when that one is higher
+    std::vector<size_t> leaningBones (
+	const std::vector<std::array<uint16_t, 3>>& faces, const std::vector<Vertex>& vertices, size_t boneCount,
+	const std::vector<int>& piece, const std::vector<int>& pieceBone
+    ) {
+	std::vector<size_t> leaning;
+	std::vector<float> total (boneCount, 0.0f);
+
+	for (const auto& face : faces) {
+	    std::fill (total.begin (), total.end (), 0.0f);
+
+	    for (const uint16_t corner : face) {
+		for (int k = 0; k < 4; k++) {
+		    if (vertices[corner].indices[k] < boneCount) {
+			total[vertices[corner].indices[k]] += vertices[corner].weights[k];
+		    }
+		}
+	    }
+
+	    size_t lean = 0;
+	    float most = 0.0f;
+
+	    for (size_t bone = 0; bone < boneCount; bone++) {
+		if (total[bone] > most) {
+		    most = total[bone];
+		    lean = bone;
+		}
+	    }
+
+	    const int raised = pieceBone[piece[face[0]]];
+
+	    if (raised != -1 && lean < static_cast<size_t> (raised)) {
+		lean = static_cast<size_t> (raised);
 	    }
 
 	    leaning.push_back (lean);
 	}
+
+	return leaning;
     }
 
+    // WE 2.9's mesh records: the faces of each bone (in the order of the bones' draw keys; by depth, the sum of z,
+    // when any vertex lies off the picture plane by more than 0.01), then with face priorities every face keyed by its
+    // bone's draw key plus its priority and stably sorted by that key, a record per run of one bone and key; without
+    // (an automatic mesh) a record per bone, also for a bone no face leans on
     void orderFaces (
-	const std::vector<std::array<uint16_t, 3>>& faces, const std::vector<float>& depth,
-	const std::vector<int>& priorities, const std::vector<size_t>& leaning, const std::vector<bool>& skinned,
-	size_t boneCount, bool automatic, bool bare, std::vector<uint16_t>& indices, std::vector<FaceRange>& ranges
+	const std::vector<std::array<uint16_t, 3>>& faces, const std::vector<Vertex>& vertices,
+	const std::vector<int>& priorities, const std::vector<size_t>& leaning, const std::vector<int>& boneKey,
+	bool keyed, std::vector<uint16_t>& indices, std::vector<FaceRange>& ranges
     ) {
-	std::vector<size_t> order (faces.size ());
+	const size_t boneCount = boneKey.size ();
+	std::vector<std::vector<size_t>> ofBone (boneCount);
 
-	std::iota (order.begin (), order.end (), 0);
-	if (!bare) {
-	    std::stable_sort (order.begin (), order.end (), [&depth] (size_t a, size_t b) {
-		return depth[a] < depth[b];
-	    });
-	    std::stable_sort (order.begin (), order.end (), [&priorities] (size_t a, size_t b) {
-		return priorities[a] < priorities[b];
-	    });
-	    std::stable_sort (order.begin (), order.end (), [&leaning] (size_t a, size_t b) {
-		return leaning[a] < leaning[b];
-	    });
+	for (size_t f = 0; f < faces.size (); f++) {
+	    ofBone[leaning[f]].push_back (f);
 	}
 
-	for (const size_t f : order) {
-	    if (ranges.empty () || ranges.back ().bone != leaning[f]) {
+	const bool deep = std::any_of (vertices.begin (), vertices.end (), [] (const Vertex& vertex) {
+	    return std::fabs (vertex.position.z) > 0.01f;
+	});
+
+	if (deep) {
+	    for (auto& list : ofBone) {
+		std::stable_sort (list.begin (), list.end (), [&] (size_t a, size_t b) {
+		    const auto depth = [&] (size_t f) {
+			return (vertices[faces[f][0]].position.z + vertices[faces[f][1]].position.z)
+			    + vertices[faces[f][2]].position.z;
+		    };
+
+		    return depth (a) < depth (b);
+		});
+	    }
+	}
+
+	std::vector<size_t> bones (boneCount);
+
+	std::iota (bones.begin (), bones.end (), 0);
+	std::stable_sort (bones.begin (), bones.end (), [&boneKey] (size_t a, size_t b) {
+	    return boneKey[a] < boneKey[b];
+	});
+
+	if (!keyed) {
+	    for (const size_t bone : bones) {
 		ranges.push_back (
-		    { static_cast<uint32_t> (leaning[f]), priorities[f], static_cast<uint32_t> (indices.size ()), 0 }
+		    { static_cast<uint32_t> (bone), 0, static_cast<uint32_t> (indices.size ()),
+		      static_cast<uint32_t> (ofBone[bone].size () * 3) }
+		);
+
+		for (const size_t f : ofBone[bone]) {
+		    indices.insert (indices.end (), faces[f].begin (), faces[f].end ());
+		}
+	    }
+
+	    return;
+	}
+
+	std::vector<std::pair<size_t, int>> order;
+
+	for (const size_t bone : bones) {
+	    for (const size_t f : ofBone[bone]) {
+		order.emplace_back (f, boneKey[bone] + priorities[f]);
+	    }
+	}
+
+	std::stable_sort (order.begin (), order.end (), [] (const auto& a, const auto& b) {
+	    return a.second < b.second;
+	});
+
+	for (const auto& [f, key] : order) {
+	    if (ranges.empty () || ranges.back ().bone != leaning[f]
+		|| ranges.back ().priority != key - boneKey[leaning[f]]) {
+		ranges.push_back (
+		    { static_cast<uint32_t> (leaning[f]), key - boneKey[leaning[f]],
+		      static_cast<uint32_t> (indices.size ()), 0 }
 		);
 	    }
 
 	    ranges.back ().count += 3;
 	    indices.insert (indices.end (), faces[f].begin (), faces[f].end ());
 	}
-
-	// an automatic mesh gives every weighted bone a range, also one no face leans on (count 0)
-	if (automatic && !bare) {
-	    std::vector<FaceRange> complete;
-	    uint32_t first = 0;
-
-	    for (size_t bone = 0; bone < boneCount; bone++) {
-		const auto found = std::find_if (ranges.begin (), ranges.end (), [bone] (const FaceRange& range) {
-		    return range.bone == bone;
-		});
-
-		if (found != ranges.end ()) {
-		    complete.push_back (*found);
-		    first = found->first + found->count;
-		} else if (skinned[bone]) {
-		    complete.push_back ({ static_cast<uint32_t> (bone), 0, first, 0 });
-		}
-	    }
-
-	    ranges = complete;
-	}
     }
 
     void writeVertexBuffer (
 	std::vector<uint8_t>& out, const std::vector<Vertex>& vertices, const std::vector<Vec3>& normals,
 	const std::vector<std::array<float, 4>>& tangents, const std::vector<uint32_t>& morphSlot, bool morph,
-	bool weighted
+	bool weighted, const std::vector<std::array<float, 2>>& shadow
     ) {
 	for (size_t i = 0; i < vertices.size (); i++) {
 	    const Vertex& v = vertices[i];
@@ -3134,6 +4277,11 @@ namespace {
 		}
 	    }
 
+	    if (!shadow.empty ()) {
+		put<float> (out, shadow[i][0]);
+		put<float> (out, shadow[i][1]);
+	    }
+
 	    put<float> (out, v.u);
 	    put<float> (out, v.v);
 	}
@@ -3143,7 +4291,7 @@ namespace {
     // then the ranges and no clipping records
     void writeFaceSections (
 	std::vector<uint8_t>& out, const std::vector<Vertex>& vertices, const std::vector<FaceRange>& ranges,
-	bool offsetUsed, bool bare
+	bool offsetUsed, bool bare, bool automatic
     ) {
 	if (offsetUsed) {
 	    out.push_back (1);
@@ -3151,9 +4299,11 @@ namespace {
 	    put<uint32_t> (out, static_cast<uint32_t> (vertices.size () * 12));
 
 	    for (const auto& vertex : vertices) {
-		put<float> (out, vertex.base.x);
-		put<float> (out, vertex.base.y);
-		put<float> (out, vertex.base.z);
+		const Vec3 at = automatic ? vertex.unmoved.value_or (vertex.position) : vertex.base;
+
+		put<float> (out, at.x);
+		put<float> (out, at.y);
+		put<float> (out, at.z);
 	    }
 	} else {
 	    out.push_back (0);
@@ -3176,6 +4326,489 @@ namespace {
 }
 
 namespace {
+    // WE 2.9's virtual shadow geometry: every vertex gets the bone of its face range and a height the shadow pass
+    // lifts it by, a vertex the faces of two ranges (bone and priority) share is split into one copy per range
+    struct ShadowParts {
+	std::vector<std::pair<uint32_t, int32_t>> ofIndex;
+	std::map<std::pair<uint32_t, int32_t>, std::vector<std::array<uint16_t, 3>>> faces;
+    };
+
+    // the range of every index; nothing when the ranges leave a face out or cut one
+    std::optional<ShadowParts>
+    shadowPartsOf (const std::vector<uint16_t>& indices, const std::vector<FaceRange>& ranges, size_t vertexCount) {
+	if (indices.empty () || indices.size () % 3 != 0 || ranges.empty ()) {
+	    return std::nullopt;
+	}
+
+	ShadowParts parts;
+	std::vector<bool> covered (indices.size (), false);
+
+	parts.ofIndex.resize (indices.size ());
+
+	for (const auto& range : ranges) {
+	    if (range.first > indices.size () || range.count > indices.size () - range.first) {
+		return std::nullopt;
+	    }
+
+	    for (uint32_t k = range.first; k < range.first + range.count; k++) {
+		parts.ofIndex[k] = { range.bone, range.priority };
+		covered[k] = true;
+	    }
+	}
+
+	for (size_t k = 0; k < indices.size (); k += 3) {
+	    for (size_t c = 0; c < 3; c++) {
+		if (!covered[k + c] || indices[k + c] >= vertexCount || parts.ofIndex[k + c] != parts.ofIndex[k]) {
+		    return std::nullopt;
+		}
+	    }
+
+	    parts.faces[parts.ofIndex[k]].push_back ({ indices[k], indices[k + 1], indices[k + 2] });
+	}
+
+	return parts;
+    }
+
+    float partBase (const std::pair<uint32_t, int32_t>& part) {
+	return static_cast<float> (static_cast<int> (part.first + 1)) * 0.000099999997f
+	    + static_cast<float> (part.second) / 100.0f;
+    }
+
+    std::array<float, 2> xyOf (const Vertex& vertex) {
+	const Vec3 at = vertex.written.value_or (vertex.position);
+
+	return { at.x, at.y };
+    }
+
+    // a copy of a vertex for each further range that uses it (appended in the order the indices first need them);
+    // `origin` is the source vertex of each vertex, the result the shadow data with the part's base as height
+    std::vector<std::array<float, 2>> splitShadowParts (
+	std::vector<Vertex>& vertices, std::vector<uint16_t>& indices, const ShadowParts& parts,
+	std::vector<size_t>& origin
+    ) {
+	const size_t count = vertices.size ();
+	std::vector<std::array<float, 2>> data (count, { 0.0f, 0.0f });
+	std::vector<bool> used (count, false);
+	std::map<std::tuple<uint32_t, uint32_t, int32_t>, uint16_t> made;
+
+	origin.resize (count);
+	std::iota (origin.begin (), origin.end (), 0);
+
+	for (size_t k = 0; k < indices.size (); k++) {
+	    const uint16_t vertex = indices[k];
+	    const auto& part = parts.ofIndex[k];
+	    const auto key = std::make_tuple (static_cast<uint32_t> (vertex), part.first, part.second);
+	    auto found = made.find (key);
+
+	    if (found == made.end ()) {
+		uint16_t target = vertex;
+
+		if (used[vertex]) {
+		    if (vertices.size () >= 65535) {
+			refuse ("the virtual shadow geometry needs more than 65535 vertices");
+		    }
+
+		    target = static_cast<uint16_t> (vertices.size ());
+		    vertices.push_back (vertices[vertex]);
+		    origin.push_back (origin[vertex]);
+		    data.emplace_back ();
+		}
+
+		used[vertex] = true;
+		data[target] = { static_cast<float> (static_cast<int> (part.first)), partBase (part) };
+		found = made.emplace (key, target).first;
+	    }
+
+	    indices[k] = found->second;
+	}
+
+	return data;
+    }
+
+    void nearerOnSegment (
+	const std::array<float, 2>& p, const std::array<float, 2>& a, const std::array<float, 2>& b, float ha, float hb,
+	float& best, float& height
+    ) {
+	const float dx = b[0] - a[0];
+	const float dy = b[1] - a[1];
+	const float length = dx * dx + dy * dy;
+	float t = 0.0f;
+
+	if (length > std::numeric_limits<float>::epsilon ()) {
+	    const float along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+
+	    t = along >= 1.0f ? 1.0f : (along < 0.0f ? 0.0f : along);
+	}
+
+	const float x = p[0] - (a[0] + dx * t);
+	const float y = p[1] - (a[1] + dy * t);
+	const float distance = x * x + y * y;
+
+	if (best > distance) {
+	    best = distance;
+	    height = (1.0f - t) * ha + t * hb;
+	}
+    }
+
+    using PartHeights = std::map<std::pair<uint32_t, int32_t>, std::map<uint32_t, float>>;
+
+    // a vertex sees the faces of its own drawing, of the reference drawing of every other appearance group and those
+    // that belong to none
+    bool shownTogether (
+	const PuppetAppearances::Groups& groups, const PuppetAppearances::Owner& face,
+	const PuppetAppearances::Owner& vertex
+    ) {
+	if (face.option < 0) {
+	    return true;
+	}
+
+	return face.option
+	    == (face.group == vertex.group
+		    ? vertex.option
+		    : static_cast<int> (groups.list[static_cast<size_t> (face.group)].reference));
+    }
+
+    // the height of the bone's surface at the vertex: the nearest of its faces (inside: interpolated, else the nearest
+    // edge point), the mean of equally near ones; nothing when the bone has no faces
+    std::optional<float> heightOnBone (
+	const ShadowParts& parts, const PartHeights& heights, const std::vector<Vertex>& vertices,
+	const std::vector<float>& base, uint32_t bone, const Vertex& vertex, const PuppetAppearances::Groups& groups
+    ) {
+	const std::array<float, 2> p = xyOf (vertex);
+	float best = std::numeric_limits<float>::max ();
+	float sum = 0.0f;
+	int count = 0;
+
+	for (const auto& [part, faces] : parts.faces) {
+	    if (part.first != bone) {
+		continue;
+	    }
+
+	    const float fallback = partBase (part);
+	    const auto known = heights.find (part);
+	    const auto heightOf = [&] (uint16_t vertex) {
+		if (known != heights.end ()) {
+		    const auto found = known->second.find (vertex);
+
+		    if (found != known->second.end ()) {
+			return found->second + base[bone];
+		    }
+		}
+
+		return fallback + base[bone];
+	    };
+
+	    for (const auto& face : faces) {
+		if (!shownTogether (groups, vertices[face[0]].owner, vertex.owner)) {
+		    continue;
+		}
+
+		const auto a = xyOf (vertices[face[0]]);
+		const auto b = xyOf (vertices[face[1]]);
+		const auto c = xyOf (vertices[face[2]]);
+		const float ha = heightOf (face[0]);
+		const float hb = heightOf (face[1]);
+		const float hc = heightOf (face[2]);
+		const float e1x = b[0] - a[0];
+		const float e2x = c[0] - a[0];
+		const float e2y = c[1] - a[1];
+		const float e1y = b[1] - a[1];
+		const float det = e1x * e2y - e2x * e1y;
+		float distance = 0.0f;
+		float height = 0.0f;
+		bool inside = false;
+
+		if (std::fabs (det) > std::numeric_limits<float>::epsilon ()) {
+		    const float py = p[1] - a[1];
+		    const float px = p[0] - a[0];
+		    const float u = (e2y * px - e2x * py) / det;
+		    const float v = (e1x * py - e1y * px) / det;
+		    const float w = (1.0f - u) - v;
+
+		    if (w >= 0.0f && u >= 0.0f && v >= 0.0f) {
+			inside = true;
+			height = (w * ha + u * hb) + v * hc;
+		    }
+		}
+
+		if (!inside) {
+		    distance = std::numeric_limits<float>::max ();
+		    height = ha;
+		    nearerOnSegment (p, a, b, ha, hb, distance, height);
+		    nearerOnSegment (p, b, c, hb, hc, distance, height);
+		    nearerOnSegment (p, c, a, hc, ha, distance, height);
+		}
+
+		if (distance < best) {
+		    best = distance;
+		    sum = height;
+		    count = 1;
+		} else if (distance == best) {
+		    sum += height;
+		    count++;
+		}
+	    }
+	}
+
+	if (count == 0) {
+	    return std::nullopt;
+	}
+
+	return sum / static_cast<float> (count);
+    }
+
+    // the min heap of the compiler's path search: (distance, vertex), sifted like MSVC's push_heap / pop_heap with
+    // greater<> on the distance
+    struct PathHeap {
+	std::vector<std::pair<float, uint32_t>> items;
+
+	void siftUp (ptrdiff_t hole, const std::pair<float, uint32_t> value) {
+	    while (hole > 0) {
+		const ptrdiff_t parent = (hole - 1) >> 1;
+
+		if (items[parent].first <= value.first) {
+		    break;
+		}
+
+		items[hole] = items[parent];
+		hole = parent;
+	    }
+
+	    items[hole] = value;
+	}
+
+	void push (float distance, uint32_t vertex) {
+	    items.emplace_back (distance, vertex);
+
+	    siftUp (static_cast<ptrdiff_t> (items.size ()) - 1, items.back ());
+	}
+
+	std::pair<float, uint32_t> pop () {
+	    const auto top = items.front ();
+
+	    if (items.size () >= 2) {
+		const auto value = items.back ();
+		const auto bottom = static_cast<ptrdiff_t> (items.size ()) - 1;
+		const ptrdiff_t max = (bottom - 1) >> 1;
+		ptrdiff_t hole = 0;
+		ptrdiff_t child = 0;
+
+		while (child < max) {
+		    child = 2 * child + 1;
+
+		    if (items[child + 1].first <= items[child].first) {
+			child++;
+		    }
+
+		    items[hole] = items[child];
+		    hole = child;
+		}
+
+		if (child == max && (bottom & 1) == 0) {
+		    items[hole] = items[bottom - 1];
+		    hole = bottom - 1;
+		}
+
+		siftUp (hole, value);
+	    }
+
+	    items.pop_back ();
+
+	    return top;
+	}
+    };
+
+    // the heights: parts in (bone, priority) order, each connected piece of a part walked from its seeds (vertices
+    // whose source vertex already has a height from an earlier part, else the corners of the faces nearest the bone's
+    // joint, placed on the nearest ancestor's surface) along its edges; height = seed + sign * path length / the
+    // texture's shorter side, the sign negative when the part lies under its parent. A root part without seeds is
+    // flat at its base
+    void shadowHeights (
+	const std::vector<Vertex>& vertices, const ShadowParts& parts, const std::vector<Bone>& bones,
+	const std::vector<int>& boneKey, const std::vector<size_t>& origin, float size,
+	const PuppetAppearances::Groups& groups, std::vector<std::array<float, 2>>& data
+    ) {
+	const size_t boneCount = bones.size ();
+	std::vector<float> base (boneCount, 0.0f);
+
+	for (size_t i = 0; i < boneCount; i++) {
+	    const int parent = bones[i].parent;
+
+	    if (parent < 0) {
+		base[i] = static_cast<float> (boneKey[i]) / 100.0f;
+	    } else if (static_cast<size_t> (parent) < i) {
+		base[i] = (boneKey[i] >= boneKey[parent] ? 1.0f : -1.0f) + base[parent];
+	    } else {
+		return;
+	    }
+	}
+
+	const std::vector<glm::mat4> worlds = skinWorldsOf (bones, true);
+	const float scale = 1.0f / std::fmax (std::numeric_limits<float>::epsilon (), size);
+	PartHeights heights;
+	std::map<size_t, float> bySource;
+
+	std::map<std::pair<uint32_t, int32_t>, std::map<uint32_t, std::set<uint32_t>>> edges;
+
+	for (const auto& [part, faces] : parts.faces) {
+	    auto& links = edges[part];
+
+	    for (const auto& face : faces) {
+		for (size_t c = 0; c < 3; c++) {
+		    const uint32_t from = face[c];
+		    const uint32_t to = face[(c + 1) % 3];
+
+		    links[from].insert (to);
+		    links[to].insert (from);
+		}
+	    }
+	}
+
+	for (const auto& [part, links] : edges) {
+	    const uint32_t bone = part.first;
+	    const float flat = partBase (part);
+	    const int parent = bone < boneCount ? bones[bone].parent : -1;
+	    const float sign = parent == -1 || base[parent] <= flat + base[bone] ? 1.0f : -1.0f;
+	    std::set<uint32_t> left;
+
+	    for (const auto& entry : links) {
+		left.insert (entry.first);
+	    }
+
+	    while (!left.empty ()) {
+		std::vector<uint32_t> piece { *left.begin () };
+		std::set<uint32_t> inPiece;
+
+		left.erase (left.begin ());
+
+		for (size_t i = 0; i < piece.size (); i++) {
+		    inPiece.insert (piece[i]);
+
+		    for (const uint32_t next : links.at (piece[i])) {
+			if (left.erase (next) != 0) {
+			    piece.push_back (next);
+			}
+		    }
+		}
+
+		std::map<uint32_t, float> seeds;
+
+		for (const uint32_t vertex : piece) {
+		    const auto found = bySource.find (origin[vertex]);
+
+		    if (found != bySource.end ()) {
+			seeds[vertex] = found->second - base[bone];
+		    }
+		}
+
+		if (seeds.empty () && parent != -1) {
+		    const std::array<float, 2> joint { worlds[bone][3][0], worlds[bone][3][1] };
+		    const Vec3 at { joint[0], joint[1], 0.0f };
+		    float nearest = std::numeric_limits<float>::max ();
+		    std::set<uint32_t> corners;
+
+		    for (const auto& face : parts.faces.at (part)) {
+			if (inPiece.count (face[0]) == 0) {
+			    continue;
+			}
+
+			const auto cornerAt = [&] (uint16_t vertex) {
+			    const auto xy = xyOf (vertices[vertex]);
+
+			    return Vec3 { xy[0], xy[1], 0.0f };
+			};
+			const float distance
+			    = triangleDistance (at, cornerAt (face[0]), cornerAt (face[1]), cornerAt (face[2]));
+
+			if (nearest > distance) {
+			    nearest = distance;
+			    corners.clear ();
+			}
+
+			if (distance == nearest) {
+			    corners.insert (face.begin (), face.end ());
+			}
+		    }
+
+		    for (const uint32_t vertex : corners) {
+			for (int above = parent; above != -1; above = bones[above].parent) {
+			    const auto height = heightOnBone (
+				parts, heights, vertices, base, static_cast<uint32_t> (above), vertices[vertex], groups
+			    );
+
+			    if (height) {
+				seeds[vertex] = *height - base[bone];
+				break;
+			    }
+			}
+		    }
+		}
+
+		auto& partHeights = heights[part];
+		const auto store = [&] (uint32_t vertex, float height) {
+		    data[vertex][1] = height;
+		    partHeights[vertex] = height;
+		    bySource.emplace (origin[vertex], height + base[bone]);
+		};
+
+		if (seeds.empty ()) {
+		    for (const uint32_t vertex : piece) {
+			store (vertex, flat);
+		    }
+
+		    continue;
+		}
+
+		std::map<uint32_t, float> distance;
+		std::map<uint32_t, float> from;
+		PathHeap heap;
+
+		for (const uint32_t vertex : piece) {
+		    distance[vertex] = std::numeric_limits<float>::max ();
+
+		    const auto seed = seeds.find (vertex);
+
+		    if (seed != seeds.end ()) {
+			distance[vertex] = 0.0f;
+			from[vertex] = seed->second;
+			heap.push (0.0f, vertex);
+		    }
+		}
+
+		while (!heap.items.empty ()) {
+		    const auto [reached, vertex] = heap.pop ();
+
+		    if (reached != distance[vertex]) {
+			continue;
+		    }
+
+		    const auto here = xyOf (vertices[vertex]);
+
+		    for (const uint32_t next : links.at (vertex)) {
+			const auto there = xyOf (vertices[next]);
+			const float dy = there[1] - here[1];
+			const float dx = there[0] - here[0];
+			const float step
+			    = std::fmax (std::sqrt (dy * dy + dx * dx), std::numeric_limits<float>::epsilon ());
+			const float total = reached + step;
+
+			if (distance[next] > total) {
+			    distance[next] = total;
+			    from[next] = from[vertex];
+			    heap.push (total, next);
+			}
+		    }
+		}
+
+		for (const uint32_t vertex : piece) {
+		    store (vertex, (sign * distance[vertex]) * scale + from[vertex]);
+		}
+	    }
+	}
+    }
+}
+
+namespace {
     struct LockedMesh {
 	std::vector<Vec3> positions;
 	std::vector<std::array<float, 2>> uvs;
@@ -3183,6 +4816,7 @@ namespace {
 	std::vector<std::array<float, 4>> weights;
 	std::vector<uint16_t> indices;
 	std::vector<int> boneIds;
+	std::vector<PuppetAppearances::Owner> owners;
     };
 
     std::vector<uint8_t> compileMesh (
@@ -3195,39 +4829,99 @@ std::vector<uint8_t> compilePuppet (const json& written, const PuppetPicture* pi
 }
 
 namespace {
-    // the editor writes keys it has nothing for as null (blendshapes, controllers, expressions, a bone's parent ...):
-    // the same as not written
+    // the compiler makes no difference between 5 and 5.0, only the constraints and the events go into the model as they
+    // are written
+    void wholeFloatsToIntegers (json& value) {
+	if (value.is_structured ()) {
+	    for (const auto& [key, entry] : value.items ()) {
+		if (key != "constraints" && key != "events") {
+		    wholeFloatsToIntegers (entry);
+		}
+	    }
+
+	    return;
+	}
+
+	if (!value.is_number_float ()) {
+	    return;
+	}
+
+	const double number = value.get<double> ();
+
+	if (number != std::trunc (number) || std::abs (number) >= 9223372036854775808.0
+	    || (number == 0.0 && std::signbit (number))) {
+	    return;
+	}
+
+	if (number < 0.0) {
+	    value = static_cast<int64_t> (number);
+	} else {
+	    value = static_cast<uint64_t> (number);
+	}
+    }
+
+    // the editor writes keys it has nothing for as null (poses, animations, texturechannels, blendshapes,
+    // controllers, expressions ...): the same as not written
     json withoutNullKeys (const json& written) {
 	json source = written;
 
-	if (source.is_object () && source.contains ("puppet") && source["puppet"].is_object ()) {
-	    auto& puppet = source["puppet"];
+	wholeFloatsToIntegers (source);
 
-	    for (const char* name : { "blendshapes", "controllers", "iksets", "facepriorities", "depth", "weights",
-				      "vertices", "faces" }) {
-		if (puppet.contains (name) && puppet[name].is_null ()) {
-		    puppet.erase (name);
-		}
+	const auto dropNulls = [] (json& object) {
+	    for (auto it = object.begin (); it != object.end ();) {
+		it = it->is_null () ? object.erase (it) : std::next (it);
+	    }
+	};
+
+	if (source.is_object ()) {
+	    dropNulls (source);
+
+	    if (source.contains ("puppet") && source["puppet"].is_object ()) {
+		dropNulls (source["puppet"]);
 	    }
 	}
 
 	return source;
     }
 
-    // the morph slot of every vertex a blend shape touches, handed out in the order the shapes name them; nextSlot ends
-    // one past the last one given
+    // the morph slot of every vertex a blend shape touches, handed out in vertex order (WE 2.9); nextSlot ends one past
+    // the last one given
     std::vector<uint32_t> morphSlotsOf (const std::vector<Shape>& shapes, size_t vertexCount, uint32_t& nextSlot) {
 	std::vector<uint32_t> morphSlot (vertexCount, 0);
 
 	for (const auto& shape : shapes) {
 	    for (const auto& vertex : shape.vertices) {
-		if (morphSlot[std::get<0> (vertex)] == 0) {
-		    morphSlot[std::get<0> (vertex)] = nextSlot++;
-		}
+		morphSlot[std::get<0> (vertex)] = 1;
+	    }
+	}
+
+	for (uint32_t& slot : morphSlot) {
+	    if (slot != 0) {
+		slot = nextSlot++;
 	    }
 	}
 
 	return morphSlot;
+    }
+
+    void copyShapesToSplits (std::vector<Shape>& shapes, const std::vector<size_t>& origin) {
+	for (auto& shape : shapes) {
+	    const size_t count = shape.vertices.size ();
+
+	    for (size_t copy = 0; copy < origin.size (); copy++) {
+		if (origin[copy] == copy) {
+		    continue;
+		}
+
+		for (size_t k = 0; k < count; k++) {
+		    if (std::get<0> (shape.vertices[k]) == origin[copy]) {
+			shape.vertices.emplace_back (
+			    copy, std::get<1> (shape.vertices[k]), std::get<2> (shape.vertices[k])
+			);
+		    }
+		}
+	    }
+	}
     }
 
     void keepLockedMesh (
@@ -3235,7 +4929,8 @@ namespace {
 	const std::vector<Bone>& bones
     ) {
 	for (const auto& vertex : vertices) {
-	    locked.positions.push_back (vertex.position);
+	    locked.positions.push_back (vertex.unmoved.value_or (vertex.position));
+	    locked.owners.push_back (vertex.owner);
 	    locked.uvs.push_back ({ vertex.u, vertex.v });
 	    locked.bones.push_back (vertex.indices);
 	    locked.weights.push_back (vertex.weights);
@@ -3279,17 +4974,11 @@ namespace {
     }
 
     // mesh flags: 4 when a clip has bone alpha tracks, 8 for draw order (priority offset) tracks
-    uint32_t meshFlagsOf (const std::vector<Clip>& clips) {
-	uint32_t meshFlags = 0;
+    uint32_t meshFlagsOf (const std::vector<Bone>& bones, const std::vector<Clip>& clips) {
+	uint32_t meshFlags = anyFades (bones, clips) ? 4u : 0u;
 
 	for (const auto& clip : clips) {
-	    for (const auto& keys : clip.alpha) {
-		meshFlags |= keys.empty () ? 0u : 4u;
-	    }
-
-	    for (const auto& keys : clip.offset) {
-		meshFlags |= keys.empty () ? 0u : 8u;
-	    }
+	    meshFlags |= inheritedSamples (bones, clip, false).empty () ? 0u : 8u;
 	}
 
 	return meshFlags;
@@ -3328,30 +5017,52 @@ namespace {
 	return byId;
     }
 
+    struct AppearanceShifts {
+	const PuppetAppearances::Groups& groups;
+	float width = 1.0f;
+	float height = 1.0f;
+
+	[[nodiscard]] std::vector<std::array<float, 2>> of (const PuppetAppearances::Owner& owner) const {
+	    if (owner.group < 0 || owner.option >= 0) {
+		return { { 0.0f, 0.0f } };
+	    }
+
+	    std::vector<std::array<float, 2>> shifts;
+
+	    for (const auto& option : groups.list[static_cast<size_t> (owner.group)].options) {
+		shifts.push_back ({ option.x / width, option.y / height });
+	    }
+
+	    return shifts;
+	}
+    };
+
     bool triangleHitsMask (
 	const MaskPicture& picture, const MaskCoverage& coverage, const std::vector<Vertex>& vertices,
-	const std::vector<uint16_t>& indices, uint32_t at
+	const std::vector<uint16_t>& indices, uint32_t at, const std::array<float, 2>& shift
     ) {
+	// WE 2.9: the pixel box from the smallest to the largest corner on each axis, inside the picture
 	int low[2] = { std::numeric_limits<int>::max (), std::numeric_limits<int>::max () };
-	int last[2] = { 0, 0 };
+	int high[2] = { std::numeric_limits<int>::min (), std::numeric_limits<int>::min () };
 
 	for (int corner = 0; corner < 3; corner++) {
 	    const Vertex& vertex = vertices[indices[at + corner]];
-	    const int point[2] = { static_cast<int> (vertex.u * static_cast<float> (picture.width)),
-				   static_cast<int> (vertex.v * static_cast<float> (picture.height)) };
+	    const int point[2] = { static_cast<int> ((vertex.u + shift[0]) * static_cast<float> (picture.width)),
+				   static_cast<int> ((vertex.v + shift[1]) * static_cast<float> (picture.height)) };
 
 	    for (int axis = 0; axis < 2; axis++) {
 		low[axis] = std::min (low[axis], point[axis]);
-		last[axis] = point[axis];
+		high[axis] = std::max (high[axis], point[axis]);
 	    }
 	}
 
-	return coverage.anySet (low[0], last[0] + 1, low[1], last[1] + 1);
+	return coverage.anySet (low[0], high[0] + 1, low[1], high[1] + 1);
     }
 
     std::vector<uint32_t> markedParts (
 	const MaskPicture* picture, std::map<const MaskPicture*, MaskCoverage>& coverages,
-	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<FaceRange>& ranges
+	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<FaceRange>& ranges,
+	const AppearanceShifts& shifts
     ) {
 	std::vector<uint32_t> marked;
 
@@ -3365,7 +5076,9 @@ namespace {
 	    bool hit = false;
 
 	    for (uint32_t at = ranges[part].first; at < ranges[part].first + ranges[part].count && !hit; at += 3) {
-		hit = triangleHitsMask (*picture, known->second, vertices, indices, at);
+		hit = std::ranges::any_of (shifts.of (vertices[indices[at]].owner), [&] (const auto& shift) {
+		    return triangleHitsMask (*picture, known->second, vertices, indices, at, shift);
+		});
 	    }
 
 	    if (hit) {
@@ -3376,9 +5089,21 @@ namespace {
 	return marked;
     }
 
+    // a part split at `part`: later parts move up one; a list that held the split part holds both halves when `both`
+    void renumberParts (std::vector<uint32_t>& list, uint32_t part, bool both) {
+	for (size_t i = 0; i < list.size (); i++) {
+	    if (list[i] > part) {
+		list[i]++;
+	    } else if (list[i] == part && both) {
+		list.insert (list.begin () + static_cast<std::ptrdiff_t> (i) + 1, part + 1);
+		i++;
+	    }
+	}
+    }
+
     std::vector<uint32_t> splitByIsland (
 	uint64_t islandId, const std::vector<Vertex>& vertices, std::vector<uint16_t>& indices,
-	std::vector<FaceRange>& ranges, std::vector<uint32_t>& marked
+	std::vector<FaceRange>& ranges, std::vector<uint32_t>& marked, std::vector<ClipRecord>& records
     ) {
 	std::vector<uint32_t> clipped;
 
@@ -3410,10 +5135,14 @@ namespace {
 		ranges[part].count = static_cast<uint32_t> (outside.size ());
 		ranges.insert (ranges.begin () + static_cast<std::ptrdiff_t> (part) + 1, next);
 
-		for (auto& entry : marked) {
-		    if (entry > part) {
-			entry++;
-		    }
+		const auto at = static_cast<uint32_t> (part);
+
+		renumberParts (marked, at, false);
+		renumberParts (clipped, at, true);
+
+		for (ClipRecord& earlier : records) {
+		    renumberParts (earlier.sources, at, true);
+		    renumberParts (earlier.targets, at, true);
 		}
 
 		part++;
@@ -3427,13 +5156,13 @@ namespace {
 
     // Clipping masks like the real compiler's puppet parser: per vertex island that names a mask, the parts of the mesh
     // are tested against the mask picture (a part is "marked" when the UV box of one of its triangles holds a pixel
-    // with a red value above 5: the box runs from the smallest corner to the LAST vertex of the triangle on each axis,
+    // with a red value above 5: the box runs from the smallest to the largest corner of the triangle on each axis,
     // pixel = floor (uv * size), no flip), every part is split into the triangles none of whose vertices is in the
     // island (kept first) and the others, the part holding the island's triangles goes to the record's targets and the
     // marked parts to its sources
     std::vector<ClipRecord> clippingRecords (
 	const json& puppet, const std::vector<Vertex>& vertices, std::vector<uint16_t>& indices,
-	std::vector<FaceRange>& ranges, const PuppetMasks* masks
+	std::vector<FaceRange>& ranges, const PuppetMasks* masks, const AppearanceShifts& shifts
     ) {
 	std::vector<ClipRecord> records;
 
@@ -3467,13 +5196,13 @@ namespace {
 		}
 	    }
 
-	    std::vector<uint32_t> marked = markedParts (picture, coverages, vertices, indices, ranges);
+	    std::vector<uint32_t> marked = markedParts (picture, coverages, vertices, indices, ranges, shifts);
 
 	    if (marked.empty ()) {
 		continue;
 	    }
 
-	    std::vector<uint32_t> clipped = splitByIsland (islandId, vertices, indices, ranges, marked);
+	    std::vector<uint32_t> clipped = splitByIsland (islandId, vertices, indices, ranges, marked, records);
 
 	    if (clipped.empty ()) {
 		continue;
@@ -3577,6 +5306,10 @@ namespace {
 	uint32_t quad = 0;
 
 	for (size_t channel = 0; channel < channels.count (); channel++) {
+	    if (quad + channels.elements[channel].size () > 65536 / 4) {
+		refuse ("the texture channels have too many elements");
+	    }
+
 	    for (const auto& element : channels.elements[channel]) {
 		const float x0 = element.posX0;
 		const float y0 = element.posY0;
@@ -3632,9 +5365,9 @@ namespace {
     // vec4 whose w is the vertex's morph slot, format bit 0x10000 for 0x1)
     void writeMeshHeader (
 	std::vector<uint8_t>& out, const json& source, const json& puppet, bool skinning, bool channelMesh,
-	uint32_t meshFlags, bool morph, bool weighted, size_t vertexCount
+	uint32_t meshFlags, bool morph, bool weighted, bool shadow, size_t vertexCount
     ) {
-	putText (out, "MDLV0023");
+	putText (out, "MDLV0026");
 	put<uint32_t> (out, skinning ? 0x1800009u : 9u);
 	put<uint32_t> (out, 1);
 	put<uint32_t> (out, channelMesh ? 2 : 1);
@@ -3645,8 +5378,13 @@ namespace {
 	    put<float> (out, 0.0f);
 	}
 
-	put<uint32_t> (out, (weighted ? 0x180000fu : 0xfu) - (morph ? 1u : 0u) + (morph ? 0x10000u : 0u));
-	put<uint32_t> (out, static_cast<uint32_t> (vertexCount * ((weighted ? 80 : 48) + (morph ? 4 : 0))));
+	put<uint32_t> (
+	    out,
+	    ((weighted ? 0x180000fu : 0xfu) - (morph ? 1u : 0u) + (morph ? 0x10000u : 0u)) | (shadow ? 0x4000000u : 0u)
+	);
+	put<uint32_t> (
+	    out, static_cast<uint32_t> (vertexCount * ((weighted ? 80 : 48) + (morph ? 4 : 0) + (shadow ? 8 : 0)))
+	);
     }
 
     void writeChannelMeshOf (
@@ -3669,15 +5407,364 @@ namespace {
 	);
     }
 
+    // faces whose vertices are all in a source-only island are not drawn, the compiler refuses one that is so in part
+    void dropSourceFaces (
+	const PuppetAppearances::Groups& groups, const std::vector<Vertex>& vertices, json& faces, json& priorities
+    ) {
+	if (groups.sourceOnly.empty ()) {
+	    return;
+	}
+
+	json kept = json::array ();
+	json keptPriorities = json::array ();
+
+	for (size_t f = 0; f < faces.size (); f++) {
+	    size_t inside = 0;
+
+	    for (const auto& corner : faces[f]) {
+		const size_t at = corner.is_number_unsigned () ? corner.get<size_t> () : vertices.size ();
+
+		inside += at < vertices.size () && groups.sourceOnly.contains (vertices[at].island) ? 1 : 0;
+	    }
+
+	    if (inside == 3) {
+		continue;
+	    }
+
+	    if (inside != 0) {
+		refuse ("Puppet appearance source geometry shares a face with retained geometry.");
+	    }
+
+	    kept.push_back (faces[f]);
+	    keptPriorities.push_back (f < priorities.size () ? priorities[f] : json (0));
+	}
+
+	faces = std::move (kept);
+	priorities = std::move (keptPriorities);
+    }
+
+    void checkAppearanceFaces (
+	const PuppetAppearances::Groups& groups, const std::vector<Vertex>& vertices,
+	const std::vector<std::array<uint16_t, 3>>& faces
+    ) {
+	std::set<uint64_t> islands;
+
+	for (const Vertex& vertex : vertices) {
+	    islands.insert (vertex.island);
+	}
+
+	for (const auto& [island, owner] : groups.owners) {
+	    if (!islands.contains (island)) {
+		refuse ("A puppet appearance references missing shared geometry.");
+	    }
+	}
+
+	for (const uint64_t island : groups.sourceOnly) {
+	    if (!islands.contains (island)) {
+		refuse ("A puppet appearance references missing source-only geometry.");
+	    }
+	}
+
+	for (const auto& face : faces) {
+	    if (vertices[face[1]].owner != vertices[face[0]].owner
+		|| vertices[face[2]].owner != vertices[face[0]].owner) {
+		refuse ("A puppet appearance group shares a face with another part.");
+	    }
+	}
+    }
+
+    // the pieces of the drawings with a mesh of their own that are not the reference: no bone picks them
+    std::vector<bool> alternativePieces (
+	const PuppetAppearances::Groups& groups, const std::vector<Vertex>& vertices, const std::vector<int>& piece,
+	size_t pieceCount
+    ) {
+	std::vector<bool> alternative (pieceCount, false);
+
+	for (size_t v = 0; v < vertices.size (); v++) {
+	    const auto& owner = vertices[v].owner;
+
+	    if (owner.option >= 0 && owner.option != groups.list[static_cast<size_t> (owner.group)].reference) {
+		alternative[static_cast<size_t> (piece[v])] = true;
+	    }
+	}
+
+	return alternative;
+    }
+
+    // every drawing of a mesh group hangs on the bone the reference's pieces do, and a vertex nothing weighs goes to
+    // the bone of its piece
+    void followReference (
+	const PuppetAppearances::Groups& groups, std::vector<Vertex>& vertices, const std::vector<int>& piece,
+	std::vector<int>& pieceBone, std::vector<std::set<uint32_t>>& pieceSets, std::vector<bool>& skinned
+    ) {
+	for (size_t place = 0; place < groups.list.size (); place++) {
+	    const auto& group = groups.list[place];
+
+	    if (!group.mesh) {
+		continue;
+	    }
+
+	    const PuppetAppearances::Owner reference { static_cast<int> (place), group.reference };
+	    std::optional<int> bone;
+	    std::set<uint32_t> set;
+
+	    for (size_t v = 0; v < vertices.size (); v++) {
+		if (vertices[v].owner == reference) {
+		    const int own = pieceBone[static_cast<size_t> (piece[v])];
+
+		    if (bone && (*bone != own || set != pieceSets[static_cast<size_t> (piece[v])])) {
+			refuse (
+			    "The reference shapes of mesh appearance part '" + group.name
+			    + "' use different reference-pose placements. Use separate parts."
+			);
+		    }
+
+		    bone = own;
+		    set = pieceSets[static_cast<size_t> (piece[v])];
+		}
+	    }
+
+	    if (!bone) {
+		refuse ("A mesh appearance part has no reference geometry.");
+	    }
+
+	    for (size_t v = 0; v < vertices.size (); v++) {
+		if (vertices[v].owner.group == static_cast<int> (place)) {
+		    pieceBone[static_cast<size_t> (piece[v])] = *bone;
+		    pieceSets[static_cast<size_t> (piece[v])] = set;
+		}
+	    }
+	}
+
+	for (size_t v = 0; v < vertices.size (); v++) {
+	    auto& weights = vertices[v].weights;
+
+	    if (((weights[1] + weights[0]) + weights[2]) + weights[3] <= std::numeric_limits<float>::epsilon ()) {
+		vertices[v].indices[0]
+		    = static_cast<uint32_t> (std::max (0, pieceBone[static_cast<size_t> (piece[v])]));
+		weights[0] = 1.0f;
+		skinned[vertices[v].indices[0]] = true;
+	    }
+	}
+    }
+
+    void splitByOwner (
+	const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, std::vector<FaceRange>& ranges
+    ) {
+	if (std::ranges::all_of (vertices, [] (const Vertex& vertex) { return vertex.owner.group < 0; })) {
+	    return;
+	}
+
+	if (ranges.empty ()) {
+	    ranges.push_back ({ 0, 0, 0, static_cast<uint32_t> (indices.size ()) });
+	}
+
+	std::vector<FaceRange> split;
+
+	for (const FaceRange& range : ranges) {
+	    FaceRange run { range.bone, range.priority, range.first, 0 };
+
+	    for (uint32_t at = range.first; at < range.first + range.count; at += 3) {
+		if (run.count > 0 && vertices[indices[at]].owner != vertices[indices[run.first]].owner) {
+		    split.push_back (run);
+		    run = { range.bone, range.priority, at, 0 };
+		}
+
+		run.count += 3;
+	    }
+
+	    if (run.count > 0) {
+		split.push_back (run);
+	    }
+	}
+
+	ranges = std::move (split);
+    }
+
+    // a uv group's mesh once per drawing: the reference uses the vertices as they are, every other drawing gets copies
+    // with its place on the picture at the end of the buffer, and each part one range per drawing
+    void copyForDrawings (
+	const AppearanceShifts& shifts, std::vector<Vertex>& vertices, std::vector<Vec3>& normals,
+	std::vector<std::array<float, 4>>& tangents, std::vector<uint32_t>& morphSlot,
+	std::vector<std::array<float, 2>>& shadow, std::vector<uint16_t>& indices, std::vector<FaceRange>& ranges,
+	std::vector<ClipRecord>& records, std::vector<uint32_t>& owners, std::vector<uint32_t>& copied
+    ) {
+	const auto& groups = shifts.groups.list;
+	const size_t count = vertices.size ();
+	std::vector<std::vector<std::map<uint32_t, uint32_t>>> copies (groups.size ());
+
+	for (size_t place = 0; place < groups.size (); place++) {
+	    const auto& group = groups[place];
+
+	    copies[place].resize (group.options.size ());
+
+	    if (group.mesh) {
+		continue;
+	    }
+
+	    for (size_t option = 0; option < group.options.size (); option++) {
+		if (option == group.reference) {
+		    continue;
+		}
+
+		for (size_t v = 0; v < count; v++) {
+		    if (vertices[v].owner.group != static_cast<int> (place)) {
+			continue;
+		    }
+
+		    Vertex copy = vertices[v];
+		    const float flipped = 1.0f - copy.v;
+
+		    copy.u = group.options[option].x / shifts.width + copy.u;
+		    copy.v = 1.0f - (flipped - group.options[option].y / shifts.height);
+		    copies[place][option][static_cast<uint32_t> (v)] = static_cast<uint32_t> (vertices.size ());
+		    copied.push_back (static_cast<uint32_t> (v));
+		    vertices.push_back (copy);
+		    normals.push_back (Vec3 { normals[v] });
+		    tangents.push_back (std::array<float, 4> { tangents[v] });
+
+		    if (!morphSlot.empty ()) {
+			morphSlot.push_back (uint32_t { morphSlot[v] });
+		    }
+
+		    if (!shadow.empty ()) {
+			shadow.push_back (std::array<float, 2> { shadow[v] });
+		    }
+		}
+	    }
+	}
+
+	if (vertices.size () > 65535) {
+	    refuse ("Puppet appearances exceed the supported vertex count.");
+	}
+
+	std::vector<uint16_t> newIndices;
+	std::vector<FaceRange> newRanges;
+	std::vector<std::vector<uint32_t>> becomes (ranges.size ());
+	std::vector<std::set<size_t>> drawn (groups.size ());
+
+	for (size_t part = 0; part < ranges.size (); part++) {
+	    const FaceRange& range = ranges[part];
+	    const PuppetAppearances::Owner owner
+		= range.count > 0 ? vertices[indices[range.first]].owner : PuppetAppearances::Owner {};
+	    const bool shared = owner.group >= 0 && !groups[static_cast<size_t> (owner.group)].mesh;
+	    const size_t times = shared ? groups[static_cast<size_t> (owner.group)].options.size () : 1;
+
+	    for (size_t time = 0; time < times; time++) {
+		const size_t option = shared ? time : static_cast<size_t> (std::max (0, owner.option));
+
+		becomes[part].push_back (static_cast<uint32_t> (newRanges.size ()));
+		newRanges.push_back (
+		    { range.bone, range.priority, static_cast<uint32_t> (newIndices.size ()), range.count }
+		);
+		owners.push_back (
+		    owner.group < 0 ? 0xFFFFFFFFu
+				    : static_cast<uint32_t> (owner.group) << 16 | static_cast<uint32_t> (option)
+		);
+
+		if (owner.group >= 0) {
+		    drawn[static_cast<size_t> (owner.group)].insert (option);
+		}
+
+		for (uint32_t at = range.first; at < range.first + range.count; at++) {
+		    const uint16_t index = indices[at];
+		    const bool moved = shared && option != groups[static_cast<size_t> (owner.group)].reference;
+
+		    newIndices.push_back (
+			moved ? static_cast<uint16_t> (copies[static_cast<size_t> (owner.group)][option].at (index))
+			      : index
+		    );
+		}
+	    }
+	}
+
+	for (size_t place = 0; place < groups.size (); place++) {
+	    if (drawn[place].size () != groups[place].options.size ()) {
+		refuse ("A puppet appearance has no geometry.");
+	    }
+	}
+
+	for (ClipRecord& record : records) {
+	    for (auto* list : { &record.targets, &record.sources }) {
+		std::vector<uint32_t> parts;
+
+		for (const uint32_t part : *list) {
+		    parts.insert (parts.end (), becomes[part].begin (), becomes[part].end ());
+		}
+
+		*list = std::move (parts);
+	    }
+	}
+
+	indices = std::move (newIndices);
+	ranges = std::move (newRanges);
+    }
+
+    // version 26, after the meshes: the model's flags (8 with a puppet's appearances) and a model's mesh groups, none
+    // here; then the groups with their drawings, what each part belongs to and which vertex each copy was made from
+    void writeModelTail (
+	std::vector<uint8_t>& out, bool appearances, const AppearanceShifts& shifts,
+	const std::vector<uint32_t>& owners, const std::vector<uint32_t>& copied
+    ) {
+	put<uint32_t> (out, appearances ? 8u : 0u);
+	put<uint32_t> (out, 0);
+
+	if (!appearances) {
+	    return;
+	}
+
+	put<uint32_t> (out, static_cast<uint32_t> (shifts.groups.list.size ()));
+
+	for (const auto& group : shifts.groups.list) {
+	    put<uint64_t> (out, group.id);
+	    putText (out, group.name);
+	    put<uint32_t> (out, group.mesh ? 1u : 0u);
+	    put<uint16_t> (out, group.choice);
+	    put<uint16_t> (out, group.reference);
+	    put<uint32_t> (out, static_cast<uint32_t> (group.options.size ()));
+
+	    for (const auto& option : group.options) {
+		put<uint64_t> (out, option.id);
+		putText (out, option.name);
+
+		for (const float value : { option.x / shifts.width, option.y / shifts.height, 1.0f, 1.0f, 0.0f }) {
+		    put<float> (out, value);
+		}
+	    }
+	}
+
+	for (const auto* list : { &owners, &copied }) {
+	    put<uint32_t> (out, static_cast<uint32_t> (list->size ()));
+
+	    for (const uint32_t value : *list) {
+		put<uint32_t> (out, value);
+	    }
+	}
+    }
+
     std::vector<uint8_t>
     compileMesh (const json& written, const PuppetPicture* picture, LockedMesh* locked, const PuppetMasks* masks) {
-	const json source = withoutNullKeys (written);
+	json source = withoutNullKeys (written);
+	std::vector<size_t> cutFrom;
+
+	if (source.contains ("puppet")) {
+	    source["puppet"] = PuppetSplice::opened (std::move (source["puppet"]), &cutFrom);
+	}
 
 	bool automatic = false;
 	const json& puppet = checkedPuppet (source, automatic);
 	const bool skinning = source.value ("skinning", false);
 
 	std::vector<Bone> bones = readBones (member (puppet, "bones"));
+
+	if (source.value ("version", std::string ()) == "PUED0002") {
+	    for (auto& bone : bones) {
+		if (bone.constraints.has_value ()) {
+		    convertPhysicsFromBefore29 (*bone.constraints);
+		}
+	    }
+	}
+
 	Rig rig = readRig (puppet, bones);
 	MeshBuild build;
 
@@ -3690,9 +5777,15 @@ namespace {
 
 	const bool posed = applyReferencePose (puppet, bones);
 	const std::vector<glm::mat4> skinWorlds = skinWorldsOf (bones);
-	const std::vector<glm::mat4> posedWorlds = posed ? skinWorldsOf (bones, true) : skinWorlds;
+	const std::vector<glm::mat4> posedWorlds = posed ? placedWorldsOf (bones) : skinWorlds;
+	const json groupList = puppet.value ("appearancegroups", json ());
+	const bool appearances = groupList.is_array ();
+	const PuppetAppearances::Sheet sheet
+	    = appearances && picture != nullptr ? PuppetAppearances::shapesOf (*picture) : PuppetAppearances::Sheet {};
+	const PuppetAppearances::Groups groups = PuppetAppearances::read (groupList, sheet);
 
-	// a reference pose moves each target controller as far as it moves the controller's bone (poles stay)
+	// a reference pose moves each target controller as far as it moves the controller's bone, along the
+	// controller's own axes (poles stay)
 	if (posed) {
 	    const std::vector<glm::mat4> placed = placedWorldsOf (bones);
 
@@ -3705,21 +5798,27 @@ namespace {
 		    const Vec3 at = *bones[controller.bone].posedPlace;
 		    const glm::vec4& bind = skinWorlds[controller.bone][3];
 
-		    controller.rest = { controller.origin.x + (at.x - bind.x), controller.origin.y + (at.y - bind.y),
-					controller.origin.z + (at.z - bind.z) };
+		    const glm::mat4 own = controllerMatrix (controller);
+		    const glm::vec4 rest
+			= ((own[0] * (at.x - bind.x) + own[1] * (at.y - bind.y)) + own[2] * (at.z - bind.z)) + own[3];
+
+		    controller.rest = { rest.x, rest.y, rest.z };
 		}
 	    }
 	}
 
 	// the original positions go next to the posed ones in the aux block that vertex offsets use
-	build.offsetUsed = posed;
+	build.offsetUsed = posed || groups.hasMeshGroup ();
 
 	if (automatic) {
-	    addAutomaticVertices (puppet, picture, build);
+	    addAutomaticVertices (source, picture, groups, sheet, build);
 	    applyExtrusion (puppet, build.vertices);
-	    build.bare = !applyWeights (puppet, build.vertices, build.positionOfId, build.skinned);
+	    build.bare = !applyWeights (
+			     puppet, build.vertices, build.positionOfId, build.skinned, groups, build.automaticFaces
+			 )
+		&& (!groups.hasMeshGroup () || bones.empty ());
 	} else {
-	    addPuppetVertices (puppet, skinning, skinWorlds, posedWorlds, build);
+	    addPuppetVertices (puppet, groups, build);
 	}
 
 	const bool bare = build.bare;
@@ -3729,35 +5828,157 @@ namespace {
 	    refuse ("a mesh needs between 1 and 65535 vertices");
 	}
 
-	const auto shapes
-	    = puppet.contains ("blendshapes") ? readShapes (puppet["blendshapes"], build.slot) : std::vector<Shape> {};
-	uint32_t nextSlot = 1;
-	const std::vector<uint32_t> morphSlot = morphSlotsOf (shapes, vertices.size (), nextSlot);
+	const std::vector<Expression> expressions = readExpressions (member (puppet, "expressions"));
+	auto shapes = puppet.contains ("blendshapes")
+	    ? readShapes (puppet["blendshapes"], build.slot, expressions, bones)
+	    : std::vector<Shape> {};
 
-	const json& faceList = automatic ? build.automaticFaces : puppet["faces"];
-	const json& priorityList = member (puppet, "facepriorities");
+	json faceList = automatic ? build.automaticFaces : puppet["faces"];
+	json priorityList = member (puppet, "facepriorities");
 	std::vector<std::array<uint16_t, 3>> faces;
 	std::vector<int> priorities;
 
-	readFaces (faceList, priorityList, build.slot, faces, priorities);
+	if (!automatic && !groups.list.empty ()) {
+	    dropSourceFaces (groups, vertices, faceList, priorityList);
+	}
 
-	std::vector<float> depth;
-	std::vector<size_t> leaning;
+	readFaces (faceList, priorityList, vertices.size (), faces, priorities);
 
-	leaningBones (faces, vertices, bones, depth, leaning);
+	if (!automatic && !groups.list.empty ()) {
+	    checkAppearanceFaces (groups, vertices, faces);
+	}
 
+	if (automatic) {
+	    cutFrom.clear ();
+	}
+
+	const size_t wholeCount = vertices.size () - cutFrom.size ();
+	const auto uncut = [&cutFrom, wholeCount] (uint16_t vertex) {
+	    return vertex >= wholeCount && vertex - wholeCount < cutFrom.size ()
+		? static_cast<uint16_t> (cutFrom[vertex - wholeCount])
+		: vertex;
+	};
 	std::vector<uint16_t> indices;
 	std::vector<FaceRange> ranges;
+	std::vector<int> piece;
+	std::vector<int> pieceBone;
+	std::vector<std::set<uint32_t>> pieceSets;
+	std::vector<bool> nearestOwned;
 
-	orderFaces (faces, depth, priorities, leaning, build.skinned, bones.size (), automatic, bare, indices, ranges);
+	if (bare) {
+	    for (const auto& face : faces) {
+		indices.insert (indices.end (), face.begin (), face.end ());
+	    }
+	} else {
+	    // the compiler cuts the splice edges open last: the pieces and what their bones weigh are those of the
+	    // whole mesh, a copy stays in the piece of the vertex it was cut from
+	    std::vector<std::array<uint16_t, 3>> whole = faces;
+
+	    for (auto& face : whole) {
+		for (uint16_t& corner : face) {
+		    corner = uncut (corner);
+		}
+	    }
+
+	    const std::vector<Vertex> uncutVertices { vertices.begin (),
+						      vertices.end () - static_cast<std::ptrdiff_t> (cutFrom.size ()) };
+	    piece = meshPieces (whole, uncutVertices.size ());
+	    const auto pieceCount = static_cast<size_t> (*std::max_element (piece.begin (), piece.end ()) + 1);
+	    const std::vector<int> hint
+		= islandHints (puppet, build.positionOfId, whole, uncutVertices, piece, bones.size ());
+	    pieceBone = pieceBones (
+		whole, uncutVertices, bones, piece, pieceCount, hint,
+		alternativePieces (groups, uncutVertices, piece, pieceCount), pieceSets, nearestOwned
+	    );
+
+	    for (const size_t from : cutFrom) {
+		piece.push_back (piece[from]);
+	    }
+
+	    if (groups.hasMeshGroup ()) {
+		followReference (groups, build.vertices, piece, pieceBone, pieceSets, build.skinned);
+	    }
+
+	    const std::vector<size_t> leaning = leaningBones (faces, vertices, bones.size (), piece, pieceBone);
+
+	    orderFaces (faces, vertices, priorities, leaning, boneOrder (bones).draw, !automatic, indices, ranges);
+	}
+
+	if (!bare || bones.empty ()) {
+	    splitByOwner (vertices, indices, ranges);
+	}
 
 	// clipping masks reorder the faces of the parts they cut, so the locked copy is taken before
 	if (locked != nullptr) {
 	    keepLockedMesh (*locked, vertices, indices, bones);
 	}
 
-	const auto clipRecords
-	    = bare ? std::vector<ClipRecord> {} : clippingRecords (puppet, vertices, indices, ranges, masks);
+	const AppearanceShifts shifts { groups, static_cast<float> (std::max (1, sheet.width)),
+					static_cast<float> (std::max (1, sheet.height)) };
+	auto clipRecords
+	    = bare ? std::vector<ClipRecord> {} : clippingRecords (puppet, vertices, indices, ranges, masks, shifts);
+
+	// the capsules are fitted to the mesh before anything is cut or split
+	std::vector<uint16_t> wholeIndices = indices;
+
+	for (uint16_t& index : wholeIndices) {
+	    index = uncut (index);
+	}
+
+	const auto poseVertices = [&] {
+	    if (bare) {
+		return;
+	    }
+
+	    // a corner without weight borrows from its face, in the order the faces are written
+	    std::vector<std::array<uint16_t, 3>> written;
+
+	    for (size_t i = 0; i + 2 < indices.size (); i += 3) {
+		written.push_back ({ indices[i], indices[i + 1], indices[i + 2] });
+	    }
+
+	    const std::vector<SkinRest> skinRests = skinRestsOf (skinWorlds, posedWorlds);
+	    const auto pose = poseWeights (vertices, written, piece, pieceBone, pieceSets, nearestOwned);
+
+	    for (size_t v = 0; v < build.vertices.size (); v++) {
+		if (pieceBone[static_cast<size_t> (piece[v])] != -1) {
+		    writeSkinnedPosition (build.vertices[v], skinRests, pose[v]);
+		}
+	    }
+	};
+	bool split = false;
+	std::vector<std::array<float, 2>> shadow;
+
+	if (!bare && puppet.value ("virtualshadowgeometry", false)) {
+	    if (picture == nullptr || picture->width <= 0 || picture->height <= 0) {
+		refuse ("virtual shadow geometry needs the picture's size");
+	    }
+
+	    if (const auto parts = shadowPartsOf (indices, ranges, vertices.size ())) {
+		std::vector<size_t> origin;
+
+		shadow = splitShadowParts (build.vertices, indices, *parts, origin);
+
+		for (size_t v = piece.size (); v < vertices.size (); v++) {
+		    piece.push_back (piece[origin[v]]);
+		}
+
+		poseVertices ();
+		split = true;
+		shadowHeights (
+		    vertices, *shadowPartsOf (indices, ranges, vertices.size ()), bones, boneOrder (bones).draw, origin,
+		    static_cast<float> (std::min (picture->width, picture->height)), groups, shadow
+		);
+		copyShapesToSplits (shapes, origin);
+	    }
+	}
+
+	if (!split) {
+	    poseVertices ();
+	}
+
+	uint32_t nextSlot = 1;
+	std::vector<uint32_t> morphSlot = morphSlotsOf (shapes, vertices.size (), nextSlot);
 
 	std::vector<Vec3> normals;
 	std::vector<std::array<float, 4>> tangents;
@@ -3775,9 +5996,29 @@ namespace {
 	    refuse ("texture channels need the picture's size");
 	}
 
-	const auto clips = source.contains ("animations")
-	    ? readClips (source["animations"], bones, build.positionOfId, channels, rig)
-	    : std::vector<Clip> {};
+	auto clips = source.contains ("animations") ? readClips (source["animations"], bones, channels, rig)
+						    : std::vector<Clip> {};
+
+	for (size_t i = 0; i < clips.size (); i++) {
+	    clips[i].selections = PuppetAppearances::readSelections (
+		member (source["animations"][i], "appearanceselections"), groups,
+		static_cast<uint32_t> (sampleCount (clips[i]))
+	    );
+	    bakeExpressions (member (source["animations"][i], "expressionchannels"), expressions, shapes, clips[i]);
+	}
+
+	std::vector<uint32_t> owners;
+	std::vector<uint32_t> copied;
+
+	if (!groups.list.empty ()) {
+	    std::vector<uint32_t> slots = morphSlot;
+
+	    copyForDrawings (
+		shifts, build.vertices, normals, tangents, slots, shadow, indices, ranges, clipRecords, owners, copied
+	    );
+	    morphSlot = std::move (slots);
+	}
+
 	std::vector<uint8_t> out;
 
 	const bool morph = !shapes.empty ();
@@ -3786,10 +6027,12 @@ namespace {
 	const bool weighted = skinning && !bare;
 
 	writeMeshHeader (
-	    out, source, puppet, skinning, channelMesh, meshFlagsOf (clips), morph, weighted, vertices.size ()
+	    out, source, puppet, skinning, channelMesh,
+	    meshFlagsOf (bones, clips) | (fadesWithBones (shapes) ? 0x2000u : 0u), morph, weighted, !shadow.empty (),
+	    vertices.size ()
 	);
 
-	writeVertexBuffer (out, vertices, normals, tangents, morphSlot, morph, weighted);
+	writeVertexBuffer (out, vertices, normals, tangents, morphSlot, morph, weighted, shadow);
 
 	put<uint32_t> (out, static_cast<uint32_t> (indices.size () * 2));
 
@@ -3797,16 +6040,25 @@ namespace {
 	    put<uint16_t> (out, index);
 	}
 
-	writeFaceSections (out, vertices, ranges, build.offsetUsed, bare);
+	writeFaceSections (out, vertices, ranges, build.offsetUsed, bare && ranges.empty (), automatic);
 	writeClipRecords (out, clipRecords);
 
 	if (channelMesh && picture != nullptr) {
 	    writeChannelMeshOf (out, source, channels, skinning, *picture);
 	}
 
+	writeModelTail (out, appearances, shifts, owners, copied);
+
+	std::vector<Vertex> fitted { vertices.begin (), vertices.begin () + static_cast<std::ptrdiff_t> (wholeCount) };
+
+	// the capsules of an automatic mesh are those of the flat one, the depth comes after them
+	for (Vertex& vertex : fitted) {
+	    vertex.position.z = automatic ? 0.0f : vertex.position.z;
+	}
+
 	writeBones (
 	    out, bones, build.skinned, rig, !clips.empty () || !shapes.empty () || posed, bare,
-	    bare ? std::vector<Capsule> {} : fitCapsules (vertices, bones)
+	    bare ? std::vector<Capsule> {} : fitCapsules (fitted, wholeIndices, bones)
 	);
 
 	if (!clips.empty ()) {
@@ -3814,7 +6066,7 @@ namespace {
 	}
 
 	if (!shapes.empty ()) {
-	    writeMorphs (out, shapes, morphSlot, nextSlot - 1, posed);
+	    writeMorphs (out, shapes, morphSlot, nextSlot - 1, channelMesh, posed);
 	}
 
 	if (posed) {
@@ -3831,7 +6083,74 @@ namespace {
 	std::vector<std::array<uint32_t, 3>> faces;
 	std::vector<AutoWeightBone> bones;
 	std::vector<int> ids;
+	// the points where the weights are measured: a drawing with its own mesh lies on the reference then
+	std::vector<std::array<float, 2>> measured;
+	std::vector<std::array<uint64_t, 2>> drawings;
     };
+
+    std::array<uint64_t, 2> drawingOf (const PuppetAppearances::Groups& groups, const PuppetAppearances::Owner& owner) {
+	if (owner.option < 0) {
+	    return { 0, 0 };
+	}
+
+	const auto& group = groups.list[static_cast<size_t> (owner.group)];
+
+	return { group.id, group.options[static_cast<size_t> (owner.option)].id };
+    }
+
+    void automaticPoints (
+	const json& puppet, const PuppetPicture& picture, const PuppetAppearances::Groups& groups,
+	const PuppetAppearances::Sheet& sheet, WeightProblem& problem
+    ) {
+	const auto triangles = PuppetAppearances::automaticMesh (picture, meshOptionsOf (puppet), groups, sheet);
+	const auto w = static_cast<float> (picture.width), h = static_cast<float> (picture.height);
+	std::map<std::tuple<float, float, int, int>, uint32_t> seen;
+
+	for (const auto& [triangle, owner] : triangles) {
+	    std::array<uint32_t, 3> face {};
+
+	    for (int corner = 0; corner < 3; corner++) {
+		const float x = triangle[corner * 2], y = triangle[corner * 2 + 1];
+		const std::tuple key { x, y, owner.group, owner.option };
+		auto found = seen.find (key);
+
+		if (found == seen.end ()) {
+		    const auto [moveX, moveY] = groups.moveOf (owner);
+
+		    found = seen.emplace (key, static_cast<uint32_t> (problem.points.size ())).first;
+		    problem.points.push_back ({ x - w / 2.0f, y - h / 2.0f });
+		    problem.measured.push_back ({ x - w / 2.0f + moveX, y - h / 2.0f + moveY });
+		    problem.drawings.push_back (drawingOf (groups, owner));
+		}
+
+		face[corner] = found->second;
+	    }
+
+	    problem.faces.push_back (face);
+	}
+    }
+
+    void lockedPoints (const json& puppet, const PuppetAppearances::Groups& groups, WeightProblem& problem) {
+	for (const auto& vertex : puppet["vertices"]) {
+	    const Vec3 at = vec3 (vertex, "position");
+	    const auto found = groups.owners.find (numberField<uint64_t> (vertex, "vertexisland", 0));
+	    const PuppetAppearances::Owner owner
+		= found != groups.owners.end () ? found->second : PuppetAppearances::Owner {};
+	    const auto [moveX, moveY] = groups.moveOf (owner);
+
+	    problem.points.push_back ({ at.x, at.y });
+	    problem.measured.push_back ({ at.x + moveX, at.y + moveY });
+	    problem.drawings.push_back (drawingOf (groups, owner));
+	}
+
+	for (const auto& face : member (puppet, "faces")) {
+	    const auto& corners = problem.faces.emplace_back (face.get<std::array<uint32_t, 3>> ());
+
+	    if (std::ranges::any_of (corners, [&] (uint32_t corner) { return corner >= problem.points.size (); })) {
+		refuse ("a face uses a vertex that does not exist");
+	    }
+	}
+    }
 
     WeightProblem weightProblem (const json& source, const PuppetPicture& picture) {
 	if (picture.alpha == nullptr || picture.width <= 0 || picture.height <= 0) {
@@ -3844,33 +6163,16 @@ namespace {
 	    throw std::runtime_error ("the automatic weights need bones");
 	}
 
-	AutoMeshOptions options;
-
-	options.subdivision = puppet.value ("subdivision", 0);
-	options.padding = puppet.value ("padding", 0);
-	options.holes = boolField (puppet, "holes", true);
-
-	const auto triangles = autoMeshTriangles (picture.alpha, picture.width, picture.height, options);
-	const auto w = static_cast<float> (picture.width), h = static_cast<float> (picture.height);
-	std::map<std::pair<float, float>, uint32_t> seen;
+	const json groupList = puppet.value ("appearancegroups", json ());
+	const PuppetAppearances::Sheet sheet
+	    = groupList.is_array () ? PuppetAppearances::shapesOf (picture) : PuppetAppearances::Sheet {};
+	const PuppetAppearances::Groups groups = PuppetAppearances::read (groupList, sheet);
 	WeightProblem problem;
 
-	for (const auto& triangle : triangles) {
-	    std::array<uint32_t, 3> face {};
-
-	    for (int corner = 0; corner < 3; corner++) {
-		const std::pair<float, float> key { triangle[corner * 2], triangle[corner * 2 + 1] };
-		auto found = seen.find (key);
-
-		if (found == seen.end ()) {
-		    found = seen.emplace (key, static_cast<uint32_t> (problem.points.size ())).first;
-		    problem.points.push_back ({ key.first - w / 2.0f, key.second - h / 2.0f });
-		}
-
-		face[corner] = found->second;
-	    }
-
-	    problem.faces.push_back (face);
+	if (!listField (puppet, "vertices").empty () && !listField (puppet, "faces").empty ()) {
+	    lockedPoints (puppet, groups, problem);
+	} else {
+	    automaticPoints (puppet, picture, groups, sheet, problem);
 	}
 
 	int position = 0;
@@ -3891,24 +6193,26 @@ namespace {
 
     json weightSamples (const WeightProblem& problem, const std::vector<AutoWeight>& weights) {
 	json samples = json::array ();
-	char text[64];
 
+	// written like the editor writes them: six decimals at most, trailing zeros dropped
 	for (size_t v = 0; v < problem.points.size (); v++) {
 	    std::string indices, values;
 
 	    for (int k = 0; k < 4; k++) {
 		indices += (k ? " " : "") + std::to_string (problem.ids[static_cast<size_t> (weights[v].bones[k])]);
-		std::snprintf (
-		    text, sizeof (text), "%s%.5f", k ? " " : "", static_cast<double> (weights[v].weights[k])
-		);
-		values += text;
+		values += (k ? " " : "") + compilerNumber (weights[v].weights[k]);
 	    }
 
 	    samples.push_back (
 		{ { "indices", indices },
-		  { "localpos", ObjectTemplates::vector3 (problem.points[v][0], problem.points[v][1], 0.0f) },
+		  { "localpos", compilerVector (problem.points[v][0], problem.points[v][1], 0.0f) },
 		  { "weights", values } }
 	    );
+
+	    if (problem.drawings[v][1] != 0) {
+		samples.back ()["group"] = problem.drawings[v][0];
+		samples.back ()["appearance"] = problem.drawings[v][1];
+	    }
 	}
 
 	return samples;
@@ -3950,14 +6254,54 @@ namespace {
 json automaticPuppetWeights (const json& source, const PuppetPicture& picture) {
     const WeightProblem problem = weightProblem (source, picture);
 
-    return weightSamples (problem, automaticWeights (problem.points, problem.faces, problem.bones));
+    return weightSamples (problem, automaticWeights (problem.measured, problem.faces, problem.bones));
+}
+
+json automaticPuppetWeights (
+    const json& source, const PuppetPicture& picture, const std::vector<AutoWeightHint>& hints,
+    const std::vector<AutoWeightJoint>& joints, const std::vector<AutoWeightCarry>& carried
+) {
+    const WeightProblem problem = weightProblem (source, picture);
+
+    return weightSamples (
+	problem, automaticWeights (problem.measured, problem.faces, problem.bones, hints, joints, carried)
+    );
+}
+
+json automaticWeightCase (const json& source, const PuppetPicture& picture) {
+    const WeightProblem problem = weightProblem (source, picture);
+    const auto weights = automaticWeights (problem.measured, problem.faces, problem.bones);
+    json made = { { "points", json::array () },
+		  { "faces", json::array () },
+		  { "bones", json::array () },
+		  { "weights", json::array () } };
+
+    for (const auto& p : problem.measured) {
+	made["points"].push_back ({ p[0], p[1] });
+    }
+
+    for (const auto& f : problem.faces) {
+	made["faces"].push_back ({ f[0], f[1], f[2] });
+    }
+
+    for (const auto& b : problem.bones) {
+	made["bones"].push_back ({ b.x, b.y, b.parent });
+    }
+
+    for (const auto& w : weights) {
+	made["weights"].push_back (
+	    { w.bones[0], w.bones[1], w.bones[2], w.bones[3], w.weights[0], w.weights[1], w.weights[2], w.weights[3] }
+	);
+    }
+
+    return made;
 }
 
 json smoothPuppetWeights (const json& source, const PuppetPicture& picture) {
     const WeightProblem problem = weightProblem (source, picture);
 
     return weightSamples (
-	problem, smoothWeights (problem.points, problem.faces, problem.bones, currentWeights (source, problem))
+	problem, smoothWeights (problem.measured, problem.faces, problem.bones, currentWeights (source, problem))
     );
 }
 
@@ -3967,6 +6311,12 @@ json normalizePuppetWeights (const json& source, const PuppetPicture& picture) {
     return weightSamples (problem, normalizedWeights (currentWeights (source, problem)));
 }
 
+PuppetGeometry puppetGeometry (const json& source, const PuppetPicture& picture) {
+    WeightProblem problem = weightProblem (source, picture);
+
+    return { std::move (problem.points), std::move (problem.faces) };
+}
+
 PuppetWeightEditor::PuppetWeightEditor (const json& source, const PuppetPicture& picture) {
     const WeightProblem problem = weightProblem (source, picture);
 
@@ -3974,10 +6324,12 @@ PuppetWeightEditor::PuppetWeightEditor (const json& source, const PuppetPicture&
     m_faces = problem.faces;
     m_bones = problem.bones;
     m_ids = problem.ids;
+    m_measured = problem.measured;
+    m_drawings = problem.drawings;
 
     try {
 	m_weights = currentWeights (source, problem);
-    } catch (const std::runtime_error&) {
+    } catch (const std::exception&) {
 	reset ();
     }
 }
@@ -3994,9 +6346,9 @@ float PuppetWeightEditor::weightOf (size_t vertex, size_t bone) const {
     return total;
 }
 
-void PuppetWeightEditor::reset () { m_weights = automaticWeights (m_points, m_faces, m_bones); }
+void PuppetWeightEditor::reset () { m_weights = automaticWeights (m_measured, m_faces, m_bones); }
 
-void PuppetWeightEditor::smoothAll () { m_weights = smoothWeights (m_points, m_faces, m_bones, m_weights); }
+void PuppetWeightEditor::smoothAll () { m_weights = smoothWeights (m_measured, m_faces, m_bones, m_weights); }
 
 void PuppetWeightEditor::dab (Brush kind, int bone, const WeightBrush& brush) {
     if (kind == Brush::Smooth) {
@@ -4013,8 +6365,16 @@ json PuppetWeightEditor::samples () const {
     problem.faces = m_faces;
     problem.bones = m_bones;
     problem.ids = m_ids;
+    problem.measured = m_measured;
+    problem.drawings = m_drawings;
 
     return weightSamples (problem, m_weights);
+}
+
+json constraintsFromBefore29 (json constraints) {
+    convertPhysicsFromBefore29 (constraints);
+
+    return constraints;
 }
 
 size_t vertexIslandCount (const json& locked) {
@@ -4063,11 +6423,50 @@ json clippingMaskedSource (
     return locked;
 }
 
+namespace {
+    // what each vertex island of a locked mesh is to the appearance groups; none of them are known without a mesh
+    void assignIslands (
+	json& puppet, const std::vector<PuppetAppearances::Owner>& owners, const std::vector<int>& islandOfVertex
+    ) {
+	if (!puppet.contains ("appearancegroups") || !puppet["appearancegroups"].is_array ()) {
+	    return;
+	}
+
+	json& groups = puppet["appearancegroups"];
+
+	for (json& group : groups) {
+	    group["vertexislands"] = json::array ();
+	    group["sourceislands"] = json::array ();
+
+	    for (json& appearance : group["appearances"]) {
+		appearance["vertexislands"] = json::array ();
+	    }
+	}
+
+	std::set<int> assigned;
+
+	for (size_t v = 0; v < owners.size (); v++) {
+	    const PuppetAppearances::Owner& owner = owners[v];
+
+	    if (owner.group < 0 || !assigned.insert (islandOfVertex[v]).second) {
+		continue;
+	    }
+
+	    json& group = groups[static_cast<size_t> (owner.group)];
+	    json& holder = owner.option < 0 ? group : group["appearances"][static_cast<size_t> (owner.option)];
+
+	    holder["vertexislands"].push_back (islandOfVertex[v]);
+	}
+    }
+}
+
 json unlockedPuppetSource (json source) {
     if (source.contains ("puppet") && source["puppet"].is_object ()) {
 	for (const char* name : { "vertices", "faces", "blendshapes", "expressions", "vertexislands" }) {
 	    source["puppet"].erase (name);
 	}
+
+	assignIslands (source["puppet"], {}, {});
     }
 
     return source;
@@ -4104,6 +6503,7 @@ json lockedPuppetSource (const json& source, const PuppetPicture& picture) {
     std::map<size_t, int> island;
     json islands = json::array ();
     json vertices = json::array ();
+    std::vector<int> islandOfVertex;
     char text[96];
 
     for (size_t v = 0; v < mesh.positions.size (); v++) {
@@ -4115,6 +6515,8 @@ json lockedPuppetSource (const json& source, const PuppetPicture& picture) {
 	    island[piece] = id;
 	    islands.push_back ({ { "clippingmaskid", 0 }, { "id", id }, { "name", "" } });
 	}
+
+	islandOfVertex.push_back (island[piece]);
 
 	std::string indices, weights;
 
@@ -4142,6 +6544,7 @@ json lockedPuppetSource (const json& source, const PuppetPicture& picture) {
     puppet["faces"] = faces;
     puppet["vertexislands"] = islands;
     puppet["vertexuniqueid"] = static_cast<int> (vertices.size ());
+    assignIslands (puppet, mesh.owners, islandOfVertex);
 
     for (const char* name : { "blendshapes", "clippingmasks", "controllers", "expressions" }) {
 	puppet[name] = nullptr;
@@ -4193,22 +6596,18 @@ namespace PuppetMath {
 	return glm::make_mat4 (matrix);
     }
 
-    std::vector<float> sample (const std::vector<Key>& keys, int length) { return bake (keys, length, false); }
+    std::vector<float> sample (const std::vector<Key>& keys, int length) { return bake (keys, length, false, false); }
 }
 
-std::string modelBoneConstraints (
-    const std::string& config, const std::array<float, 3>* childOffset, float longest, bool several,
-    std::array<float, 3>& carry
-) {
-    const json given = json::parse (config, nullptr, false);
+std::string modelBoneConstraints (const std::string& config, const ModelBoneReach& reach) {
+    const json own = json::parse (config, nullptr, false);
 
-    if (!given.is_object ()) {
+    if (!own.is_object ()) {
 	return "";
     }
 
-    const Vec3 offset
-	= childOffset != nullptr ? Vec3 { (*childOffset)[0], (*childOffset)[1], (*childOffset)[2] } : Vec3 {};
+    const json given = json::parse (writeCompact (own));
 
-    return physicsTail (given, given, childOffset != nullptr ? &offset : nullptr, longest, several, carry, {});
+    return physicsTail (own, given, [&] { return modelTailPoint (given, reach); }, {});
 }
 }

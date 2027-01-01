@@ -2,9 +2,15 @@
 
 #include "CMesh.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
+
+#include <glm/gtc/type_ptr.hpp>
 
 #include "WallpaperEngine/Data/Utils/BinaryReader.h"
 #include "WallpaperEngine/Data/Utils/MemoryStream.h"
@@ -63,13 +69,12 @@ struct PuppetMeshData {
 };
 
 std::optional<PuppetMeshData> readPuppetMeshData (
-    const BinaryReader& reader, const PuppetMeshBlock& block, size_t meshHeaderSize, size_t vertexStride
+    const BinaryReader& reader, const PuppetMeshBlock& block, size_t meshHeaderSize, size_t vertexStride,
+    size_t uvOffset
 ) {
     if (block.vertexBytes % vertexStride != 0) {
 	return std::nullopt;
     }
-
-    const size_t uvOffset = vertexStride - sizeof (GLfloat) * 2;
     const size_t vertexCount = block.vertexBytes / vertexStride;
     const size_t verticesOffset = block.headerOffset + meshHeaderSize;
     const size_t indicesOffset = verticesOffset + block.vertexBytes + sizeof (uint32_t);
@@ -110,21 +115,31 @@ std::optional<PuppetMeshData> readPuppetMeshData (
     return data;
 }
 
-// blend indices/weights: the 32 bytes before the UVs (docs/rendering/MDL_FILES.md)
+// blend indices/weights: where the format puts them, without one the 32 bytes before the UVs
+// (docs/rendering/MDL_FILES.md)
 struct PuppetBlendData {
     std::vector<glm::uvec4> indices;
     std::vector<glm::vec4> weights;
 };
 
 std::optional<PuppetBlendData> readPuppetBlendData (
-    const BinaryReader& reader, const PuppetMeshBlock& block, size_t meshHeaderSize, size_t vertexStride
+    const BinaryReader& reader, const PuppetMeshBlock& block, size_t meshHeaderSize, size_t vertexStride,
+    uint32_t format
 ) {
     if (vertexStride < 40 || block.vertexBytes % vertexStride != 0) {
 	return std::nullopt;
     }
 
-    const size_t blendIndicesOffset = vertexStride - 40;
-    const size_t blendWeightsOffset = vertexStride - 24;
+    size_t blendIndicesOffset = vertexStride - 40;
+    size_t blendWeightsOffset = vertexStride - 24;
+    const auto declaredIndices = CMesh::vertexComponentOffset (format, 0x800000);
+    const auto declaredWeights = CMesh::vertexComponentOffset (format, 0x1000000);
+
+    if (declaredIndices.has_value () && declaredWeights.has_value () && *declaredIndices + 16 <= vertexStride
+	&& *declaredWeights + 16 <= vertexStride) {
+	blendIndicesOffset = *declaredIndices;
+	blendWeightsOffset = *declaredWeights;
+    }
     const size_t vertexCount = block.vertexBytes / vertexStride;
     const size_t verticesOffset = block.headerOffset + meshHeaderSize;
 
@@ -224,7 +239,7 @@ resolvePuppetVertexLayout (const BinaryReader& reader, size_t markerSize, size_t
 		return best;
 	    }
 
-	    const auto data = readPuppetMeshData (reader, block, meshHeaderSize, stride);
+	    const auto data = readPuppetMeshData (reader, block, meshHeaderSize, stride, stride - sizeof (GLfloat) * 2);
 	    if (!data.has_value ()) {
 		continue;
 	    }
@@ -262,10 +277,7 @@ PuppetMeshHeader readPuppetMeshHeader (const std::vector<char>& data) {
     PuppetFileReader reader (data, 0);
     reader.string ();
 
-    const std::string tag (data.data (), strnlen (data.data (), std::min<size_t> (data.size (), strlen ("MDLV0021"))));
-    const int version = tag.size () > strlen ("MDLV")
-	? static_cast<int> (std::strtol (tag.c_str () + strlen ("MDLV"), nullptr, 10))
-	: 0;
+    const int version = mdlVersion (data);
     PuppetMeshHeader header;
     header.format = reader.next<uint32_t> ();
     const auto materials = reader.next<uint32_t> ();
@@ -305,7 +317,7 @@ std::optional<PuppetVertexLayout> readPuppetVertexLayout (const std::vector<char
     const auto texcoord = CMesh::vertexComponentOffset (header.format, 0x8);
 
     if (stride == 0 || header.vertexBytes % stride != 0 || !texcoord.has_value ()
-	|| *texcoord != stride - sizeof (GLfloat) * 2
+	|| *texcoord + sizeof (GLfloat) * 2 > stride
 	|| header.vertices + header.vertexBytes + sizeof (uint32_t) + header.indexBytes > data.size ()) {
 	return std::nullopt;
     }
@@ -378,30 +390,73 @@ void skipU32List (PuppetFileReader& reader) { reader.skip (sizeof (uint32_t) * r
 
 // v26 (WE 2.9), once after the meshes: flags, groups of mesh index lists, then by flag 4 fixed 140 byte records
 // and by flag 8 named sets of named entries plus two index lists
-void skipMdlvModelTail (PuppetFileReader& reader) {
+void readMdlvModelTail (PuppetFileReader& reader, MdlvMeshes& result) {
     const auto flags = reader.next<uint32_t> ();
     const auto groups = reader.next<uint32_t> ();
+    result.modelFlags = flags;
+    std::vector<uint16_t> defaults;
 
     for (uint32_t group = 0; group < groups; group++) {
-	(void)reader.next<uint16_t> ();
+	MdlvMeshes::AppearanceGroup entry;
+	entry.choice = reader.next<uint16_t> ();
 	const auto lists = reader.next<uint32_t> ();
 
 	for (uint32_t list = 0; list < lists; list++) {
-	    skipU32List (reader);
+	    const auto count = reader.next<uint32_t> ();
+	    std::vector<uint32_t> meshes;
+
+	    for (uint32_t i = 0; i < count; i++) {
+		meshes.push_back (reader.next<uint32_t> ());
+	    }
+
+	    entry.options.push_back (std::move (meshes));
 	}
+
+	defaults.push_back (entry.choice);
+	result.groups.push_back (std::move (entry));
     }
 
+    if (groups > 0) {
+	result.shown = appearanceShown (result.groups, defaults, result.meshes.size ());
+    }
+
+    // a billboard record: +0 mesh, +12 1 for axial, +24 the bind frame (rows for row vectors), +88 the rotation offset,
+    // +104 the up axis, +120 the lighting factor, +136 a radius
     if (flags & 4) {
-	reader.skip (static_cast<size_t> (reader.next<uint32_t> ()) * 140);
+	const auto count = reader.next<uint32_t> ();
+
+	for (uint32_t i = 0; i < count; i++) {
+	    std::array<float, 35> words {};
+
+	    for (float& word : words) {
+		word = reader.next<float> ();
+	    }
+
+	    MdlvMeshes::Billboard billboard;
+	    uint32_t mesh = 0;
+	    uint32_t mode = 0;
+
+	    std::memcpy (&mesh, &words[0], sizeof (mesh));
+	    std::memcpy (&mode, &words[3], sizeof (mode));
+	    billboard.mesh = mesh;
+	    billboard.bind = glm::make_mat4 (&words[6]);
+	    billboard.renderVar0 = glm::vec4 (words[30], mode == 1 ? 1.0f : 0.0f, 0.0f, 0.0f);
+	    billboard.renderVar1 = glm::vec4 (words[26], words[27], words[28], 0.0f);
+	    result.billboards.push_back (billboard);
+	}
     }
 
     if (flags & 8) {
 	const auto sets = reader.next<uint32_t> ();
 
+	// a set: id, name, kind (0 uv, 1 mesh), its default and its reference option, the options (id, name and five
+	// floats of the editor's alignment)
 	for (uint32_t set = 0; set < sets; set++) {
 	    reader.skip (sizeof (uint64_t));
 	    reader.string ();
-	    reader.skip (sizeof (uint32_t) + sizeof (uint16_t) * 2);
+	    reader.skip (sizeof (uint32_t));
+	    result.partChoices.push_back (reader.next<uint16_t> ());
+	    reader.skip (sizeof (uint16_t));
 	    const auto entries = reader.next<uint32_t> ();
 
 	    for (uint32_t entry = 0; entry < entries; entry++) {
@@ -411,10 +466,22 @@ void skipMdlvModelTail (PuppetFileReader& reader) {
 	    }
 	}
 
-	skipU32List (reader);
+	for (auto parts = reader.next<uint32_t> (); parts > 0; parts--) {
+	    result.partOwners.push_back (reader.next<uint32_t> ());
+	}
+
+	// the source vertices of the copies at the end of the vertex buffer
 	skipU32List (reader);
     }
 }
+}
+
+int WallpaperEngine::Render::Objects::mdlVersion (const std::vector<char>& data) {
+    const auto end = data.begin () + static_cast<std::ptrdiff_t> (std::min (data.size (), strlen ("MDLV0026")));
+    const std::string tag (data.begin (), std::find (data.begin (), end, '\0'));
+
+    return tag.size () > strlen ("MDLV") ? static_cast<int> (std::strtol (tag.c_str () + strlen ("MDLV"), nullptr, 10))
+					 : 0;
 }
 
 MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<char>& data) {
@@ -453,7 +520,7 @@ MdlvMeshes WallpaperEngine::Render::Objects::readMdlvMeshes (const std::vector<c
     }
 
     if (result.version >= 26) {
-	skipMdlvModelTail (reader);
+	readMdlvModelTail (reader, result);
     }
 
     result.end = reader.offset ();
@@ -510,9 +577,7 @@ std::optional<PuppetMeshFile> WallpaperEngine::Render::Objects::readPuppetMeshFi
     PuppetMeshFile file;
 
     file.tag = data.size () >= MARKER_SIZE ? std::string (data.data (), strlen ("MDLV0021")) : "";
-    file.version = file.tag.size () > strlen ("MDLV")
-	? static_cast<int> (std::strtol (file.tag.c_str () + strlen ("MDLV"), nullptr, 10))
-	: 0;
+    file.version = mdlVersion (data);
     file.skeleton = findPuppetSkeleton (data);
 
     try {
@@ -548,7 +613,7 @@ std::optional<PuppetMeshFile> WallpaperEngine::Render::Objects::readPuppetMeshFi
 	return std::nullopt;
     }
 
-    auto mesh = readPuppetMeshData (reader, layout->block, MESH_HEADER_SIZE, layout->vertexStride);
+    auto mesh = readPuppetMeshData (reader, layout->block, MESH_HEADER_SIZE, layout->vertexStride, layout->uvOffset);
 
     if (!mesh.has_value ()) {
 	return std::nullopt;
@@ -621,6 +686,7 @@ std::optional<PuppetMeshFile> WallpaperEngine::Render::Objects::readPuppetMeshFi
 
     readComponent (0x2, 3, file.normals);
     readComponent (0x4, 4, file.tangents);
+    readComponent (0x4000000, 2, file.shadowData);
 
     if (file.format & 0x10000) {
 	file.morphIndices.resize (vertexCount);
@@ -637,11 +703,71 @@ std::optional<PuppetMeshFile> WallpaperEngine::Render::Objects::readPuppetMeshFi
 	}
     }
 
-    if (const auto blend = readPuppetBlendData (reader, layout->block, MESH_HEADER_SIZE, layout->vertexStride);
+    if (const auto blend
+	= readPuppetBlendData (reader, layout->block, MESH_HEADER_SIZE, layout->vertexStride, file.format);
 	blend.has_value ()) {
 	file.blendIndices = blend->indices;
 	file.blendWeights = blend->weights;
     }
 
     return file;
+}
+
+std::vector<bool> WallpaperEngine::Render::Objects::appearanceShown (
+    const std::vector<MdlvMeshes::AppearanceGroup>& groups, const std::vector<uint16_t>& choices, size_t meshCount
+) {
+    std::vector<bool> shown (meshCount, true);
+
+    for (const auto& group : groups) {
+	for (const auto& option : group.options) {
+	    for (const uint32_t mesh : option) {
+		if (mesh < meshCount) {
+		    shown[mesh] = false;
+		}
+	    }
+	}
+    }
+
+    for (size_t group = 0; group < groups.size () && group < choices.size (); group++) {
+	if (choices[group] >= groups[group].options.size ()) {
+	    continue;
+	}
+
+	for (const uint32_t mesh : groups[group].options[choices[group]]) {
+	    if (mesh < meshCount) {
+		shown[mesh] = true;
+	    }
+	}
+    }
+
+    return shown;
+}
+
+std::vector<uint32_t> WallpaperEngine::Render::Objects::leadingBones (
+    const std::vector<char>& vertices, size_t stride, size_t indicesOffset, size_t weightsOffset, size_t boneCount
+) {
+    std::vector<bool> leads (boneCount, false);
+
+    for (size_t vertex = 0; stride != 0 && vertex + stride <= vertices.size (); vertex += stride) {
+	std::array<uint32_t, 4> bones {};
+	std::array<float, 4> weights {};
+	std::memcpy (bones.data (), vertices.data () + vertex + indicesOffset, sizeof (bones));
+	std::memcpy (weights.data (), vertices.data () + vertex + weightsOffset, sizeof (weights));
+
+	for (size_t i = 0; i < bones.size (); i++) {
+	    if (bones[i] < boneCount && std::isfinite (weights[i]) && weights[i] > 0.5f) {
+		leads[bones[i]] = true;
+	    }
+	}
+    }
+
+    std::vector<uint32_t> result;
+
+    for (uint32_t bone = 0; bone < boneCount; bone++) {
+	if (leads[bone]) {
+	    result.push_back (bone);
+	}
+    }
+
+    return result;
 }

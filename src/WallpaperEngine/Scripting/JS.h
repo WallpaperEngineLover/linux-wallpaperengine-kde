@@ -154,6 +154,10 @@ inline void throwSyntaxError (v8::Isolate* isolate, std::string_view message) {
     isolate->ThrowException (v8::Exception::SyntaxError (string (isolate, message)));
 }
 
+inline void throwRangeError (v8::Isolate* isolate, std::string_view message) {
+    isolate->ThrowException (v8::Exception::RangeError (string (isolate, message)));
+}
+
 inline void throwReferenceError (v8::Isolate* isolate, std::string_view message) {
     isolate->ThrowException (v8::Exception::ReferenceError (string (isolate, message)));
 }
@@ -161,18 +165,27 @@ inline void throwReferenceError (v8::Isolate* isolate, std::string_view message)
 /** While a module's top level code runs: throws "<name> cannot be <verb> from global scope." and returns true */
 bool rejectInModuleBody (const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name, std::string_view verb);
 
+/** While an editorDraw export runs: throws "<name> cannot be called from editorDraw." and returns true */
+bool rejectInEditorDraw (const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name = "This function");
+
 /** Setter of a read only data property (the callback's data is its name): V8's own TypeError of a strict script */
 void throwReadOnly (const v8::FunctionCallbackInfo<v8::Value>& info);
 
 /** A property with a getter and a setter that only throws, WE's read only members of scene objects */
+// marks the setters of defineReadOnlyAccessor: such a property counts as not writable (engine.animate)
+inline v8::Local<v8::Private> readOnlyMark (v8::Isolate* isolate) {
+    return v8::Private::ForApi (isolate, v8::String::NewFromUtf8Literal (isolate, "lwe.readOnly"));
+}
+
 inline void defineReadOnlyAccessor (
     v8::Local<v8::Context> context, v8::Local<v8::Object> object, std::string_view key, v8::FunctionCallback getter
 ) {
     auto* isolate = v8::Isolate::GetCurrent ();
 
-    object->SetAccessorProperty (
-	name (isolate, key), function (context, getter), function (context, throwReadOnly, name (isolate, key), 1)
-    );
+    const auto setter = function (context, throwReadOnly, name (isolate, key), 1);
+
+    setter->SetPrivate (context, readOnlyMark (isolate), v8::True (isolate)).Check ();
+    object->SetAccessorProperty (name (isolate, key), function (context, getter), setter);
 }
 
 inline v8::ScriptOrigin origin (v8::Isolate* isolate, std::string_view resource, bool module) {

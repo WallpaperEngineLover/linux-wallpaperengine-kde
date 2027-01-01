@@ -80,8 +80,9 @@ struct Taken {
     std::vector<std::pair<std::string, std::filesystem::path>> files;
 };
 
-// The objects of a pack that are imported: `roots` and what hangs below them (all of them when `roots` is empty),
-// parents before children.
+// The objects of a pack that are imported: `roots` and what hangs below them (all of them when `roots` is empty), in
+// the order they are drawn in. `parents` has the place of each one's parent in the list, which can come later; -1 for
+// none
 Taken take (const Pack& pack, const std::vector<int>& roots);
 std::vector<Layer> topLevel (const Pack& pack);
 }

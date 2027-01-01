@@ -1,0 +1,8 @@
+<!doctype html><html><body style="margin:0;background:#f00">
+<script>
+history.pushState({}, '', '/app');
+location.hash = 'part';
+setTimeout(function () {
+  location.href = '/second.html?' + (location.pathname + location.hash === '/app#part' ? 'moved' : 'held');
+}, 500);
+</script></body></html>

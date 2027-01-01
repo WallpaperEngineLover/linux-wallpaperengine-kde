@@ -15,7 +15,7 @@ fgh_unredirect() {
 fgh_start() {
     local vm=$1 work=$2
     shift 2
-    fgh_port=$((30000 + $(cat "$HOME/.local/share/linuxvm/vms/$vm/port") % 10000))
+    fgh_port=$((30000 + $(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port") % 10000))
     if fgh_redirect "$fgh_port"; then
         python3 "$HERE/fake_github.py" "$work/certs" "$@" --port "$fgh_port" > "$work/fake.log" 2>&1 &
         fake=$!

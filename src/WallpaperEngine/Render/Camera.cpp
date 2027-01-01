@@ -162,11 +162,13 @@ void Camera::setVisibleRegion (const glm::vec4& margins, const float outputAspec
     this->setZoom (this->m_zoom);
 }
 
-void Camera::updatePerspectiveLayers () {
-    if (!this->m_isOrthogonal) {
-	return;
-    }
+glm::vec3 Camera::getForward () const {
+    const auto& view = this->getView ();
 
+    return this->isOrthogonal () ? glm::vec3 (0.0f, 0.0f, -1.0f) : -glm::vec3 (view[0][2], view[1][2], view[2][2]);
+}
+
+Camera::LayerCamera Camera::layerCamera () const {
     const float width = this->m_width;
     const float height = this->m_height;
     const glm::vec4& margins = this->m_margins;
@@ -193,6 +195,48 @@ void Camera::updatePerspectiveLayers () {
 	= this->m_outputAspect > 0.0f ? this->m_outputAspect : this->m_canvasWidth / this->m_canvasHeight;
     const glm::mat4 projection = DepthRange::perspective (fov, aspect, 5.0f, farZ);
 
-    const glm::vec3 center (width / 2.0f, height / 2.0f, 0.0f);
-    this->m_perspectiveLayer = kFlipY * projection * view * glm::translate (glm::mat4 (1.0f), center) * kFlipY;
+    return { view, projection, distance };
+}
+
+void Camera::updatePerspectiveLayers () {
+    if (!this->m_isOrthogonal) {
+	return;
+    }
+
+    const LayerCamera layer = this->layerCamera ();
+
+    const glm::vec3 center (this->m_width / 2.0f, this->m_height / 2.0f, 0.0f);
+    this->m_perspectiveLayer
+	= kFlipY * layer.projection * layer.view * glm::translate (glm::mat4 (1.0f), center) * kFlipY;
+}
+
+// WE 2.9: a canvas point goes through the 2D camera to the screen and from there through the
+// perspective override camera onto its canvas plane (view z = -distance)
+std::optional<Camera::PerspectiveCanvas> Camera::perspectiveCanvas () const {
+    if (!this->m_isOrthogonal || this->m_width <= 0.0f || this->m_height <= 0.0f) {
+	return std::nullopt;
+    }
+
+    const glm::vec3 center (this->m_width / 2.0f, this->m_height / 2.0f, 0.0f);
+    const glm::mat4 flat = this->m_projection * glm::translate (glm::mat4 (1.0f), -center) * this->m_worldView;
+
+    const LayerCamera layer = this->layerCamera ();
+    const float distance = layer.distance;
+    const glm::mat4 inverseView = glm::inverse (layer.view);
+    const glm::mat4 inverseProjection = glm::inverse (layer.projection);
+    const auto corner = [&] (float x, float y) {
+	const glm::vec4 screen = flat * glm::vec4 (x, y, 0.0f, 1.0f);
+	const glm::vec4 ray = inverseProjection * glm::vec4 (screen.x / screen.w, screen.y / screen.w, 0.5f, 1.0f);
+	const float scale = -distance / ray.z;
+
+	return glm::vec3 (inverseView * glm::vec4 (ray.x * scale, ray.y * scale, -distance, 1.0f));
+    };
+
+    return PerspectiveCanvas {
+	.eye = glm::vec3 (inverseView[3]),
+	.bottomLeft = corner (0.0f, 0.0f),
+	.bottomRight = corner (this->m_width, 0.0f),
+	.topLeft = corner (0.0f, this->m_height),
+	.distance = distance,
+    };
 }

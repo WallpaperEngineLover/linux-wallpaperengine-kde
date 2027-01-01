@@ -2,6 +2,8 @@
 #include "EditorHelpers.h"
 #include "EditorTheme.h"
 
+#include "WallpaperEngine/Editor/ProjectBuilder.h"
+
 #include <algorithm>
 
 #include <QCheckBox>
@@ -109,9 +111,9 @@ ImportImageDialog::ImportImageDialog (
     form->addRow ("Material name", m_name);
 
     m_format = new QComboBox;
+    m_format->addItem ("High Quality - Uncompressed (RGBA 8888)", static_cast<int> (TextureEncoding::Rgba8888));
     m_format->addItem ("Good Performance - Minor Compression (DXT5)", static_cast<int> (TextureEncoding::Dxt5));
     m_format->addItem ("High Performance - Medium Compression (DXT1)", static_cast<int> (TextureEncoding::Dxt1));
-    m_format->addItem ("High Quality - Uncompressed (RGBA 8888)", static_cast<int> (TextureEncoding::Rgba8888));
     m_format->addItem ("High Quality - Uncompressed Dual Channel (RG 88)", static_cast<int> (TextureEncoding::Rg88));
     m_format->addItem ("High Quality - Uncompressed Single Channel (R 8)", static_cast<int> (TextureEncoding::R8));
     form->addRow ("Format", m_format);
@@ -206,15 +208,22 @@ ImportImageDialog::ImportImageDialog (
     });
 
     auto* buttons = okCancelBox (this);
+    const auto named = [buttons] (const QString& name) {
+	buttons->button (QDialogButtonBox::Ok)->setEnabled (!name.trimmed ().isEmpty ());
+    };
 
     layout->addWidget (buttons);
+    connect (m_name, &QLineEdit::textChanged, this, named);
+    named (m_name->text ());
 }
 
 ImportImageDialog::Settings ImportImageDialog::settings () const {
     Settings out;
 
     out.name = m_name->text ().trimmed ();
+    out.options = WallpaperEngine::Editor::importedImageOptions ();
     out.options.encoding = static_cast<TextureEncoding> (m_format->currentData ().toInt ());
+    out.options.mipmaps = out.options.encoding != TextureEncoding::R8;
     out.options.pointFilter = m_pixelArt->isChecked ();
     out.crop = m_crop->isChecked ();
     out.cropPadding = m_padding->value ();
@@ -224,7 +233,7 @@ ImportImageDialog::Settings ImportImageDialog::settings () const {
 }
 
 std::optional<ImportImageDialog::Settings>
-ImportImageDialog::ask (QWidget* parent, const QString& file, const QImage& picture, Lookup lookup) {
+ImportImageDialog::ask (QWidget* parent, const QString& file, const QImage& picture, const Lookup& lookup) {
     ImportImageDialog dialog (file, picture, parent, lookup);
 
     if (dialog.exec () != QDialog::Accepted || dialog.settings ().name.isEmpty ()) {

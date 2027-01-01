@@ -58,7 +58,7 @@ def setup(which):
         "kde5": ("ubuntu:24.04", KDE5_PACKAGES, _apt("archive")),
     }[which]
     root = ROOTFS[which]
-    if not root.is_dir():
+    if not root.is_dir() or (root / ".fetching").exists():
         subprocess.run([script, "fetch", image, str(root)], check=True)
     if which == "arch":
         # proot has no free space to report
@@ -79,8 +79,8 @@ def main():
         "which", choices=("fedora", "arch", "gnome45", "gnome46", "gnome47", "gnome48", "gnome49", "kde5", "ding", "ding49"))
     start = sub.add_parser("start", help="start a session")
     start.add_argument("name", choices=sorted(KINDS))
-    start.add_argument("--size", default="1920x1080")
-    start.add_argument("--outputs", type=int, default=1)
+    start.add_argument("--size", help="WIDTHxHEIGHT, the session's own by default")
+    start.add_argument("--outputs", type=int, help="how many, the session's own by default")
     for name, text in (("env", "shell exports for a program under test"), ("stop", "stop a session or all"),
                        ("status", "whether a session runs")):
         sub.add_parser(name, help=text).add_argument("name", nargs="?" if name == "stop" else None, default="all")
@@ -98,8 +98,10 @@ def main():
     elif args.command == "setup":
         setup(args.which)
     elif args.command == "start":
-        width, height = (int(part) for part in args.size.split("x"))
-        session = Session.of(args.name, size=(width, height), outputs=args.outputs).start()
+        options = {"size": tuple(int(part) for part in args.size.split("x"))} if args.size else {}
+        if args.outputs:
+            options["outputs"] = args.outputs
+        session = Session.of(args.name, **options).start()
         print(f"{args.name} is up in {session.userland.name}, use: eval \"$(python3 tools/desktop_session.py env {args.name})\"")
     elif args.command == "stop":
         for name in (KINDS if args.name in ("all", None) else [args.name]):

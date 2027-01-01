@@ -16,9 +16,9 @@
 #include <string_view>
 #include <unordered_map>
 
-extern float g_Time;
-extern float g_TimeLast;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_TimeLast;
+extern double g_RealTime;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
@@ -60,14 +60,11 @@ void CScene::updateLights () {
 	const auto* light = object->as<Objects::CLight> ();
 	const auto& data = light->getLight ();
 
-	if (data.type != LightType::Legacy) {
+	if (data.type () != LightType::Legacy) {
 	    continue;
 	}
 
-	const auto override = this->getContext ().getApp ().getContext ().resolveObjectVisibility (data.id, data.name);
-	const bool visible = override.has_value () ? override.value () : data.visible->value->getBool ();
-
-	if (!visible || this->isHiddenByAncestor (*light)) {
+	if (!this->isShown (*light)) {
 	    continue;
 	}
 
@@ -95,9 +92,7 @@ std::vector<const Light*> CScene::sortedLightingV1Lights () const {
     // WE orders the visible lights by type, then shadow/cookie flags (set ones first), then by their own
     // origin along the camera's forward axis
     const auto& camera = this->getCamera ();
-    const glm::vec3 forward = camera.isOrthogonal ()
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
+    const glm::vec3 forward = camera.getForward ();
     struct Entry {
 	int type;
 	int flags;
@@ -105,30 +100,38 @@ std::vector<const Light*> CScene::sortedLightingV1Lights () const {
 	const Light* light;
     };
     std::vector<Entry> entries;
-
-    for (const auto* object : this->m_objects | std::views::values) {
-	if (!object->is<Objects::CLight> ()) {
-	    continue;
-	}
-
-	const auto& data = object->as<Objects::CLight> ()->getLight ();
-
-	if (data.type == LightType::Legacy) {
-	    continue;
-	}
-
-	const auto override = this->getContext ().getApp ().getContext ().resolveObjectVisibility (data.id, data.name);
-	const bool visible = override.has_value () ? override.value () : data.visible->value->getBool ();
-
-	if (!visible || this->isHiddenByAncestor (*object)) {
-	    continue;
+    const auto add = [&entries, &forward] (const Light& data, const bool shown) {
+	if (!shown || data.type () == LightType::Legacy) {
+	    return;
 	}
 
 	entries.push_back (
-	    { static_cast<int> (data.type),
+	    { static_cast<int> (data.type ()),
 	      (data.castShadow->value->getBool () ? 1 : 0) | (data.useCookie->value->getBool () ? 2 : 0),
 	      glm::dot (data.origin->value->getVec3 (), forward), &data }
 	);
+    };
+
+    // the passes of a scene that is still loading are built before its lights
+    if (this->m_loading) {
+	const auto& overrides = this->getScene ().project.overrides;
+
+	for (const auto& object : this->getScene ().objects) {
+	    if (object->is<Light> ()) {
+		const auto& data = *object->as<Light> ();
+		const bool visible = data.visible->value->getBool ();
+
+		add (data, overrides.objectVisibility (data.id, data.name).value_or (visible));
+	    }
+	}
+    } else {
+	for (const auto* object : this->m_objects | std::views::values) {
+	    if (object->is<Objects::CLight> ()) {
+		const auto& data = object->as<Objects::CLight> ()->getLight ();
+
+		add (data, this->isShown (*object));
+	    }
+	}
     }
 
     std::ranges::stable_sort (entries, [] (const Entry& a, const Entry& b) {
@@ -181,6 +184,41 @@ glm::mat4 reverseDepth (const glm::mat4& projection) {
 }
 }
 
+// a fov a bit over 90 degrees per quality, aspect 1, near the light source size (1 in orthographic scenes), far the
+// radius
+glm::mat4 CScene::pointShadowProjection (const Light& light, const float radius, const bool orthographic) const {
+    const int quality = this->m_shadowQuality;
+    const float fov = quality <= 2 ? 94.0f : quality == 3 ? 92.0f : 91.2f;
+    const float near = orthographic ? 1.0f : std::max (0.05f, light.lightSourceSize->value->getFloat ());
+    const float far = std::max (radius, near + 0.01f);
+    glm::mat4 projection = ShadowMapping::perspective (fov * Maths::DEG_TO_RAD, 1.0f, near, far);
+
+    // WE 2.9 with PCSS narrows the faces' scale so the filter's search radius stays inside each face of the tile
+    if (const float penumbra = this->pcssPenumbra (light); penumbra > 0.0f) {
+	const float maxRadius = quality == 3 ? 12.0f : 24.0f;
+	const int tile = ShadowMapping::tileSize (quality);
+	const auto narrowed = [penumbra, maxRadius] (const float face, const float scale) {
+	    const float margin = std::min ((face - 2.0f) * 0.25f, penumbra * maxRadius);
+
+	    return std::min (1.0f - (margin + 1.0f) * 2.0f / face, scale);
+	};
+
+	projection[0][0] = narrowed (static_cast<float> (tile / 2), projection[0][0]);
+	projection[1][1] = narrowed (static_cast<float> (tile / 3), projection[1][1]);
+    }
+
+    return projection;
+}
+
+// the light's penumbra * 0.7, halved for point lights; 0 without PCSS
+float CScene::pcssPenumbra (const Light& light) const {
+    if (!this->m_pcss) {
+	return 0.0f;
+    }
+
+    return light.penumbra->value->getFloat () * 0.7f * (light.type () == LightType::Point ? 0.5f : 1.0f);
+}
+
 void CScene::placePointLight (const LightInput& input, LightingSlots& slots, const LightingFrame& frame) {
     auto& lighting = this->m_lightingV1;
     const Light& light = input.light;
@@ -188,7 +226,7 @@ void CScene::placePointLight (const LightInput& input, LightingSlots& slots, con
     const float radius = input.radius;
     const float exponent = input.exponent;
     const glm::vec3& origin = input.origin;
-    const bool shadowed = input.shadowed;
+    const bool shadowed = input.shadowed && slots.pointShadowsLeft > 0;
     const bool orthographic = frame.orthographic;
     const int tile = frame.tile;
 
@@ -203,32 +241,43 @@ void CScene::placePointLight (const LightInput& input, LightingSlots& slots, con
 	lighting.pointOrigin[slot] = glm::vec4 (origin, exponent);
     }
 
-    if (!shadowed || slots.pointShadowsLeft == 0) {
+    if (!shadowed) {
 	return;
     }
 
-    // a fov a bit over 90 degrees per quality, aspect 1, near the light source size (1
-    // in orthographic scenes), far the radius
     slots.pointShadowsLeft--;
 
-    const int quality = this->m_shadowQuality;
-    const float fov = quality <= 2 ? 94.0f : quality == 3 ? 92.0f : 91.2f;
-    const float near = orthographic ? 1.0f : std::max (0.05f, light.lightSourceSize->value->getFloat ());
-    const float far = std::max (radius, near + 0.01f);
-    const glm::mat4 projection = ShadowMapping::perspective (fov * Maths::DEG_TO_RAD, 1.0f, near, far);
-    ShadowMapping::Entry shadow { .point = true, .size = tile };
+    const int index = slots.pointShadow++;
 
-    lighting.pointShadowProjection[slots.pointShadow]
-	= glm::vec4 (projection[2][2], projection[3][2], projection[2][3], projection[3][3]);
-    shadow.transform = &lighting.pointShadowProjectionTransform[slots.pointShadow];
-    slots.pointShadow++;
+    this->addPointShadow (
+	light, this->pointShadowProjection (light, radius, orthographic), origin, tile,
+	lighting.pointShadowProjection[index], lighting.pointShadowProjectionTransform[index]
+    );
+}
+
+void CScene::addPointShadow (
+    const Light& light, const glm::mat4& projection, const glm::vec3& origin, int tile, glm::vec4& pointProjection,
+    glm::vec4& transform
+) {
+    ShadowMapping::Entry shadow { .point = true, .size = tile, .transform = &transform };
+
+    pointProjection = glm::vec4 (projection[2][2], projection[3][2], projection[2][3], projection[3][3]);
 
     for (int face = 0; face < 6; face++) {
 	shadow.viewProjection[face] = projection * pointFaceView (face, origin);
     }
 
-    this->m_volumeShadows[&light] = { .atlasTransform = shadow.transform,
-				      .pointProjection = lighting.pointShadowProjection[slots.pointShadow - 1] };
+    this->m_volumeShadows[&light] = { .atlasTransform = &transform,
+				      .pointProjection = pointProjection,
+				      .pointScale = { projection[0][0], projection[1][1] } };
+    this->m_shadowEntries.push_back (shadow);
+}
+
+void CScene::addSpotShadow (const Light& light, const glm::mat4& projection, const int tile, glm::vec4& transform) {
+    ShadowMapping::Entry shadow { .size = tile, .transform = &transform };
+
+    shadow.viewProjection[0] = projection;
+    this->m_volumeShadows[&light] = { .matrix = projection, .atlasTransform = &transform };
     this->m_shadowEntries.push_back (shadow);
 }
 
@@ -240,9 +289,7 @@ void CScene::placeSpotLight (const LightInput& input, LightingSlots& slots, cons
     const float radius = input.radius;
     const float exponent = input.exponent;
     const glm::vec3& origin = input.origin;
-    const bool shadowed = input.shadowed;
     const bool orthographic = frame.orthographic;
-    const bool shadows = frame.shadows;
     const int tile = frame.tile;
     const int featureCapacity = frame.featureCapacity;
 
@@ -252,20 +299,33 @@ void CScene::placeSpotLight (const LightInput& input, LightingSlots& slots, cons
 
     slots.spotsLeft--;
 
-    const int type = (light.castShadow->value->getBool () ? 1 : 0) | (light.useCookie->value->getBool () ? 2 : 0);
-    const int kind = type & (shadows ? 3 : 2);
+    // a shadowed spot past the scene's shadow budget is drawn without its shadow, one past the cookies' without that
+    const bool wantsCookie = light.useCookie->value->getBool ();
+    const bool shadowed = input.shadowed && slots.spotShadowsLeft[wantsCookie ? 1 : 0] > 0;
+    const bool cookie = wantsCookie && (shadowed || slots.spotCookiesLeft > 0);
+    const int kind = (shadowed ? 1 : 0) | (cookie ? 2 : 0);
 
-    // cosines of the cone angles in the .w, the direction is the world matrix's x column as it is
+    if (shadowed) {
+	slots.spotShadowsLeft[cookie ? 1 : 0]--;
+    } else if (cookie) {
+	slots.spotCookiesLeft--;
+    }
+
+    // cosines of the cone angles in the .w, the direction is the world matrix's x column as it is. WE 2.9's cookie
+    // spots have no cone, smoothstep edges below -1 keep them whole
     if (const int slot = slots.spotSlot[kind]++; slot < lighting.spots) {
+	const bool whole = lighting.clustered && wantsCookie;
+
 	lighting.spotColor[slot] = glm::vec4 (color, radius);
 	lighting.spotOrigin[slot]
-	    = glm::vec4 (origin, std::cos (light.innerCone->value->getFloat () * Maths::DEG_TO_RAD));
-	lighting.spotDirection[slot]
-	    = glm::vec4 (glm::vec3 (world[0]), std::cos (light.outerCone->value->getFloat () * Maths::DEG_TO_RAD));
+	    = glm::vec4 (origin, whole ? -2.0f : std::cos (light.innerCone->value->getFloat () * Maths::DEG_TO_RAD));
+	lighting.spotDirection[slot] = glm::vec4 (
+	    glm::vec3 (world[0]), whole ? -3.0f : std::cos (light.outerCone->value->getFloat () * Maths::DEG_TO_RAD)
+	);
 	lighting.spotExponent[slot] = glm::vec4 (exponent, 0.0f, 0.0f, 0.0f);
     }
 
-    if ((!shadowed && !light.useCookie->value->getBool ()) || slots.featuresLeft == 0) {
+    if ((!shadowed && !cookie) || slots.featuresLeft == 0) {
 	return;
     }
 
@@ -280,11 +340,9 @@ void CScene::placeSpotLight (const LightInput& input, LightingSlots& slots, cons
     lighting.featureProjection[feature] = reverseDepth (Volumetrics::spotViewProjection (light, world, orthographic));
 
     if (shadowed) {
-	ShadowMapping::Entry shadow { .size = tile, .transform = &lighting.featureProjectionTransform[feature] };
-	shadow.viewProjection[0] = lighting.featureProjection[feature];
-	this->m_volumeShadows[&light]
-	    = { .matrix = lighting.featureProjection[feature], .atlasTransform = shadow.transform };
-	this->m_shadowEntries.push_back (shadow);
+	this->addSpotShadow (
+	    light, lighting.featureProjection[feature], tile, lighting.featureProjectionTransform[feature]
+	);
     }
 }
 
@@ -311,23 +369,22 @@ void CScene::placeDirectionalLight (const LightInput& input, LightingSlots& slot
     const Light& light = input.light;
     const glm::mat4& world = input.world;
     const glm::vec3& color = input.color;
-    const bool shadowed = input.shadowed;
+    const bool shadowed = input.shadowed && slots.directionalSlot[1] < slots.directionalEnd[1];
     const bool orthographic = frame.orthographic;
     const int tile = frame.tile;
     const glm::vec3& eye = frame.eye;
     const glm::vec3& forward = frame.forward;
     const int featureCapacity = frame.featureCapacity;
+    const int pool = shadowed ? 1 : 0;
 
-    if (slots.directionalsLeft == 0) {
+    if (slots.directionalSlot[pool] >= slots.directionalEnd[pool]) {
 	return;
     }
 
-    slots.directionalsLeft--;
+    const int slot = slots.directionalSlot[pool]++;
 
-    if (const int slot = slots.directionalSlot[shadowed ? 1 : 0]++; slot < lighting.directionals) {
-	lighting.directionalColor[slot] = glm::vec4 (color, 1.0f);
-	lighting.directionalDirection[slot] = glm::vec4 (-glm::vec3 (world[0]), 0.0f);
-    }
+    lighting.directionalColor[slot] = glm::vec4 (color, 1.0f);
+    lighting.directionalDirection[slot] = glm::vec4 (-glm::vec3 (world[0]), 0.0f);
 
     if (!shadowed || slots.featuresLeft == 0) {
 	return;
@@ -353,6 +410,13 @@ void CScene::placeDirectionalLight (const LightInput& input, LightingSlots& slot
     const glm::vec3 rows[3] = { Volumetrics::approximateNormalize (z), Volumetrics::approximateNormalize (y),
 				Volumetrics::approximateNormalize (-glm::vec3 (world[0])) };
     const glm::vec3 ahead = forward - direction * (glm::dot (forward, direction) * 0.5f);
+    const int firstCascade = slots.featureSlot[0];
+
+    // WE 2.9's directional volume reads the light's own cascades
+    if (firstCascade + 2 < featureCapacity) {
+	this->m_volumeShadows[&light] = { .cascades = &lighting.featureProjection[firstCascade],
+					  .cascadeTransforms = &lighting.featureProjectionTransform[firstCascade] };
+    }
 
     for (const glm::vec2& range : ranges) {
 	const float half = range.x * 0.5f;
@@ -392,6 +456,8 @@ void CScene::placeDirectionalLight (const LightInput& input, LightingSlots& slot
 	}
 
 	lighting.featureProjection[feature] = projection * view;
+	// WE 2.9's PCSS: penumbra, and the cascade's depth range per unit of its size
+	lighting.featureShadowParams[feature] = glm::vec4 (this->pcssPenumbra (light), range.y / range.x, 0.0f, 0.0f);
 
 	ShadowMapping::Entry shadow { .size = tile, .transform = &lighting.featureProjectionTransform[feature] };
 	shadow.viewProjection[0] = lighting.featureProjection[feature];
@@ -399,40 +465,43 @@ void CScene::placeDirectionalLight (const LightInput& input, LightingSlots& slot
     }
 }
 
+void CScene::touchLighting () {
+    static uint64_t last = 0;
+
+    this->m_lightingSerial = ++last;
+}
+
 void CScene::updateLightingV1 () {
-    auto& lighting = this->m_lightingV1;
-    const LightingV1 counts = lighting;
+    this->forgetLightCookie ();
 
-    lighting = LightingV1 {};
-    lighting.points = counts.points;
-    lighting.spots = counts.spots;
-    lighting.tubes = counts.tubes;
-    lighting.directionals = counts.directionals;
-    lighting.spotCookies = counts.spotCookies;
-    lighting.spotShadowCookies = counts.spotShadowCookies;
-    lighting.spotShadows = counts.spotShadows;
-    lighting.directionalShadows = counts.directionalShadows;
-    lighting.pointShadows = counts.pointShadows;
-    this->m_shadowEntries.clear ();
-    this->m_volumeShadows.clear ();
+    const std::vector<const Light*> lights = this->sortedLightingV1Lights ();
 
-    if (lighting.points + lighting.spots + lighting.tubes + lighting.directionals == 0) {
+    if (lights.empty () && !this->m_lightsPacked) {
 	return;
     }
 
+    this->m_lightsPacked = !lights.empty ();
+    this->touchLighting ();
+
+    auto& lighting = this->m_lightingV1;
+    const LightLayout layout = lighting;
+
+    lighting = LightingV1 {};
+    static_cast<LightLayout&> (lighting) = layout;
+    this->m_shadowEntries.clear ();
+    this->m_volumeShadows.clear ();
+
     const auto& camera = this->getCamera ();
     const bool orthographic = camera.isOrthogonal ();
-    const std::vector<const Light*> lights = this->sortedLightingV1Lights ();
     const bool shadows = this->m_shadowQuality > 0;
     const int tile = ShadowMapping::tileSize (this->m_shadowQuality);
     // renderer +104 (eye) and +352 (camera forward) as WE leaves them
     const glm::vec3 eye = this->m_fog.eyeWorld;
-    const glm::vec3 forward = orthographic
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
+    const glm::vec3 forward = camera.getForward ();
     const int ssc = lighting.spotShadowCookies;
     const int sc = lighting.spotCookies;
     const int ss = lighting.spotShadows;
+    const int shadowedDirectionals = std::min (lighting.directionalShadows, lighting.directionals);
 
     // next slot per light class: shadowed points first, spots shadow+cookie / cookie / shadow / plain
     // by castshadow | usecookie << 1, shadowed directionals first; ShadowProjection follows the spot classes, cascades
@@ -442,11 +511,13 @@ void CScene::updateLightingV1 () {
 	.pointSlot = { lighting.pointShadows, 0 },
 	.pointShadowsLeft = lighting.pointShadows,
 	.spotsLeft = lighting.spots,
+	.spotShadowsLeft = { lighting.spotShadows, lighting.spotShadowCookies },
+	.spotCookiesLeft = lighting.spotCookies,
 	.spotSlot = { ssc + sc + ss, ssc + sc, ssc, 0 },
 	.featureSlot = { ssc + sc + ss, ssc + sc, ssc, 0 },
 	.featuresLeft = lighting.features (),
-	.directionalsLeft = lighting.directionals,
-	.directionalSlot = { lighting.directionalShadows, 0 },
+	.directionalSlot = { shadowedDirectionals, 0 },
+	.directionalEnd = { lighting.directionals, shadowedDirectionals },
     };
     const LightingFrame frame {
 	.eye = eye,
@@ -454,11 +525,18 @@ void CScene::updateLightingV1 () {
 	.orthographic = orthographic,
 	.shadows = shadows,
 	.tile = tile,
-	.featureCapacity = static_cast<int> (std::size (lighting.featureProjection)),
+	.featureCapacity = Shaders::kFeatureProjections,
     };
+
+    // common_pbr_legacy.h (genericimage3, generic3): WE 2.9 lights them from the same list, every visible light without
+    // shadows or cookies; below SHADERVERSION 70 they read it through the arrays per kind below
+    if (lighting.clustered) {
+	this->updateClusteredLighting (lights, frame);
+    }
 
     for (const Light* entry : lights) {
 	const Light& light = *entry;
+
 	const glm::mat4 world = this->objectWorldMatrix (light);
 	const LightInput input {
 	    .light = light,
@@ -470,7 +548,7 @@ void CScene::updateLightingV1 () {
 	    .shadowed = shadows && light.castShadow->value->getBool (),
 	};
 
-	switch (light.type) {
+	switch (light.type ()) {
 	    case LightType::Point:
 		this->placePointLight (input, slots, frame);
 		break;
@@ -487,4 +565,139 @@ void CScene::updateLightingV1 () {
 		break;
 	}
     }
+
+    // a free slot is black, but smoothstep of two equal edges is undefined
+    for (int slot = slots.spotSlot[0]; lighting.clustered && slot < lighting.spots; slot++) {
+	lighting.spotOrigin[slot].w = -2.0f;
+	lighting.spotDirection[slot].w = -3.0f;
+    }
+
+    // WE points the free directional ones up, a zero direction turns the version 3 shaders black
+    for (const int pool : { 0, 1 }) {
+	for (int slot = slots.directionalSlot[pool]; slot < slots.directionalEnd[pool]; slot++) {
+	    lighting.directionalDirection[slot] = glm::vec4 (0.0f, 1.0f, 0.0f, 0.0f);
+	}
+    }
+}
+
+// WE 2.9 packs the visible point and spot lights in light order, then the tubes. Three of them cast a shadow (the
+// first ones that want one), a spot with a shadow or a cookie takes one of 16 projections. Spots carry their cone as
+// smoothstep (0, 1, cos * w + extra.x), points and cookie spots have none; extra.y holds 4 for a projected spot, 2 for
+// its cookie, 1 for a shadow, extra.z the projection. A point shadow keeps its face scale in direction.xy
+void CScene::updateClusteredLighting (const std::vector<const Light*>& lights, const LightingFrame& frame) {
+    auto& lighting = this->m_lightingV1;
+    int shadowsLeft = frame.shadows ? 3 : 0;
+    int projection = 0;
+    int count = 0;
+
+    const auto pack = [&] (const Light& light, const glm::mat4& world) {
+	const float radius = light.radius->value->getFloat ();
+
+	lighting.clusterOrigin[count] = glm::vec4 (glm::vec3 (world[3]), radius);
+	lighting.clusterColor[count] = glm::vec4 (
+	    light.color->value->getVec3 () * light.intensity->value->getFloat (), light.exponent->value->getFloat ()
+	);
+	lighting.clusterExtra[count] = glm::vec4 (1.0f, 0.0f, 0.0f, 0.0f);
+	return radius;
+    };
+
+    for (const Light* entry : lights) {
+	const Light& light = *entry;
+
+	if (light.type () != LightType::Point && light.type () != LightType::Spot) {
+	    continue;
+	}
+	if (count >= lighting.clusterCapacity) {
+	    break;
+	}
+
+	const glm::mat4 world = this->objectWorldMatrix (light);
+	const float radius = pack (light, world);
+	const bool spot = light.type () == LightType::Spot;
+	const bool wantsShadow = light.castShadow->value->getBool () && shadowsLeft > 0;
+	const bool cookie = spot && light.useCookie->value->getBool ();
+	const bool projected = (wantsShadow || cookie) && projection < Shaders::kClusterProjections;
+	auto& direction = lighting.clusterDirection[count];
+	auto& extra = lighting.clusterExtra[count];
+	int flags = spot && projected ? 4 | (cookie ? 2 : 0) : 0;
+
+	if (spot) {
+	    const float outerAngle = light.outerCone->value->getFloat () * Maths::DEG_TO_RAD;
+
+	    direction = glm::vec4 (glm::vec3 (world[0]), 0.0f);
+	    extra.w
+		= std::clamp (1.0f / std::tan (outerAngle) / std::sqrt (3.0f), 0.0f, 1.0f) * this->pcssPenumbra (light);
+
+	    if (!(cookie && projected)) {
+		const float outer = std::cos (outerAngle);
+		const float inner = std::cos (light.innerCone->value->getFloat () * Maths::DEG_TO_RAD);
+		const float scale = 1.0f / std::max (inner - outer, 0.001f);
+
+		direction.w = scale;
+		extra.x = -outer * scale;
+	    }
+	} else {
+	    extra.w = this->pcssPenumbra (light);
+	}
+
+	if (projected) {
+	    const int index = projection++;
+
+	    extra.z = static_cast<float> (index);
+
+	    if (spot) {
+		lighting.clusterProjection[index]
+		    = reverseDepth (Volumetrics::spotViewProjection (light, world, frame.orthographic));
+	    }
+
+	    if (wantsShadow) {
+		shadowsLeft--;
+		flags |= 1;
+
+		if (spot) {
+		    const glm::mat4 info = reverseDepth (Volumetrics::spotProjection (light, frame.orthographic));
+
+		    lighting.clusterPointProjection[index] = glm::vec4 (info[2][2], info[3][2], info[2][3], info[3][3]);
+		    this->addSpotShadow (
+			light, lighting.clusterProjection[index], frame.tile, lighting.clusterProjectionTransform[index]
+		    );
+		} else {
+		    const glm::mat4 faces = this->pointShadowProjection (light, radius, frame.orthographic);
+
+		    direction.x = faces[0][0];
+		    direction.y = faces[1][1];
+		    this->addPointShadow (
+			light, faces, glm::vec3 (world[3]), frame.tile, lighting.clusterPointProjection[index],
+			lighting.clusterProjectionTransform[index]
+		    );
+		}
+	    }
+	}
+
+	extra.y = static_cast<float> (flags);
+	count++;
+    }
+
+    const int pointsAndSpots = count;
+
+    for (const Light* entry : lights) {
+	const Light& light = *entry;
+
+	if (light.type () != LightType::Tube) {
+	    continue;
+	}
+	if (count >= lighting.clusterCapacity) {
+	    break;
+	}
+
+	const glm::mat4 world = this->objectWorldMatrix (light);
+
+	pack (light, world);
+	lighting.clusterDirection[count]
+	    = glm::vec4 (glm::vec3 (world * glm::vec4 (light.controlPoint->value->getVec3 (), 1.0f)), 0.0f);
+	count++;
+    }
+
+    lighting.clusterCounts
+	= glm::vec4 (static_cast<float> (pointsAndSpots), static_cast<float> (count - pointsAndSpots), 0.0f, 0.0f);
 }

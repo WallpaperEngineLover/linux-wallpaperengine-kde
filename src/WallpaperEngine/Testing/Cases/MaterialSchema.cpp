@@ -131,3 +131,31 @@ float c = AMOUNT;
     CHECK (reflected.count ("g_FromInclude") == 0);
     CHECK (reflected.count ("g_Mode2OrUnlit") == 1);
 }
+
+TEST_CASE ("Material form offers the blending each shader can draw", "[editor]") {
+    const auto count = [] (const std::string& shader) {
+	std::vector<size_t> sizes;
+
+	for (const auto& group : MaterialSchema::blendingsOf (shader)) {
+	    sizes.push_back (group.size ());
+	}
+
+	return sizes;
+    };
+
+    CHECK (count ("generic4") == std::vector<size_t> { 4, 8, 2 });
+    CHECK (count ("genericropeparticle") == std::vector<size_t> { 4, 8, 2 });
+    CHECK (count ("genericimage4") == std::vector<size_t> { 4, 3 });
+    CHECK (count ("generic3") == std::vector<size_t> { 4 });
+    CHECK (MaterialSchema::writesDepth ("alphatocoverage"));
+    CHECK_FALSE (MaterialSchema::writesDepth ("translucent"));
+}
+
+TEST_CASE ("Material form has shadow switches for what can cast one", "[editor]") {
+    CHECK (MaterialSchema::castsShadow ("fur4", {}));
+    CHECK (MaterialSchema::castsShadow ("billboard4", {}));
+    CHECK (MaterialSchema::castsShadow ("billboard4", { { "SPRITE", 0 } }));
+    CHECK_FALSE (MaterialSchema::castsShadow ("billboard4", { { "SPRITE", 1 } }));
+    CHECK_FALSE (MaterialSchema::castsShadow ("generic3", {}));
+    CHECK_FALSE (MaterialSchema::castsShadow ("genericimage4", {}));
+}

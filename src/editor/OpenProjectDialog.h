@@ -22,7 +22,10 @@ public:
 	std::filesystem::file_time_type changed;
     };
 
-    explicit OpenProjectDialog (std::filesystem::path workspace, QWidget* parent = nullptr);
+    // `open` is the project in the editor, which can not be deleted here
+    explicit OpenProjectDialog (
+	std::filesystem::path workspace, QWidget* parent = nullptr, std::filesystem::path open = {}
+    );
 
     [[nodiscard]] std::optional<std::filesystem::path> chosen () const;
 
@@ -34,6 +37,7 @@ private:
     void removeCurrent ();
 
     std::filesystem::path m_workspace;
+    std::filesystem::path m_open;
     QListWidget* m_list = nullptr;
 };
 }

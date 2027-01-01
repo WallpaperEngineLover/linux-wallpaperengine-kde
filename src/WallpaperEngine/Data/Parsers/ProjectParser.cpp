@@ -24,7 +24,7 @@ ProjectUniquePtr ProjectParser::parse (const JSON& data, AssetLocatorUniquePtr c
 
     if (workshopId.has_value ()) {
 	if (workshopId->is_number ()) {
-	    actualWorkshopId = std::to_string (workshopId->get<int> ());
+	    actualWorkshopId = std::to_string (workshopId->get<int64_t> ());
 	} else if (workshopId->is_string ()) {
 	    actualWorkshopId = workshopId->get<std::string> ();
 	} else {
@@ -166,7 +166,13 @@ Properties ProjectParser::parseProperties (const std::optional<JSON>& data) {
     const Localization localization (data);
 
     for (const auto& cur : properties.value ().items ()) {
-	const auto& property = PropertyParser::parse (cur.value (), cur.key ());
+	PropertySharedPtr property;
+
+	try {
+	    property = PropertyParser::parse (cur.value (), cur.key ());
+	} catch (const std::exception& e) {
+	    sLog.error ("Ignoring property ", cur.key (), ": ", e.what ());
+	}
 
 	if (property == nullptr) {
 	    continue;

@@ -9,6 +9,7 @@ A scene is a dict:
   materials: [name]
   stacks:  {name: {bone or mesh node name: {'T': [(seconds, x, y, z)], 'R': [...], 'S': [...]}}}
   fps:     TimeMode enum value (default 11 = 24 fps)
+  edit:    a function that changes the finished records [header, settings, objects, connections], for files no exporter should write
 build (scene, binary=True) gives the file's bytes.
 """
 import struct
@@ -110,6 +111,12 @@ def build_tree(scene):
                                                        N('ReferenceInformationType', ['IndexToDirect']), N('UV', [('d', flat)]),
                                                        N('UVIndex', [('i', list(range(corners)))])]))
             layer.append('LayerElementUV')
+        # colour sets: a list of dicts {'values': rgba tuples, 'index': one entry a corner (default 0, 1, 2 ...)}
+        for s, colours in enumerate(m.get('colors', [])):
+            flat = [float(c) for rgba in colours['values'] for c in rgba]
+            children.append(N('LayerElementColor', [s], [N('Version', [101]), N('Name', ['set%d' % s]), N('MappingInformationType', ['ByPolygonVertex']),
+                                                          N('ReferenceInformationType', ['IndexToDirect']), N('Colors', [('d', flat)]),
+                                                          N('ColorIndex', [('i', colours.get('index', list(range(corners))))])]))
         used = m.get('materials')
         if used is not None and len(set(used)) > 1:
             children.append(N('LayerElementMaterial', [0], [N('Version', [101]), N('Name', ['']), N('MappingInformationType', ['ByPolygon']),
@@ -118,7 +125,9 @@ def build_tree(scene):
             children.append(N('LayerElementMaterial', [0], [N('Version', [101]), N('Name', ['']), N('MappingInformationType', ['AllSame']),
                                                               N('ReferenceInformationType', ['IndexToDirect']), N('Materials', [('i', [0])])]))
         layer.append('LayerElementMaterial')
-        children.append(N('Layer', [0], [N('Version', [100])] + [N('LayerElement', [], [N('Type', [k]), N('TypedIndex', [0])]) for k in layer]))
+        children.append(N('Layer', [0], [N('Version', [100])] + [N('LayerElement', [], [N('Type', [k]), N('TypedIndex', [0])]) for k in layer + ['LayerElementColor'] * bool(m.get('colors'))]))
+        for s in range(1, len(m.get('colors', []))):
+            children.append(N('Layer', [s], [N('Version', [100]), N('LayerElement', [], [N('Type', ['LayerElementColor']), N('TypedIndex', [s])])]))
         objects.append(obj('Geometry', geo_ids[i], m.get('geometry', m['name']), 'Mesh', children))
 
         if m.get('shapes'):
@@ -222,7 +231,10 @@ def build_tree(scene):
         P('CustomFrameRate', 'double', 'Number', '', -1.0)])])
     header = N('FBXHeaderExtension', [], [N('FBXHeaderVersion', [1003]), N('FBXVersion', [7400])])
 
-    return [header, settings, N('Objects', [], objects), N('Connections', [], links)]
+    tree = [header, settings, N('Objects', [], objects), N('Connections', [], links)]
+    scene.get('edit', lambda records: None)(tree)
+
+    return tree
 
 
 def fmt(value):

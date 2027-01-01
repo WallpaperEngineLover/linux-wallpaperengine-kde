@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <string_view>
 
 #include "WallpaperEngine/Editor/TextureCompiler.h"
 #include "WallpaperEngine/Editor/TexturePreview.h"
@@ -66,6 +70,30 @@ TEST_CASE ("a compiled texture is read back for the editor's tiles", "[editor]")
     CHECK_FALSE (previewTexture ({ 'n', 'o', 't', 'a', 't', 'e', 'x' }));
 }
 
+TEST_CASE ("a texture of two channels keeps both when its pixels are changed", "[editor]") {
+    const TextureImage image = gradient (100, 40);
+    TextureOptions options;
+
+    options.encoding = TextureEncoding::Rg88;
+    options.mipmaps = false;
+
+    const auto tex = compileTexture (image, options);
+    const auto shown = previewTexture (tex);
+    const auto both = previewTexture (tex, true);
+
+    REQUIRE ((shown && both));
+    CHECK (shown->rgba[4 * 77] == shown->rgba[4 * 77 + 1]);
+
+    for (size_t i = 0; i < image.rgba.size (); i += 4) {
+	REQUIRE (
+	    (both->rgba[i] == image.rgba[i] && both->rgba[i + 1] == image.rgba[i + 1] && both->rgba[i + 3] == 255)
+	);
+    }
+
+    // written again it is the same picture
+    CHECK (previewTexture (compileTexture ({ 100, 40, both->rgba }, options), true)->rgba == both->rgba);
+}
+
 TEST_CASE ("a texture describes its size, format and settings", "[editor]") {
     const TextureImage image = gradient (100, 40);
 
@@ -99,4 +127,81 @@ TEST_CASE ("a texture describes its size, format and settings", "[editor]") {
     CHECK (describeTexture (compileTexture (image, mips))->paddedHeight == 64);
     CHECK_FALSE (describeTexture (compileTexture (image, mips))->clampUvs);
     CHECK_FALSE (describeTexture ({ 1, 2, 3 }).has_value ());
+}
+
+TEST_CASE ("a texture written again keeps its clamp and mirror flags", "[editor]") {
+    TextureImage image;
+
+    image.width = 4;
+    image.height = 4;
+    image.rgba.assign (4 * 4 * 4, 200);
+
+    for (const int clamped : { 0, 1 }) {
+	TextureOptions options;
+
+	options.encoding = TextureEncoding::Rgba8888;
+	options.mipmaps = false;
+	options.pointFilter = true;
+	options.clampU = clamped == 0;
+	options.mirrorV = clamped == 0;
+	options.clampV = clamped == 1;
+	options.mirrorU = clamped == 1;
+
+	const auto written = compileTexture (image, options);
+	const auto info = describeTexture (written);
+
+	REQUIRE (info.has_value ());
+	CHECK (info->clampU == options.clampU);
+	CHECK (info->clampV == options.clampV);
+	CHECK (info->mirrorU == options.mirrorU);
+	CHECK (info->mirrorV == options.mirrorV);
+	CHECK (compileTexture (image, optionsOf (*info)) == written);
+    }
+}
+
+TEST_CASE ("a puppet on an animated texture is cut from all its frames", "[editor]") {
+    std::vector<TextureImage> frames (3, TextureImage { 20, 12, std::vector<uint8_t> (20 * 12 * 4) });
+
+    // a pixel of its own in every frame, the last frame covers the first one's fainter
+    const auto put = [] (TextureImage& image, int x, int y, uint8_t red, uint8_t alpha) {
+	uint8_t* at = &image.rgba[(static_cast<size_t> (y) * image.width + x) * 4];
+
+	at[0] = red;
+	at[3] = alpha;
+    };
+
+    put (frames[0], 0, 0, 10, 200);
+    put (frames[1], 19, 0, 20, 7);
+    put (frames[2], 19, 11, 30, 8);
+    put (frames[2], 0, 0, 40, 90);
+
+    TextureOptions options;
+
+    options.encoding = TextureEncoding::Rgba8888;
+
+    auto tex = compileSpriteSheet (frames, 0.1f, options);
+    const auto merged = mergedFrames (tex);
+
+    REQUIRE (merged);
+    CHECK (merged->width == 20);
+    CHECK (merged->height == 12);
+    CHECK (merged->rgba[0] == 10);
+    CHECK (merged->rgba[3] == 200);
+
+    std::vector<uint8_t> expected (20 * 12);
+
+    expected[0] = 255;
+    expected[11 * 20 + 19] = 255;
+    CHECK (sheetAlpha (*merged) == expected);
+
+    CHECK_FALSE (mergedFrames (compileTexture (frames[0], options)));
+
+    // the x of the second frame, a pixel before the sheet
+    const std::string_view mark = "TEXS0003";
+    const auto block = std::search (tex.begin (), tex.end (), mark.begin (), mark.end ());
+    const float outside = -1.0f;
+
+    REQUIRE (block != tex.end ());
+    std::memcpy (&*block + 9 + 12 + 32 + 8, &outside, sizeof (outside));
+    CHECK_THROWS_WITH (mergedFrames (tex), "puppet compiler: An animation frame extends outside the puppet texture.");
 }

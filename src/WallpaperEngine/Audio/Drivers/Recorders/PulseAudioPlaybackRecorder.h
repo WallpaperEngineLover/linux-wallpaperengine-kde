@@ -24,6 +24,7 @@ public:
 	pa_stream* captureStream = nullptr;
 	std::string monitorName;
 	bool captureLost = false;
+	bool serverLost = false;
 	pa_context* context = nullptr;
 	std::string wantedInput = "default";
 	std::string defaultMonitor;
@@ -59,13 +60,16 @@ public:
     void dropBlock ();
 
 private:
+    void connect (pa_context_flags_t flags);
+    void disconnect ();
     void captureLoop ();
     void clearCaptured ();
     void logStats ();
 
     pa_mainloop* m_mainloop;
     pa_mainloop_api* m_mainloopApi;
-    pa_context* m_context;
+    pa_context* m_context = nullptr;
+    std::chrono::steady_clock::time_point m_retryAt {};
     PulseAudioData m_captureData;
 
     // only ever touched from the capture thread

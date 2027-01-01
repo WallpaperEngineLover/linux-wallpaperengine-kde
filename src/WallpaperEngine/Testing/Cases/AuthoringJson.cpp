@@ -39,6 +39,26 @@ TEST_CASE ("A trailing comma followed by a comment is still dropped") {
     CHECK (value["b"].size () == 1);
 }
 
+TEST_CASE ("Asset JSON nests as deep as the original reads it and no deeper") {
+    const auto nested = [] (const size_t levels) {
+	return JSON::parseAsset (
+	    R"({"text": "[[\\\"[", "list": )" + std::string (levels - 1, '[') + std::string (levels - 1, ']') + "}"
+	);
+    };
+
+    CHECK (nested (256).contains ("list"));
+    CHECK_THROWS_AS (nested (257), JSON::parse_error);
+    CHECK_THROWS_AS (nested (200000), JSON::parse_error);
+
+    // the quote in a comment starts no text, the brackets in one are none
+    const std::string brackets (300, '[');
+    const std::string deep = brackets + std::string (300, ']') + "}";
+
+    CHECK_THROWS_AS (JSON::parseAsset ("{\"list\": /* 3\" */ " + deep), JSON::parse_error);
+    CHECK_THROWS_AS (JSON::parseAsset ("{ // 3\" wide\n\"list\": " + deep), JSON::parse_error);
+    CHECK (JSON::parseAsset ("{ // " + brackets + "\n\"list\": 1 /* " + brackets + " */ }").contains ("list"));
+}
+
 TEST_CASE ("Broken asset JSON still fails with the position") {
     try {
 	(void)JSON::parseAsset ("{\n  \"items\": [1,,]\n}");

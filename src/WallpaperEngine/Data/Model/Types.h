@@ -15,6 +15,7 @@ class StillImage;
 struct UserSetting;
 struct ImageAnimationLayer;
 struct RenderableSettings;
+struct PathDeformData;
 class Object;
 class Sound;
 class Image;

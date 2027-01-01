@@ -36,6 +36,8 @@ public:
 	QRect bounds;
 	int padding = 0;
 	bool crop = true;
+	// a texture scaled to a size when it was made keeps that size
+	std::optional<std::pair<int, int>> cover;
     };
     using Lookup = std::function<std::optional<Previous> (const QString& name)>;
 
@@ -46,7 +48,7 @@ public:
     [[nodiscard]] Settings settings () const;
 
     static std::optional<Settings>
-    ask (QWidget* parent, const QString& file, const QImage& picture, Lookup lookup = {});
+    ask (QWidget* parent, const QString& file, const QImage& picture, const Lookup& lookup = {});
 
     static int defaultPadding (const QSize& size);
     // the opaque bounds grown by the padding and cut to the picture

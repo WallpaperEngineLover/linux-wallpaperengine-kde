@@ -41,27 +41,34 @@ public:
 
 class FixedDriver final : public AudioDriver {
 public:
-    FixedDriver (ApplicationContext& context, AudioPlayingDetector& detector, PlaybackRecorder& recorder, int rate) :
-	AudioDriver (context, detector, recorder), m_rate (rate) { }
+    FixedDriver (
+	ApplicationContext& context, AudioPlayingDetector& detector, PlaybackRecorder& recorder, int rate,
+	const WallpaperEngine::Audio::Hrtf::Store* hrtf
+    ) : AudioDriver (context, detector, recorder), m_rate (rate), m_hrtf (hrtf) { }
 
-    int addStream (AudioStream*, int, float, float) override { return 0; }
+    int addStream (AudioStream*, int, float, float, float, bool) override { return 0; }
     void removeStream (int) override { }
     void setStreamVolume (int, int) override { }
-    void setStreamGains (int, float, float) override { }
+    void setStreamGains (int, float, float, float) override { }
     void setStreamPaused (int, bool) override { }
 
     [[nodiscard]] AVSampleFormat getFormat () const override { return AV_SAMPLE_FMT_FLT; }
     [[nodiscard]] int getSampleRate () const override { return m_rate; }
     [[nodiscard]] int getChannels () const override { return 2; }
+    [[nodiscard]] const WallpaperEngine::Audio::Hrtf::Store* getHrtf () const override { return m_hrtf; }
 
 private:
     int m_rate;
+    const WallpaperEngine::Audio::Hrtf::Store* m_hrtf;
 };
 
+// streams follow OpenAL's resampler only with HRTF on, these tests pin it there
+const WallpaperEngine::Audio::Hrtf::Store OpenAlHrtf {};
+
 struct Device {
-    explicit Device (int rate) :
+    explicit Device (int rate, bool openal = true) :
 	context (WallpaperEngine::Testing::makeContext ()), screen (context), detector (context, screen),
-	driver (context, detector, recorder, rate), audio (driver) {
+	driver (context, detector, recorder, rate, openal ? &OpenAlHrtf : nullptr), audio (driver) {
 	context.state.general.keepRunning = true;
     }
 
@@ -286,6 +293,20 @@ TEST_CASE ("A stopping voice fades from its place to the quietest upcoming sampl
     CHECK (stream.ended ());
     CHECK (std::abs (tail[63 * 2]) < 0.05f);
     CHECK (tail[63 * 2] == tail[62 * 2]);
+}
+
+TEST_CASE ("A repeating file without any audio ends instead of starting over forever") {
+    Device device (48000);
+    AudioStream stream (device.audio, wav (48000, 1, 0, [] (int, int) { return 0; }), true);
+    float frame[2] = {};
+    int got = 0;
+
+    for (int i = 0; i < 2000 && got >= 0; i++) {
+	got = stream.read (frame, 1);
+	std::this_thread::sleep_for (1ms);
+    }
+
+    CHECK (got < 0);
 }
 
 TEST_CASE ("A file that is not audio is refused") {
@@ -669,7 +690,7 @@ constexpr unsigned char LameTone[] = {
 };
 }
 
-TEST_CASE ("An mp3 plays like WE's reader: the encoder delay stays and the header's length cuts the end") {
+TEST_CASE ("An mp3 loses its encoder delay and padding, so it loops without a gap like WE 2.9") {
     Device device (44100);
     auto buffer = std::make_unique<char[]> (sizeof (LameTone));
 
@@ -679,22 +700,86 @@ TEST_CASE ("An mp3 plays like WE's reader: the encoder delay stays and the heade
 
     const auto out = readFrames (stream, 13230 * 2 + 2000);
 
-    REQUIRE (out.size () >= static_cast<size_t> (13230 * 2 + 1500) * 2);
+    REQUIRE (out.size () >= static_cast<size_t> (13230 * 2) * 2);
 
-    const auto peak = [&] (int from, int to) {
+    // a 1 kHz tone has a peak every 44 frames, so every 5 ms window of it is loud
+    for (int from = 0; from + 220 <= 13230 * 2; from += 110) {
 	float most = 0.0f;
 
-	for (int i = from; i < to; i++) {
+	for (int i = from; i < from + 220; i++) {
 	    most = std::max (most, std::abs (out[static_cast<size_t> (i) * 2]));
 	}
 
-	return most;
-    };
+	CAPTURE (from);
+	CHECK (most > 0.05f);
+    }
+}
 
-    CHECK (peak (0, 1000) < 0.02f);
-    CHECK (peak (1200, 1500) > 0.05f);
-    CHECK (peak (12400, 13230) > 0.05f);
-    CHECK (peak (13230, 13230 + 1000) < 0.02f);
-    CHECK (peak (13230 + 1200, 13230 + 1500) > 0.05f);
-    CHECK (peak (26460, 26460 + 1000) < 0.02f);
+TEST_CASE ("Without HRTF a file goes through miniaudio's resampler: one zero frame first, the last frame never") {
+    Device device (48000, false);
+    AudioStream stream (device.audio, wav (48000, 1, 300, [] (int i, int) { return i * 30 - 4000; }));
+
+    const auto out = readFrames (stream, 400);
+
+    REQUIRE (out.size () == 300 * 2);
+    CHECK (out[0] == 0.0f);
+
+    for (int i = 0; i < 299; i++) {
+	CAPTURE (i);
+	CHECK (out[(i + 1) * 2] == Approx (static_cast<float> (i * 30 - 4000) * Scale).margin (1e-6));
+	CHECK (out[(i + 1) * 2 + 1] == out[(i + 1) * 2]);
+    }
+
+    CHECK (stream.ended ());
+}
+
+TEST_CASE ("miniaudio's resampler halves a step at half the rate and skips frames at twice the rate") {
+    {
+	Device device (48000, false);
+	AudioStream stream (device.audio, wav (24000, 1, 200, [] (int i, int) { return 1000 + i * 40; }));
+
+	const auto out = readFrames (stream, 300);
+
+	REQUIRE (out.size () >= 300 * 2);
+	CHECK (out[0] == 0.0f);
+	CHECK (out[1 * 2] == Approx (500.0f * Scale).margin (1e-6));
+
+	for (int i = 0; i < 140; i++) {
+	    CAPTURE (i);
+	    CHECK (out[(2 + i * 2) * 2] == Approx (static_cast<float> (1000 + i * 40) * Scale).margin (1e-6));
+	    CHECK (out[(3 + i * 2) * 2] == Approx (static_cast<float> (1020 + i * 40) * Scale).margin (1e-6));
+	}
+    }
+
+    {
+	Device device (24000, false);
+	AudioStream stream (device.audio, wav (48000, 1, 400, [] (int i, int) { return 1000 + i * 10; }));
+
+	const auto out = readFrames (stream, 150);
+
+	REQUIRE (out.size () == 150 * 2);
+	CHECK (out[0] == 0.0f);
+
+	for (int i = 1; i < 150; i++) {
+	    CAPTURE (i);
+	    CHECK (out[i * 2] == Approx (static_cast<float> (1000 + (2 * i - 1) * 10) * Scale).margin (1e-6));
+	}
+    }
+}
+
+TEST_CASE ("miniaudio's resampler steps by the exact rate ratio, where OpenAL's 12 bit step drifts") {
+    Device device (48000, false);
+    AudioStream stream (device.audio, wav (22050, 1, 20000, [] (int i, int) { return i; }));
+
+    const auto out = readFrames (stream, 40000, 1024);
+
+    REQUIRE (out.size () == 40000 * 2);
+
+    // output k samples the file at k * 441 / 960, one frame late
+    for (int k = 960; k < 40000; k += 960) {
+	CAPTURE (k);
+	CHECK (
+	    out[static_cast<size_t> (k) * 2] == Approx (static_cast<float> (k / 960 * 441 - 1) * Scale).margin (1e-7)
+	);
+    }
 }

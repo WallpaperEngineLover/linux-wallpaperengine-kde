@@ -1,5 +1,7 @@
 #include "PropertyEditors.h"
+
 #include "EditorHelpers.h"
+#include "WallpaperEngine/Editor/AssetJson.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -110,23 +112,19 @@ Kind kindOf (const std::string& key, const json& value) {
 namespace {
     std::optional<json> editVector (QWidget* parent, const QString& key, const std::vector<double>& values) {
 	QDialog dialog (parent);
-	QFormLayout form;
+	auto* form = new QFormLayout (&dialog);
 	std::vector<QDoubleSpinBox*> boxes;
 	static const char* axes[] = { "x", "y", "z", "w" };
 
 	dialog.setWindowTitle (key);
-	dialog.setLayout (new QVBoxLayout);
-	dialog.layout ()->addItem (&form);
 
 	for (size_t i = 0; i < values.size (); i++) {
 	    auto* box = doubleSpin (-1.0e9, 1.0e9, 5, values[i]);
-	    form.addRow (axes[i], box);
+	    form->addRow (axes[i], box);
 	    boxes.push_back (box);
 	}
 
-	auto* buttons = okCancelBox (&dialog);
-
-	dialog.layout ()->addWidget (buttons);
+	form->addRow (okCancelBox (&dialog));
 
 	if (dialog.exec () != QDialog::Accepted) {
 	    return std::nullopt;
@@ -219,6 +217,34 @@ namespace {
 
 	return editJson (parent, key, current);
     }
+}
+
+QString panelLabel (const json& strings, const std::string& label) {
+    const std::string text = WallpaperEngine::Editor::stringField (strings, label.c_str ());
+
+    if (!text.empty ()) {
+	return QString::fromStdString (text);
+    }
+
+    static const std::string prefixes[] = { "ui_editor_particle_element_path_",
+					    "ui_editor_particle_remap_value_option_",
+					    "ui_editor_particle_remap_value_operation_",
+					    "ui_editor_particle_remap_value_transform_function_",
+					    "ui_editor_particle_inherit_value_from_event_option_",
+					    "ui_editor_path_",
+					    "ui_editor_properties_" };
+
+    for (const std::string& prefix : prefixes) {
+	if (label.starts_with (prefix)) {
+	    QString plain = QString::fromStdString (label.substr (prefix.size ())).replace ('_', ' ');
+
+	    plain[0] = plain[0].toUpper ();
+
+	    return plain;
+	}
+    }
+
+    return QString::fromStdString (label);
 }
 
 std::optional<json> edit (QWidget* parent, const QString& key, const json& current) {

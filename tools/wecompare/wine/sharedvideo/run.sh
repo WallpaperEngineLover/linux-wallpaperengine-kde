@@ -13,7 +13,7 @@ $CXX -O1 -static -o "$OUT/sharedvideo.exe" "$HERE/sharedvideo.cpp" -ld3d11 -ldxg
     -loleaut32 -luuid -ld3dcompiler -lmfreadwrite || exit 1
 bash "$HERE/../we_display.sh" >/dev/null || exit 1
 cp "$1" "$OUT/video.mp4"
-cd "$OUT"
+cd "$OUT" || exit 1
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=$S/run WINEPREFIX=${WE_PREFIX:-$S/wineprefix} DISPLAY=:98 WINEDEBUG=${WE_WINEDEBUG:--all}
 export DXVK_LOG_LEVEL=${DXVK_LOG_LEVEL:-warn} DXVK_LOG_PATH=$OUT

@@ -3,6 +3,7 @@
 #include "WallpaperEngine/Debugging/Profiling.h"
 #include "WallpaperEngine/Render/DepthRange.h"
 #include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/GlStateScope.h"
 #include "WallpaperEngine/Render/MissingTexture.h"
 #include "WallpaperEngine/Render/Objects/CCamera.h"
 #include "WallpaperEngine/Render/Objects/CImage.h"
@@ -14,7 +15,6 @@
 #include "WallpaperEngine/Render/Objects/PuppetIK.h"
 #include "WallpaperEngine/Render/Objects/PuppetMeshFile.h"
 
-#include "WallpaperEngine/Render/TextureNames.h"
 #include "WallpaperEngine/Render/WallpaperState.h"
 
 #include "CScene.h"
@@ -48,9 +48,9 @@
 #include <string_view>
 #include <unordered_map>
 
-extern float g_Time;
-extern float g_TimeLast;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_TimeLast;
+extern double g_RealTime;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
@@ -144,23 +144,25 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     // WE counts every frame (scene render object +340, zeroed) before
     // anything is simulated, boids pick their sample block with it
     this->m_realClock.update (g_RealTime, 0.25f);
+    this->stepClock ();
+    this->m_frameTime = this->getSceneClock ();
 
     this->m_frameCounter++;
     VideoPlayback::MPV::GLPlayer::advanceFrame ();
     timeStep ("updateMouse", [&] { this->updateMouse (this->cursorViewport ()); });
 
-    // WE: init  while loading, then the static camera, then the first update
-    this->getScriptEngine ().initializePending ();
+    // WE 2.9 has the scene's camera in place before the first init () (2.8 set it after all of them), what a script
+    // sets stays
     this->loadStaticCamera ();
+    this->getScriptEngine ().initializePending ();
 
     // WE updates every object before cursor events and scripts, so scripts read
-    // and change this frame's puppet bones and the render draws what they left
-    for (const auto& cur : this->m_objectsByRenderOrder) {
+    // and change this frame's puppet bones and the render draws what they left. An animationEvent () handler runs in
+    // here and may create layers, so this goes over a copy of the list
+    for (auto* cur : this->getLayers ()) {
 	if (cur->is<Objects::CImage> ()) {
 	    cur->as<Objects::CImage> ()->updatePuppetPose ();
-	    cur->as<Objects::CImage> ()->updateTextureAnimation (
-		WallpaperEngine::Render::Wallpapers::CScene::getDeltaTime ()
-	    );
+	    cur->as<Objects::CImage> ()->updateTextureAnimation (this->getDeltaTime ());
 	} else if (cur->is<Objects::CMesh> ()) {
 	    cur->as<Objects::CMesh> ()->updateAnimation ();
 	} else if (cur->is<Objects::CParticle> ()) {
@@ -177,7 +179,7 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 		);
 	    }
 	} else if (cur->is<Objects::CSound> ()) {
-	    cur->as<Objects::CSound> ()->update (WallpaperEngine::Render::Wallpapers::CScene::getDeltaTime ());
+	    cur->as<Objects::CSound> ()->update (this->getDeltaTime ());
 	}
     }
 
@@ -204,28 +206,43 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     timeStep ("cursor events", [&] { this->dispatchCursorEvents (); });
     // layers the scripts destroyed go before drawing
     this->destroyPendingLayers ();
+
+    // the shadows, the ambient occlusion and the draw phases below all go by the shapes the scripts left
+    for (auto* cur : this->m_objectsByRenderOrder) {
+	if (cur->is<Objects::CMesh> ()) {
+	    cur->as<Objects::CMesh> ()->followModelData ();
+	}
+    }
+
     this->updateLights ();
     this->updateLightingV1 ();
+    // places the shadows in the atlas, which the light arrays name
     timeStep ("shadows", [&] { this->m_shadowMapping->render (this->m_shadowEntries); });
 
-    for (const auto& cur : this->m_objectsByRenderOrder) {
-	if (!cur->is<Objects::CImage> ()) {
-	    continue;
-	}
+    if (!this->m_shadowEntries.empty ()) {
+	this->touchLighting ();
+    }
 
-	const Objects::CImage* image = cur->as<Objects::CImage> ();
+    timeStep ("ssao", [&] { this->m_ssao->render (); });
 
+    for (const auto* cur : this->m_objectsByRenderOrder) {
 #if !NDEBUG
-	const std::string message = "Updating texture " + image->getImage ().model->filename;
+	const std::string message = "Updating textures of " + cur->getObject ().name;
 
 	glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, message.c_str ());
 #endif
 
-	timeStep ("updateTextures " + image->getObject ().name, [&] { image->updateTextures (); });
+	timeStep ("updateTextures " + cur->getObject ().name, [&] { cur->updateTextures (); });
 
 #if !NDEBUG
 	glPopDebugGroup ();
 #endif
+    }
+
+    for (const auto& cookie : this->m_cookies | std::views::values) {
+	if (this->m_frameCounter - cookie.drawnFrame <= 1) {
+	    cookie.texture->update ();
+	}
     }
 
     glBindVertexArray (this->m_vaoBuffer);
@@ -253,29 +270,69 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
     glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     this->paintLetterbox ();
 
+    this->updateDepthLinearizeParams ();
+    this->m_depthCopied = false;
+
+    if (this->getContext ().getApp ().getContext ().settings.render.editorFloor) {
+	this->editorDrawPass ().renderFloor ({ this->m_sceneFBO->getRealWidth (), this->m_sceneFBO->getRealHeight () });
+    }
+
     // transparentsorting only does something in 3D scenes (render flags & 0x1008 == 0x1000): the rest
-    // goes first in list order, then the transparent objects back to front
+    // goes first in list order, then the transparent objects back to front. The depth copy for soft blending is made
+    // after the solid objects there, else right before the first object that reads it
     if (this->getCamera ().isPerspective () && this->getScene ().transparentSorting->value->getBool ()) {
 	std::vector<CObject*> transparent;
 
-	for (auto* cur : std::vector (this->m_objectsByRenderOrder)) {
-	    if (this->isTransparentSorted (*cur)) {
-		transparent.push_back (cur);
-	    } else {
+	const auto renderPhase = [this] (CObject* cur, const Objects::CMesh::Phase phase) {
+	    if (!cur->is<Objects::CMesh> ()) {
 		this->renderSceneObject (cur);
+		return;
+	    }
+
+	    auto* mesh = cur->as<Objects::CMesh> ();
+	    mesh->setPhase (phase);
+	    this->renderSceneObject (cur);
+	    mesh->setPhase (Objects::CMesh::Phase::All);
+	};
+
+	for (auto* cur : std::vector (this->m_objectsByRenderOrder)) {
+	    // a model with solid and blended parts is drawn in both phases (object flags 0x200 and 0x100)
+	    const auto* mesh = cur->is<Objects::CMesh> () ? cur->as<Objects::CMesh> () : nullptr;
+
+	    const bool blended
+		= mesh != nullptr ? mesh->hasParts (Objects::CMesh::Phase::Blended) : this->isTransparentSorted (*cur);
+
+	    if (blended) {
+		transparent.push_back (cur);
+	    }
+
+	    if (mesh != nullptr ? mesh->hasParts (Objects::CMesh::Phase::Solid) : !blended) {
+		renderPhase (cur, Objects::CMesh::Phase::Solid);
 	    }
 	}
 
+	this->copyFullDepth ();
+
 	for (auto* cur : this->sortedByDepth (std::move (transparent))) {
-	    this->renderSceneObject (cur);
+	    renderPhase (cur, Objects::CMesh::Phase::Blended);
 	}
     } else {
-	for (const auto& cur : this->m_objectsByRenderOrder) {
+	// a copy: a text's own script runs while it is drawn
+	for (auto* cur : this->getLayers ()) {
+	    if (this->m_depthReaders.contains (cur->getId ())) {
+		this->copyFullDepth ();
+	    }
+
 	    this->renderSceneObject (cur);
 	}
     }
 
     this->m_volumetrics->composite ();
+
+    if (this->getContext ().getApp ().getContext ().settings.render.editorDraw) {
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
+	this->editorDrawPass ().render ({ this->m_sceneFBO->getRealWidth (), this->m_sceneFBO->getRealHeight () });
+    }
 
     if (this->m_msaaActive) {
 	this->resolveMultisample ();
@@ -287,6 +344,14 @@ void CScene::renderFrameSteps (const glm::ivec4& viewport) {
 
     timeStep ("post processing", [&] { this->renderPostProcessing (); });
     this->feedLeds ();
+}
+
+EditorDrawPass& CScene::editorDrawPass () {
+    if (this->m_editorDraw == nullptr) {
+	this->m_editorDraw = std::make_unique<EditorDrawPass> (*this);
+    }
+
+    return *this->m_editorDraw;
 }
 
 void CScene::feedLeds () {
@@ -313,7 +378,8 @@ void CScene::feedLeds () {
 	    ? object->as<Image> ()->renderable.ledSource->value->getBool ()
 	    : object->is<Text> () && object->as<Text> ()->renderable.ledSource->value->getBool ();
 
-	if (!led) {
+	// the buffer of a layer a script destroyed stays, with its last picture
+	if (!led || !this->m_objects.contains (object->id)) {
 	    continue;
 	}
 
@@ -394,45 +460,42 @@ void CScene::paintLetterbox () const {
     glDisable (GL_SCISSOR_TEST);
 }
 
+std::optional<bool> CScene::visibilityOverride (const CObject& object) const {
+    return this->getScene ().project.overrides.objectVisibility (object.getId (), object.getObject ().name);
+}
+
+bool CScene::isVisible (const CObject& object) const {
+    return this->visibilityOverride (object).value_or (object.getObject ().visible->value->getBool ());
+}
+
+bool CScene::isShown (const CObject& object) const {
+    return this->isVisible (object) && !this->isHiddenByAncestor (object);
+}
+
+bool CScene::isDrawn (const CObject& object) const {
+    const auto& debug = this->getContext ().getApp ().getContext ().settings.render.debug;
+
+    return (!debug.objectFilter.has_value () || object.getId () == debug.objectFilter.value ())
+	&& std::ranges::find (debug.skipObjects, object.getId ()) == debug.skipObjects.end ()
+	&& this->visibilityOverride (object).value_or (true) && !this->isHiddenByAncestor (object);
+}
+
 bool CScene::isShadowCasterVisible (const CObject& object) const {
     // the object's visible check (vtable +104) and flag 2 (under a passthrough layer), like renderSceneObject
-    const auto visibility = this->getContext ().getApp ().getContext ().resolveObjectVisibility (
-	object.getId (), object.getObject ().name
-    );
-
-    if (visibility.has_value () && !visibility.value ()) {
+    if (!this->isShown (object) || this->isDrawnByPassthroughLayer (object)) {
 	return false;
-    }
-
-    if (this->isHiddenByAncestor (object) || this->isDrawnByPassthroughLayer (object)) {
-	return false;
-    }
-
-    if (!object.is<Objects::CMesh> ()) {
-	return true;
     }
 
     // casters have object flags 0xC00: "castshadow" (0x800) and a normal or alphatocoverage material (0x400)
-    const auto& mesh = object.as<Objects::CMesh> ()->getMesh ();
-    return mesh.groupVisible->value->getBool () && mesh.castShadow->value->getBool ();
+    return !object.is<Objects::CMesh> () || object.as<Objects::CMesh> ()->getMesh ().castShadow->value->getBool ();
+}
+
+bool CScene::isSsaoOccluder (const CObject& object) const {
+    return object.is<Objects::CMesh> () && this->isShown (object) && !this->isDrawnByPassthroughLayer (object);
 }
 
 void CScene::renderSceneObject (CObject* cur) {
-    const auto& debug = this->getContext ().getApp ().getContext ().settings.render.debug;
-    if (debug.objectFilter.has_value () && cur->getId () != debug.objectFilter.value ()) {
-	return;
-    }
-    if (std::ranges::find (debug.skipObjects, cur->getId ()) != debug.skipObjects.end ()) {
-	return;
-    }
-
-    const auto visibility
-	= this->getContext ().getApp ().getContext ().resolveObjectVisibility (cur->getId (), cur->getObject ().name);
-    if (visibility.has_value () && !visibility.value ()) {
-	return;
-    }
-
-    if (this->isHiddenByAncestor (*cur)) {
+    if (!this->isDrawn (*cur)) {
 	return;
     }
 
@@ -443,6 +506,12 @@ void CScene::renderSceneObject (CObject* cur) {
 
     // lights draw their volumes into the light buffer, which goes onto the scene before the next other object
     if (cur->is<Objects::CLight> ()) {
+	// a hidden layer that another one reads leaves its own buffer bound
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
+	glViewport (
+	    0, 0, static_cast<GLsizei> (this->m_sceneFBO->getRealWidth ()),
+	    static_cast<GLsizei> (this->m_sceneFBO->getRealHeight ())
+	);
 	this->renderLightVolume (*cur->as<Objects::CLight> (), this->getWorldViewProjection ());
 	return;
     }
@@ -453,8 +522,8 @@ void CScene::renderSceneObject (CObject* cur) {
 }
 
 namespace {
-// WE with flag 0x10: max (1, min (log2 (np2 (w) / 2), log2 (np2 (h) / 2)) - 2) levels, np2 = the next power
-// of two, 8 for a 1920x1058 buffer
+// WE's level count: max (1, min (log2 (np2 (w) / 2), log2 (np2 (h) / 2)) - 2), np2 = the next power of two, 8 for a
+// 1920x1058 buffer
 uint32_t mipMappedLevels (const uint32_t width, const uint32_t height) {
     const auto halfPowerOfTwo
 	= [] (const uint32_t value) { return std::bit_width (std::bit_ceil (std::max (value, 2u)) >> 1) - 1; };
@@ -567,7 +636,7 @@ std::shared_ptr<const CFBO> CScene::requireAlphaMaskFrameBuffer (const bool inte
 	return buffer;
     }
 
-    // WE with divisor 2, no depth
+    // half the scene size, no depth
     const uint32_t width = std::max (this->m_sceneFBO->getRealWidth () / 2, 2u);
     const uint32_t height = std::max (this->m_sceneFBO->getRealHeight () / 2, 2u);
 
@@ -581,6 +650,78 @@ std::shared_ptr<const CFBO> CScene::requireAlphaMaskFrameBuffer (const bool inte
 }
 
 void CScene::addReflectionReceiver (const int id) { this->m_reflectionReceivers.insert (id); }
+
+std::shared_ptr<const CFBO> CScene::requireFullDepthBuffer () {
+    if (this->_rt_FullDepthBuffer != nullptr) {
+	return this->_rt_FullDepthBuffer;
+    }
+
+    // WE: output size, flags 3 (no interpolation, clamped). generic4 and billboard4 name it as a sampler default even
+    // with soft blending off, so it stays 1x1 until a frame copies the depth into it
+    this->_rt_FullDepthBuffer = this->create (
+	"_rt_FullDepthBuffer", TextureFormat_D32f, TextureFlags_NoInterpolation | TextureFlags_ClampUVs, 1.0, { 1, 1 },
+	{ 1, 1 }
+    );
+
+    return this->_rt_FullDepthBuffer;
+}
+
+void CScene::updateDepthLinearizeParams () {
+    const auto& camera = this->getCamera ();
+
+    this->m_depthLinearizeParams
+	= DepthRange::linearizeParams (camera.isPerspective () ? camera.getPerspective () : camera.getProjection ());
+}
+
+// WE's depthresolve: sample 0 of each pixel. False when `source` is not the multisampled buffer the scene is drawn in
+bool CScene::copyMultisampleDepth (const GLuint source, const GLuint target, const glm::ivec2 size) {
+    const glm::ivec2 drawn (this->m_sceneFBO->getRealWidth (), this->m_sceneFBO->getRealHeight ());
+
+    if (!this->m_msaaActive || this->m_msaaDepth == GL_NONE || source != this->m_msaaFramebuffer || size != drawn) {
+	return false;
+    }
+
+    {
+	const GlStateScope state;
+
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, target);
+	glViewport (0, 0, size.x, size.y);
+	glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	this->m_depthResolve.resolve (this->m_msaaDepth, GL_NONE, this->m_msaaFirstSample);
+    }
+
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, source);
+    return true;
+}
+
+void CScene::copyFullDepth () {
+    if (this->m_depthCopied || this->_rt_FullDepthBuffer == nullptr || this->m_depthReaders.empty ()) {
+	return;
+    }
+
+    this->m_depthCopied = true;
+
+    GLint previous = 0;
+    glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previous);
+
+    const auto width = static_cast<GLint> (this->m_sceneFBO->getRealWidth ());
+    const auto height = static_cast<GLint> (this->m_sceneFBO->getRealHeight ());
+
+    if (static_cast<GLint> (this->_rt_FullDepthBuffer->getRealWidth ()) != width
+	|| static_cast<GLint> (this->_rt_FullDepthBuffer->getRealHeight ()) != height) {
+	this->_rt_FullDepthBuffer->resize (static_cast<uint32_t> (width), static_cast<uint32_t> (height));
+    }
+
+    if (!this->copyMultisampleDepth (
+	    this->getSceneDrawFramebuffer (), this->_rt_FullDepthBuffer->getFramebuffer (), { width, height }
+	)) {
+	DrawStats::bindFramebuffer (GL_READ_FRAMEBUFFER, this->getSceneDrawFramebuffer ());
+	DrawStats::bindFramebuffer (GL_DRAW_FRAMEBUFFER, this->_rt_FullDepthBuffer->getFramebuffer ());
+	DrawStats::blit (0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    }
+
+    DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previous);
+}
 
 void CScene::renderReflection () {
     // with _rt_Reflection sampled and the reflection setting on, the scene is drawn again first,
@@ -626,7 +767,7 @@ void CScene::renderReflection () {
 
     // scene +456: images, models, text and particles in creation order, minus the ones that sample the
     // reflection themselves and the ones with "reflected" false; no lights, sounds, cameras or groups
-    for (auto* cur : this->m_objectsByRenderOrder) {
+    for (auto* cur : this->getLayers ()) {
 	if (cur->is<Objects::CLight> () || cur->is<Objects::CSound> () || cur->is<Objects::CCamera> ()) {
 	    continue;
 	}
@@ -638,6 +779,7 @@ void CScene::renderReflection () {
 	this->renderSceneObject (cur);
     }
 
+    this->m_volumetrics->composite ();
     this->m_renderingReflection = false;
     this->m_layerTargets.pop_back ();
 
@@ -705,9 +847,13 @@ bool CScene::prepareMultisample () {
     glRenderbufferStorageMultisample (GL_RENDERBUFFER, this->m_msaaSamples, colorFormat, size.x, size.y);
 
     if (this->m_sceneFBO->getDepthbuffer () != GL_NONE) {
-	glGenRenderbuffers (1, &this->m_msaaDepth);
-	glBindRenderbuffer (GL_RENDERBUFFER, this->m_msaaDepth);
-	glRenderbufferStorageMultisample (GL_RENDERBUFFER, this->m_msaaSamples, GL_DEPTH_COMPONENT32F, size.x, size.y);
+	// a texture: the depth copy for soft blending reads its first sample (depthresolve)
+	glGenTextures (1, &this->m_msaaDepth);
+	glBindTexture (GL_TEXTURE_2D_MULTISAMPLE, this->m_msaaDepth);
+	glTexImage2DMultisample (
+	    GL_TEXTURE_2D_MULTISAMPLE, this->m_msaaSamples, GL_DEPTH_COMPONENT32F, size.x, size.y, GL_TRUE
+	);
+	glBindTexture (GL_TEXTURE_2D_MULTISAMPLE, 0);
     }
 
     glBindRenderbuffer (GL_RENDERBUFFER, 0);
@@ -716,10 +862,14 @@ bool CScene::prepareMultisample () {
     glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, this->m_msaaColor);
 
     if (this->m_msaaDepth != GL_NONE) {
-	glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, this->m_msaaDepth);
+	glFramebufferTexture2D (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D_MULTISAMPLE, this->m_msaaDepth, 0);
     }
 
     const bool complete = glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+
+    if (complete) {
+	this->m_msaaFirstSample = DepthResolve::firstSample (this->m_msaaSamples);
+    }
 
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->m_sceneFBO->getFramebuffer ());
 
@@ -747,7 +897,7 @@ void CScene::releaseMultisample () {
     }
 
     if (this->m_msaaDepth != GL_NONE) {
-	glDeleteRenderbuffers (1, &this->m_msaaDepth);
+	glDeleteTextures (1, &this->m_msaaDepth);
     }
 
     this->m_msaaFramebuffer = this->m_msaaColor = this->m_msaaDepth = GL_NONE;
@@ -1078,7 +1228,7 @@ void CScene::updateParallax () {
 	    if (delay <= 0.0f) {
 		this->m_cameraParallax = target;
 	    } else {
-		const float dt = std::max (g_Time - g_TimeLast, 0.0f);
+		const float dt = std::max (getDeltaTime (), 0.0f);
 		const float follow = std::min (1.0f, (1.0f - delay / 3.0f) * 10.0f * dt);
 		this->m_cameraParallax += (target - this->m_cameraParallax) * follow;
 	    }
@@ -1128,11 +1278,79 @@ bool isPassthroughImage (const CObject& object) {
 }
 }
 
+// WE 2.9: a follower's place on its path (translation, turned about z by the tangent when it
+// aligns), in front of the path object's own transform like an attachment
+const PathCurve* CScene::pathCurve (int id) const {
+    const CObject* path = this->getObject (id);
+    if (path == nullptr || path->getObject ().path == nullptr) {
+	return nullptr;
+    }
+
+    auto& data = path->getObject ().path;
+
+    if (auto moved = Data::Model::movedPath (*data, path->getObject ().pathValues)) {
+	data = std::move (moved);
+    }
+
+    const int quality = path->getObject ().pathQuality->value->getInt ();
+    auto known = this->m_pathCurves.find (id);
+
+    if (known == this->m_pathCurves.end () || known->second.data != data || known->second.quality != quality) {
+	known
+	    = this->m_pathCurves.insert_or_assign (id, SampledPath { data, quality, PathCurve (*data, quality) }).first;
+    }
+
+    return &known->second.curve;
+}
+
+std::optional<glm::mat4> CScene::pathFollowMatrix (const Object& follower, const CObject& path) const {
+    const PathCurve* curve = this->pathCurve (path.getId ());
+
+    if (curve == nullptr) {
+	return std::nullopt;
+    }
+
+    glm::vec3 position;
+    glm::vec3 tangent;
+
+    if (!curve->evaluate (follower.pathProgress->value->getFloat (), position, tangent)) {
+	return std::nullopt;
+    }
+
+    glm::mat4 place = glm::translate (glm::mat4 (1.0f), position);
+
+    if (follower.pathAlign->value->getBool ()) {
+	place = glm::rotate (place, std::atan2 (tangent.y, tangent.x), glm::vec3 (0.0f, 0.0f, 1.0f));
+    }
+
+    return place;
+}
+
 glm::mat4 CScene::parentChainMatrix (const Object& object, bool scaled) const {
     glm::mat4 chain (1.0f);
     const Object* current = &object;
 
-    for (int depth = 0; current->parent.has_value () && depth < 64; depth++) {
+    for (int depth = 0; depth < 64; depth++) {
+	// WE 2.9: with pathfollow on, the pathsource object or else the parent, when it is a path,
+	// moves the object along it in place of a parent
+	const bool follows = current->pathFollow != nullptr && current->pathFollow->value->getBool ();
+	const std::optional<int> pathId = current->pathSource.value_or (0) != 0 ? current->pathSource : current->parent;
+	const CObject* path = follows && pathId.has_value () ? this->getObject (pathId.value ()) : nullptr;
+
+	if (path != nullptr && path->getObject ().path != nullptr) {
+	    if (const auto place = this->pathFollowMatrix (*current, *path)) {
+		chain = *place * chain;
+	    }
+
+	    current = &path->getObject ();
+	    chain = (scaled ? objectLocalMatrix (*current) : objectFrameLocal (*current)) * chain;
+	    continue;
+	}
+
+	if (!current->parent.has_value ()) {
+	    break;
+	}
+
 	const CObject* parent = this->getObject (current->parent.value ());
 
 	if (parent == nullptr) {
@@ -1164,6 +1382,15 @@ glm::mat4 CScene::objectWorldMatrix (const Object& object) const {
     return this->parentChainMatrix (object, true) * objectLocalMatrix (object);
 }
 
+// WE 2.9.72 `sub_140240F30`
+glm::mat4 CScene::bentWorldMatrix (const Object& object, const PathDeformData& deform) const {
+    const CObject* path = deform.source.has_value () ? this->getObject (*deform.source) : nullptr;
+
+    return path != nullptr && path->getObject ().path != nullptr
+	? this->objectWorldMatrix (path->getObject ()) * objectLocalMatrix (object)
+	: this->objectWorldMatrix (object);
+}
+
 glm::mat4 CScene::objectFrameMatrix (const Object& object) const {
     return this->parentChainMatrix (object, false) * objectFrameLocal (object);
 }
@@ -1181,13 +1408,17 @@ bool CScene::isPendingDestroy (const CObject& object) const {
     return this->m_pendingDestroy.contains (const_cast<CObject*> (&object));
 }
 
+bool CScene::isDestroyed (const int id) const {
+    return std::ranges::any_of (this->m_destroyedObjects, [id] (const CObject* object) {
+	return object->getId () == id;
+    });
+}
+
 // a layer's own buffers and render object are what a script that keeps creating and destroying layers piles up (two
 // layer sized framebuffers each, which the scene's name map and the output follower list never let go)
-bool CScene::isReleasable (const CObject& object) {
-    // only what scripts made while running: nothing in the scene file can name them. Cameras, lights and models are
-    // listed elsewhere too (m_sceneCameras, the light slots, the shadow casters)
-    return object.getId () >= DYNAMIC_LAYER_ID_BASE && !object.is<Objects::CMesh> () && !object.is<Objects::CLight> ()
-	&& !object.is<Objects::CCamera> ();
+bool CScene::isReleasable (const CObject& object) const {
+    // only what scripts made while running: nothing in the scene file can name them
+    return this->m_dynamicObjectData.contains (object.getId ());
 }
 
 void CScene::releaseDestroyedLayers () {
@@ -1200,8 +1431,6 @@ void CScene::releaseDestroyedLayers () {
     for (const auto& layer : due) {
 	const int id = layer.object->getId ();
 
-	this->m_transparentSorted.erase (layer.object);
-
 	// the text a layer was made from is most of what the model costs, and the model has to stay: animation clocks
 	// and script handles may still point into it
 	if (auto* scriptable = dynamic_cast<Scripting::ScriptableObject*> (layer.object); scriptable != nullptr) {
@@ -1211,6 +1440,7 @@ void CScene::releaseDestroyedLayers () {
 	delete layer.object;
 	this->remove ("_rt_imageLayerComposite_" + std::to_string (id) + "_a");
 	this->remove ("_rt_imageLayerComposite_" + std::to_string (id) + "_b");
+	this->remove ("_rt_PathText_" + std::to_string (id));
 	this->releaseLayerModel (id);
     }
 
@@ -1218,6 +1448,8 @@ void CScene::releaseDestroyedLayers () {
 	return;
     }
 
+    // the buffers layers of one size share (CImage::layerBufferName), every size a script ever used would keep a pair
+    this->removeUnused ("sb.");
     this->m_releasableLayers.erase (due.begin (), due.end ());
     std::erase_if (this->m_outputSizedBuffers, [] (const OutputSizedBuffer& buffer) { return buffer.fbo.expired (); });
 }
@@ -1230,7 +1462,9 @@ void CScene::releaseLayerModel (int id) {
     }
 
     // the timelines of its values go first, they write into them every frame
-    this->getScriptEngine ().getAnimations ().removeObject (id);
+    auto& animations = this->getScriptEngine ().getAnimations ();
+    animations.removeObject (id);
+    this->getScriptEngine ().getAdapters ().object->forgetAnimations (animations);
 
     // an IEffect or IMaterial a script holds points into the model for good, those layers keep it
     if (this->getScriptEngine ().getAdapters ().object->hasEffectHandles (*data->second)) {
@@ -1241,11 +1475,36 @@ void CScene::releaseLayerModel (int id) {
     this->m_dynamicObjectData.erase (data);
 }
 
+void CScene::forgetObject (const CObject& object) {
+    const int id = object.getId ();
+    const auto same = [&object] (const CObject* other) { return other == &object; };
+
+    std::erase_if (this->m_objectsByRenderOrder, same);
+    std::erase_if (this->m_sceneCameras, same);
+    // a destroy () handler may have destroyed it once more
+    std::erase_if (this->m_pendingDestroy, same);
+
+    if (same (this->m_scriptedCamera)) {
+	this->m_scriptedCamera = nullptr;
+    }
+
+    if (same (this->m_activeCamera)) {
+	this->m_activeCamera = nullptr;
+    }
+
+    this->m_cursorInside.erase (id);
+    this->m_cursorPressed.erase (id);
+    this->m_reflectionReceivers.erase (id);
+    this->m_depthReaders.erase (id);
+    this->m_pathCurves.erase (id);
+    this->m_transparentSorted.erase (&object);
+}
+
 void CScene::destroyPendingLayers () {
     this->releaseDestroyedLayers ();
 
-    // children keep their transforms but lose the parent, scripts get destroy . A scene's own layer
-    // stays allocated until the scene goes, others may hold its buffers
+    // children keep their transforms but lose the parent, scripts get their destroy (). A scene's own layer stays
+    // allocated until the scene goes, others may hold its buffers
     const auto pending = std::exchange (this->m_pendingDestroy, {});
 
     for (auto* object : pending) {
@@ -1262,16 +1521,23 @@ void CScene::destroyPendingLayers () {
 	    this->getScriptEngine ().destroyObjectScripts (*scriptable);
 	}
 
-	std::erase (this->m_objectsByRenderOrder, object);
-	this->m_objects.erase (object->getId ());
-	this->m_cursorInside.erase (object->getId ());
-	this->m_cursorPressed.erase (object->getId ());
+	if (object->is<Objects::CSound> ()) {
+	    object->as<Objects::CSound> ()->stop ();
+	}
 
-	if (WallpaperEngine::Render::Wallpapers::CScene::isReleasable (*object)) {
+	this->getScriptEngine ().getAnimations ().removeObject (object->getId ());
+	this->forgetObject (*object);
+	this->m_objects.erase (object->getId ());
+
+	if (this->isReleasable (*object)) {
 	    this->m_releasableLayers.push_back ({ object, this->m_frameCounter });
 	} else {
 	    this->m_destroyedObjects.push_back (object);
 	}
+    }
+
+    if (!pending.empty ()) {
+	this->getScriptEngine ().getAdapters ().object->forgetAnimations (this->getScriptEngine ().getAnimations ());
     }
 }
 
@@ -1547,20 +1813,82 @@ void CScene::updateFog (const glm::vec3& eye) {
     }
 }
 
+bool CScene::cameraUsable (const CObject& camera) const { return this->isShown (camera); }
+
+bool CScene::setActiveCamera (CObject* camera) {
+    if (camera == nullptr) {
+	this->m_scriptedCamera = nullptr;
+	return true;
+    }
+
+    if (std::ranges::find (this->m_sceneCameras, camera) == this->m_sceneCameras.end ()
+	|| !this->cameraUsable (*camera)) {
+	return false;
+    }
+
+    this->m_scriptedCamera = camera;
+    return true;
+}
+
 void CScene::updateCamera () {
-    const auto& appContext = this->getContext ().getApp ().getContext ();
     Objects::CCamera* active = nullptr;
 
-    for (CObject* object : this->m_sceneCameras) {
-	const auto override = appContext.resolveObjectVisibility (object->getId (), object->getObject ().name);
+    // WE 2.9: a camera a script picked stays while it is visible, otherwise the last visible one
+    if (this->m_scriptedCamera != nullptr && !this->cameraUsable (*this->m_scriptedCamera)) {
+	this->m_scriptedCamera = nullptr;
+    }
 
-	if (override.value_or (object->getObject ().groupVisible->value->getBool ())
-	    && !this->isHiddenByAncestor (*object)) {
-	    active = object->as<Objects::CCamera> ();
+    if (this->m_scriptedCamera != nullptr) {
+	active = this->m_scriptedCamera->as<Objects::CCamera> ();
+    } else {
+	for (CObject* object : this->m_sceneCameras) {
+	    if (this->cameraUsable (*object)) {
+		active = object->as<Objects::CCamera> ();
+	    }
 	}
     }
 
-    const float dt = std::max (g_Time - g_TimeLast, 0.0f);
+    const float dt = std::max (getDeltaTime (), 0.0f);
+    std::optional<Objects::CCamera::Pose> activePose;
+
+    // WE 2.9: every visible camera's sequence steps while it is the active one or plays in the background; an event
+    // handler may create a camera, so the list is copied
+    for (CObject* object : std::vector (this->m_sceneCameras)) {
+	auto* camera = object->as<Objects::CCamera> ();
+
+	if (camera->getCamera ().timelines.empty () || !this->cameraUsable (*object)) {
+	    continue;
+	}
+
+	const auto& data = camera->getObject ();
+	const CObject* parent = data.parent.has_value () ? this->getObject (data.parent.value ()) : nullptr;
+	const glm::mat4 parentWorld
+	    = parent != nullptr ? this->objectWorldMatrix (parent->getObject ()) : glm::mat4 (1.0f);
+	const auto pose = camera->updateTimeline (dt, this->objectWorldMatrix (data), parentWorld, camera == active);
+
+	if (camera == active) {
+	    activePose = pose;
+	}
+
+	for (const auto& [handler, payload] : camera->takeEvents ()) {
+	    this->getScriptEngine ().dispatchObjectEvent (*camera, handler, payload);
+	}
+    }
+
+    // WE sends these after the sequences stepped
+    if (active != this->m_activeCamera) {
+	CObject* previous = std::exchange (this->m_activeCamera, active);
+
+	if (previous != nullptr && previous->is<Scripting::ScriptableObject> ()) {
+	    this->getScriptEngine ().dispatchObjectEvent (
+		*previous->as<Scripting::ScriptableObject> (), "cameraEvent", R"({"type":"cameradeactivated"})"
+	    );
+	}
+
+	if (active != nullptr) {
+	    this->getScriptEngine ().dispatchObjectEvent (*active, "cameraEvent", R"({"type":"cameraactivated"})");
+	}
+    }
 
     // without a camera object or path the camera is the static one, which scripts can move
     const bool perspective = this->m_camera->isPerspective ();
@@ -1577,15 +1905,10 @@ void CScene::updateCamera () {
 	zoom = active->getCamera ().zoom->value->getFloat ();
 	fov = active->getCamera ().fov->value->getFloat ();
 
-	const auto& data = active->getObject ();
-	const CObject* parent = data.parent.has_value () ? this->getObject (data.parent.value ()) : nullptr;
-	const glm::mat4 parentWorld
-	    = parent != nullptr ? this->objectWorldMatrix (parent->getObject ()) : glm::mat4 (1.0f);
-
-	if (const auto pose = active->updateTimeline (dt, world, parentWorld); pose.has_value ()) {
-	    world = pose->world;
-	    zoom = pose->zoom;
-	    fov = pose->fov;
+	if (activePose.has_value ()) {
+	    world = activePose->world;
+	    zoom = activePose->zoom;
+	    fov = activePose->fov;
 	}
 
 	// eye at the camera's position, looking down its -z axis, its y axis up
@@ -1623,14 +1946,15 @@ void CScene::updateCamera () {
 
     const glm::mat4 view = glm::lookAt (eye, center, up);
     this->m_cameraEye = perspective ? glm::vec2 (0.0f) : glm::vec2 (eye);
-    this->updateFog (eye);
 
     if (perspective) {
 	this->m_camera->setVisibleRegion ({}, this->getOutputAspect ());
 	this->m_camera->setPerspectiveView (view, fov);
+	this->updateFog (eye);
 	return;
     }
 
+    this->updateFog (eye);
     this->m_camera->setWorldView (view);
     this->m_camera->setZoom (this->getScene ().camera.projection.zoom->value->getFloat () * zoom);
 
@@ -1642,7 +1966,6 @@ namespace {
 struct CursorTarget {
     Scripting::ScriptableObject* scriptable = nullptr;
     bool hit = false;
-    bool visible = false;
     // the event's localPosition is whatever the object's hit test left behind, quads
     // fill it in off the quad too
     glm::vec3 local {};
@@ -1662,7 +1985,6 @@ cursorTargetOf (CObject& cur, const glm::vec2& ndc, bool wantsHitBox, const glm:
 	// back by the client size
 	target.local = image->getImage ().model->fullscreen ? glm::vec3 (mousePositionViewport, 0.0f)
 							    : glm::vec3 (image->cursorLocalPosition (ndc), 0.0f);
-	target.visible = image->getImage ().visible->value->getBool ();
 
 	if (wantsHitBox) {
 	    target.hitBox = image->cursorHitBox (ndc);
@@ -1673,14 +1995,12 @@ cursorTargetOf (CObject& cur, const glm::vec2& ndc, bool wantsHitBox, const glm:
 	target.scriptable = text;
 	target.hit = text->hitTest (ndc);
 	target.local = glm::vec3 (text->cursorLocalPosition (ndc), 0.0f);
-	target.visible = text->getText ().visible->value->getBool ();
     } else if (cur.is<Objects::CMesh> ()) {
 	auto* mesh = cur.as<Objects::CMesh> ();
 
 	target.scriptable = mesh;
 	target.hit = mesh->hitTest (ndc);
 	target.local = mesh->cursorLocalPosition (ndc);
-	target.visible = mesh->getMesh ().groupVisible->value->getBool ();
 
 	if (wantsHitBox) {
 	    target.hitBox = mesh->cursorHitBox (ndc, target.local);
@@ -1719,8 +2039,7 @@ void CScene::dispatchCursorEvents () {
     // scene buffer clip space, what the objects' matrices project to (clip y grows towards the bottom of the screen);
     // m_cursorScreen.y is mirrored on flipped outputs, the hover zones of 3599498791 picked the opposite weekday on
     // Wayland
-    const glm::vec2 ndc { this->m_cursorScreen.x * 2.0f - 1.0f,
-			  cursorClipY (this->m_cursorScreen.y, this->getState ().isVFlipped ()) };
+    const glm::vec2 ndc = this->cursorNdc ();
 
     // topmost first, like WE. Hidden objects are hit tested and get events too, they just can't stop propagation.
     // Images and text (object types 1 and 4) test their quad, models (type 5) their bounds
@@ -1737,7 +2056,7 @@ void CScene::dispatchCursorEvents () {
 
 	Scripting::ScriptableObject* const scriptable = target.scriptable;
 	const bool hit = target.hit;
-	const bool visible = target.visible;
+	const bool visible = cur->getObject ().visible->value->getBool ();
 	const glm::vec3 local = target.local;
 	const std::optional<std::string>& hitBox = target.hitBox;
 
@@ -1792,10 +2111,7 @@ void CScene::dispatchCursorEvents () {
 	    continue;
 	}
 
-	const auto visibility
-	    = this->getContext ().getApp ().getContext ().resolveObjectVisibility (id, cur->getObject ().name);
-
-	if (visibility.value_or (visible) && !this->isHiddenByAncestor (*cur)) {
+	if (this->visibilityOverride (*cur).value_or (visible) && !this->isHiddenByAncestor (*cur)) {
 	    break;
 	}
     }
@@ -1914,14 +2230,9 @@ void CScene::expandCanvasToContent (
 	    continue;
 	}
 
-	const auto visibility
-	    = this->getContext ().getApp ().getContext ().resolveObjectVisibility (image->id, image->name);
+	const auto visibility = this->getScene ().project.overrides.objectVisibility (image->id, image->name);
 
-	if (visibility.has_value () && !visibility.value ()) {
-	    continue;
-	}
-
-	if (image->visible != nullptr && !image->visible->value->getBool ()) {
+	if (!visibility.value_or (image->visible->value->getBool ())) {
 	    continue;
 	}
 
@@ -1950,9 +2261,20 @@ int CScene::getCanvasWidth () const { return static_cast<int> (this->m_camera->g
 
 int CScene::getCanvasHeight () const { return static_cast<int> (this->m_camera->getCanvasHeight ()); }
 
-float CScene::getTime () { return g_Time; }
+void CScene::stepClock () {
+    constexpr double LONGEST_STEP = 0.25;
+    // a covered output is still drawn once a second, only an unplugged one stays away for longer
+    constexpr double ABSENT = 3.0;
+    const double since = g_Time - this->m_drawnAt.value_or (g_TimeLast);
+    const double step = std::clamp (since, 0.0, LONGEST_STEP);
 
-float CScene::getDeltaTime () { return g_Time - g_TimeLast; }
+    if (since > ABSENT) {
+	this->m_startTime += since - step;
+    }
+
+    this->m_drawnAt = g_Time;
+    this->m_deltaTime = static_cast<float> (step);
+}
 
 Objects::PuppetRopeEnvironment CScene::getRopeEnvironment () const {
     const auto& physics = this->getScene ().physics;
@@ -1968,15 +2290,15 @@ Objects::PuppetRopeEnvironment CScene::getRopeEnvironment () const {
     };
 }
 
-float CScene::getSceneClock () const {
+double CScene::getSceneSeconds () const {
     // WE starts over at 0 once it passes 432000 (the frame crossing it is dropped there)
-    return std::fmod (std::max (g_Time - this->m_startTime, 0.0f), 432000.0f);
+    return std::fmod (std::max (g_Time - this->m_startTime, 0.0), 432000.0);
 }
 
 uint32_t CScene::getFrameCounter () const { return this->m_frameCounter; }
 
-float CScene::getFps () {
-    const float dt = g_Time - g_TimeLast;
+float CScene::getFps () const {
+    const float dt = this->getDeltaTime ();
     if (dt <= 1e-6f) {
 	return 60.0f;
     }
@@ -1989,17 +2311,21 @@ const glm::vec2* CScene::getPointerPositionLast () const { return &this->m_point
 
 const glm::vec4* CScene::getPointerState () const { return &this->m_pointerState; }
 
+glm::vec2 CScene::cursorNdc () const {
+    return { this->m_cursorScreen.x * 2.0f - 1.0f,
+	     cursorClipY (this->m_cursorScreen.y, this->getState ().isVFlipped ()) };
+}
+
 glm::vec3 CScene::unprojectCursor () const {
     // WE unprojects the cursor (x, 1 - y) through the view and projection on top of the renderer's stacks, with glm's
     // unProject (depth 0.5 -> NDC 0) for scripts and NDC depth 0 for particle control
-    // points. Its projections are Direct3D ones, so NDC depth 0 is the near plane
-    const glm::vec2 ndc { this->m_cursorScreen.x * 2.0f - 1.0f,
-			  cursorClipY (this->m_cursorScreen.y, this->getState ().isVFlipped ()) };
+    // points. Its 2.9 projections have reversed depth, so in 3D that is the far plane (2.8: the near one)
+    const glm::vec2 ndc = this->cursorNdc ();
     const auto& camera = this->getCamera ();
 
     if (camera.isPerspective ()) {
 	const glm::vec4 world = glm::inverse (camera.getPerspective () * camera.getView ())
-	    * glm::vec4 (ndc, DepthRange::nearClip (), 1.0f);
+	    * glm::vec4 (ndc, DepthRange::farClip (), 1.0f);
 
 	return glm::vec3 (world) / world.w;
     }
@@ -2007,6 +2333,26 @@ glm::vec3 CScene::unprojectCursor () const {
     return glm::vec3 (
 	glm::inverse (camera.getProjection () * camera.getLookAt ()) * glm::vec4 (ndc, DepthRange::middleClip (), 1.0f)
     );
+}
+
+std::pair<glm::vec3, glm::vec3> CScene::cursorRay () const {
+    const glm::vec2 ndc = this->cursorNdc ();
+    const auto& camera = this->getCamera ();
+    const glm::mat4 inverse = camera.isPerspective () ? glm::inverse (camera.getPerspective () * camera.getView ())
+						      : glm::inverse (camera.getProjection () * camera.getLookAt ());
+    const auto at = [&inverse, &ndc] (float depth) {
+	const glm::vec4 point = inverse * glm::vec4 (ndc, depth, 1.0f);
+	return glm::vec3 (point) / point.w;
+    };
+    const glm::vec3 nearPoint = at (DepthRange::nearClip ());
+    const glm::vec3 farPoint = at (DepthRange::farClip ());
+    const glm::vec3 direction = glm::normalize (farPoint - nearPoint);
+
+    if (camera.isPerspective ()) {
+	return { camera.getEye (), direction };
+    }
+
+    return { nearPoint - (farPoint - nearPoint), direction };
 }
 
 glm::vec3 CScene::getCursorWorldPosition () const {
@@ -2023,8 +2369,8 @@ glm::vec3 CScene::getCursorWorldPosition () const {
 }
 
 glm::vec2 CScene::getCursorPixelPosition () const {
-    // WE with its screen flag: g_PointerPosition times the window client size, x mirrored on renderer flag
-    // 0x800 (horizontal flip). m_mousePosition is already mirrored
+    // WE takes g_PointerPosition times the window client size, x mirrored on renderer flag 0x800 (horizontal flip).
+    // m_mousePosition is already mirrored
     const auto& state = this->getState ();
 
     return { this->m_mousePosition.x * static_cast<float> (state.getViewportWidth ()),
@@ -2134,7 +2480,7 @@ bool CScene::hasNamedLayerBuffer (int id) const {
 	return mode != 0 && mode != 31;
     };
 
-    if (dependency || this->hasDistanceFog () || this->hasHeightFog ()) {
+    if (dependency || this->hasFog ()) {
 	return (*model)->template is<Image> () || (*model)->template is<Text> ();
     }
 
@@ -2152,53 +2498,55 @@ bool CScene::hasNamedLayerBuffer (int id) const {
     return false;
 }
 
-std::shared_ptr<const TextureProvider> CScene::getLightCookie () const {
-    // one cookie for every lit material: the last cookie spot the packing takes, its "cookie" or
-    // cookie/flashlight1; passes are built before the objects exist, so this goes by the scene data in
-    // the packing's order
-    const auto& camera = this->getCamera ();
-    const glm::vec3 forward = camera.isOrthogonal ()
-	? glm::vec3 (0.0f, 0.0f, -1.0f)
-	: -glm::vec3 (camera.getView ()[0][2], camera.getView ()[1][2], camera.getView ()[2][2]);
-    std::vector<const Light*> spots;
+std::shared_ptr<const TextureProvider> CScene::getDrawnLightCookie () const {
+    const glm::vec3 forward = this->getCamera ().getForward ();
 
-    for (const auto& object : this->getScene ().objects) {
-	if (!object->is<Light> ()) {
-	    continue;
-	}
-
-	const auto* light = object->as<Light> ();
-	const auto override
-	    = this->getContext ().getApp ().getContext ().resolveObjectVisibility (light->id, light->name);
-
-	if (light->type == LightType::Spot
-	    && (override.has_value () ? override.value () : light->visible->value->getBool ())) {
-	    spots.push_back (light);
-	}
+    if (!this->m_drawnCookie.has_value () || this->m_drawnCookie->first != forward) {
+	this->m_drawnCookie.emplace (forward, this->getLightCookie ());
     }
 
-    std::ranges::stable_sort (spots, [&forward] (const Light* a, const Light* b) {
-	const int flagsA = (a->castShadow->value->getBool () ? 1 : 0) | (a->useCookie->value->getBool () ? 2 : 0);
-	const int flagsB = (b->castShadow->value->getBool () ? 1 : 0) | (b->useCookie->value->getBool () ? 2 : 0);
+    return this->m_drawnCookie->second;
+}
 
-	if (flagsA != flagsB) {
-	    return flagsA > flagsB;
-	}
-	return glm::dot (a->origin->value->getVec3 (), forward) < glm::dot (b->origin->value->getVec3 (), forward);
-    });
-
+std::shared_ptr<const TextureProvider> CScene::getLightCookie () const {
+    // one cookie for every lit material: the last cookie spot the packing takes, its "cookie" or cookie/flashlight1
+    const int packed = this->m_lightingV1.clustered ? this->m_lightingV1.clusterCapacity : this->m_lightingV1.spots;
     const Light* last = nullptr;
+    int spots = 0;
 
-    for (int i = 0; i < static_cast<int> (spots.size ()) && i < this->m_lightingV1.spots; i++) {
-	if (spots[i]->useCookie->value->getBool ()) {
-	    last = spots[i];
+    for (const Light* light : this->sortedLightingV1Lights ()) {
+	if (light->type () == LightType::Spot && spots++ < packed && light->useCookie->value->getBool ()) {
+	    last = light;
 	}
     }
 
     // without a cookie spot nothing samples it
-    return this->getContext ().resolveTexture (
-	last == nullptr || last->cookie.empty () ? "cookie/flashlight1" : last->cookie, this->getScene ().project
-    );
+    return this->cookieTexture (last != nullptr ? last->cookie : std::string ());
+}
+
+// a script can make a light with any cookie while the scene is drawn, where nothing takes an exception
+std::shared_ptr<const TextureProvider> CScene::cookieTexture (const std::string& cookie) const {
+    const std::string name = cookie.empty () ? "cookie/flashlight1" : cookie;
+
+    if (const auto known = this->m_cookies.find (name); known != this->m_cookies.end ()) {
+	known->second.drawnFrame = this->m_frameCounter;
+	return known->second.texture;
+    }
+
+    if (!this->m_missingCookies.contains (name)) {
+	try {
+	    auto texture = this->getContext ().resolveTexture (name, this->getScene ().project);
+
+	    texture->incrementUsageCount ();
+	    this->m_cookies.emplace (name, Cookie { .texture = texture, .drawnFrame = this->m_frameCounter });
+	    return texture;
+	} catch (const std::exception& e) {
+	    sLog.error ("Cannot load the light cookie ", name, ": ", e.what ());
+	    this->m_missingCookies.insert (name);
+	}
+    }
+
+    return this->getMissingTexture ();
 }
 
 const CScene::LayerTarget* CScene::getLayerTarget () const {
@@ -2325,18 +2673,7 @@ void CScene::renderPassthroughSubtree (int parentId, int depth) {
 }
 
 void CScene::renderPassthroughChild (CObject* object) {
-    const auto& debug = this->getContext ().getApp ().getContext ().settings.render.debug;
-    if (debug.objectFilter.has_value () && object->getId () != debug.objectFilter.value ()) {
-	return;
-    }
-    if (std::ranges::find (debug.skipObjects, object->getId ()) != debug.skipObjects.end ()) {
-	return;
-    }
-
-    const auto visibility = this->getContext ().getApp ().getContext ().resolveObjectVisibility (
-	object->getId (), object->getObject ().name
-    );
-    if ((visibility.has_value () && !visibility.value ()) || this->isHiddenByAncestor (*object)) {
+    if (!this->isDrawn (*object)) {
 	return;
     }
 
@@ -2352,6 +2689,7 @@ void CScene::renderPassthroughChild (CObject* object) {
 	return;
     }
 
+    this->m_volumetrics->forgetDepth ();
     timeStep ("render " + object->getObject ().name, [&] { object->render (); });
     // nested layers push and pop their own targets while rendering, look it up again
     this->m_layerTargets.back ().viewProjectionApplied = true;
@@ -2360,10 +2698,7 @@ void CScene::renderPassthroughChild (CObject* object) {
 void CScene::renderLightVolume (const Objects::CLight& object, const glm::mat4& viewProjection) {
     const auto& light = object.getLight ();
 
-    // WE sends every light through the same code, but only point and spot lights get a volume matrix
-    // . Tubes and directional lights would draw the cone through a matrix nothing sets, left out
-    if ((light.type != LightType::Point && light.type != LightType::Spot) || !light.castVolumetrics->value->getBool ()
-	|| !light.visible->value->getBool ()) {
+    if (!light.castVolumetrics->value->getBool () || !this->isVisible (object)) {
 	return;
     }
 
@@ -2392,9 +2727,8 @@ bool CScene::isTransparentSorted (const CObject& object) {
     } else if (object.is<Objects::CImage> ()) {
 	const auto& image = object.as<Objects::CImage> ()->getImage ();
 	const auto& passes = image.model->material->passes;
-	const BlendingMode blending = passes.empty () ? BlendingMode_Normal : passes.front ()->blending;
 
-	sorted = blending == BlendingMode_Translucent || blending == BlendingMode_Additive
+	sorted = (!passes.empty () && isBlended (passes.front ()->blending))
 	    || (image.model->passthrough && !image.copyBackground->value->getBool ());
     }
 
@@ -2405,8 +2739,7 @@ bool CScene::isTransparentSorted (const CObject& object) {
 std::vector<CObject*> CScene::sortedByDepth (std::vector<CObject*> objects) const {
     // key = origin. view direction, the renderer keeps -row 2 of the view matrix for it; fullscreen
     // and project layers (object flag 0x200) get -inf. Stable, largest key first
-    const glm::mat4& view = this->getCamera ().getView ();
-    const glm::vec3 forward = -glm::vec3 (view[0][2], view[1][2], view[2][2]);
+    const glm::vec3 forward = this->getCamera ().getForward ();
     std::vector<std::pair<float, CObject*>> keyed;
 
     keyed.reserve (objects.size ());
@@ -2494,7 +2827,6 @@ std::optional<glm::vec2> CScene::quadPlanePoint (const glm::mat4& mvp, const glm
 }
 
 bool CScene::isHiddenByAncestor (const CObject& object) const {
-    const auto& appContext = this->getContext ().getApp ().getContext ();
     const Object* current = &object.getObject ();
 
     // objects nest through "parent"; a child is only shown while every group above it is, whatever
@@ -2506,27 +2838,11 @@ bool CScene::isHiddenByAncestor (const CObject& object) const {
 	    return false;
 	}
 
-	const Object& data = parent->getObject ();
-	const auto override = appContext.resolveObjectVisibility (parent->getId (), data.name);
-	bool visible;
-
-	if (override.has_value ()) {
-	    visible = override.value ();
-	} else if (data.is<Image> ()) {
-	    visible = data.as<Image> ()->visible->value->getBool ();
-	} else if (data.is<Text> ()) {
-	    visible = data.as<Text> ()->visible->value->getBool ();
-	} else if (data.is<Particle> ()) {
-	    visible = data.as<Particle> ()->visible->value->getBool ();
-	} else {
-	    visible = data.groupVisible->value->getBool ();
-	}
-
-	if (!visible) {
+	if (!this->isVisible (*parent)) {
 	    return true;
 	}
 
-	current = &data;
+	current = &parent->getObject ();
     }
 
     return false;
@@ -2641,9 +2957,52 @@ void CScene::setAudioPolicy (bool muted, std::optional<int> ambientVolume) {
 }
 
 void CScene::setAudioHushed (bool hushed) {
+    this->m_soundsHushed = hushed;
+    this->holdSounds ();
+}
+
+// WE takes the master volume to 0 for a pause, a scene that stands still is silent
+void CScene::setPause (bool newState) {
+    this->m_soundsPaused = newState;
+    this->holdSounds ();
+
+    if (newState) {
+	this->idleVideoTextures ();
+    }
+}
+
+// nothing counts frames while no scene is drawn, so the players would not notice that they are unused; they resume on
+// their next draw, which a player shared with a scene on screen gets at once
+void CScene::idleVideoTextures () const {
     for (const auto& entry : this->m_objects) {
-	if (entry.second->is<Objects::CSound> ()) {
-	    entry.second->as<Objects::CSound> ()->setHushed (hushed);
+	entry.second->idleVideoTextures ();
+    }
+
+    for (const auto& cookie : this->m_cookies | std::views::values) {
+	if (const auto* player = cookie.texture->getPlayer (); player != nullptr) {
+	    player->setIdle ();
 	}
     }
+}
+
+void CScene::holdSounds () const {
+    for (const auto& entry : this->m_objects) {
+	if (entry.second->is<Objects::CSound> ()) {
+	    entry.second->as<Objects::CSound> ()->setHushed (this->soundsHeld ());
+	}
+    }
+}
+
+// a scene that isn't drawn doesn't update its sounds, but the driver mixes them on
+void CScene::setStaged (bool staged) {
+    this->setAudioHushed (staged);
+
+    // the time it waits hidden is none of the scene's
+    if (!staged) {
+	this->m_startTime += g_Time - this->m_drawnAt.value_or (g_Time);
+	this->m_drawnAt = g_Time;
+	return;
+    }
+
+    this->idleVideoTextures ();
 }

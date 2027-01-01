@@ -39,13 +39,12 @@ if [ -n "$SKIP_ENGINE_INSTALL" ] && ! sshv 'test -x ~/.local/share/linux-wallpap
     echo "     no engine was installed through we_manager here, copied the candidate into ~/.local/share/linux-wallpaperengine-kde"
 fi
 
-launch() { cdp "window.electronAPI.lwe.launch('$HOME_STEAM/$1', {screen: '$screen'})"; }
-HOME_STEAM=$(sshv 'echo $HOME')/.steam/steam/steamapps/workshop/content/431960
+launch() { wem_apply "$1" "$screen"; }
 for id in 1120596121 1078208425; do
     out=$(launch "$id"); sleep 15
     engines=$(sshv 'pgrep -fc "/[l]inux-wallpaperengine(\.bin)? "')
-    if echo "$out" | grep -q '"running": true' && [ "$engines" -gt 0 ]; then pass "$id launched from we_manager ($engines engine processes)"; else fail "$id did not launch: $out"; fi
-    cdp 'window.electronAPI.lwe.stop()' >/dev/null; sleep 5
+    if echo "$out" | grep -q '"ok": true' && [ "$engines" -gt 0 ]; then pass "$id launched from we_manager ($engines engine processes)"; else fail "$id did not launch: $out"; fi
+    cdp 'window.electronAPI.lwe.killAll()' >/dev/null; sleep 5
     left=$(sshv 'echo $(pgrep -fc "/[l]inux-wallpaperengine(\.bin)? ") $(pgrep -fc "[w]eb-helper")')
     [ "$left" = "0 0" ] && pass "$id: stop leaves nothing behind" || fail "$id: after stop engines/helpers: $left"
 done

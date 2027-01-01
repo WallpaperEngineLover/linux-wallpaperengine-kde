@@ -15,6 +15,9 @@ int Output::getFullWidth () const { return this->m_fullWidth; }
 int Output::getFullHeight () const { return this->m_fullHeight; }
 
 void Output::readImageBuffer () const {
+    // an error the drawing left behind is not this read's (a lost context reports one forever)
+    for (int pending = 0; pending < 64 && glGetError () != GL_NO_ERROR; pending++) { }
+
     // glReadnPixels requires GL 4.5; older drivers fall back to glReadPixels
     if (GLEW_VERSION_4_5) {
 	glReadnPixels (
@@ -27,9 +30,7 @@ void Output::readImageBuffer () const {
 	);
     }
 
-    GLenum error = glGetError ();
-
-    if (error != GL_NO_ERROR) {
+    if (const GLenum error = glGetError (); error != GL_NO_ERROR) {
 	sLog.exception ("OpenGL error when reading texture ", error);
     }
 }

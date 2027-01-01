@@ -1,5 +1,6 @@
 #include "DynamicValueParser.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <optional>
 #include <sstream>
@@ -95,13 +96,15 @@ PropertyAnimation::Mode animationMode (const std::string& mode) {
 
 void readAnimationEvents (PropertyAnimation& animation, const json& events) {
     for (const auto& event : events) {
-	if (event.is_object () && event.contains ("frame") && event.contains ("name")) {
-	    animation.events.push_back (
-		AnimationEvent {
-		    .frame = event["frame"].get<float> (),
-		    .name = event["name"].get<std::string> (),
-		}
-	    );
+	if (!event.is_object ()) {
+	    continue;
+	}
+
+	const auto frame = numberOption (event, "frame");
+	const auto name = stringOption (event, "name");
+
+	if (frame.has_value () && name.has_value ()) {
+	    animation.events.push_back (AnimationEvent { .frame = *frame, .name = *name });
 	}
     }
 }
@@ -122,7 +125,6 @@ void readAnimationRelations (PropertyAnimation& animation, const json& options) 
     }
 }
 
-// the options of an animation; a value of the wrong type is ignored
 void readAnimationOptions (PropertyAnimation& animation, const json& options) {
     if (const auto name = stringOption (options, "name")) {
 	animation.name = *name;
@@ -138,6 +140,11 @@ void readAnimationOptions (PropertyAnimation& animation, const json& options) {
 
     if (const auto mode = stringOption (options, "mode")) {
 	animation.mode = animationMode (*mode);
+	animation.timeOfDay = *mode == "timeofday";
+    }
+
+    if (const auto rate = numberOption (options, "rate"); rate.has_value () && std::isfinite (*rate)) {
+	animation.rate = *rate;
     }
 
     if (const auto paused = boolOption (options, "startpaused")) {
@@ -157,6 +164,12 @@ void readAnimationOptions (PropertyAnimation& animation, const json& options) {
 
 std::shared_ptr<const PropertyAnimation> parseAnimation (const json& data, const json& value) {
     auto animation = std::make_shared<PropertyAnimation> ();
+
+    // WE 2.9: a timeline linked to a global animation takes that one's clock, its own keyframes stay
+    if (const auto scope = data.find ("scope"); scope != data.end () && scope->is_string () && *scope == "global") {
+	const auto id = data.find ("globalanimation");
+	animation->globalAnimation = id != data.end () && id->is_number_integer () ? id->get<int> () : -1;
+    }
 
     for (size_t component = 0; component < animation->curves.size (); component++) {
 	const auto curve = data.find ("c" + std::to_string (component));
@@ -182,7 +195,7 @@ std::shared_ptr<const PropertyAnimation> parseAnimation (const json& data, const
 	readAnimationOptions (*animation, *options);
     }
 
-    if (animation->wrapLoop) {
+    if (animation->wrapLoop && !animation->globalAnimation.has_value ()) {
 	for (auto& curve : animation->curves) {
 	    DynamicValueParser::closeLoop (curve, static_cast<int> (animation->length));
 	}
@@ -190,6 +203,28 @@ std::shared_ptr<const PropertyAnimation> parseAnimation (const json& data, const
 
     return animation;
 }
+}
+
+std::shared_ptr<const PropertyAnimation> DynamicValueParser::parseGlobalAnimation (const json& data) {
+    // WE: only an entry whose options have a positive integer "length" and a positive "fps" makes a timeline
+    const auto options = data.find ("options");
+
+    if (options == data.end () || !options->is_object ()) {
+	return nullptr;
+    }
+
+    const auto length = options->find ("length");
+    const auto fps = options->find ("fps");
+
+    if (length == options->end () || !length->is_number_integer () || length->get<int> () <= 0 || fps == options->end ()
+	|| !fps->is_number () || !std::isfinite (fps->get<float> ()) || fps->get<float> () <= 0.0f) {
+	return nullptr;
+    }
+
+    auto animation = std::make_shared<PropertyAnimation> ();
+    readAnimationOptions (*animation, *options);
+
+    return animation;
 }
 
 std::vector<AnimationKeyframe> DynamicValueParser::parseKeyframes (const json& curve) {
@@ -255,8 +290,8 @@ std::vector<AnimationKeyframe> DynamicValueParser::parseKeyframes (const json& c
 	    AnimationKeyframe {
 		.frame = static_cast<float> (whole),
 		.value = value->get<float> (),
-		.back = stepped ? AnimationKeyframe::Handle {} : readHandle (key, "back"),
-		.front = stepped ? AnimationKeyframe::Handle {} : readHandle (key, "front"),
+		.back = readHandle (key, "back"),
+		.front = readHandle (key, "front"),
 		.step = stepped,
 	    }
 	);
@@ -359,7 +394,7 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
 	// field's default and takes the property's value through the user binding
 	valueIt = data.optional ("value").value_or (json (nullptr));
 
-	if (script.has_value () && !script->is_null ()) {
+	if (script.has_value () && script->is_string ()) {
 	    scriptSource = script->get<std::string> ();
 	    scriptPropsJson = data.optional ("scriptproperties");
 	}
@@ -368,8 +403,10 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
     setInitialValue (*value, valueIt, expectColor);
 
     if (data.is_object ()) {
-	if (const auto animation = data.find ("animation");
-	    animation != data.end () && animation->is_object () && animation->contains ("c0")) {
+	// a link to a global animation counts without keyframes of its own (live WE 2.9: the value stays, getAnimation
+	// answers with the global timeline)
+	if (const auto animation = data.find ("animation"); animation != data.end () && animation->is_object ()
+	    && (animation->contains ("c0") || animation->value ("scope", json ()) == "global")) {
 	    value->setAnimation (parseAnimation (*animation, valueIt));
 	}
     }

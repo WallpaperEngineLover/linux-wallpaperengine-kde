@@ -57,6 +57,8 @@ struct PuppetClipping {
 
     std::vector<Part> parts;
     std::vector<uint32_t> order;
+    /** per part: an appearance that is not chosen, it keeps its place and draws nothing */
+    std::vector<bool> hidden;
     std::vector<Record> records;
     std::vector<uint16_t> indices;
     std::vector<Draw> draws;

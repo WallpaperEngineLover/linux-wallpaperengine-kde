@@ -1,8 +1,10 @@
 #include "ObjectTemplates.h"
 #include "AssetJson.h"
+#include "ScriptNumber.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -15,15 +17,55 @@
 namespace WallpaperEngine::Editor::ObjectTemplates {
 using nlohmann::json;
 
-namespace {
-    json key (int frame, double value) {
-	return json { { "frame", frame },
-		      { "value", value },
-		      { "back", { { "enabled", false }, { "x", 0 }, { "y", 0 } } },
-		      { "front", { { "enabled", false }, { "x", 0 }, { "y", 0 } } },
-		      { "step", false } };
-    }
+json key (int frame, double value) {
+    return json { { "frame", frame },
+		  { "value", value },
+		  { "back", { { "enabled", false }, { "x", 0 }, { "y", 0 } } },
+		  { "front", { { "enabled", false }, { "x", 0 }, { "y", 0 } } },
+		  { "step", false } };
 }
+
+// -nan(ind) is the indefinite nan an invalid operation makes
+std::string compactNumber (float value) {
+    auto bits = std::bit_cast<uint32_t> (value);
+    const bool negative = (bits >> 31) != 0;
+    std::string text = negative ? "-" : "";
+
+    bits &= 0x7FFFFFFFu;
+
+    if ((bits & 0x7F800000u) == 0x7F800000u) {
+	const uint32_t mantissa = bits & 0x7FFFFFu;
+
+	if (mantissa == 0) {
+	    return text + "inf";
+	}
+
+	return text
+	    + (negative && mantissa == 0x400000u ? "nan(ind)" : ((bits & 0x400000u) != 0 ? "nan" : "nan(snan)"));
+    }
+
+    char digits[64];
+    const auto written
+	= std::to_chars (digits, digits + sizeof (digits), std::bit_cast<float> (bits), std::chars_format::fixed, 6);
+
+    text.append (digits, written.ptr);
+
+    while (text.size () > 1 && text.back () == '0') {
+	text.pop_back ();
+    }
+
+    if (text.size () > 1 && text.back () == '.') {
+	text.pop_back ();
+    }
+
+    return text == "-0" ? std::string ("0") : text;
+}
+
+std::string compactVector3 (float x, float y, float z) {
+    return compactNumber (x) + " " + compactNumber (y) + " " + compactNumber (z);
+}
+
+std::string compactVector2 (float x, float y) { return compactNumber (x) + " " + compactNumber (y); }
 
 std::string vector2 (float x, float y) {
     char text[64];
@@ -44,7 +86,7 @@ std::string vector3 (float x, float y, float z) {
 json changeLightType (const json& object, const std::string& type, int sceneWidth, bool perspective) {
     const json fresh = light (type, 0, 0, 0, sceneWidth, perspective);
     static const char* const OWN[] = { "innercone",        "outercone",        "controlpoint", "cascadedistance0",
-				       "cascadedistance1", "cascadedistance2", "usecookie",    "castvolumetrics" };
+				       "cascadedistance1", "cascadedistance2", "usecookie" };
     json out = object;
 
     for (const char* key : OWN) {
@@ -53,19 +95,18 @@ json changeLightType (const json& object, const std::string& type, int sceneWidt
 
     out["light"] = type;
 
-    // a tube and a directional light cannot cast volumetrics, a spot light can project a texture
+    // a tube has no shadows and no volumetrics
+    if (type == "ltube") {
+	out["castshadow"] = false;
+	out.erase ("castvolumetrics");
+    }
+
+    // only a spot light projects a texture
+    if (const auto cookie = object.find ("usecookie"); cookie != object.end () && type == "lspot") {
+	out["usecookie"] = *cookie;
+    }
+
     for (const char* key : OWN) {
-	const std::string name = key;
-
-	if (name == "usecookie" || name == "castvolumetrics") {
-	    if (const auto kept = object.find (key); kept != object.end ()
-		&& (name == "usecookie" ? type == "lspot" : (type == "lpoint" || type == "lspot"))) {
-		out[key] = *kept;
-	    }
-
-	    continue;
-	}
-
 	if (const auto own = fresh.find (key); own != fresh.end ()) {
 	    out[key] = *own;
 	}
@@ -119,6 +160,38 @@ json transformLayer (const std::string& name, float x, float y) {
 	     { "name", name },
 	     { "origin", vector3 (x, y, 0.0f) },
 	     { "scale", "1.00000 1.00000 1.00000" } };
+}
+
+std::array<float, 3> placeInView (const std::array<float, 3>& eye, const std::array<float, 3>& centre) {
+    std::array<float, 3> way { centre[0] - eye[0], centre[1] - eye[1], centre[2] - eye[2] };
+    const float length = std::sqrt (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+
+    if (!(length > 0.0f)) {
+	return centre;
+    }
+
+    for (float& part : way) {
+	part /= length;
+    }
+
+    const bool meets = (way[1] < -0.01f && eye[1] > 0.1f) || (way[1] > 0.01f && eye[1] < -0.1f);
+    const float distance = meets ? std::min (10.0f, std::abs (eye[1] / way[1])) : 10.0f;
+
+    return { eye[0] + way[0] * distance, eye[1] + way[1] * distance, eye[2] + way[2] * distance };
+}
+
+float autoScale (float height, float target) {
+    if (height > target * 0.9f) {
+	return target * 0.9f / height;
+    }
+
+    return height > 0.0f && height < target * 0.2f ? target * 0.2f / height : 1.0f;
+}
+
+std::string autoScaleVector (float height) {
+    const float scale = autoScale (height, 3.0f);
+
+    return compactVector3 (scale, scale, scale);
 }
 
 json light (const std::string& type, float x, float y, float z, int sceneWidth, bool perspective) {
@@ -293,7 +366,7 @@ json swayPuppet (int height, int subdivision, double swayRadians) {
 	);
     }
 
-    json source = { { "version", "PUED0002" },
+    json source = { { "version", "PUED0003" },
 		    { "puppet",
 		      { { "bones", bones },
 			{ "subdivision", std::clamp (subdivision, 0, 4) },
@@ -350,11 +423,11 @@ json skeletonPuppet (
     std::vector<int> depth (joints.size (), 0);
 
     for (size_t i = 1; i < joints.size (); i++) {
-	if (parents[i] < 0 || static_cast<size_t> (parents[i]) >= i) {
+	if (parents[i] >= static_cast<int> (i)) {
 	    throw std::runtime_error ("a joint's parent has to come before it in the list");
 	}
 
-	depth[i] = depth[static_cast<size_t> (parents[i])] + 1;
+	depth[i] = parents[i] < 0 ? 0 : depth[static_cast<size_t> (parents[i])] + 1;
     }
 
     json bones = json::array ();
@@ -380,7 +453,9 @@ json skeletonPuppet (
 	      { "id", static_cast<int> (i) },
 	      { "origin", vector3 (joints[i].first, joints[i].second, 0.0f) },
 	      { "angles", angles },
-	      { "parent", parents[i] } }
+	      { "parent", parents[i] },
+	      // the original's editor gives every bone a constraints object, empty without any
+	      { "constraints", json::object () } }
 	);
     }
 
@@ -397,7 +472,7 @@ json skeletonPuppet (
     }
 
     json source
-	= { { "version", "PUED0002" },
+	= { { "version", "PUED0003" },
 	    { "puppet", { { "bones", bones }, { "subdivision", std::clamp (subdivision, 0, 4) }, { "holes", false } } },
 	    { "skinning", true } };
 
@@ -458,21 +533,6 @@ json blendRulesOf (const std::vector<std::pair<int, std::string>>& targets) {
     }
 
     return rules.empty () ? json () : rules;
-}
-
-namespace {
-    // a number the way JavaScript writes it (the shortest text that reads back as the same double)
-    std::string scriptNumber (double value) {
-	// JavaScript writes -0 as 0
-	if (value == 0.0) {
-	    return "0";
-	}
-
-	char text[64];
-	const auto done = std::to_chars (text, text + sizeof (text), value);
-
-	return std::string (text, done.ptr);
-    }
 }
 
 std::string directionText (double degrees) {

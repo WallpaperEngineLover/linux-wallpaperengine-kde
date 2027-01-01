@@ -50,6 +50,7 @@ public:
 
 private:
     void setupDepthOnly (uint32_t width, uint32_t height);
+    void release ();
 
     GLuint m_framebuffer = GL_NONE;
     GLuint m_depthbuffer = GL_NONE;

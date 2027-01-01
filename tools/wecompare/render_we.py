@@ -12,9 +12,10 @@ Wine (it only brings the UI window back), hence one instance per item.
 Audio is pointed at dead sockets, see README.md. Setup of the Wine prefix: README.md.
 WE_EXTRA_ARGS adds command line arguments to WE (`-preset <name>` opens the wallpaper with one of config.json's saved presets).
 WE_PROTON=<name> runs an installed Proton build (wine/proton.sh) with frames in $WE_LIVE_DIR/refs_proton/<name>,
-WE_WINE_DIR/WE_PREFIX another Wine build like the wine/ scripts.
+WE_WINE_DIR/WE_PREFIX another Wine build like the wine/ scripts. WE_INSTALL=we29 runs the 2.9 copy ($WE_LIVE_DIR/we29:
+wallpaper64.exe and version.json from the install's distribution/, the rest linked) instead of we28.
 """
-import os, shutil, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 import resource
 import numpy as np
 import mss
@@ -108,13 +109,26 @@ def hide_ui():
     d.close()
 
 
+def check_version():
+    """bin/ is a link into the Steam install: after an update the copied exe no longer fits it and WE runs no scene scripts"""
+    root = S + '/' + os.environ.get('WE_INSTALL', 'we28')
+    live = os.path.join(os.path.dirname(os.path.realpath(root + '/bin')), 'version.json')
+    own = root + '/version.json'
+    if not os.path.exists(live) or not os.path.exists(own):
+        return
+    have, want = (json.load(open(f)).get('version') for f in (own, live))
+    if have != want:
+        sys.exit(f'{root} has wallpaper64.exe {have} but bin/ is {want}: copy wallpaper64.exe and version.json from {os.path.dirname(live)}')
+
+
 def start_we(first):
     global we_proc, log
+    check_version()
     subprocess.run([WINESERVER, '-k'], env=env, stderr=subprocess.DEVNULL)
     time.sleep(1)
     log = open(S + '/we_run_last.log', 'w')
     we_proc = subprocess.Popen([WINE, 'wallpaper64.exe', '-control', 'openWallpaper', '-file', winpath(first),
-                                '-monitor', '0', '-playInWindow', '-silent'] + os.environ.get('WE_EXTRA_ARGS', '').split(), cwd=S + '/we28', env=env,
+                                '-monitor', '0', '-playInWindow', '-silent'] + os.environ.get('WE_EXTRA_ARGS', '').split(), cwd=S + '/' + os.environ.get('WE_INSTALL', 'we28'), env=env,
                                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -138,7 +152,7 @@ def item_file(id_, info):
 
 
 def main():
-    import json, glob
+    import glob
     db = json.load(open(LIB + '/features.json'))
     ids = sys.argv[1:] or sorted(db)
     if not os.environ.get('FORCE'):
@@ -148,7 +162,13 @@ def main():
     for n, i in enumerate(ids):
         if os.path.exists(i):
             path = os.path.abspath(i)
-            files.append(path + '/scene.json' if os.path.isdir(path) else path)
+            if os.path.isdir(path):
+                # a test project opens its own "file" (index.html for a web project), else scene.json
+                project = os.path.join(path, 'project.json')
+                name = json.load(open(project)).get('file', 'scene.json') if os.path.exists(project) else 'scene.json'
+                files.append(os.path.join(path, name))
+            else:
+                files.append(path)
             ids[n] = os.path.basename(path if os.path.isdir(path) else os.path.dirname(path))
         else:
             files.append(item_file(i, db.get(i, {}).get('info', {})))

@@ -4,11 +4,14 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -21,25 +24,33 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QStyle>
 #include <QTabWidget>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <utility>
 
+#include "AnimationGraphPage.h"
 #include "EditorHelpers.h"
 #include "EditorTheme.h"
 #include "IkConstraintBox.h"
+#include "MachinePreview.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
 #include "WallpaperEngine/Editor/ObjectTemplates.h"
 #include "WallpaperEngine/Editor/PuppetMath.h"
@@ -49,12 +60,22 @@ using WallpaperEngine::Editor::boolField;
 using WallpaperEngine::Editor::hasBoolean;
 using WallpaperEngine::Editor::hasNumber;
 using WallpaperEngine::Editor::hasString;
+using WallpaperEngine::Editor::listField;
 using WallpaperEngine::Editor::stringField;
 
 using json = nlohmann::json;
 
 namespace Editor {
 namespace {
+    // a root motion axis can be ticked with a root bone; X and Z rotation (WE 2.9 refuses those) only untick
+    bool clipAxisUsable (const std::string& rootMotion, uint32_t flags, size_t axis) {
+	if (rootMotion.empty ()) {
+	    return false;
+	}
+
+	return (axis != 3 && axis != 5) || (flags & (0x800u << axis)) != 0;
+    }
+
     constexpr double pi = std::numbers::pi;
     // the bone setting each Simulation mode entry turns on, by index
     constexpr std::array<const char*, 5> MODE_KEYS { nullptr, "se", "re", "ik", "ikce" };
@@ -70,9 +91,30 @@ namespace {
 	box->setItemData (index, IK_ONLY_HERE, Qt::ToolTipRole);
     }
 
+    // a bone the model does not have (any more) stays the one that is set until another is picked
+    void addUnknownBone (QComboBox* box, const std::string& bone) {
+	const QString name = QString::fromStdString (bone);
+
+	if (!name.isEmpty () && box->findText (name) < 0) {
+	    box->addItem (name, name);
+	}
+    }
+
+    int frameTime (const ModelEditorDialog::Animation& animation) {
+	return static_cast<int> (1000.0f / std::max (animation.fps, 1.0f));
+    }
+
     double numberOf (const nlohmann::json& value, double fallback) {
 	return value.is_number () ? value.get<double> () : fallback;
     }
+
+    QString idText (const json& value) {
+	return value.is_string () ? QString::fromStdString (value.get<std::string> ())
+	    : value.is_number ()  ? QString::fromStdString (value.dump ())
+				  : QString ();
+    }
+
+    QString nameText (const json& entry) { return QString::fromStdString (stringField (entry, "name")); }
 
     std::array<double, 3> wordsOf (const json& value) {
 	std::array<double, 3> out { 0, 0, 0 };
@@ -113,7 +155,7 @@ namespace {
 
 	for (int c = 0; c < 4; c++) {
 	    for (int r = 0; r < 4; r++) {
-		out[static_cast<size_t> (c * 4 + r)] = matrix[c][r];
+		out[static_cast<size_t> (c) * 4 + r] = matrix[c][r];
 	    }
 	}
 
@@ -141,6 +183,27 @@ namespace {
 	}
 
 	return out;
+    }
+
+    void readTransform (const std::string& text, std::array<double, 3>& origin, std::array<double, 3>& degrees) {
+	std::istringstream words (text);
+	glm::mat4 matrix (1.0f);
+
+	for (int at = 0; at < 16 && words >> matrix[at / 4][at % 4]; at++) { }
+
+	origin = { matrix[3][0], matrix[3][1], matrix[3][2] };
+
+	for (int c = 0; c < 3; c++) {
+	    const float length = glm::length (glm::vec3 (matrix[c]));
+
+	    matrix[c] = length > 0.0f ? matrix[c] / length : matrix[c];
+	}
+
+	const std::array<float, 3> angles = WallpaperEngine::Editor::PuppetMath::eulerOf (matrix);
+
+	for (size_t axis = 0; axis < 3; axis++) {
+	    degrees[axis] = static_cast<double> (angles[axis]) * 180.0 / pi;
+	}
     }
 
     // the original's physics boxes of a bone (physicsconstraints.html) by their json key
@@ -179,8 +242,61 @@ namespace {
     };
 }
 
+class FrameSlider : public QSlider {
+public:
+    struct Mark {
+	int frame = 0;
+	QString name;
+	bool sync = false;
+    };
+
+    explicit FrameSlider (QWidget* parent = nullptr) : QSlider (Qt::Horizontal, parent) { }
+
+    void setMarks (std::vector<Mark> marks) {
+	QStringList lines;
+
+	for (const Mark& mark : marks) {
+	    lines << QString ("%1: %2").arg (mark.frame).arg (mark.name);
+	}
+
+	m_marks = std::move (marks);
+	setToolTip (lines.join ("\n"));
+	setMinimumHeight (m_marks.empty () ? 0 : sizeHint ().height () + 8);
+	update ();
+    }
+
+    [[nodiscard]] const std::vector<Mark>& marks () const { return m_marks; }
+
+protected:
+    void paintEvent (QPaintEvent* event) override {
+	QSlider::paintEvent (event);
+
+	if (m_marks.empty () || maximum () <= minimum ()) {
+	    return;
+	}
+
+	QPainter painter (this);
+	const int handle = style ()->pixelMetric (QStyle::PM_SliderLength, nullptr, this);
+
+	painter.setRenderHint (QPainter::Antialiasing);
+	painter.setPen (Qt::NoPen);
+
+	for (const Mark& mark : m_marks) {
+	    const double x = handle / 2.0
+		+ QStyle::sliderPositionFromValue (minimum (), maximum (), mark.frame, width () - handle);
+
+	    painter.setBrush (mark.sync ? QColor (120, 190, 255) : QColor (255, 190, 70));
+	    painter.drawPolygon (QPolygonF { { x - 4.0, 0.0 }, { x + 4.0, 0.0 }, { x, 6.0 } });
+	}
+    }
+
+private:
+    std::vector<Mark> m_marks;
+};
+
 // The skeleton of the model drawn from the side, a pose at a time: a stand in for the original's 3D view, which plays
-// the clip on the model. Drag turns it, the wheel zooms, a click picks the nearest bone
+// the clip on the model. Drag looks at it from elsewhere, with Shift it moves the picture, the right button turns the
+// model in its lights, the wheel zooms, a click picks the nearest bone
 class SkeletonView : public QWidget {
     Q_OBJECT
 
@@ -202,7 +318,7 @@ public:
 
 	    for (int c = 0; c < 4; c++) {
 		for (int r = 0; r < 4; r++) {
-		    matrix[c][r] = m[static_cast<size_t> (c * 4 + r)];
+		    matrix[c][r] = m[static_cast<size_t> (c) * 4 + r];
 		}
 	    }
 
@@ -260,6 +376,20 @@ public:
 	update ();
     }
 
+    void setDebug (const std::string& what, bool on) {
+	if (on) {
+	    m_debug.insert (what);
+	} else {
+	    m_debug.erase (what);
+	}
+
+	if (on && (what == "normalvectors" || what == "tangentvectors")) {
+	    skin ();
+	}
+
+	update ();
+    }
+
     void setSelected (int bone) {
 	m_selected = bone;
 	update ();
@@ -270,6 +400,72 @@ public:
 	m_currentMarker = current;
 	update ();
     }
+
+    void setBoxes (const std::vector<WallpaperEngine::Editor::BoneBox>& boxes) {
+	m_boxes = boxes;
+	m_held.assign (m_parents.size (), m_meshes.empty ());
+
+	// as the engine takes them: only of bones that hold a vertex by more than half
+	for (const auto& mesh : m_meshes) {
+	    for (size_t at = 0; at < mesh.boneWeights.size () && at < mesh.boneIndices.size (); at++) {
+		if (mesh.boneWeights[at] > 0.5f && mesh.boneIndices[at] < m_held.size ()) {
+		    m_held[mesh.boneIndices[at]] = true;
+		}
+	    }
+	}
+
+	update ();
+    }
+
+    [[nodiscard]] size_t shownBoxes () const {
+	size_t count = 0;
+
+	for (size_t bone = 0; bone < m_boxes.size () && bone < m_held.size (); bone++) {
+	    count += m_held[bone] ? 1 : 0;
+	}
+
+	return m_debug.contains ("hitboxes") || m_debug.contains ("collisioncapsules") ? count : 0;
+    }
+
+    // the tip of a simulated bone in its own space; one that is worked out can't be dragged
+    void setTip (int bone, const std::array<double, 3>& tip, bool given) {
+	m_tipBone = bone;
+	m_tip = glm::vec3 (tip[0], tip[1], tip[2]);
+	m_tipGiven = given;
+	update ();
+    }
+
+    [[nodiscard]] QPointF tipHandle () const {
+	if (m_tipBone < 0 || static_cast<size_t> (m_tipBone) >= m_pose.size ()) {
+	    return { -1.0, -1.0 };
+	}
+
+	return place (glm::vec3 (poseMatrix (static_cast<size_t> (m_tipBone)) * glm::vec4 (m_tip, 1.0f)));
+    }
+
+    bool grabTip (const QPointF& at) {
+	const QPointF handle = tipHandle () - at;
+
+	m_draggingTip = m_tipBone >= 0 && m_tipGiven && std::hypot (handle.x (), handle.y ()) < 12.0;
+
+	return m_draggingTip;
+    }
+
+    void moveTip (const QPointF& at) {
+	const QPointF by = (at - tipHandle ()) / std::max (m_scale * m_zoom, 1e-9);
+	const double cosYaw = std::cos (m_yaw), sinYaw = std::sin (m_yaw), cosPitch = std::cos (m_pitch),
+		     sinPitch = std::sin (m_pitch);
+	const glm::dvec3 right (cosYaw, 0.0, sinYaw);
+	const glm::dvec3 up (sinYaw * sinPitch, cosPitch, -cosYaw * sinPitch);
+	const glm::vec3 moved (right * by.x () - up * by.y ());
+	const glm::mat4 pose = poseMatrix (static_cast<size_t> (m_tipBone));
+
+	m_tip += glm::inverse (glm::mat3 (pose)) * moved;
+	update ();
+	emit tipMoved (m_tip.x, m_tip.y, m_tip.z);
+    }
+
+    void releaseTip () { m_draggingTip = false; }
 
     void clickAt (const QPointF& at) {
 	int nearest = -1;
@@ -295,6 +491,7 @@ public:
 signals:
     void bonePicked (int _t1);
     void surfacePicked (int _t1, double _t2, double _t3, double _t4);
+    void tipMoved (double _t1, double _t2, double _t3);
 
 protected:
     void paintEvent (QPaintEvent*) override {
@@ -303,9 +500,15 @@ protected:
 	painter.setRenderHint (QPainter::Antialiasing);
 	painter.fillRect (rect (), QColor (28, 30, 34));
 	painter.setPen (QColor (90, 94, 102));
-	painter.drawText (8, 16, "Drag: turn   Wheel: zoom   Click: pick a bone or place an attachment");
+	painter.drawText (
+	    8, 16,
+	    "Drag: look around   Right button: turn in the light   Shift: move   Wheel: zoom   Click: pick a bone or "
+	    "place an "
+	    "attachment"
+	);
 
 	drawModel (painter);
+	drawDebug (painter);
 
 	for (size_t bone = 0; bone < m_parents.size (); bone++) {
 	    const QPointF at = project (position (bone));
@@ -344,50 +547,64 @@ protected:
 			    { at.x (), at.y () + size } }
 	    );
 	}
+
+	if (m_tipBone >= 0 && static_cast<size_t> (m_tipBone) < m_pose.size ()) {
+	    const QPointF at = tipHandle ();
+
+	    painter.setPen (QPen (QColor (255, 120, 200), 2, m_tipGiven ? Qt::SolidLine : Qt::DashLine));
+	    painter.drawLine (project (position (static_cast<size_t> (m_tipBone))), at);
+	    painter.setBrush (m_tipGiven ? QBrush (QColor (255, 120, 200)) : QBrush (Qt::NoBrush));
+	    painter.drawEllipse (at, 6.0, 6.0);
+	}
     }
 
     void mousePressEvent (QMouseEvent* event) override {
 	m_last = event->position ();
-	m_moved = false;
+	m_tipHeld = true;
+	m_moved = event->button () == Qt::LeftButton && grabTip (event->position ());
     }
 
     void mouseMoveEvent (QMouseEvent* event) override {
 	const QPointF delta = event->position () - m_last;
 
+	if (m_draggingTip) {
+	    // a click on the handle does not move the tip to the pointer
+	    m_tipHeld = m_tipHeld && delta.manhattanLength () < 4.0;
+
+	    if (!m_tipHeld) {
+		moveTip (event->position ());
+	    }
+
+	    return;
+	}
+
 	if (delta.manhattanLength () > 2.0 || m_moved) {
 	    m_moved = true;
-	    m_yaw += delta.x () * 0.01;
-	    m_pitch = std::clamp (m_pitch + delta.y () * 0.01, -1.5, 1.5);
+
+	    if ((event->modifiers () & Qt::ShiftModifier) != 0) {
+		m_offset += delta;
+	    } else if ((event->buttons () & Qt::RightButton) != 0) {
+		// WE turns the model, the lights stay
+		m_yaw += delta.x () * 0.01;
+		m_turn += delta.x () * 0.01;
+	    } else {
+		m_yaw += delta.x () * 0.01;
+		m_pitch = std::clamp (m_pitch + delta.y () * 0.01, -1.5, 1.5);
+	    }
+
 	    m_last = event->position ();
 	    update ();
 	}
     }
 
     void mouseReleaseEvent (QMouseEvent* event) override {
-	if (m_moved || m_parents.empty ()) {
+	releaseTip ();
+
+	if (m_moved || event->button () != Qt::LeftButton || m_parents.empty ()) {
 	    return;
 	}
 
-	int nearest = -1;
-	double best = 14.0;
-
-	for (size_t bone = 0; bone < m_parents.size (); bone++) {
-	    const QPointF at = project (position (bone));
-	    const double distance = std::hypot (at.x () - event->position ().x (), at.y () - event->position ().y ());
-
-	    if (distance < best) {
-		best = distance;
-		nearest = static_cast<int> (bone);
-	    }
-	}
-
-	if (nearest >= 0) {
-	    emit bonePicked (nearest);
-
-	    return;
-	}
-
-	pickSurface (event->position ());
+	clickAt (event->position ());
     }
 
     void wheelEvent (QWheelEvent* event) override {
@@ -414,15 +631,145 @@ private:
 
 	for (int c = 0; c < 4; c++) {
 	    for (int r = 0; r < 4; r++) {
-		pose[c][r] = m_pose[bone][static_cast<size_t> (c * 4 + r)];
+		pose[c][r] = m_pose[bone][static_cast<size_t> (c) * 4 + r];
 	    }
 	}
 
 	return pose;
     }
 
+    static glm::vec3 direction (const glm::mat3& turn, const float* v) {
+	const glm::vec3 out = turn * glm::vec3 (v[0], v[1], v[2]);
+	const float length = glm::length (out);
+
+	return length > 0.0f ? out / length : out;
+    }
+
+    [[nodiscard]] QPointF place (const glm::vec3& point) const {
+	const auto at = project3 (point);
+
+	return { at[0], at[1] };
+    }
+
+    void drawBox (QPainter& painter, const glm::mat4& frame, const glm::vec3& low, const glm::vec3& high) const {
+	for (int corner = 0; corner < 8; corner++) {
+	    for (int axis = 0; axis < 3; axis++) {
+		if ((corner & (1 << axis)) == 0) {
+		    const auto at = [&] (int which) {
+			const glm::vec4 point (
+			    which & 1 ? high.x : low.x, which & 2 ? high.y : low.y, which & 4 ? high.z : low.z, 1.0f
+			);
+
+			return place (glm::vec3 (frame * point));
+		    };
+
+		    painter.drawLine (at (corner), at (corner | (1 << axis)));
+		}
+	    }
+	}
+    }
+
+    // both are drawn from the same boxes: a capsule runs along the longest side and is as thick as the middle one
+    void drawBones (QPainter& painter) const {
+	const bool boxes = m_debug.contains ("hitboxes"), capsules = m_debug.contains ("collisioncapsules");
+
+	for (size_t bone = 0; (boxes || capsules) && bone < m_boxes.size () && bone < m_pose.size (); bone++) {
+	    if (!m_held[bone]) {
+		continue;
+	    }
+
+	    const auto index = static_cast<int> (bone);
+	    const glm::mat4 frame = poseMatrix (bone) * glm::make_mat4 (m_boxes[bone].frame.data ());
+	    const glm::vec3 extents = glm::make_vec3 (m_boxes[bone].extents.data ());
+	    const float hue = static_cast<float> (index) * 0.38196665f;
+	    QColor colour = QColor::fromHsvF (
+		hue - std::floor (hue), 1.0f - static_cast<float> (index / 7 % 2) * 0.5f,
+		1.0f - static_cast<float> (index / 14 % 2) * 0.25f
+	    );
+
+	    if (boxes) {
+		painter.setPen (QPen (colour, 1.5));
+		drawBox (painter, frame, -extents, extents);
+	    }
+
+	    std::array<int, 3> order { 0, 1, 2 };
+
+	    std::ranges::stable_sort (order, [&extents] (int a, int b) { return extents[a] > extents[b]; });
+
+	    if (!capsules || extents[order[1]] <= 0.0f) {
+		continue;
+	    }
+
+	    const float radius = extents[order[1]];
+	    glm::vec4 end (0.0f, 0.0f, 0.0f, 1.0f);
+	    QPainterPath line;
+	    QPainterPathStroker around;
+
+	    end[order[0]] = extents[order[0]] - radius;
+	    line.moveTo (place (glm::vec3 (frame * end)));
+	    end[order[0]] = -end[order[0]];
+	    // a path of no length has no ends to round off
+	    line.lineTo (place (glm::vec3 (frame * end)) + QPointF (0.01, 0.0));
+	    around.setCapStyle (Qt::RoundCap);
+	    around.setWidth (2.0 * radius * glm::length (glm::vec3 (frame[order[1]])) * m_scale * m_zoom);
+	    painter.setPen (QPen (colour, 1.5));
+	    colour.setAlpha (70);
+	    painter.setBrush (colour);
+	    painter.drawPath (around.createStroke (line).simplified ());
+	    painter.setBrush (Qt::NoBrush);
+	}
+    }
+
+    void drawDebug (QPainter& painter) const {
+	drawBones (painter);
+
+	if (m_debug.contains ("boundingbox")) {
+	    glm::vec3 low (std::numeric_limits<float>::max ()), high (std::numeric_limits<float>::lowest ());
+
+	    for (const auto& mesh : m_world) {
+		for (const glm::vec3& point : mesh) {
+		    low = glm::min (low, point);
+		    high = glm::max (high, point);
+		}
+	    }
+
+	    painter.setPen (QPen (QColor (255, 210, 80), 1.5));
+
+	    if (low.x <= high.x) {
+		drawBox (painter, glm::mat4 (1.0f), low, high);
+	    }
+	}
+
+	const float length = static_cast<float> (12.0 / std::max (m_scale * m_zoom, 1e-9));
+
+	for (size_t m = 0; m < m_meshes.size () && m < m_world.size (); m++) {
+	    drawVectors (painter, "normalvectors", m, m_normals[m], length, QColor (90, 190, 255));
+	    drawVectors (painter, "tangentvectors", m, m_tangents[m], length, QColor (255, 120, 120));
+	}
+    }
+
+    void drawVectors (
+	QPainter& painter, const char* name, size_t mesh, const std::vector<glm::vec3>& vectors, float length,
+	const QColor& colour
+    ) const {
+	if (!m_debug.contains (name) || vectors.size () != m_world[mesh].size ()) {
+	    return;
+	}
+
+	painter.setPen (QPen (colour, 1));
+
+	for (size_t v = 0; v < vectors.size (); v++) {
+	    const auto from = project3 (m_world[mesh][v]);
+	    const auto to = project3 (m_world[mesh][v] + vectors[v] * length);
+
+	    painter.drawLine (QPointF (from[0], from[1]), QPointF (to[0], to[1]));
+	}
+    }
+
     void skin () {
 	m_world.clear ();
+	m_normals.clear ();
+	m_tangents.clear ();
 
 	std::vector<glm::mat4> skinMatrices;
 
@@ -433,32 +780,41 @@ private:
 	for (const auto& mesh : m_meshes) {
 	    const size_t count = mesh.positions.size () / 3;
 	    const bool skinned = mesh.boneWeights.size () == count * 4 && !skinMatrices.empty ();
+	    const bool shaded = m_debug.contains ("normalvectors") && mesh.normals.size () == count * 3;
+	    const bool tangented = m_debug.contains ("tangentvectors") && mesh.tangents.size () == count * 4;
 	    std::vector<glm::vec3> world (count);
+	    std::vector<glm::vec3> normals (shaded ? count : 0), tangents (tangented ? count : 0);
 
 	    for (size_t v = 0; v < count; v++) {
 		const glm::vec4 at (mesh.positions[v * 3], mesh.positions[v * 3 + 1], mesh.positions[v * 3 + 2], 1.0f);
 
-		if (!skinned) {
-		    world[v] = glm::vec3 (at);
+		glm::mat3 turn (skinned ? 0.0f : 1.0f);
+		glm::vec4 sum = skinned ? glm::vec4 (0.0f) : at;
 
-		    continue;
-		}
-
-		glm::vec4 sum (0.0f);
-
-		for (size_t slot = 0; slot < 4; slot++) {
+		for (size_t slot = 0; skinned && slot < 4; slot++) {
 		    const float weight = mesh.boneWeights[v * 4 + slot];
 		    const size_t bone = mesh.boneIndices[v * 4 + slot];
 
 		    if (weight != 0.0f && bone < skinMatrices.size ()) {
 			sum += weight * (skinMatrices[bone] * at);
+			turn += weight * glm::mat3 (skinMatrices[bone]);
 		    }
 		}
 
 		world[v] = glm::vec3 (sum);
+
+		if (shaded) {
+		    normals[v] = direction (turn, &mesh.normals[v * 3]);
+		}
+
+		if (tangented) {
+		    tangents[v] = direction (turn, &mesh.tangents[v * 4]);
+		}
 	    }
 
 	    m_world.push_back (std::move (world));
+	    m_normals.push_back (std::move (normals));
+	    m_tangents.push_back (std::move (tangents));
 	}
     }
 
@@ -472,7 +828,8 @@ private:
 	const double depth = y * sinPitch + turnedZ * cosPitch;
 	const double scale = m_scale * m_zoom;
 
-	return { width () / 2.0 + turnedX * scale, height () / 2.0 - screenY * scale, depth };
+	return { width () / 2.0 + m_offset.x () + turnedX * scale, height () / 2.0 + m_offset.y () - screenY * scale,
+		 depth };
     }
 
     struct Triangle {
@@ -510,6 +867,43 @@ private:
 	return out;
     }
 
+    // the light of WE's model editor on a face: the ambient light and its two lamps, one before the model on the right
+    // and a weaker one behind it on the left
+    [[nodiscard]] glm::dvec3 shineOf (const Triangle& t) const {
+	constexpr double DIFFUSE = 1.0 / std::numbers::pi;
+
+	const auto corner
+	    = [&] (size_t k) { return glm::dvec3 (m_world[t.mesh][m_meshes[t.mesh].indices[t.index * 3 + k]]); };
+	const glm::dvec3 first = corner (0);
+	glm::dvec3 normal = glm::cross (corner (1) - first, corner (2) - first);
+	const double length = glm::length (normal);
+
+	if (!(length > 1e-12)) {
+	    return glm::dvec3 (0.35);
+	}
+
+	const glm::dvec3 viewer (
+	    -std::sin (m_yaw) * std::cos (m_pitch), std::sin (m_pitch), std::cos (m_yaw) * std::cos (m_pitch)
+	);
+
+	normal /= glm::dot (normal, viewer) < 0.0 ? -length : length;
+	normal = { normal.x * std::cos (m_turn) + normal.z * std::sin (m_turn), normal.y,
+		   -normal.x * std::sin (m_turn) + normal.z * std::cos (m_turn) };
+
+	glm::dvec3 shine = glm::mix (glm::dvec3 (0.3), glm::dvec3 (0.4), normal.y * 0.5 + 0.5);
+
+	for (const auto& [place, colour, intensity, radius] :
+	     { std::tuple { glm::dvec3 (15.644, 15.9, 15.0), glm::dvec3 (0.631, 1.0, 0.953), 6.0, 150.0 },
+	       std::tuple { glm::dvec3 (-2.644, -5.9, -4.0), glm::dvec3 (0.5, 0.2, 1.0), 5.0, 50.0 } }) {
+	    const double away = glm::length (place);
+	    const double fade = 1.0 - away / radius;
+
+	    shine += colour * (intensity * DIFFUSE * fade * fade * std::max (glm::dot (normal, place / away), 0.0));
+	}
+
+	return shine;
+    }
+
     void drawModel (QPainter& painter) const {
 	static const QColor palette[]
 	    = { QColor (150, 170, 200), QColor (200, 160, 130), QColor (140, 190, 150), QColor (190, 150, 190) };
@@ -518,19 +912,16 @@ private:
 	const bool textured = list.size () <= 3000;
 
 	for (const Triangle& t : list) {
-	    const std::array<double, 3>& p = t.corner[0];
-	    const std::array<double, 3>& q = t.corner[1];
-	    const std::array<double, 3>& r = t.corner[2];
-	    const double nx = (q[1] - p[1]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[1] - p[1]);
-	    const double ny = (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]);
-	    const double nz = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-	    const double length = std::sqrt (nx * nx + ny * ny + nz * nz);
-	    const double facing = length > 1e-9 ? std::abs (nz) / length : 0.0;
-	    const double light = 0.3 + 0.7 * (0.6 * facing + 0.4 * std::abs (nx / std::max (length, 1e-9)));
+	    const glm::dvec3 shine = shineOf (t);
+	    const double light = std::clamp (std::max ({ shine.x, shine.y, shine.z }), 0.0, 1.0);
 	    QColor colour
 		= t.mesh < m_means.size () && m_means[t.mesh].isValid () ? m_means[t.mesh] : palette[t.mesh % 4];
 
-	    colour.setRgbF (colour.redF () * light, colour.greenF () * light, colour.blueF () * light);
+	    colour.setRgbF (
+		static_cast<float> (std::min (colour.redF () * shine.x, 1.0)),
+		static_cast<float> (std::min (colour.greenF () * shine.y, 1.0)),
+		static_cast<float> (std::min (colour.blueF () * shine.z, 1.0))
+	    );
 	    painter.setPen (QPen (colour.darker (130), 0.5));
 	    painter.setBrush (colour);
 	    const QPolygonF shape { { t.corner[0][0], t.corner[0][1] },
@@ -644,7 +1035,7 @@ private:
 	const double screenY = y * cosPitch - turnedZ * sinPitch;
 	const double scale = m_scale * m_zoom;
 
-	return { width () / 2.0 + turnedX * scale, height () / 2.0 - screenY * scale };
+	return { width () / 2.0 + m_offset.x () + turnedX * scale, height () / 2.0 + m_offset.y () - screenY * scale };
     }
 
     void fit () {
@@ -694,6 +1085,9 @@ private:
     std::vector<std::array<float, 16>> m_bind;
     std::vector<glm::mat4> m_inverse;
     std::vector<std::vector<glm::vec3>> m_world;
+    std::vector<std::vector<glm::vec3>> m_normals;
+    std::vector<std::vector<glm::vec3>> m_tangents;
+    std::set<std::string> m_debug;
     std::vector<QImage> m_pictures;
     std::vector<QColor> m_means;
     std::vector<ModelEditorDialog::Input::Mesh> m_meshes;
@@ -704,8 +1098,18 @@ private:
     std::array<double, 3> m_centre { 0, 0, 0 };
     double m_scale = 1.0;
     double m_zoom = 1.0;
+    std::vector<WallpaperEngine::Editor::BoneBox> m_boxes;
+    std::vector<bool> m_held;
+    int m_tipBone = -1;
+    glm::vec3 m_tip { 0.0f };
+    bool m_tipGiven = false;
+    bool m_draggingTip = false;
+    bool m_tipHeld = false;
     double m_yaw = 0.4;
     double m_pitch = 0.2;
+    // the part of the yaw that turned the model in its lights
+    double m_turn = 0.0;
+    QPointF m_offset;
     QPointF m_last;
     bool m_moved = false;
 };
@@ -715,7 +1119,7 @@ ModelEditorDialog::Input ModelEditorDialog::inputFrom (const WallpaperEngine::Ed
 
     for (const auto& clip : compiled.clips) {
 	if (!clip.cut) {
-	    input.animations.push_back ({ clip.name, clip.id, clip.length, clip.fps, clip.poses });
+	    input.animations.push_back ({ clip.name, clip.id, clip.length, clip.fps, clip.poses, clip.events });
 	}
     }
 
@@ -723,17 +1127,16 @@ ModelEditorDialog::Input ModelEditorDialog::inputFrom (const WallpaperEngine::Ed
     input.parents = compiled.boneParents;
     input.bindPose = compiled.bindPose;
 
-    for (const auto& mesh : compiled.meshes) {
-	input.meshes.push_back (
-	    { mesh.label, mesh.uv, mesh.positions, mesh.indices, mesh.boneIndices, mesh.boneWeights }
-	);
-    }
+    input.meshes = compiled.meshes;
+    input.boxes = WallpaperEngine::Editor::boneBoxes (compiled);
+    input.hasVertexColors = compiled.hasVertexColors;
 
     return input;
 }
 
 ModelEditorDialog::ModelEditorDialog (Input input, QWidget* parent) : QDialog (parent), m_input (std::move (input)) {
     setWindowTitle ("Model Editor");
+    stayOnReturn (this);
     resize (1100, 640);
 
     const json& editor = m_input.editor.is_object () ? m_input.editor : m_other;
@@ -743,6 +1146,11 @@ ModelEditorDialog::ModelEditorDialog (Input input, QWidget* parent) : QDialog (p
     readFiles (editor);
     readAttachments (editor);
     readEvents (editor);
+
+    if (m_input.embedded) {
+	readEmbeddedEvents ();
+    }
+
     readConstraints (editor);
 
     if (m_input.layers.is_array ()) {
@@ -760,7 +1168,7 @@ ModelEditorDialog::ModelEditorDialog (Input input, QWidget* parent) : QDialog (p
 
     buildLayout (layout);
     connectSignals ();
-    buildFooter (layout, editor);
+    buildFooter (layout);
 }
 
 void ModelEditorDialog::readOtherKeys (const json& editor) {
@@ -773,120 +1181,117 @@ void ModelEditorDialog::readOtherKeys (const json& editor) {
 }
 
 void ModelEditorDialog::readClips (const json& editor) {
-    if (editor.contains ("clips") && editor["clips"].is_array ()) {
-	for (const json& entry : editor["clips"]) {
-	    if (!entry.is_object ()) {
-		continue;
-	    }
-
-	    Clip clip;
-
-	    clip.id = entry.value ("id", 0u);
-	    clip.name = entry.value ("name", std::string ());
-	    clip.animation = entry.value ("animation", std::string ());
-	    clip.start = entry.value ("start", 0);
-	    clip.end = entry.value ("end", 0);
-	    clip.frameOffset = entry.value ("frameoffset", 0);
-	    clip.matchLoop = entry.value ("matchloop", false);
-	    clip.rootMotion = entry.value ("rootmotion", std::string ());
-	    clip.motionFlags = entry.value ("motionflags", 0u);
-
-	    for (const auto& [key, value] : entry.items ()) {
-		if (key != "id" && key != "name" && key != "animation" && key != "start" && key != "end"
-		    && key != "frameoffset" && key != "matchloop" && key != "rootmotion" && key != "motionflags") {
-		    clip.extra[key] = value;
-		}
-	    }
-
-	    m_clips.push_back (std::move (clip));
+    for (const json& entry : listField (editor, "clips")) {
+	if (!entry.is_object ()) {
+	    continue;
 	}
+
+	Clip clip;
+
+	clip.id = entry.value ("id", 0u);
+	clip.name = entry.value ("name", std::string ());
+	clip.animation = entry.value ("animation", std::string ());
+	clip.start = entry.value ("start", 0);
+	clip.end = entry.value ("end", 0);
+	clip.frameOffset = entry.value ("frameoffset", 0);
+	clip.matchLoop = entry.value ("matchloop", false);
+	clip.rootMotion = entry.value ("rootmotion", std::string ());
+	clip.motionFlags = entry.value ("motionflags", 0u);
+
+	for (const auto& [key, value] : entry.items ()) {
+	    if (key != "id" && key != "name" && key != "animation" && key != "start" && key != "end"
+		&& key != "frameoffset" && key != "matchloop" && key != "rootmotion" && key != "motionflags") {
+		clip.extra[key] = value;
+	    }
+	}
+
+	m_clips.push_back (std::move (clip));
     }
 }
 
 void ModelEditorDialog::readFiles (const json& editor) {
-    if (editor.contains ("additionalfiles") && editor["additionalfiles"].is_array ()) {
-	for (const json& file : editor["additionalfiles"]) {
-	    if (file.is_string ()) {
-		m_files.push_back (file.get<std::string> ());
-	    }
+    for (const json& file : listField (editor, "additionalfiles")) {
+	if (file.is_string ()) {
+	    m_files.push_back (file.get<std::string> ());
 	}
     }
 }
 
 void ModelEditorDialog::readAttachments (const json& editor) {
-    if (editor.contains ("attachments") && editor["attachments"].is_array ()) {
-	for (const json& entry : editor["attachments"]) {
-	    if (!entry.is_object ()) {
-		continue;
-	    }
-
-	    Attachment attachment;
-
-	    attachment.name = entry.value ("name", std::string ());
-	    attachment.bone = entry.value ("bone", std::string ());
-
-	    if (entry.contains ("lweorigin")) {
-		attachment.origin = wordsOf (entry["lweorigin"]);
-		attachment.angles = wordsOf (entry.value ("lweangles", json ()));
-	    } else {
-		std::istringstream words (entry.value ("transform", std::string ()));
-		std::array<double, 16> numbers {};
-
-		for (double& number : numbers) {
-		    if (!(words >> number)) {
-			break;
-		    }
-		}
-
-		attachment.origin = { numbers[12], numbers[13], numbers[14] };
-	    }
-
-	    for (const auto& [key, value] : entry.items ()) {
-		if (key != "name" && key != "bone" && key != "transform" && key != "lweorigin" && key != "lweangles") {
-		    attachment.extra[key] = value;
-		}
-	    }
-
-	    m_attachments.push_back (std::move (attachment));
+    for (const json& entry : listField (editor, "attachments")) {
+	if (!entry.is_object ()) {
+	    continue;
 	}
+
+	Attachment attachment;
+
+	attachment.name = entry.value ("name", std::string ());
+	attachment.bone = entry.value ("bone", std::string ());
+
+	attachment.given = entry.value ("transform", std::string ());
+
+	if (entry.contains ("lweorigin")) {
+	    attachment.origin = wordsOf (entry["lweorigin"]);
+	    attachment.angles = wordsOf (entry.value ("lweangles", json ()));
+	}
+
+	if (!attachment.given.empty () && transformText (attachment.origin, attachment.angles) != attachment.given) {
+	    readTransform (attachment.given, attachment.origin, attachment.angles);
+	}
+
+	attachment.givenOrigin = attachment.origin;
+	attachment.givenAngles = attachment.angles;
+
+	for (const auto& [key, value] : entry.items ()) {
+	    if (key != "name" && key != "bone" && key != "transform" && key != "lweorigin" && key != "lweangles") {
+		attachment.extra[key] = value;
+	    }
+	}
+
+	m_attachments.push_back (std::move (attachment));
     }
 }
 
 void ModelEditorDialog::readEvents (const json& editor) {
-    if (editor.contains ("events") && editor["events"].is_array ()) {
-	for (const json& entry : editor["events"]) {
-	    if (!hasString (entry, "name")) {
-		continue;
-	    }
+    for (const json& entry : listField (editor, "events")) {
+	if (!hasString (entry, "name")) {
+	    continue;
+	}
 
-	    EventRow event;
+	EventRow event;
 
-	    event.name = entry["name"].get<std::string> ();
-	    event.frame = entry.value ("frame", 0);
+	event.name = entry["name"].get<std::string> ();
+	event.frame = entry.value ("frame", 0);
+	event.extra = entry;
 
-	    if (hasNumber (entry, "clip")) {
-		event.clip = entry["clip"].get<uint32_t> ();
-	    } else if (hasString (entry, "animation")) {
-		for (const Animation& animation : m_input.animations) {
-		    if (animation.name == entry["animation"].get<std::string> ()) {
-			event.clip = animation.id;
+	for (const char* own : { "name", "frame", "clip", "animation" }) {
+	    event.extra.erase (own);
+	}
 
-			break;
-		    }
+	if (hasNumber (entry, "clip")) {
+	    event.clip = entry["clip"].get<uint32_t> ();
+	} else if (hasString (entry, "animation")) {
+	    for (const Animation& animation : m_input.animations) {
+		if (animation.name == entry["animation"].get<std::string> ()) {
+		    event.clip = animation.id;
+
+		    break;
 		}
 	    }
 
-	    m_events.push_back (std::move (event));
+	    if (event.clip == 0) {
+		event.extra["animation"] = entry["animation"];
+	    }
 	}
+
+	m_events.push_back (std::move (event));
     }
 }
 
 void ModelEditorDialog::readConstraints (const json& editor) {
-    if (editor.contains ("constraints") && editor["constraints"].is_array ()) {
-	for (const json& entry : editor["constraints"]) {
-	    if (hasString (entry, "bone") && entry.contains ("config") && entry["config"].is_object ()) {
-		m_constraints[entry["bone"].get<std::string> ()] = entry["config"];
-	    }
+    for (const json& entry : listField (editor, "constraints")) {
+	if (hasString (entry, "bone") && entry.contains ("config") && entry["config"].is_object ()) {
+	    m_constraints[entry["bone"].get<std::string> ()] = entry["config"];
 	}
     }
 }
@@ -900,7 +1305,8 @@ void ModelEditorDialog::buildLayout (QVBoxLayout* layout) {
     m_view = new SkeletonView;
     m_view->setBones (m_input.parents, m_input.bindPose);
     m_view->setMeshes (m_input.meshes, m_input.texture);
-    m_frameSlider = new QSlider (Qt::Horizontal);
+    m_view->setBoxes (m_input.boxes);
+    m_frameSlider = new FrameSlider;
     m_frameLabel = new QLabel ("Frame 0");
     m_play = new QPushButton ("Play");
     m_timer = new QTimer (this);
@@ -922,12 +1328,29 @@ void ModelEditorDialog::buildLayout (QVBoxLayout* layout) {
     body->addWidget (tabs, 3);
     body->addLayout (side, 2);
     layout->addLayout (body);
+    buildGeneralTab (tabs);
     buildAnimationTab (tabs);
+
+    m_graph = new AnimationGraphPage (m_other, [this] { return targets (); });
+    m_graph->keepIdsOf (m_layers);
+    m_graph->clips = [this] { return MachinePreview::graphClips (machineClips ()); };
+    m_graph->previewSource = [this] { return machinePreview (); };
+    m_graph->posed = [this] (const auto& pose) {
+	m_timer->stop ();
+	m_play->setText ("Play");
+	m_view->setPose (pose);
+    };
+    tabs->addTab (m_graph, "State Machines");
     buildAttachmentTab (tabs);
     buildEventTab (tabs);
     buildConstraintTab (tabs);
     buildLayerTab (tabs);
     buildTransitionTab (tabs);
+
+    if (m_input.embedded) {
+	tabs->setTabEnabled (StateMachinesTab, false);
+	tabs->setTabToolTip (StateMachinesTab, "Stored in the .osmodel, read-only");
+    }
 }
 
 void ModelEditorDialog::connectSignals () {
@@ -949,13 +1372,20 @@ void ModelEditorDialog::connectSignals () {
 	m_attachmentOrigin[1]->setValue (y);
 	m_attachmentOrigin[2]->setValue (z);
     });
+    connect (m_view, &SkeletonView::tipMoved, this, [this] (double x, double y, double z) {
+	const std::array<double, 3> at { x, y, z };
+
+	for (size_t axis = 0; axis < 3; axis++) {
+	    m_tip[axis]->setValue (at[axis]);
+	}
+    });
     connect (m_frameSlider, &QSlider::valueChanged, this, [this] (int frame) { previewFrame (frame); });
     connect (m_play, &QPushButton::clicked, this, [this] {
 	if (m_timer->isActive ()) {
 	    m_timer->stop ();
 	    m_play->setText ("Play");
 	} else if (m_shown != nullptr) {
-	    m_timer->start (static_cast<int> (1000.0f / std::max (m_shown->fps, 1.0f)));
+	    m_timer->start (frameTime (*m_shown));
 	    m_play->setText ("Pause");
 	}
     });
@@ -968,11 +1398,19 @@ void ModelEditorDialog::connectSignals () {
 	}
     });
     connect (m_tabs, &QTabWidget::currentChanged, this, [this] (int tab) {
-	if (tab == BlendLayersTab || tab == TransitionsTab) {
+	if (tab == GeneralTab) {
+	    refreshStatistics ();
+	} else if (tab == StateMachinesTab) {
+	    // the clips and their names can be others now
+	    m_graph->refresh ();
+	} else if (tab == EventsTab) {
+	    refreshEvents ();
+	} else if (tab == BlendLayersTab || tab == TransitionsTab) {
 	    showLayer ();
 	}
 
 	updateMarkers ();
+	showTipHandle ();
 	solveIk ();
     });
 
@@ -991,32 +1429,36 @@ void ModelEditorDialog::connectSignals () {
     connect (m_attachmentList, &QListWidget::currentRowChanged, this, [this] { updateMarkers (); });
 }
 
-void ModelEditorDialog::buildFooter (QVBoxLayout* layout, const json& editor) {
-    // the compiler fixes what the original's gets wrong unless this is ticked
-    m_original = new QCheckBox ("Keep the original compiler's behavior");
-    m_original->setToolTip (
-	"Wallpaper Engine's compiler sends an event named by animation to the wrong clip, writes garbage for a clip "
-	"cut "
-	"from a clip, and its Match loop never closes the rotation. Ours fixes that unless this is ticked."
-    );
-    m_original->setChecked (hasBoolean (editor, "fixbugs") && !editor["fixbugs"].get<bool> ());
-    layout->addWidget (m_original);
-
+void ModelEditorDialog::buildFooter (QVBoxLayout* layout) {
     auto* buttons = okCancelBox (this);
-
     layout->addWidget (buttons);
     refreshFiles ();
     refreshClips ();
     refreshAttachments ();
     refreshEvents ();
     refreshLayers ();
+    refreshStatistics ();
 
     if (!m_input.animations.empty ()) {
 	showPreview (m_input.animations.front ().name, 0, m_input.animations.front ().length);
     }
 }
 
-void ModelEditorDialog::showPreview (const std::string& animation, int start, int end) {
+void ModelEditorDialog::previewTarget (uint32_t id) {
+    for (const Animation& animation : m_input.animations) {
+	if (animation.id == id) {
+	    showPreview (animation.name, 0, animation.length);
+	}
+    }
+
+    for (const Clip& clip : m_clips) {
+	if (clip.id == id) {
+	    showPreview (clip.animation, clip.start, clip.end, clip.id);
+	}
+    }
+}
+
+void ModelEditorDialog::showPreview (const std::string& animation, int start, int end, uint32_t clip) {
     m_shown = nullptr;
 
     for (const Animation& entry : m_input.animations) {
@@ -1040,7 +1482,88 @@ void ModelEditorDialog::showPreview (const std::string& animation, int start, in
     m_view->fitPoses (m_shown->poses);
     m_frameSlider->setRange (m_shownStart, m_shownEnd);
     m_frameSlider->setValue (m_shownStart);
+    m_shownClip = clip != 0 ? clip : m_shown->id;
+
+    if (m_timer->isActive ()) {
+	m_timer->setInterval (frameTime (*m_shown));
+    }
+
+    showEventMarks ();
     previewFrame (m_shownStart);
+}
+
+void ModelEditorDialog::showEventMarks () {
+    std::vector<FrameSlider::Mark> marks;
+
+    for (const EventRow& event : m_events) {
+	const int frame = m_shownStart + event.frame;
+
+	if (m_shown != nullptr && event.clip == m_shownClip && frame >= m_shownStart && frame <= m_shownEnd) {
+	    marks.push_back (
+		{ frame, QString::fromStdString (event.name), event.extra.value ("type", json ()) == json (1) }
+	    );
+	}
+    }
+
+    m_frameSlider->setMarks (std::move (marks));
+}
+
+std::vector<int> ModelEditorDialog::eventMarks () const {
+    std::vector<int> frames;
+
+    for (const auto& mark : m_frameSlider->marks ()) {
+	frames.push_back (mark.frame);
+    }
+
+    return frames;
+}
+
+void ModelEditorDialog::readEmbeddedEvents () {
+    for (const Animation& animation : m_input.animations) {
+	for (const auto& [time, text] : animation.events) {
+	    const json payload = json::parse (text, nullptr, false);
+	    EventRow event;
+
+	    if (!payload.is_object ()) {
+		continue;
+	    }
+
+	    event.name = stringField (payload, "name");
+	    event.frame = static_cast<int> (std::lround (time * animation.fps));
+	    event.clip = animation.id;
+	    event.extra = payload;
+	    event.embedded = true;
+	    m_events.push_back (std::move (event));
+	}
+    }
+}
+
+size_t ModelEditorDialog::shownBoxes () const { return m_view->shownBoxes (); }
+
+QPointF ModelEditorDialog::tipHandle () const { return m_view->tipHandle (); }
+
+void ModelEditorDialog::dragTip (QPointF from, QPointF to) {
+    if (m_view->grabTip (from)) {
+	m_view->moveTip (to);
+	m_view->releaseTip ();
+    }
+}
+
+void ModelEditorDialog::showTipHandle () {
+    const int bone = m_boneList->currentRow ();
+    const bool simulated
+	= m_tabs->currentIndex () == ConstraintsTab && m_tipBox->isVisibleTo (m_tipBox->parentWidget ());
+
+    if (bone < 0 || !simulated) {
+	m_view->setTip (-1, {}, false);
+
+	return;
+    }
+
+    const bool given = m_tipFields->isVisibleTo (m_tipBox);
+    const std::array<double, 3> typed { m_tip[0]->value (), m_tip[1]->value (), m_tip[2]->value () };
+
+    m_view->setTip (bone, given ? typed : automaticTip (static_cast<size_t> (bone)), given);
 }
 
 void ModelEditorDialog::setTab (Tab tab) { m_tabs->setCurrentIndex (tab); }
@@ -1069,30 +1592,75 @@ void ModelEditorDialog::previewFrame (int frame) {
 
 // a solve compiles the whole model: done again only when the keys changed since the last one
 void ModelEditorDialog::solveIk () {
-    if (m_solveIk != nullptr && m_solveIk->isChecked ()) {
-	json keys = editor ();
-
-	if (keys != m_solvedFor) {
-	    QApplication::setOverrideCursor (Qt::WaitCursor);
-
-	    // a compile that fails on these keys turns the solve off instead of retrying it at every tab change
-	    try {
-		m_solved = m_input.ikPoses (keys);
-		m_solvedFor = std::move (keys);
-	    } catch (const std::exception&) {
-		m_solved.clear ();
-		m_solvedFor.reset ();
-
-		const QSignalBlocker blocker (m_solveIk);
-
-		m_solveIk->setChecked (false);
-	    }
-
-	    QApplication::restoreOverrideCursor ();
-	}
-    } else {
+    if (m_solveIk == nullptr || !m_solveIk->isChecked ()) {
 	m_solved.clear ();
 	m_solvedFor.reset ();
+	m_solving.reset ();
+	m_solveSerial++;
+	unsetCursor ();
+	previewFrame (m_frameSlider->value ());
+
+	return;
+    }
+
+    json keys = editor ();
+
+    if (keys == m_solvedFor || keys == m_solving) {
+	previewFrame (m_frameSlider->value ());
+
+	return;
+    }
+
+    // the compile behind the solve takes seconds on a big model, so it runs on a worker and the clip plays meanwhile
+    std::function<WallpaperEngine::Editor::IkPoses ()> solve;
+
+    try {
+	solve = m_input.ikPoses (keys);
+    } catch (const std::exception&) {
+	ikSolved (++m_solveSerial, std::nullopt);
+
+	return;
+    }
+
+    const uint64_t serial = ++m_solveSerial;
+    m_solving = std::move (keys);
+    setCursor (Qt::BusyCursor);
+    previewFrame (m_frameSlider->value ());
+
+    QThreadPool::globalInstance ()->start ([solve = std::move (solve), serial, self = QPointer (this)] {
+	std::optional<WallpaperEngine::Editor::IkPoses> poses;
+
+	try {
+	    poses = solve ();
+	} catch (const std::exception&) { }
+
+	QMetaObject::invokeMethod (qApp, [self, serial, poses = std::move (poses)] () mutable {
+	    if (self != nullptr) {
+		self->ikSolved (serial, std::move (poses));
+	    }
+	});
+    });
+}
+
+void ModelEditorDialog::ikSolved (const uint64_t serial, std::optional<WallpaperEngine::Editor::IkPoses> poses) {
+    if (serial != m_solveSerial) {
+	return;
+    }
+
+    unsetCursor ();
+
+    if (poses.has_value () && m_solving.has_value ()) {
+	m_solved = std::move (*poses);
+	m_solvedFor = std::exchange (m_solving, std::nullopt);
+    } else {
+	// a compile that fails on these keys turns the solve off instead of retrying it at every tab change
+	m_solved.clear ();
+	m_solvedFor.reset ();
+	m_solving.reset ();
+
+	const QSignalBlocker blocker (m_solveIk);
+
+	m_solveIk->setChecked (false);
     }
 
     previewFrame (m_frameSlider->value ());
@@ -1172,7 +1740,118 @@ uint32_t ModelEditorDialog::nextClipId () const {
 	highest = std::max (highest, clip.id);
     }
 
+    for (const json& id : m_other.value ("animationmapping", json::object ())) {
+	if (id.is_number_unsigned ()) {
+	    highest = std::max (highest, id.get<uint32_t> ());
+	}
+    }
+
+    // the events and layers of a removed clip still name it; a damaged number says nothing
+    constexpr uint32_t DAMAGED = 0x7fffffff;
+
+    for (const EventRow& event : m_events) {
+	highest = std::max (highest, event.clip < DAMAGED ? event.clip : 0);
+    }
+
+    for (const json& layer : m_layers) {
+	const auto id = WallpaperEngine::Editor::wholeNumber (layer.value ("animation", json ())).value_or (0);
+
+	highest = std::max (highest, id < DAMAGED ? static_cast<uint32_t> (id) : 0);
+    }
+
     return highest + 1;
+}
+
+// WE's editor gives each animation its id for good when files come and go (`animationmapping`). Clips, events, layers
+// and the graph name an animation by it, and without the table the compiler counts them anew
+void ModelEditorDialog::keepAnimationIds (std::vector<Animation>& animations) {
+    std::set<std::string> names;
+
+    for (const Animation& animation : animations) {
+	names.insert (animation.name);
+    }
+
+    // the table has one id for a name: two animations of the same one stay as the compiler counts them
+    if (names.size () != animations.size ()) {
+	m_other.erase ("animationmapping");
+
+	if (const auto given = m_input.editor.find ("animationmapping"); given != m_input.editor.end ()) {
+	    m_other["animationmapping"] = *given;
+	}
+
+	return;
+    }
+
+    uint32_t next = nextClipId ();
+    json& ids = m_other["animationmapping"];
+
+    if (!ids.is_object ()) {
+	ids = json::object ();
+    }
+
+    const auto known
+	= [&ids] (const std::string& name) { return ids.contains (name) && ids[name].is_number_unsigned (); };
+
+    for (const Animation& animation : m_input.animations) {
+	if (!known (animation.name)) {
+	    ids[animation.name] = animation.id;
+	}
+    }
+
+    for (Animation& animation : animations) {
+	if (!known (animation.name)) {
+	    ids[animation.name] = next++;
+	}
+
+	animation.id = ids[animation.name].get<uint32_t> ();
+    }
+}
+
+std::vector<MachinePreview::Clip> ModelEditorDialog::machineClips () const {
+    std::vector<MachinePreview::Clip> clips;
+
+    clips.reserve (m_input.animations.size ());
+    for (const Animation& animation : m_input.animations) {
+	clips.push_back ({ animation.id, animation.fps, 0, animation.length, &animation.poses, {}, -1, 0 });
+    }
+
+    for (const Clip& cut : m_clips) {
+	const auto source = std::ranges::find (m_input.animations, cut.animation, &Animation::name);
+
+	if (source != m_input.animations.end ()) {
+	    const auto root = std::ranges::find (m_input.bones, cut.rootMotion);
+
+	    clips.push_back (
+		{ cut.id,
+		  source->fps,
+		  cut.start,
+		  cut.end - cut.start,
+		  &source->poses,
+		  {},
+		  root != m_input.bones.end () ? static_cast<int> (root - m_input.bones.begin ()) : -1,
+		  cut.motionFlags }
+	    );
+	}
+    }
+
+    for (const EventRow& event : m_events) {
+	json payload = event.extra;
+
+	payload["name"] = event.name;
+	payload["frame"] = event.frame;
+
+	for (auto& clip : clips) {
+	    if (clip.id == event.clip) {
+		clip.events.emplace_back (event.frame, payload.dump ());
+	    }
+	}
+    }
+
+    return clips;
+}
+
+std::unique_ptr<MachinePreview> ModelEditorDialog::machinePreview () const {
+    return std::make_unique<MachinePreview> (editor (), machineClips (), m_input.parents);
 }
 
 std::vector<std::pair<uint32_t, std::string>> ModelEditorDialog::targets () const {
@@ -1189,6 +1868,190 @@ std::vector<std::pair<uint32_t, std::string>> ModelEditorDialog::targets () cons
 
     return out;
 }
+
+void ModelEditorDialog::buildGeneralTab (QTabWidget* tabs) {
+    auto* page = new QWidget;
+    auto* row = new QHBoxLayout (page);
+
+    row->addLayout (sourceColumn (), 2);
+    row->addWidget (statisticsColumn (), 3);
+    tabs->addTab (page, "General");
+}
+
+QLayout* ModelEditorDialog::sourceColumn () {
+    auto* column = new QVBoxLayout;
+    auto* addFile = new QPushButton ("Add FBX File");
+    auto* removeFile = new QPushButton ("Remove");
+    auto* files = new QHBoxLayout;
+
+    m_fileList = new QListWidget;
+    connect (addFile, &QPushButton::clicked, this, [this] {
+	addFbxFile (m_input.addFbx ? m_input.addFbx () : std::string ());
+    });
+    connect (removeFile, &QPushButton::clicked, this, [this] { removeFbxFile (m_fileList->currentRow ()); });
+
+    for (QPushButton* button : { addFile, removeFile }) {
+	button->setEnabled (!m_input.embedded);
+	files->addWidget (button);
+    }
+
+    column->addWidget (formHeading ("Source files"));
+    column->addWidget (m_fileList, 1);
+    column->addLayout (files);
+    column->addWidget (formHeading ("Import settings"));
+    column->addWidget (new QLabel ("Transform composition"));
+    m_composition = new QComboBox (this);
+    m_composition->setObjectName ("transform-composition");
+    m_composition->addItems ({ "Affine (default)", "Separated TRS" });
+    m_composition->setCurrentIndex (m_input.separatedTrs ? 1 : 0);
+    m_composition->setEnabled (!m_input.embedded);
+    column->addWidget (m_composition);
+
+    const auto help = [column] (const QString& text) {
+	auto* label = new QLabel (text);
+
+	label->setWordWrap (true);
+	label->setProperty ("hint", true);
+	column->addWidget (label);
+    };
+
+    help (
+	"Separated TRS composes translation, rotation and scale independently to prevent non-uniform parent scale from "
+	"skewing child transforms. Changing this setting recompiles the model."
+    );
+    m_vertexColors = new QCheckBox ("Import vertex colors");
+    m_vertexColors->setChecked (m_input.vertexColors && m_input.hasVertexColors);
+    m_vertexColors->setEnabled (m_input.hasVertexColors && !m_input.embedded);
+    column->addWidget (m_vertexColors);
+
+    if (!m_input.hasVertexColors) {
+	help ("This model source contains no vertex colors.");
+    }
+
+    if (m_input.embedded) {
+	help ("Embedded model import settings are read-only.");
+    }
+
+    column->addWidget (formHeading ("Debug"));
+
+    for (const auto& [name, text] :
+	 { std::pair { "boundingbox", "Bounding box" }, std::pair { "normalvectors", "Normal vectors" },
+	   std::pair { "tangentvectors", "Tangent vectors" }, std::pair { "hitboxes", "Hitboxes" },
+	   std::pair { "collisioncapsules", "Collision capsules" } }) {
+	auto* box = new QCheckBox (text);
+
+	box->setObjectName (name);
+	connect (box, &QCheckBox::toggled, this, [this, key = std::string (name)] (bool on) {
+	    m_view->setDebug (key, on);
+	});
+	column->addWidget (box);
+    }
+
+    return column;
+}
+
+QWidget* ModelEditorDialog::statisticsColumn () {
+    static const std::vector<std::pair<const char*, std::vector<const char*>>> SECTIONS {
+	{ "Geometry",
+	  { "Model file", "Mesh parts", "Vertices", "Triangles", "Materials", "Opaque passes", "Transparent passes",
+	    "Dimensions" } },
+	{ "Rigging",
+	  { "Bones", "Physics bones", "Animations", "Morph targets", "Attachments", "Events", "State Machines" } },
+	{ "Features",
+	  { "Skinning", "Normals", "Tangent space", "Vertex colors", "Animated hierarchy", "Separated TRS" } },
+    };
+    auto* scroll = new QScrollArea;
+    auto* page = new QWidget;
+    auto* form = new QFormLayout (page);
+
+    form->addRow (formHeading ("Statistics"));
+
+    for (const auto& [section, names] : SECTIONS) {
+	auto* title = new QLabel (QString ("<b>%1</b>").arg (section));
+
+	form->addRow (title);
+
+	for (const char* name : names) {
+	    auto* value = new QLabel;
+
+	    value->setAlignment (Qt::AlignRight | Qt::AlignVCenter);
+	    m_statistics[name] = value;
+	    form->addRow (name, value);
+	}
+    }
+
+    scroll->setWidgetResizable (true);
+    scroll->setFrameShape (QFrame::NoFrame);
+    scroll->setWidget (page);
+
+    return scroll;
+}
+
+void ModelEditorDialog::refreshStatistics () {
+    size_t vertices = 0, triangles = 0, morphs = 0;
+    bool normals = false, tangents = false, skinned = false;
+    std::set<std::string> materials;
+    std::array<float, 3> low {}, high {};
+    bool first = true;
+
+    for (const Input::Mesh& mesh : m_input.meshes) {
+	vertices += mesh.positions.size () / 3;
+	triangles += mesh.indices.size () / 3;
+	morphs += mesh.morphTargets;
+	normals |= !mesh.normals.empty ();
+	tangents |= !mesh.tangents.empty ();
+	skinned |= !mesh.boneWeights.empty ();
+	materials.insert (mesh.label);
+
+	for (size_t i = 0; i < mesh.positions.size (); i++) {
+	    const size_t axis = i % 3;
+
+	    low[axis] = first ? mesh.positions[i] : std::min (low[axis], mesh.positions[i]);
+	    high[axis] = first ? mesh.positions[i] : std::max (high[axis], mesh.positions[i]);
+	    first = first && axis != 2;
+	}
+    }
+
+    const auto count = [this] (const char* name, size_t value) {
+	m_statistics.at (name)->setText (QLocale ().toString (static_cast<qulonglong> (value)));
+    };
+    const auto feature = [this] (const char* name, bool on) { m_statistics.at (name)->setText (on ? "Yes" : "No"); };
+    const auto simulated = std::count_if (m_constraints.begin (), m_constraints.end (), [] (const auto& entry) {
+	return entry.second.value ("se", json ()) == json (true) || entry.second.value ("re", json ()) == json (true);
+    });
+    const json stored = editor ();
+    const json machines = stored.value ("animationstatemachines", json::array ());
+
+    m_statistics.at ("Model file")->setText (QString::fromStdString (m_input.path));
+    count ("Mesh parts", m_input.meshes.size ());
+    count ("Vertices", vertices);
+    count ("Triangles", triangles);
+    count ("Materials", materials.size ());
+    count ("Opaque passes", m_input.meshes.size () - std::min (m_input.meshes.size (), m_input.transparentPasses));
+    count ("Transparent passes", m_input.transparentPasses);
+    m_statistics.at ("Dimensions")
+	->setText (QString ("%1 \u00d7 %2 \u00d7 %3")
+		       .arg (static_cast<double> (high[0] - low[0]), 0, 'f', 2)
+		       .arg (static_cast<double> (high[1] - low[1]), 0, 'f', 2)
+		       .arg (static_cast<double> (high[2] - low[2]), 0, 'f', 2));
+    count ("Bones", m_input.bones.size ());
+    count ("Physics bones", static_cast<size_t> (simulated));
+    count ("Animations", m_input.animations.size ());
+    count ("Morph targets", morphs);
+    count ("Attachments", m_attachments.size ());
+    count ("Events", m_events.size ());
+    count ("State Machines", machines.is_array () ? machines.size () : 0);
+    feature ("Skinning", skinned);
+    feature ("Normals", normals);
+    feature ("Tangent space", tangents);
+    feature ("Vertex colors", vertexColors ());
+    feature ("Animated hierarchy", !skinned && !m_input.animations.empty ());
+    feature ("Separated TRS", separatedTrs ());
+}
+
+QString ModelEditorDialog::statistic (const char* name) const { return m_statistics.at (name)->text (); }
+
+void ModelEditorDialog::setDebug (const char* name, bool on) { findChild<QCheckBox*> (name)->setChecked (on); }
 
 void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
     auto* page = new QWidget;
@@ -1213,27 +2076,7 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 	}
     });
     left->addWidget (add);
-    left->addWidget (new QLabel ("FBX files"));
-    m_fileList = new QListWidget;
-
-    left->addWidget (m_fileList);
-
-    auto* addFile = new QPushButton ("Add FBX File");
-    auto* removeFile = new QPushButton ("Remove");
-
-    connect (addFile, &QPushButton::clicked, this, [this] {
-	addFbxFile (m_input.addFbx ? m_input.addFbx () : std::string ());
-    });
-    connect (removeFile, &QPushButton::clicked, this, [this] {
-	const int at = m_fileList->currentRow ();
-
-	if (at >= 0) {
-	    m_files.erase (m_files.begin () + at);
-	    reloadAnimations ();
-	}
-    });
-    left->addWidget (addFile);
-    left->addWidget (removeFile);
+    add->setEnabled (!m_input.embedded);
     row->addLayout (left);
 
     right->addWidget (new QLabel ("Clips"));
@@ -1248,6 +2091,7 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 	if (at >= 0) {
 	    m_clips.erase (m_clips.begin () + at);
 	    refreshClips ();
+	    m_clipList->setCurrentRow (std::min (at, m_clipList->count () - 1));
 	}
     });
     right->addWidget (removeClip);
@@ -1267,8 +2111,8 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 	m_clipRoot->addItem (QString::fromStdString (bone), QString::fromStdString (bone));
     }
 
-    for (QSpinBox* spin : { m_clipStart, m_clipEnd, m_clipOffset }) {
-	spin->setRange (0, 1000000);
+    for (const Clip& clip : m_clips) {
+	addUnknownBone (m_clipRoot, clip.rootMotion);
     }
 
     form->addRow ("Name", m_clipName);
@@ -1283,6 +2127,12 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
     for (size_t axis = 0; axis < 6; axis++) {
 	m_clipAxes[axis] = new QCheckBox;
 	form->addRow (axisNames[axis], m_clipAxes[axis]);
+
+	if (axis == 3 || axis == 5) {
+	    m_clipAxes[axis]->setToolTip (
+		"Wallpaper Engine 2.9 refuses a model with X or Z root rotation; only untick it here."
+	    );
+	}
     }
 
     right->addLayout (form);
@@ -1296,30 +2146,28 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 	}
 
 	Clip& clip = m_clips[static_cast<size_t> (at)];
-	const int length = lengthOf (clip.animation);
 
 	clip.name = m_clipName->text ().toStdString ();
-	clip.start = std::min (m_clipStart->value (), length);
-	clip.end = std::min (m_clipEnd->value (), length);
+	clip.start = m_clipStart->value ();
+	clip.end = m_clipEnd->value ();
 	clip.frameOffset = m_clipOffset->value ();
 	clip.matchLoop = m_clipLoop->isChecked ();
 	clip.rootMotion = m_clipRoot->currentData ().toString ().toStdString ();
-	clip.motionFlags = 0;
 
 	for (size_t axis = 0; axis < 6; axis++) {
-	    if (m_clipAxes[axis]->isChecked ()) {
-		clip.motionFlags |= 0x800u << axis;
-	    }
+	    const uint32_t flag = 0x800u << axis;
+
+	    clip.motionFlags = m_clipAxes[axis]->isChecked () ? clip.motionFlags | flag : clip.motionFlags & ~flag;
 	}
 
-	for (QCheckBox* box : m_clipAxes) {
-	    box->setEnabled (!clip.rootMotion.empty ());
+	for (size_t axis = 0; axis < 6; axis++) {
+	    m_clipAxes[axis]->setEnabled (clipAxisUsable (clip.rootMotion, clip.motionFlags, axis));
 	}
 
 	m_clipList->item (at)->setText (QString::fromStdString (clip.name));
 
 	if (m_view != nullptr) {
-	    showPreview (clip.animation, clip.start, clip.end);
+	    showPreview (clip.animation, clip.start, clip.end, clip.id);
 	}
     };
 
@@ -1347,6 +2195,13 @@ void ModelEditorDialog::buildAnimationTab (QTabWidget* tabs) {
 void ModelEditorDialog::addFbxFile (const std::string& file) {
     if (!file.empty () && std::find (m_files.begin (), m_files.end (), file) == m_files.end ()) {
 	m_files.push_back (file);
+	reloadAnimations ();
+    }
+}
+
+void ModelEditorDialog::removeFbxFile (int row) {
+    if (row >= 0 && static_cast<size_t> (row) < m_files.size ()) {
+	m_files.erase (m_files.begin () + row);
 	reloadAnimations ();
     }
 }
@@ -1405,6 +2260,8 @@ void ModelEditorDialog::reloadAnimations () {
 	return;
     }
 
+    keepAnimationIds (animations);
+
     const int row = m_animationList->currentRow ();
     const std::string selected
 	= row >= 0 && static_cast<size_t> (row) < m_input.animations.size () ? m_input.animations[row].name : "";
@@ -1429,7 +2286,7 @@ void ModelEditorDialog::reloadAnimations () {
     refreshClips ();
     refreshEvents ();
 
-    // the clip ids can move with the files: the solve of the old list would pose another clip
+    // the ids of animations with the same name can move with the files: the old solve would pose another clip
     m_solved.clear ();
     m_solvedFor.reset ();
     solveIk ();
@@ -1471,21 +2328,25 @@ void ModelEditorDialog::showClip () {
 	const int length = lengthOf (clip.animation);
 
 	if (m_view != nullptr) {
-	    showPreview (clip.animation, clip.start, clip.end);
+	    showPreview (clip.animation, clip.start, clip.end, clip.id);
 	}
 
 	m_clipName->setText (QString::fromStdString (clip.name));
-	m_clipStart->setMaximum (length);
-	m_clipEnd->setMaximum (length);
-	m_clipStart->setValue (clip.start);
-	m_clipEnd->setValue (clip.end);
-	m_clipOffset->setValue (clip.frameOffset);
+
+	// a clip of an animation that is not loaded, or one outside its animation, keeps its frames
+	for (const auto& [spin, value, most] :
+	     { std::tuple { m_clipStart, clip.start, length }, std::tuple { m_clipEnd, clip.end, length },
+	       std::tuple { m_clipOffset, clip.frameOffset, 1000000 } }) {
+	    spin->setRange (std::min (0, value), std::max (most, value));
+	    spin->setValue (value);
+	}
+
 	m_clipLoop->setChecked (clip.matchLoop);
 	m_clipRoot->setCurrentIndex (std::max (0, m_clipRoot->findData (QString::fromStdString (clip.rootMotion))));
 
 	for (size_t axis = 0; axis < 6; axis++) {
 	    m_clipAxes[axis]->setChecked ((clip.motionFlags & (0x800u << axis)) != 0);
-	    m_clipAxes[axis]->setEnabled (!clip.rootMotion.empty ());
+	    m_clipAxes[axis]->setEnabled (clipAxisUsable (clip.rootMotion, clip.motionFlags, axis));
 	}
     }
 
@@ -1540,6 +2401,7 @@ void ModelEditorDialog::buildAttachmentTab (QTabWidget* tabs) {
 	if (at >= 0) {
 	    m_attachments.erase (m_attachments.begin () + at);
 	    refreshAttachments ();
+	    m_attachmentList->setCurrentRow (std::min (at, m_attachmentList->count () - 1));
 	}
     });
     left->addWidget (add);
@@ -1551,6 +2413,10 @@ void ModelEditorDialog::buildAttachmentTab (QTabWidget* tabs) {
 
     for (const std::string& bone : m_input.bones) {
 	m_attachmentBone->addItem (QString::fromStdString (bone));
+    }
+
+    for (const Attachment& attachment : m_attachments) {
+	addUnknownBone (m_attachmentBone, attachment.bone);
     }
 
     right->addRow ("Name", m_attachmentName);
@@ -1587,8 +2453,8 @@ void ModelEditorDialog::buildAttachmentTab (QTabWidget* tabs) {
 	attachment.bone = m_attachmentBone->currentText ().toStdString ();
 
 	for (size_t axis = 0; axis < 3; axis++) {
-	    attachment.origin[axis] = m_attachmentOrigin[axis]->value ();
-	    attachment.angles[axis] = m_attachmentAngles[axis]->value ();
+	    attachment.origin[axis] = enteredNumber (m_attachmentOrigin[axis], attachment.origin[axis]);
+	    attachment.angles[axis] = enteredNumber (m_attachmentAngles[axis], attachment.angles[axis]);
 	}
 
 	m_attachmentList->item (at)->setText (QString::fromStdString (attachment.name));
@@ -1671,6 +2537,7 @@ void ModelEditorDialog::buildEventTab (QTabWidget* tabs) {
 
     left->addWidget (new QLabel ("Animations"));
     m_targetList = new QListWidget;
+    m_targetList->setObjectName ("eventTargets");
     left->addWidget (m_targetList);
 
     auto* add = new QPushButton ("Add Event");
@@ -1683,6 +2550,7 @@ void ModelEditorDialog::buildEventTab (QTabWidget* tabs) {
 	    addEvent (static_cast<size_t> (at), "Event", 0);
 	}
     });
+    add->setEnabled (!m_input.embedded);
     left->addWidget (add);
     row->addLayout (left, 1);
 
@@ -1693,60 +2561,61 @@ void ModelEditorDialog::buildEventTab (QTabWidget* tabs) {
     auto* remove = new QPushButton ("Remove");
 
     connect (remove, &QPushButton::clicked, this, [this] {
-	const int at = m_eventList->currentRow ();
-	const auto list = targets ();
-	const int target = m_targetList->currentRow ();
-	int seen = 0;
+	const EventRow* event = selectedEvent ();
 
-	if (at < 0 || target < 0 || static_cast<size_t> (target) >= list.size ()) {
+	if (event == nullptr) {
 	    return;
 	}
 
-	for (size_t index = 0; index < m_events.size (); index++) {
-	    if (m_events[index].clip == list[static_cast<size_t> (target)].first && seen++ == at) {
-		m_events.erase (m_events.begin () + static_cast<std::ptrdiff_t> (index));
+	const int at = m_eventList->currentRow ();
 
-		break;
-	    }
-	}
-
+	m_events.erase (m_events.begin () + (event - m_events.data ()));
 	refreshEvents ();
+	m_eventList->setCurrentRow (std::min (at, m_eventList->count () - 1));
     });
+    remove->setEnabled (!m_input.embedded);
     middle->addWidget (remove);
     row->addLayout (middle, 1);
 
     m_eventName = new QLineEdit;
     m_eventFrame = intSpin (-1000000, 1000000);
+    m_eventType = new QComboBox;
+    m_eventType->addItems ({ "Script event", "Synchronization marker" });
+    right->addRow ("Type", m_eventType);
     right->addRow ("Name", m_eventName);
     right->addRow ("Frame", m_eventFrame);
     row->addLayout (right, 2);
 
     const auto changed = [this] {
-	const int at = m_filling ? -1 : m_eventList->currentRow ();
-	const auto list = targets ();
-	const int target = m_targetList->currentRow ();
-	int seen = 0;
+	EventRow* event = m_filling ? nullptr : selectedEvent ();
 
-	if (at < 0 || target < 0 || static_cast<size_t> (target) >= list.size ()) {
+	if (event == nullptr) {
 	    return;
 	}
 
-	for (EventRow& event : m_events) {
-	    if (event.clip == list[static_cast<size_t> (target)].first && seen++ == at) {
-		event.name = m_eventName->text ().toStdString ();
-		event.frame = m_eventFrame->value ();
-		m_eventList->item (at)->setText (QString::fromStdString (event.name));
+	event->name = m_eventName->text ().toStdString ();
+	event->frame = m_eventFrame->value ();
 
-		break;
-	    }
+	if (m_eventType->currentIndex () == 1) {
+	    event->extra["type"] = 1;
+	} else if (event->extra.contains ("type")) {
+	    event->extra["type"] = 0;
 	}
+
+	m_eventList->currentItem ()->setText (QString::fromStdString (event->name));
+	showEventMarks ();
     };
 
     connect (m_eventName, &QLineEdit::textEdited, this, changed);
     connect (m_eventFrame, &QSpinBox::valueChanged, this, changed);
+    connect (m_eventType, &QComboBox::currentIndexChanged, this, changed);
     connect (m_targetList, &QListWidget::currentRowChanged, this, [this] {
 	if (!m_filling) {
 	    refreshEvents ();
+
+	    if (const auto list = targets (); m_targetList->currentRow () >= 0) {
+		previewTarget (list[static_cast<size_t> (m_targetList->currentRow ())].first);
+	    }
 	}
     });
     connect (m_eventList, &QListWidget::currentRowChanged, this, [this] {
@@ -1758,20 +2627,29 @@ void ModelEditorDialog::buildEventTab (QTabWidget* tabs) {
 }
 
 void ModelEditorDialog::refreshEvents () {
-    const int keep = m_targetList->currentRow ();
+    const auto list = targets ();
+    const QListWidgetItem* shown = m_targetList->currentItem ();
+    const uint32_t kept = shown != nullptr ? shown->data (Qt::UserRole).toUInt () : 0;
 
     m_filling = true;
     m_targetList->clear ();
 
-    for (const auto& [id, name] : targets ()) {
-	(void)id;
-	m_targetList->addItem (QString::fromStdString (name));
+    for (const auto& [id, name] : list) {
+	auto* row = new QListWidgetItem (QString::fromStdString (name), m_targetList);
+
+	row->setData (Qt::UserRole, id);
+
+	if (id == kept) {
+	    m_targetList->setCurrentItem (row);
+	}
     }
 
-    m_targetList->setCurrentRow (keep >= 0 ? keep : 0);
+    if (m_targetList->currentRow () < 0) {
+	m_targetList->setCurrentRow (0);
+    }
+
     m_eventList->clear ();
 
-    const auto list = targets ();
     const int target = m_targetList->currentRow ();
 
     if (target >= 0 && static_cast<size_t> (target) < list.size ()) {
@@ -1789,27 +2667,38 @@ void ModelEditorDialog::refreshEvents () {
     }
 
     showSelectedEvent ();
+    showEventMarks ();
+}
+
+ModelEditorDialog::EventRow* ModelEditorDialog::selectedEvent () {
+    const auto list = targets ();
+    const int target = m_targetList->currentRow ();
+    int left = m_eventList->currentRow ();
+
+    if (left < 0 || target < 0 || static_cast<size_t> (target) >= list.size ()) {
+	return nullptr;
+    }
+
+    for (EventRow& event : m_events) {
+	if (event.clip == list[static_cast<size_t> (target)].first && left-- == 0) {
+	    return &event;
+	}
+    }
+
+    return nullptr;
 }
 
 void ModelEditorDialog::showSelectedEvent () {
-    const int at = m_eventList->currentRow ();
-    const auto list = targets ();
-    const int target = m_targetList->currentRow ();
-    int seen = 0;
-
     m_filling = true;
-    m_eventName->setEnabled (at >= 0);
-    m_eventFrame->setEnabled (at >= 0);
 
-    if (at >= 0 && target >= 0 && static_cast<size_t> (target) < list.size ()) {
-	for (const EventRow& event : m_events) {
-	    if (event.clip == list[static_cast<size_t> (target)].first && seen++ == at) {
-		m_eventName->setText (QString::fromStdString (event.name));
-		m_eventFrame->setValue (event.frame);
+    for (QWidget* field : std::initializer_list<QWidget*> { m_eventName, m_eventFrame, m_eventType }) {
+	field->setEnabled (m_eventList->currentRow () >= 0 && !m_input.embedded);
+    }
 
-		break;
-	    }
-	}
+    if (const EventRow* event = selectedEvent ()) {
+	m_eventName->setText (QString::fromStdString (event->name));
+	m_eventFrame->setValue (event->frame);
+	m_eventType->setCurrentIndex (event->extra.value ("type", json ()) == json (1) ? 1 : 0);
     }
 
     m_filling = false;
@@ -1828,8 +2717,8 @@ void ModelEditorDialog::addEvent (size_t target, const std::string& name, int fr
     event.frame = frame;
     event.clip = list[target].first;
     m_events.push_back (std::move (event));
-    m_targetList->setCurrentRow (static_cast<int> (target));
     refreshEvents ();
+    m_targetList->setCurrentRow (static_cast<int> (target));
 }
 
 void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
@@ -1912,7 +2801,13 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
 	if (field.kind == 0) {
 	    auto* box = new QCheckBox;
 
-	    connect (box, &QCheckBox::toggled, this, [update, key] (bool on) { update (key, on); });
+	    connect (box, &QCheckBox::toggled, this, [this, update, key] (bool on) {
+		update (key, on);
+
+		if (!m_filling) {
+		    showConstraint ();
+		}
+	    });
 	    widget = box;
 	} else if (field.kind == 1) {
 	    auto* box = doubleSpin (-1000000.0, 1000000.0, 2);
@@ -1932,8 +2827,16 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
 	    }
 
 	    for (QDoubleSpinBox* spin : spins) {
-		connect (spin, &QDoubleSpinBox::valueChanged, this, [update, key, spins] {
-		    update (key, textOf ({ spins[0]->value (), spins[1]->value (), spins[2]->value () }));
+		connect (spin, &QDoubleSpinBox::valueChanged, this, [this, key, spins] {
+		    if (json* settings = selectedSettings ()) {
+			auto words = wordsOf (settings->value (key, json ()));
+
+			for (size_t axis = 0; axis < 3; axis++) {
+			    words[axis] = enteredNumber (spins[axis], words[axis]);
+			}
+
+			(*settings)[key] = textOf (words);
+		    }
 		});
 	    }
 
@@ -1953,6 +2856,7 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
 	m_advanced.push_back (widget);
     }
 
+    buildTipBox (form);
     buildIkBox (form);
     connect (m_mode, &QComboBox::currentIndexChanged, this, [this, update] (int mode) {
 	for (int i = 1; i < static_cast<int> (MODE_KEYS.size ()); i++) {
@@ -1965,7 +2869,10 @@ void ModelEditorDialog::buildConstraintTab (QTabWidget* tabs) {
     });
     connect (m_layout, &QComboBox::currentIndexChanged, this, [this, update] {
 	update ("layout", m_layout->currentData ().toString ().toStdString ());
-	showConstraint ();
+
+	if (!m_filling) {
+	    showConstraint ();
+	}
     });
     connect (m_preset, &QComboBox::currentIndexChanged, this, [this] {
 	const int at = m_filling ? -1 : m_boneList->currentRow ();
@@ -2077,6 +2984,7 @@ void ModelEditorDialog::buildLayerTab (QTabWidget* tabs) {
 
     m_layerName = new QLineEdit;
     m_layerAnimation = new QComboBox;
+    m_layerTarget = new QComboBox;
     m_layerRate = doubleSpin (-100.0, 100.0, 2);
     m_layerRate->setSingleStep (0.1);
     m_layerBlend = doubleSpin (0.0, 1.0, 2);
@@ -2086,10 +2994,16 @@ void ModelEditorDialog::buildLayerTab (QTabWidget* tabs) {
     m_layerAdditive->setToolTip ("Adds the clip's difference from the rest pose to the layers below");
     form->addRow ("Name", m_layerName);
     form->addRow ("Animation", m_layerAnimation);
+    form->addRow ("Target", m_layerTarget);
     form->addRow ("Rate", m_layerRate);
     form->addRow ("Blend", m_layerBlend);
     form->addRow ("Visible", m_layerVisible);
     form->addRow ("Additive", m_layerAdditive);
+    m_layerParameters = new QWidget;
+    m_layerParameters->setObjectName ("layerParameters");
+    new QFormLayout (m_layerParameters);
+    m_layerParameters->layout ()->setContentsMargins (0, 0, 0, 0);
+    form->addRow (m_layerParameters);
 
     auto* holder = new QWidget;
 
@@ -2137,10 +3051,46 @@ void ModelEditorDialog::buildLayerTab (QTabWidget* tabs) {
 	    m_transitionList->item (at)->setText (text);
 	}
     });
+    // a layer plays one of: an animation or clip (`animation`), a blend animation (`blendanimation`, its parameters at
+    // their defaults) or a state machine from one of its targets (`statemachine` and `target`)
     connect (m_layerAnimation, &QComboBox::activated, this, [this] {
+	const int at = selectedLayer ();
+	const QString choice = m_layerAnimation->currentData ().toString ();
+
+	// the same one again keeps its target and parameters
+	if (at < 0 || choice == layerChoice (static_cast<size_t> (at))) {
+	    return;
+	}
+
+	const auto id = choice.mid (2).toULongLong ();
+	json& layer = m_layers[static_cast<size_t> (at)];
+
+	layer.erase ("animation");
+	layer.erase ("blendanimation");
+	layer.erase ("statemachine");
+	layer.erase ("target");
+	layer.erase ("parameters");
+
+	if (choice.startsWith ("b:")) {
+	    layer["blendanimation"] = id;
+	    layer["parameters"] = json::array ();
+	} else if (choice.startsWith ("m:")) {
+	    layer["statemachine"] = id;
+
+	    for (const json& machine : m_graph->machines ()) {
+		if (idText (machine.value ("id", json ())) == choice.mid (2)) {
+		    layer["target"] = idText (machine.value ("defaulttarget", json ())).toULongLong ();
+		}
+	    }
+	} else {
+	    layer["animation"] = id;
+	}
+
+	showLayer ();
+    });
+    connect (m_layerTarget, &QComboBox::activated, this, [this] {
 	if (const int at = selectedLayer (); at >= 0) {
-	    setLayerValue (static_cast<size_t> (at), "animation", m_layerAnimation->currentData ().toUInt ());
-	    showLayer ();
+	    m_layers[static_cast<size_t> (at)]["target"] = m_layerTarget->currentData ().toString ().toULongLong ();
 	}
     });
     connect (m_layerRate, &QDoubleSpinBox::valueChanged, this, layerSetter ("rate"));
@@ -2245,6 +3195,18 @@ double ModelEditorDialog::layerNumber (size_t layer, const char* key, double fal
     return numberOf (layerValue (layer, key, fallback), fallback);
 }
 
+QString ModelEditorDialog::layerChoice (size_t index) const {
+    const json& layer = m_layers[index];
+
+    if (layer.contains ("blendanimation")) {
+	return "b:" + idText (layer["blendanimation"]);
+    }
+
+    return layer.contains ("statemachine")
+	? "m:" + idText (layer["statemachine"])
+	: QString ("a:%1").arg (static_cast<uint32_t> (layerNumber (index, "animation", 0.0)));
+}
+
 void ModelEditorDialog::refreshLayers () {
     if (m_layerList == nullptr) {
 	return;
@@ -2272,6 +3234,79 @@ void ModelEditorDialog::refreshLayers () {
     showLayer ();
 }
 
+void ModelEditorDialog::showLayerParameters (size_t index) {
+    const json layer = m_layers[index];
+    const auto text = [] (const json& value) { return value.is_string () ? value.get<std::string> () : value.dump (); };
+    std::set<std::string> blends, used;
+
+    if (layer.contains ("blendanimation")) {
+	blends.insert (text (layer["blendanimation"]));
+    } else if (layer.contains ("statemachine")) {
+	for (const json& machine : m_graph->machines ()) {
+	    if (text (machine.value ("id", json ())) != text (layer["statemachine"])) {
+		continue;
+	    }
+
+	    for (const json& state : listField (machine, "states")) {
+		if ((WallpaperEngine::Editor::intField (state, "flags") & 2) != 0) {
+		    blends.insert (text (state.value ("source", json ())));
+		}
+	    }
+	}
+    }
+
+    for (const json& blend : m_graph->blends ()) {
+	for (const json& id : blends.contains (text (blend.value ("id", json ())))
+		 ? blend.value ("parameters", json::array ())
+		 : json::array ()) {
+	    used.insert (text (id));
+	}
+    }
+
+    for (const json& parameter : m_graph->parameters ()) {
+	const std::string id = text (parameter.value ("id", json ()));
+
+	if (!used.contains (id)) {
+	    continue;
+	}
+
+	auto* value = doubleSpin (
+	    WallpaperEngine::Editor::numberField<double> (parameter, "minimum", 0.0),
+	    WallpaperEngine::Editor::numberField<double> (parameter, "maximum", 1.0), 3
+	);
+
+	value->setObjectName ("parameter-" + QString::fromStdString (id));
+	value->setSingleStep ((value->maximum () - value->minimum ()) / 20.0);
+	value->setValue (WallpaperEngine::Editor::numberField<double> (parameter, "default", 0.0));
+
+	for (const json& set : layer.value ("parameters", json::array ())) {
+	    if (set.is_object () && text (set.value ("id", json ())) == id
+		&& set.value ("value", json ()).is_number ()) {
+		value->setValue (set["value"].get<double> ());
+	    }
+	}
+
+	static_cast<QFormLayout*> (m_layerParameters->layout ())->addRow (nameText (parameter), value);
+	connect (value, &QDoubleSpinBox::valueChanged, this, [this, index, id, text] (double now) {
+	    json& values = m_layers[index]["parameters"];
+
+	    if (!values.is_array ()) {
+		values = json::array ();
+	    }
+
+	    const auto known = std::ranges::find_if (values, [&] (const json& entry) {
+		return entry.is_object () && text (entry.value ("id", json ())) == id;
+	    });
+
+	    if (known != values.end ()) {
+		(*known)["value"] = now;
+	    } else {
+		values.push_back ({ { "id", QString::fromStdString (id).toULongLong () }, { "value", now } });
+	    }
+	});
+    }
+}
+
 void ModelEditorDialog::showLayer () {
     const int at = m_layerList->currentRow ();
     const bool any = at >= 0;
@@ -2284,23 +3319,63 @@ void ModelEditorDialog::showLayer () {
     }
 
     m_layerAnimation->clear ();
+    m_layerTarget->clear ();
+    m_layerTarget->setEnabled (false);
+
+    for (auto* rows = static_cast<QFormLayout*> (m_layerParameters->layout ()); rows->rowCount () > 0;) {
+	rows->removeRow (0);
+    }
 
     for (const auto& [id, label] : targets ()) {
-	m_layerAnimation->addItem (QString::fromStdString (label), id);
+	m_layerAnimation->addItem (QString::fromStdString (label), QString ("a:%1").arg (id));
+    }
+
+    if (m_graph != nullptr) {
+	for (const json& blend : m_graph->blends ()) {
+	    m_layerAnimation->addItem (
+		QString ("Blend animation: %1").arg (nameText (blend)), "b:" + idText (blend.value ("id", json ()))
+	    );
+	}
+
+	for (const json& machine : m_graph->machines ()) {
+	    m_layerAnimation->addItem (
+		QString ("State machine: %1").arg (nameText (machine)), "m:" + idText (machine.value ("id", json ()))
+	    );
+	}
     }
 
     if (any) {
 	const auto index = static_cast<size_t> (at);
+	const json& layer = m_layers[index];
 	const auto id = static_cast<uint32_t> (layerNumber (index, "animation", 0.0));
+	const QString choice = layerChoice (index);
 
-	if (m_layerAnimation->findData (id) < 0) {
-	    m_layerAnimation->addItem (QString ("Clip %1 (not in the model)").arg (id), id);
+	if (choice.startsWith ("m:")) {
+	    for (const json& machine : m_graph != nullptr ? m_graph->machines () : json::array ()) {
+		if ("m:" + idText (machine.value ("id", json ())) != choice) {
+		    continue;
+		}
+
+		for (const json& target : listField (machine, "targets")) {
+		    m_layerTarget->addItem (nameText (target), idText (target.value ("id", json ())));
+		}
+	    }
+
+	    m_layerTarget->setEnabled (true);
+	    m_layerTarget->setCurrentIndex (
+		std::max (0, m_layerTarget->findData (idText (layer.value ("target", json ()))))
+	    );
+	}
+
+	if (m_layerAnimation->findData (choice) < 0) {
+	    m_layerAnimation->addItem (QString ("%1 (not in the model)").arg (choice.mid (2)), choice);
 	}
 
 	const json name = layerValue (index, "name", "");
 
 	m_layerName->setText (name.is_string () ? QString::fromStdString (name.get<std::string> ()) : QString ());
-	m_layerAnimation->setCurrentIndex (m_layerAnimation->findData (id));
+	m_layerAnimation->setCurrentIndex (m_layerAnimation->findData (choice));
+	showLayerParameters (index);
 	m_layerRate->setValue (layerNumber (index, "rate", 1.0));
 	m_layerBlend->setValue (layerNumber (index, "blend", 1.0));
 	m_layerVisible->setChecked (layerValue (index, "visible", true) != false);
@@ -2308,17 +3383,7 @@ void ModelEditorDialog::showLayer () {
 
 	m_transitionList->setCurrentRow (at);
 
-	for (const Animation& entry : m_input.animations) {
-	    if (entry.id == id) {
-		showPreview (entry.name, 0, entry.length);
-	    }
-	}
-
-	for (const Clip& clip : m_clips) {
-	    if (clip.id == id) {
-		showPreview (clip.animation, clip.start, clip.end);
-	    }
-	}
+	previewTarget (id);
     } else {
 	m_layerName->clear ();
     }
@@ -2385,6 +3450,16 @@ void ModelEditorDialog::applyPreset (const std::string& bone) {
 
     made["layout"] = settings.value ("layout", std::string ("simple"));
     made["preset"] = preset;
+
+    // no preset has these two, they stay as they were set
+    if (settings.contains ("tipposition")) {
+	made["tipposition"] = settings["tipposition"];
+    }
+
+    if (settings.contains ("lweiktarget") && boolField (made, "ik")) {
+	made["lweiktarget"] = settings["lweiktarget"];
+    }
+
     settings = made;
 }
 
@@ -2460,7 +3535,167 @@ void ModelEditorDialog::showConstraint () {
 	}
     }
 
+    showTip (config, advanced);
     m_filling = false;
+}
+
+// where the tip of a simulated bone is, in the bone's own space. Without it the compiler takes one from the skin and
+// the children, or Tip size along Tip forward angle, which the original hides once the position is there
+void ModelEditorDialog::buildTipBox (QFormLayout* form) {
+    m_tipBox = new QWidget;
+    m_tipFields = new QWidget;
+    m_tipEdit = new QPushButton ("Edit tip position");
+    m_tipInvalid = new QLabel ("Enter a tip position that is not zero, the automatic one is used until then.");
+    m_tipInvalid->setWordWrap (true);
+    m_tipInvalid->setStyleSheet (QString ("color: %1;").arg (Colours::danger.name ()));
+
+    auto* column = new QVBoxLayout (m_tipBox);
+    auto* row = new QHBoxLayout (m_tipFields);
+    auto* reset = new QPushButton ("Reset to automatic");
+
+    column->setContentsMargins (0, 0, 0, 0);
+    row->setContentsMargins (0, 0, 0, 0);
+
+    for (QDoubleSpinBox*& spin : m_tip) {
+	spin = doubleSpin (-1000000.0, 1000000.0, 4);
+	row->addWidget (spin);
+    }
+
+    column->addWidget (m_tipEdit);
+    column->addWidget (m_tipFields);
+    column->addWidget (reset);
+    column->addWidget (m_tipInvalid);
+    form->addRow ("Tip position (bone-local)", m_tipBox);
+
+    for (QDoubleSpinBox* spin : m_tip) {
+	connect (spin, &QDoubleSpinBox::valueChanged, this, [this] {
+	    json* settings = m_filling ? nullptr : selectedSettings ();
+
+	    if (settings != nullptr) {
+		auto tip = wordsOf (settings->value ("tipposition", json ()));
+
+		for (size_t axis = 0; axis < 3; axis++) {
+		    tip[axis] = enteredNumber (m_tip[axis], tip[axis]);
+		}
+
+		(*settings)["tipposition"] = textOf (tip);
+		showConstraint ();
+	    }
+	});
+    }
+
+    connect (m_tipEdit, &QPushButton::clicked, this, [this] { setTip (m_boneList->currentRow (), true); });
+    connect (reset, &QPushButton::clicked, this, [this] { setTip (m_boneList->currentRow (), false); });
+}
+
+void ModelEditorDialog::setTip (int bone, bool given) {
+    m_boneList->setCurrentRow (bone);
+
+    json* settings = selectedSettings ();
+
+    if (settings == nullptr) {
+	return;
+    }
+
+    if (given) {
+	(*settings)["tipposition"] = textOf (automaticTip (static_cast<size_t> (bone)));
+    } else {
+	settings->erase ("tipposition");
+	(*settings)["s"] = 0;
+	(*settings)["a"] = "1 0 0";
+    }
+
+    showConstraint ();
+}
+
+void ModelEditorDialog::showTip (const json& config, bool advanced) {
+    const bool simulated = advanced && (boolField (config, "se") || boolField (config, "re"));
+    const bool given = hasString (config, "tipposition");
+    const auto words = wordsOf (given ? config["tipposition"] : json ());
+
+    m_tipBox->setVisible (simulated);
+    m_constraintForm->labelForField (m_tipBox)->setVisible (simulated);
+    m_tipEdit->setVisible (!given);
+    m_tipFields->setVisible (given);
+    m_tipInvalid->setVisible (given && words == std::array<double, 3> {});
+
+    for (size_t axis = 0; axis < 3; axis++) {
+	showNumber (m_tip[axis], words[axis]);
+    }
+
+    showPhysics (config, simulated, given);
+    showTipHandle ();
+}
+
+// the fields that mean something in this mode, as the original's template shows them
+void ModelEditorDialog::showPhysics (const json& config, bool simulated, bool tipGiven) {
+    const bool spring = boolField (config, "se");
+    const auto needs = [&] (const std::string& key) {
+	if (key == "rs" || key == "ts") {
+	    return spring && boolField (config, key == "rs" ? "r" : "t");
+	}
+
+	if (key == "s" || key == "a") {
+	    return !tipGiven;
+	}
+
+	if (key == "m" || key == "gd") {
+	    return boolField (config, "ge");
+	}
+
+	if (key == "lamin" || key == "lamax") {
+	    return boolField (config, "la");
+	}
+
+	if (key == "ltmax") {
+	    return boolField (config, "lt");
+	}
+
+	if (key == "r" || key == "t" || key == "ge" || key == "la" || key == "lt") {
+	    return true;
+	}
+
+	return boolField (config, key[0] == 'r' ? "r" : "t");
+    };
+
+    for (const Field& field : physicsFields) {
+	const bool shown = simulated && needs (field.key);
+
+	m_physics[field.key]->setVisible (shown);
+	m_constraintForm->labelForField (m_physics[field.key])->setVisible (shown);
+    }
+}
+
+// the middle of the bone's children, for a bone at the end of a chain as far ahead as it is from its parent
+std::array<double, 3> ModelEditorDialog::automaticTip (size_t bone) const {
+    const auto matrixOf = [this] (size_t at) { return glm::make_mat4 (m_input.bindPose[at].data ()); };
+    glm::vec3 sum (0.0f);
+    int children = 0;
+
+    if (bone >= m_input.bindPose.size () || bone >= m_input.parents.size ()) {
+	return { 1.0, 0.0, 0.0 };
+    }
+
+    const glm::mat4 inverse = glm::inverse (matrixOf (bone));
+
+    for (size_t i = 0; i < m_input.parents.size () && i < m_input.bindPose.size (); i++) {
+	if (m_input.parents[i] == static_cast<int> (bone)) {
+	    sum += glm::vec3 (inverse * matrixOf (i)[3]);
+	    children++;
+	}
+    }
+
+    if (children > 0 && glm::length (sum) > 0.0f) {
+	sum /= static_cast<float> (children);
+
+	return { sum.x, sum.y, sum.z };
+    }
+
+    const int parent = m_input.parents[bone];
+    const float reach
+	= parent >= 0 ? glm::length (glm::vec3 (inverse * matrixOf (static_cast<size_t> (parent))[3])) : 0.0f;
+
+    return { reach > 0.0f ? reach : 1.0, 0.0, 0.0 };
 }
 
 // the IK keys of the original's bone constraints window (puppets only there): Limb depth, Behavior, the orientation
@@ -2585,14 +3820,19 @@ void ModelEditorDialog::showIk (const json& config, ChainRole role, bool advance
 	const bool constrained = m_preset->itemData (i).toString () == "ikconstrained";
 	const bool allowed
 	    = role == ChainJoint ? (i == 0 || constrained) : (!constrained || m_preset->currentIndex () == i);
+	const bool ikHere = !m_input.embedded || !m_preset->itemData (i).toString ().startsWith ("ik");
 
-	presets->item (i)->setEnabled (allowed);
+	presets->item (i)->setEnabled (allowed && ikHere);
     }
 
     for (int i = 0; modes != nullptr && i < m_mode->count (); i++) {
+	const char* key = MODE_KEYS[static_cast<size_t> (i)];
+	const bool ikHere = !m_input.embedded || key == nullptr || !std::string_view (key).starts_with ("ik");
+
 	modes->item (i)->setEnabled (
-	    role == ChainJoint ? (i == 0 || i == CONSTRAINED_MODE)
-			       : (i != CONSTRAINED_MODE || m_mode->currentIndex () == i)
+	    ikHere
+	    && (role == ChainJoint ? (i == 0 || i == CONSTRAINED_MODE)
+				   : (i != CONSTRAINED_MODE || m_mode->currentIndex () == i))
 	);
     }
 
@@ -2635,10 +3875,6 @@ void ModelEditorDialog::setConstraint (const std::string& bone, const json& conf
 json ModelEditorDialog::editor () const {
     json out = m_other;
 
-    if (m_original != nullptr && m_original->isChecked ()) {
-	out["fixbugs"] = false;
-    }
-
     if (!m_clips.empty ()) {
 	json clips = json::array ();
 
@@ -2672,7 +3908,10 @@ json ModelEditorDialog::editor () const {
 
 	    entry["name"] = attachment.name;
 	    entry["bone"] = attachment.bone;
-	    entry["transform"] = transformText (attachment.origin, attachment.angles);
+	    const bool changed = attachment.given.empty () || attachment.origin != attachment.givenOrigin
+		|| attachment.angles != attachment.givenAngles;
+
+	    entry["transform"] = changed ? transformText (attachment.origin, attachment.angles) : attachment.given;
 	    entry["lweorigin"] = textOf (attachment.origin);
 	    entry["lweangles"] = textOf (attachment.angles);
 	    attachments.push_back (entry);
@@ -2685,15 +3924,25 @@ json ModelEditorDialog::editor () const {
 	json events = json::array ();
 
 	for (const EventRow& event : m_events) {
+	    if (event.embedded) {
+		continue;
+	    }
+
 	    json entry = event.extra;
 
 	    entry["name"] = event.name;
 	    entry["frame"] = event.frame;
-	    entry["clip"] = event.clip;
+
+	    if (!entry.contains ("animation")) {
+		entry["clip"] = event.clip;
+	    }
+
 	    events.push_back (entry);
 	}
 
-	out["events"] = events;
+	if (!events.empty ()) {
+	    out["events"] = events;
+	}
     }
 
     json constraints = json::array ();
@@ -2719,7 +3968,17 @@ json ModelEditorDialog::editor () const {
 	out["constraints"] = constraints;
     }
 
+    if (m_graph != nullptr) {
+	m_graph->store (out);
+    }
+
     return out;
+}
+
+bool ModelEditorDialog::vertexColors () const { return m_vertexColors != nullptr && m_vertexColors->isChecked (); }
+
+bool ModelEditorDialog::separatedTrs () const {
+    return m_composition != nullptr && m_composition->currentIndex () == 1;
 }
 }
 

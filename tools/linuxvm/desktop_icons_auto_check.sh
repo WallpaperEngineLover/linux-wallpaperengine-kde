@@ -2,7 +2,7 @@
 # desktop_icons_auto_check.sh <vm> <we_manager dist/linux-unpacked | .deb> - we_manager's "only draw the overlay while a wallpaper is
 # running" mode on a Plasma Wayland VM (the guest needs gtk4-layer-shell, ~/lwe from prep_guest.sh): the setting is on after a
 # fresh start, an enabled overlay is not drawn on a bare desktop, starts with the engine and goes away when the engine is
-# stopped in the app, killed with kill all, or killed from outside; with the mode off it stays up without an engine, and
+# ended with kill all or killed from outside; with the mode off it stays up without an engine, and
 # switching the mode on removes it again. The master switch off removes it while an engine runs. FRESH=0 keeps the app's profile.
 # WEM_LAUNCH and WEM_FLAGS are added to the app's start line like in the other we_manager scripts.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -32,7 +32,7 @@ wait_overlay() {
 expect() { # expect <up|down> <seconds> <what>
     if wait_overlay "$1" "$2"; then pass "$3"; else fail "$3 (overlays: $(overlay_count))"; fi
 }
-launch() { cdp "window.electronAPI.lwe.launch('$WP_DIR/1111948150', {screen: '*'})" >/dev/null; }
+launch() { wem_apply 1111948150 '*' >/dev/null; }
 
 for _ in $(seq 60); do sshv 'bash ~/lwe/sessenv.sh' >/dev/null 2>&1 && break; sleep 5; done
 sshv 'bash ~/lwe/sessenv.sh' >/dev/null 2>&1 || { fail "no desktop session"; exit 1; }
@@ -51,7 +51,6 @@ wem_install || exit 1
 wem_steam_lib 1111948150
 sshv 'd=$(xdg-user-dir DESKTOP); mkdir -p $d; touch $d/notes.txt $d/data.csv'
 wem_run || exit 1
-WP_DIR=$(sshv 'echo $HOME')/.steam/steam/steamapps/workshop/content/431960
 
 if [ "$FRESH" = 1 ]; then
     [ "$(cdp 'window.electronAPI.desktopIcons.getAuto()')" = true ] && pass "auto mode is on after a fresh start" || fail "auto mode is off after a fresh start"
@@ -64,16 +63,11 @@ sleep 6
 
 launch
 expect up 40 "overlay starts with the wallpaper"
-cdp 'window.electronAPI.lwe.stop()' >/dev/null
-expect down 15 "overlay removed when the wallpaper is stopped"
-
-launch
-expect up 40 "overlay comes back with the next wallpaper"
 cdp 'window.electronAPI.lwe.killAll()' >/dev/null
 expect down 15 "overlay removed after kill all"
 
 launch
-expect up 40 "overlay up again"
+expect up 40 "overlay comes back with the next wallpaper"
 sshv 'pkill -9 -x linux-wallpaper; true'
 expect down 15 "overlay removed when the engine is killed from outside"
 

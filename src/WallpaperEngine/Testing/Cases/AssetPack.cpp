@@ -120,8 +120,18 @@ TEST_CASE ("shared layers are written as an asset item and read back", "[editor]
 	std::ofstream (out / "project.json") << project.dump ();
     }
 
+    const auto before = std::distance (fs::directory_iterator (out.parent_path ()), fs::directory_iterator ());
+
     REQUIRE (AssetPack::write (sceneWithTree (), request, out).ok);
     CHECK (AssetPack::read (out)->workshopId == "4242");
+
+    // a folder is no preview picture: the share fails and the earlier one stays whole
+    request.preview = scratch.root;
+    CHECK_FALSE (AssetPack::write (sceneWithTree (), request, out).ok);
+    REQUIRE (AssetPack::read (out).has_value ());
+    CHECK (AssetPack::read (out)->workshopId == "4242");
+    CHECK (fs::exists (out / "contents/particles/spark.json"));
+    CHECK (std::distance (fs::directory_iterator (out.parent_path ()), fs::directory_iterator ()) == before);
 }
 
 TEST_CASE ("an asset pack can be taken one layer at a time", "[editor]") {
@@ -152,6 +162,28 @@ TEST_CASE ("an asset pack can be taken one layer at a time", "[editor]") {
     CHECK (taken.files[0].first == "models/b.json");
 }
 
+TEST_CASE ("the layers of an asset pack keep the order they are drawn in", "[editor]") {
+    Scratch scratch;
+
+    scratch.file ("pack/project.json", R"({"category": "Asset", "file": "assets.json", "title": "T"})");
+    // a shadow is drawn before the layer it hangs on; the last three hang on each other
+    scratch.file (
+	"pack/assets.json",
+	R"({"objects": [{"id": 5, "name": "Shadow", "parent": 9}, {"id": 7, "name": "Deep", "parent": 5}, {"id": 9, "name": "Tree"},
+	{"id": 11, "parent": 12}, {"id": 12, "parent": 11}, {"id": 13, "parent": 12}]})"
+    );
+
+    const auto pack = AssetPack::read (scratch.root / "pack");
+
+    REQUIRE (pack.has_value ());
+
+    const auto taken = AssetPack::take (*pack, {});
+
+    CHECK (taken.oldIds == std::vector<int> { 5, 7, 9, 11, 12, 13 });
+    CHECK (taken.parents == std::vector<int> { 2, 0, -1, -1, -1, -1 });
+    CHECK (AssetPack::take (*pack, { 9 }).oldIds == std::vector<int> { 5, 7, 9 });
+}
+
 TEST_CASE ("only asset items are packs, and they are found in a content folder", "[editor]") {
     Scratch scratch;
 
@@ -161,6 +193,11 @@ TEST_CASE ("only asset items are packs, and they are found in a content folder",
     scratch.file ("content/3/project.json", R"({"category": "Asset", "file": "script.json", "title": "A script"})");
     scratch.file ("content/3/script.json", R"({"script": "export function update(v) { return v; }", "type": "Vec3"})");
     scratch.file ("content/4/project.json", R"({"category": "Asset", "file": "../x.json", "title": "bad"})");
+    scratch.file ("content/5/project.json", R"({"category": "Asset", "file": "assets.json", "title": "deep"})");
+    scratch.file (
+	"content/5/assets.json",
+	R"({"objects": [{"id": 1, "x": )" + std::string (100000, '[') + std::string (100000, ']') + "}]}"
+    );
 
     const auto packs = AssetPack::find ({ scratch.root / "content" });
 
@@ -222,4 +259,33 @@ TEST_CASE ("a project's script stores are kept apart and can be cleaned", "[edit
     CHECK_FALSE (ProjectStorage::hasData (a));
     CHECK (fs::exists (a / "note.txt"));
     CHECK (ProjectStorage::clean (b) == 0);
+}
+
+TEST_CASE ("a layer shared without the one it hangs on is a pack of its own", "[editor]") {
+    Scratch scratch;
+    AssetPack::Request request;
+
+    request.project = scratch.root / "project";
+    request.title = "Child";
+    request.layers = { 4, 5 };
+    request.variants = true;
+    REQUIRE (AssetPack::write (sceneWithTree (), request, scratch.root / "pack").ok);
+
+    auto pack = AssetPack::read (scratch.root / "pack");
+
+    REQUIRE (pack.has_value ());
+    REQUIRE (pack->objects.size () == 3);
+    CHECK_FALSE (pack->objects[0].contains ("parent"));
+    CHECK (pack->objects[2]["parent"] == 4);
+    CHECK (AssetPack::topLevel (*pack).size () == 2);
+
+    pack->objects[0]["parent"] = 3;
+    CHECK (AssetPack::topLevel (*pack).size () == 2);
+
+    pack->objects[0]["parent"] = 6;
+
+    const auto taken = AssetPack::take (*pack, {});
+
+    REQUIRE (taken.objects.size () == 3);
+    CHECK_FALSE (taken.objects[2]["effects"][0].contains ("id"));
 }

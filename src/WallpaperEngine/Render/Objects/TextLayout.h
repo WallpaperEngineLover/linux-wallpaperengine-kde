@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -32,6 +33,10 @@ struct TextLayoutParams {
     int maxRows = 0;
     bool ellipsis = false;
     bool blockAlign = false;
+    /** path deformation: 0 none, 1 every glyph on its own, 2 word by word */
+    int pathGroups = 0;
+    /** path deformation only: 0 bottom, 1 center, 2 top */
+    int verticalAlign = 1;
 
     bool operator== (const TextLayoutParams&) const = default;
 };
@@ -41,6 +46,14 @@ struct TextGlyphQuad {
     glm::vec4 rect;
     /** u0, v0 (top), u1, v1 (bottom) */
     glm::vec4 uv;
+    uint32_t group = 0;
+};
+
+/** glyphs that move along a path together: their horizontal extent and line */
+struct TextPathGroup {
+    float start = std::numeric_limits<float>::max ();
+    float end = -std::numeric_limits<float>::max ();
+    float lineY = 0.0f;
 };
 
 struct TextLayoutResult {
@@ -55,6 +68,16 @@ struct TextLayoutResult {
     float ascender = 0.0f;
     float descender = 0.0f;
     bool valid = false;
+
+    std::vector<TextPathGroup> pathGroups;
+    /** extent of every group together, 0 included */
+    float pathStart = 0.0f;
+    float pathEnd = 0.0f;
+    float pathLineOffset = 0.0f;
+    /** farthest glyph corner from its group's centre on the path, plus the line's distance */
+    float pathRadius = 0.0f;
+    /** the same with the distance field's margin, equal to pathRadius without one */
+    float pathFieldRadius = 0.0f;
 };
 
 struct TextFontSource {
@@ -78,6 +101,11 @@ public:
     [[nodiscard]] bool hasFont () const { return !m_faces.empty (); }
 
     TextLayoutResult layout (const std::string& utf8, const TextLayoutParams& params);
+
+    /** a path group index per character of a line: a new group starts at a cluster (or run) start that is not a
+     * mark, joiner, skin tone or tag; word by word only where whitespace begins or ends */
+    static std::vector<uint32_t>
+    pathGroupIds (const std::u32string& line, const std::vector<size_t>& clusterStarts, int mode);
 
     [[nodiscard]] int getAtlasSize () const { return m_atlas.size; }
     [[nodiscard]] int getAtlasChannels () const { return m_atlas.channels; }
@@ -164,6 +192,7 @@ private:
     struct LayoutLine {
 	std::vector<ShapedGlyph> glyphs;
 	float width;
+	std::vector<uint32_t> groups;
     };
     struct LineExtent {
 	float minX, minY, maxX, maxY;
@@ -183,6 +212,9 @@ private:
     void placeQuads (
 	const std::vector<LayoutLine>& finished, float widest, float pitch, const TextLayoutParams& params,
 	TextLayoutResult& result
+    );
+    void measurePathGroups (
+	const std::vector<LayoutLine>& finished, const TextLayoutParams& params, TextLayoutResult& result
     );
     const GlyphBox* glyphBox (size_t face, uint32_t glyph);
     AtlasGlyph* atlasGlyph (size_t face, uint32_t glyph);

@@ -1,12 +1,16 @@
 #pragma once
 
 #include <GL/glew.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace WallpaperEngine::Render::DrawStats {
 struct Totals {
@@ -28,6 +32,9 @@ struct ParticleGauge {
     uint64_t capacity = 0;
     uint64_t bytes = 0;
     double milliseconds = 0.0;
+    int layer = -1;
+    /** around the living particles in scene coordinates, low then high; what a click in the editor takes */
+    std::optional<std::array<float, 6>> box;
 };
 
 inline std::atomic<uint64_t> g_draws { 0 };
@@ -62,6 +69,19 @@ inline void particleSystem (const void* owner, const ParticleGauge& gauge) {
     std::lock_guard lock (g_particleMutex);
 
     g_particleSystems[owner] = gauge;
+}
+
+inline std::vector<std::pair<int, std::array<float, 6>>> particleBoxes () {
+    std::lock_guard lock (g_particleMutex);
+    std::vector<std::pair<int, std::array<float, 6>>> boxes;
+
+    for (const auto& [owner, gauge] : g_particleSystems) {
+	if (gauge.box) {
+	    boxes.emplace_back (gauge.layer, *gauge.box);
+	}
+    }
+
+    return boxes;
 }
 
 inline void forgetParticleSystem (const void* owner) {

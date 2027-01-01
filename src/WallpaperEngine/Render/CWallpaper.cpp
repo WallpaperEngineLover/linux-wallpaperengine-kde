@@ -523,6 +523,12 @@ int CWallpaper::getFramebufferHeight () const {
 void CWallpaper::render (
     const glm::ivec4& viewport, const bool vflip, const glm::ivec2& globalPosition, const glm::ivec2& logicalSize
 ) {
+    // an output without a size (a minimized window, a monitor on its way out) shows nothing, and scripts would be told
+    // a pointer position divided by zero
+    if (viewport.z <= 0 || viewport.w <= 0) {
+	return;
+    }
+
     const uint32_t currentFrame = this->getContext ().getDriver ().getFrameCounter ();
     const bool needsSceneRender = (currentFrame != this->m_lastRenderedFrame);
     glm::ivec4 sceneViewport = viewport;
@@ -957,11 +963,11 @@ const std::filesystem::path& CWallpaper::getSceneFile () const { return this->m_
 std::unique_ptr<CWallpaper> CWallpaper::fromWallpaper (
     const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
     const std::filesystem::path& resolvedBackgroundPath, const WallpaperState::TextureUVsScaling& scalingMode,
-    const uint32_t& clampMode, const glm::ivec2& maxRenderSize, const bool muted
+    const uint32_t& clampMode, const glm::ivec2& maxRenderSize, const SoundStart& sounds
 ) {
     if (wallpaper.is<Scene> ()) {
 	return std::make_unique<WallpaperEngine::Render::Wallpapers::CScene> (
-	    wallpaper, context, audioContext, scalingMode, clampMode, muted
+	    wallpaper, context, audioContext, scalingMode, clampMode, sounds
 	);
     }
 

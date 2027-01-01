@@ -69,7 +69,7 @@ MaterialUniquePtr MaterialParser::parse (const JSON& it, const std::string& file
 }
 
 namespace {
-// WE and its siblings (blending, alphawriting, depthtest, depthwrite, cullmode): a member that is there is
+// WE's lookup of a render state (blending, alphawriting, depthtest, depthwrite, cullmode): a member that is there is
 // looked up by its text in that property's table, and anything that isn't text (a number, null) or isn't in the table
 // takes the table's first entry. Only a member that is missing leaves the material's own default.
 std::optional<std::string> modeName (const JSON& pass, const char* key) {
@@ -146,6 +146,9 @@ MaterialPassUniquePtr MaterialParser::parsePass (const JSON& it, const Project& 
 	.combos = combos.has_value () ? parseCombos (*combos) : ComboMap {},
 	.constants = ShaderConstantParser::parse (withUserShaderValues (it, constants), project),
 	.alphawriting = it.optional ("alphawriting", std::string ("default")),
+	.colorWrite = modeName (it, "colorwrite") != std::optional<std::string> ("disabled"),
+	.castShadow = it.optional ("castshadow", true),
+	.castShadowAlphaToCoverage = it.optional ("castshadowalphatocoverage", false),
     });
 }
 
@@ -178,6 +181,25 @@ BlendingMode MaterialParser::parseBlendMode (const std::string& mode) {
 
     if (mode == "alphatocoverage") {
 	return BlendingMode_AlphaToCoverage;
+    }
+
+    static constexpr std::pair<const char*, BlendingMode> added[] = {
+	{ "screen", BlendingMode_Screen },
+	{ "multiply", BlendingMode_Multiply },
+	{ "subtractive", BlendingMode_Subtractive },
+	{ "exclusion", BlendingMode_Exclusion },
+	{ "lighten", BlendingMode_Lighten },
+	{ "darken", BlendingMode_Darken },
+	{ "modulate2x", BlendingMode_Modulate2x },
+	{ "negativetint", BlendingMode_NegativeTint },
+	{ "inversemultiply", BlendingMode_InverseMultiply },
+	{ "modulatedadditive", BlendingMode_ModulatedAdditive },
+    };
+
+    for (const auto& [name, value] : added) {
+	if (mode == name) {
+	    return value;
+	}
     }
 
     sLog.error ("Unknown blending mode: ", mode, " defaulting to normal");

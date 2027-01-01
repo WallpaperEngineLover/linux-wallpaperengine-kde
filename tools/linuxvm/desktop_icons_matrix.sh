@@ -31,6 +31,12 @@ mkdir -p "$dir"
 export HERE dir
 export MAXVMS=${MAXVMS:-5} CAND VIDEO_APP VIDEO_DEB SKIP_ICONS WEM_FLAGS WEM_LAUNCH
 
+# ended <status> <check> - a check that timed out or gave up without a FAIL line of its own must not read as passed
+ended() {
+    if [ "$1" = 124 ]; then echo "FAIL $vm: $2 timed out"
+    elif [ "$1" != 0 ] && ! grep -q '^FAIL' "$out"; then echo "FAIL $vm: $2 ended with status $1"; fi
+}
+
 one() {
     local entry=$1 vm size out
     take_slot
@@ -78,27 +84,33 @@ one() {
         sleep 20
         if [ "$SKIP_ICONS" != 1 ] && [ $run_icons = 1 ]; then
             timeout 900 "$HERE/desktop_icons_check.sh" "$vm" "${SCREEN:-Virtual-1}" 2>&1
-            [ $? = 124 ] && echo "FAIL $vm: the icons check timed out after 900 s"
+            ended $? "the icons check"
         fi
         if [ $run_video = 1 ]; then
             echo "--- video optimize"
             vapp=$VIDEO_APP
             [ "$WEM" = deb ] && [ -n "$VIDEO_DEB" ] && vapp=$VIDEO_DEB
             timeout 1500 "$HERE/video_optimize_check.sh" "$vm" "$vapp" "${SCREEN:-Virtual-1}" 2>&1
-            [ $? = 124 ] && echo "FAIL $vm: the video check timed out after 1500 s"
+            ended $? "the video check"
         fi
         "$HERE/linuxvm.sh" ssh "$vm" 'sudo systemctl poweroff' </dev/null >/dev/null 2>&1
         sleep 15
         "$HERE/linuxvm.sh" kill "$vm" >/dev/null 2>&1
     } > "$out" 2>&1
 }
-export -f one take_slot
+export -f one ended take_slot
 
+for entry in "${list[@]}"; do
+    vm=${entry%%:*}; size=1920x1080; [[ $entry == *:* ]] && size=${entry#*:}
+    rm -f "$dir/$vm-$size.log"
+done
 printf '%s\n' "${list[@]}" | xargs -P "$lanes" -I{} bash -c 'one {}'
 : > "$log"
 for entry in "${list[@]}"; do
     vm=${entry%%:*}; size=1920x1080; [[ $entry == *:* ]] && size=${entry#*:}
-    grep -hv '^     screenshots' "$dir/$vm-$size.log" >> "$log"
+    grep -hv '^     screenshots' "$dir/$vm-$size.log" >> "$log" 2>/dev/null || echo "FAIL $vm $size: did not run" >> "$log"
 done
 echo DONE >> "$log"
-grep -c '^FAIL' "$log" | sed 's/^/failed: /'
+failed=$(grep -c '^FAIL' "$log")
+echo "failed: $failed"
+[ "$failed" = 0 ]

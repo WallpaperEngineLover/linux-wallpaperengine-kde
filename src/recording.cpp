@@ -119,7 +119,41 @@ int init_encoder (const char* output_file, int sourceWidth, int sourceHeight) {
     return 0;
 }
 
+// the encoder keeps frames back (libvpx looks ahead), more input or the end of it brings them out
+static int write_ready_packets () {
+    AVPacket* packet = av_packet_alloc ();
+
+    if (packet == nullptr) {
+	return -1;
+    }
+
+    int ret = 0;
+
+    while ((ret = avcodec_receive_packet (video_codec_context, packet)) >= 0) {
+	packet->stream_index = video_stream->index;
+	packet->duration = 1;
+	av_packet_rescale_ts (packet, video_codec_context->time_base, video_stream->time_base);
+
+	if ((ret = av_interleaved_write_frame (format_context, packet)) < 0) {
+	    break;
+	}
+    }
+
+    av_packet_free (&packet);
+
+    if (ret != AVERROR (EAGAIN) && ret != AVERROR_EOF) {
+	std::cerr << "Error writing video packet: " << ret << std::endl;
+	return -1;
+    }
+
+    return 0;
+}
+
 int write_video_frame (const uint8_t* rgb_data) {
+    if (sws_context == nullptr) {
+	return -1;
+    }
+
     av_image_fill_arrays (
 	rgb_frame->data, rgb_frame->linesize, rgb_data, AV_PIX_FMT_RGB24, SOURCE_WIDTH, SOURCE_HEIGHT, 1
     );
@@ -128,49 +162,32 @@ int write_video_frame (const uint8_t* rgb_data) {
 	sws_context, rgb_frame->data, rgb_frame->linesize, 0, SOURCE_HEIGHT, video_frame->data, video_frame->linesize
     );
 
-    int ret = avcodec_send_frame (video_codec_context, video_frame);
-    if (ret < 0) {
+    video_frame->pts = frame_count++;
+
+    if (const int ret = avcodec_send_frame (video_codec_context, video_frame); ret < 0) {
 	std::cerr << "Error sending video frame: " << ret << std::endl;
 	return -1;
     }
 
-    AVPacket packet;
-    av_init_packet (&packet);
-    packet.data = nullptr;
-    packet.size = 0;
-
-    ret = avcodec_receive_packet (video_codec_context, &packet);
-    if (ret < 0) {
-	std::cerr << "Error receiving video packet: " << ret << std::endl;
-	return -1;
-    }
-
-    packet.stream_index = video_stream->index;
-    packet.pts = av_rescale_q (frame_count, video_codec_context->time_base, video_stream->time_base);
-    packet.dts = packet.pts;
-    packet.duration = av_rescale_q (1, video_codec_context->time_base, video_stream->time_base);
-
-    frame_count++;
-    ret = av_interleaved_write_frame (format_context, &packet);
-    if (ret < 0) {
-	std::cerr << "Error writing video packet: " << ret << std::endl;
-	return -1;
-    }
-
-    av_packet_unref (&packet);
-
-    return 0;
+    return write_ready_packets ();
 }
 
 int close_encoder () {
-    avcodec_flush_buffers (video_codec_context);
+    if (sws_context == nullptr) {
+	return 0;
+    }
 
+    avcodec_send_frame (video_codec_context, nullptr);
+    write_ready_packets ();
     av_write_trailer (format_context);
+    avio_closep (&format_context->pb);
 
     avcodec_free_context (&video_codec_context);
     avformat_free_context (format_context);
     av_frame_free (&video_frame);
+    av_frame_free (&rgb_frame);
     sws_freeContext (sws_context);
+    sws_context = nullptr;
 
     return 0;
 }

@@ -12,6 +12,7 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPolygonF>
 
 namespace Editor {
@@ -101,7 +102,7 @@ void ViewportWidget::panByHeldKeys (double seconds) {
 	const QVector3D direction = flyDirection (m_heldKeys);
 
 	if (!direction.isNull ()) {
-	    emit flyMoved (direction * static_cast<float> (3.0 * speed * seconds));
+	    emit flyMoved (direction * static_cast<float> (3.0 * speed * m_flySpeed * seconds));
 	}
 
 	return;
@@ -300,8 +301,9 @@ QRectF ViewportWidget::sceneRect () const {
 }
 
 void ViewportWidget::setPaintView (const std::optional<PaintView>& view) {
+    // every dab shows the mask again, the stroke goes on
+    m_paintDown = m_paintDown && view && m_paint;
     m_paint = view;
-    m_paintDown = false;
     m_paintOverlayKey = 0;
 
     if (!view) {
@@ -330,8 +332,8 @@ std::optional<QPointF> ViewportWidget::maskFraction (QPointF widgetPoint) const 
     const QPointF offset = toScene (widgetPoint) - m_paint->box.center ();
     const double c = std::cos (m_paint->angle);
     const double s = std::sin (m_paint->angle);
-    const double x = offset.x () * c + offset.y () * s;
-    const double y = -offset.x () * s + offset.y () * c;
+    const double x = (offset.x () * c + offset.y () * s) * (m_paint->flippedX ? -1.0 : 1.0);
+    const double y = (-offset.x () * s + offset.y () * c) * (m_paint->flippedY ? -1.0 : 1.0);
 
     return QPointF (
 	(x + m_paint->box.width () / 2.0) / m_paint->box.width (),
@@ -360,6 +362,14 @@ void ViewportWidget::wheelEvent (QWheelEvent* event) {
 	return;
     }
 
+    if (m_turning == Turning::Look) {
+	m_flySpeed = std::clamp (m_flySpeed * std::pow (2.0, steps), 0.0625, 256.0);
+	event->accept ();
+	emit flySpeedChanged (m_flySpeed);
+
+	return;
+    }
+
     const double factor = std::clamp (m_zoom * (1.0 + 0.1 * steps), 0.0625, 1000.0) / m_zoom;
     const QRectF area = sceneRect ();
     const QPointF offset = event->position () - area.center ();
@@ -385,22 +395,43 @@ QPointF ViewportWidget::toWidget (QPointF scenePoint) const {
 	     area.top () + (1.0 - scenePoint.y () / m_scene.height ()) * area.height () };
 }
 
-void ViewportWidget::drawGrid (QPainter& painter, const QRectF& area) {
-    QPen gridPen (QColor (0, 0, 0, 40), 1);
-
-    painter.setPen (gridPen);
-
-    for (int x = 0; x <= m_scene.width (); x += 100) {
-	const QPointF top = toWidget ({ static_cast<double> (x), 0.0 });
-
-	painter.drawLine (QPointF (top.x (), area.top ()), QPointF (top.x (), area.bottom ()));
+void ViewportWidget::drawGrid (QPainter& painter) {
+    // a 3D scene has a floor, which the engine draws below its layers
+    if (m_fly) {
+	return;
     }
 
-    for (int y = 0; y <= m_scene.height (); y += 100) {
-	const QPointF left = toWidget ({ 0.0, static_cast<double> (y) });
+    // WE's grid of a flat scene: diagonal stripes around the picture and a border of ten units along its edges
+    constexpr double PERIOD = M_PI / 0.035;
+    constexpr double BORDER = 10.0;
+    constexpr int STOPS = 48;
 
-	painter.drawLine (QPointF (area.left (), left.y ()), QPointF (area.right (), left.y ()));
+    const QRectF scene
+	= QRectF (toWidget ({ 0.0, 0.0 }), toWidget ({ double (m_scene.width ()), double (m_scene.height ()) }))
+	      .normalized ();
+    const double border = BORDER * scene.width () / m_scene.width ();
+    const QRectF framed = scene.adjusted (-border, -border, border, border);
+    QLinearGradient stripes (toWidget ({ 0.0, 0.0 }), toWidget ({ -PERIOD / 2.0, PERIOD / 2.0 }));
+    QPainterPath frame;
+    QPainterPath outside;
+
+    stripes.setSpread (QGradient::RepeatSpread);
+
+    for (int i = 0; i <= STOPS; i++) {
+	const double share = static_cast<double> (i) / STOPS;
+	const double t = std::clamp ((std::sin (share * M_PI) - 0.7) / 0.1, 0.0, 1.0);
+
+	stripes.setColorAt (
+	    share, QColor::fromRgbF (1.0f, 1.0f, 0.0f, static_cast<float> (0.2 * t * t * (3.0 - 2.0 * t)))
+	);
     }
+
+    frame.addRect (framed);
+    frame.addRect (scene);
+    outside.addRect (QRectF (rect ()).united (framed));
+    outside.addRect (framed);
+    painter.fillPath (outside, stripes);
+    painter.fillPath (frame, QColor (255, 255, 0, 128));
 }
 
 void ViewportWidget::drawAxis (QPainter& painter) {
@@ -560,12 +591,52 @@ void ViewportWidget::leaveEvent (QEvent* event) {
 	update ();
     }
 
-    if (m_hoverHandle != -1) {
+    if (m_hoverHandle != -1 || m_hoverPart != -1) {
 	m_hoverHandle = -1;
+	m_hoverPart = -1;
 	update ();
     }
 
     QWidget::leaveEvent (event);
+}
+
+void ViewportWidget::setPathViews (std::vector<PathView> views) {
+    m_paths = std::move (views);
+    update ();
+}
+
+void ViewportWidget::drawPaths (QPainter& painter) {
+    painter.save ();
+    painter.setRenderHint (QPainter::Antialiasing);
+
+    for (const PathView& path : m_paths) {
+	const QColor colour = path.editing ? QColor (255, 170, 40) : QColor (65, 131, 245);
+	QPolygonF line;
+
+	for (const QPointF& point : path.curve) {
+	    line << toWidget (point);
+	}
+
+	painter.setPen (QPen (colour, 2));
+	painter.setBrush (Qt::NoBrush);
+	painter.drawPolyline (line);
+
+	for (const auto& [from, to] : path.handles) {
+	    painter.setPen (QPen (QColor (200, 200, 200), 1));
+	    painter.drawLine (toWidget (from), toWidget (to));
+	    painter.setBrush (QColor (200, 200, 200));
+	    painter.drawEllipse (toWidget (to), 4.0, 4.0);
+	}
+
+	painter.setPen (QPen (Qt::black, 1));
+
+	for (size_t index = 0; index < path.points.size (); index++) {
+	    painter.setBrush (static_cast<int> (index) == path.selected ? QColor (255, 255, 255) : colour);
+	    painter.drawRect (QRectF (toWidget (path.points[index]) - QPointF (4, 4), QSizeF (8, 8)));
+	}
+    }
+
+    painter.restore ();
 }
 
 void ViewportWidget::drawSelection (QPainter& painter) {
@@ -631,6 +702,84 @@ void ViewportWidget::drawSelection (QPainter& painter) {
     }
 }
 
+void ViewportWidget::setSpaceGizmo (std::optional<SpaceGizmo> gizmo) {
+    m_space = std::move (gizmo);
+    update ();
+}
+
+int ViewportWidget::spacePartAt (QPointF widgetPoint) const {
+    constexpr double REACH = 8.0;
+
+    if (!m_space) {
+	return -1;
+    }
+
+    double nearest = REACH;
+    int found = -1;
+
+    for (size_t i = 0; i < m_space->parts.size (); i++) {
+	const QPolygonF& line = m_space->parts[i].line;
+
+	for (qsizetype at = 0; at + 1 < line.size (); at++) {
+	    const QPointF from = toWidget (line[at]);
+	    const QPointF along = toWidget (line[at + 1]) - from;
+	    const double length = QPointF::dotProduct (along, along);
+	    const double share
+		= length > 0.0 ? std::clamp (QPointF::dotProduct (widgetPoint - from, along) / length, 0.0, 1.0) : 0.0;
+	    const double distance = QLineF (widgetPoint, from + along * share).length ();
+
+	    if (distance < nearest) {
+		nearest = distance;
+		found = static_cast<int> (i);
+	    }
+	}
+    }
+
+    return found;
+}
+
+void ViewportWidget::drawSpaceGizmo (QPainter& painter) {
+    if (!m_space) {
+	return;
+    }
+
+    static const QColor AXES[] = { { 225, 60, 60 }, { 90, 200, 70 }, { 70, 120, 240 } };
+
+    if (m_selectionBox) {
+	painter.setPen (QPen (QColor (65, 131, 245), 1));
+
+	for (const auto& [from, to] : m_space->box) {
+	    painter.drawLine (toWidget (from), toWidget (to));
+	}
+    }
+
+    for (size_t i = 0; i < m_space->parts.size (); i++) {
+	const auto& part = m_space->parts[i];
+	const bool hovered = static_cast<int> (i) == m_hoverPart;
+	const QColor colour
+	    = hovered ? handleColour (m_dragging ? HandleState::Active : HandleState::Hovered) : AXES[part.axis];
+	QPolygonF line;
+
+	for (const QPointF& point : part.line) {
+	    line << toWidget (point);
+	}
+
+	painter.setPen (QPen (colour, hovered ? 3 : 2));
+	painter.setBrush (Qt::NoBrush);
+	painter.drawPolyline (line);
+
+	if (part.kind != SpacePart::Turn && !line.isEmpty ()) {
+	    painter.setBrush (colour);
+
+	    if (part.kind == SpacePart::Scale) {
+		painter.drawRect (QRectF (line.back () - QPointF (4, 4), QSizeF (8, 8)));
+	    } else {
+		painter.drawEllipse (line.back (), 5.0, 5.0);
+	    }
+	}
+    }
+}
+
 void ViewportWidget::drawStats (QPainter& painter, const QRectF& area) {
     if (!m_stats) {
 	return;
@@ -683,6 +832,35 @@ void ViewportWidget::drawStats (QPainter& painter, const QRectF& area) {
     }
 }
 
+void ViewportWidget::setGhost (std::optional<Ghost> ghost) {
+    m_ghost = std::move (ghost);
+    update ();
+}
+
+void ViewportWidget::drawGhost (QPainter& painter) const {
+    if (!m_ghost) {
+	return;
+    }
+
+    const double scale = m_scene.width () > 0 ? sceneRect ().width () / m_scene.width () : 1.0;
+    const QSizeF size = m_ghost->size.isEmpty () ? QSizeF (48, 48) : m_ghost->size * scale;
+    const QRectF area (m_ghost->at - QPointF (size.width (), size.height ()) / 2.0, size);
+
+    painter.save ();
+    painter.setOpacity (0.6);
+
+    if (!m_ghost->picture.isNull ()) {
+	painter.drawPixmap (area, m_ghost->picture, QRectF (m_ghost->picture.rect ()));
+    }
+
+    painter.setOpacity (1.0);
+    painter.setPen (QPen (QColor (0x75, 0x67, 0xf0), 2, Qt::DashLine));
+    painter.drawRect (area);
+    painter.drawLine (m_ghost->at - QPointF (8, 0), m_ghost->at + QPointF (8, 0));
+    painter.drawLine (m_ghost->at - QPointF (0, 8), m_ghost->at + QPointF (0, 8));
+    painter.restore ();
+}
+
 void ViewportWidget::paintEvent (QPaintEvent*) {
     QPainter painter (this);
     const QRectF area = sceneRect ();
@@ -702,15 +880,16 @@ void ViewportWidget::paintEvent (QPaintEvent*) {
     }
 
     if (m_grid) {
-	this->drawGrid (painter, area);
+	this->drawGrid (painter);
     }
 
-    if (m_axis) {
+    if (m_axis && !m_fly) {
 	this->drawAxis (painter);
     }
 
     this->drawGuides (painter);
     this->drawScreenFrames (painter);
+    this->drawGhost (painter);
 
     if (m_paint && !m_paint->mask.isNull ()) {
 	const double scale = area.width () / m_scene.width ();
@@ -723,6 +902,7 @@ void ViewportWidget::paintEvent (QPaintEvent*) {
 	painter.save ();
 	painter.translate (middle);
 	painter.rotate (-m_paint->angle * 180.0 / M_PI);
+	painter.scale (m_paint->flippedX ? -1.0 : 1.0, m_paint->flippedY ? -1.0 : 1.0);
 
 	if (m_paint->showMask) {
 	    painter.setOpacity (m_paint->opacity / 100.0);
@@ -762,8 +942,14 @@ void ViewportWidget::paintEvent (QPaintEvent*) {
 	}
     }
 
+    this->drawPaths (painter);
+
     if (m_selection && !m_paint) {
 	this->drawSelection (painter);
+    }
+
+    if (!m_paint) {
+	this->drawSpaceGizmo (painter);
     }
 
     if (m_stats) {
@@ -797,8 +983,15 @@ void ViewportWidget::setPointOfView (bool on) {
 }
 
 void ViewportWidget::mousePressEvent (QMouseEvent* event) {
-    if (event->button () == Qt::MiddleButton) {
-	m_panFrom = event->position ();
+    m_heldAt = event->position ();
+
+    if (event->button () == Qt::MiddleButton || event->button () == Qt::RightButton) {
+	if (m_fly) {
+	    m_turning = event->button () == Qt::MiddleButton ? Turning::Roll : Turning::Look;
+	    m_turnedFrom = event->position ();
+	} else {
+	    m_panFrom = event->position ();
+	}
 
 	return;
     }
@@ -824,11 +1017,49 @@ void ViewportWidget::mousePressEvent (QMouseEvent* event) {
 
     if (event->button () == Qt::LeftButton && sceneRect ().contains (event->position ())) {
 	m_dragging = true;
-	emit pressed (toScene (event->position ()));
+	m_grabbed = true;
+	emit pressed (toScene (event->position ()), event->modifiers ());
+
+	if (!m_grabbed) {
+	    if (m_fly) {
+		m_turning = Turning::Look;
+		m_turnedFrom = event->position ();
+	    } else {
+		m_panFrom = event->position ();
+	    }
+	}
     }
 }
 
 void ViewportWidget::mouseMoveEvent (QMouseEvent* event) {
+    if (event->buttons () != Qt::NoButton) {
+	m_heldAt = event->position ();
+    } else if (m_dragging || m_paintDown || m_viewFrom || m_panFrom || m_turning != Turning::None) {
+	// a window that opened meanwhile took the release
+	QMouseEvent release (
+	    QEvent::MouseButtonRelease, m_heldAt, mapToGlobal (m_heldAt), Qt::LeftButton, Qt::NoButton,
+	    event->modifiers ()
+	);
+
+	mouseReleaseEvent (&release);
+    }
+
+    if (m_turning != Turning::None) {
+	const QPointF by = event->position () - m_turnedFrom;
+
+	m_turnedFrom = event->position ();
+
+	if (!by.isNull ()) {
+	    if (m_dragging) {
+		emit moved (toScene (event->position ()));
+	    }
+
+	    emit viewTurned (by, m_turning == Turning::Roll);
+	}
+
+	return;
+    }
+
     if (m_panFrom) {
 	m_pan += event->position () - *m_panFrom;
 	m_panFrom = event->position ();
@@ -860,6 +1091,13 @@ void ViewportWidget::mouseMoveEvent (QMouseEvent* event) {
     emit pointer (fractionIn (sceneRect (), event->position ()), (event->buttons () & Qt::LeftButton) != 0);
 
     if (!m_dragging) {
+	const int part = spacePartAt (event->position ());
+
+	if (part != m_hoverPart) {
+	    m_hoverPart = part;
+	    update ();
+	}
+
 	const int hovered = handleAt (event->position ());
 
 	if (hovered != m_hoverHandle) {
@@ -874,11 +1112,15 @@ void ViewportWidget::mouseMoveEvent (QMouseEvent* event) {
 }
 
 void ViewportWidget::mouseReleaseEvent (QMouseEvent* event) {
-    if (event->button () == Qt::MiddleButton) {
+    if (event->button () == Qt::MiddleButton || event->button () == Qt::RightButton) {
 	m_panFrom.reset ();
+	m_turning = Turning::None;
 
 	return;
     }
+
+    m_turning = Turning::None;
+    m_panFrom.reset ();
 
     if (event->button () == Qt::LeftButton && m_paint) {
 	if (m_paintDown) {

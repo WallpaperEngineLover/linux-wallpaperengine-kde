@@ -1,3 +1,7 @@
+#include "WallpaperEngine/Render/Wallpapers/CScene.h"
+
+#undef CHECK
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -11,7 +15,6 @@
 #include "WallpaperEngine/Render/Shaders/ConditionalDirectives.h"
 #include "WallpaperEngine/Render/Shaders/ShaderCache.h"
 #include "WallpaperEngine/Render/Shaders/ShaderUnit.h"
-#include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render::Shaders;
@@ -188,7 +191,6 @@ TEST_CASE ("directives are resolved like wallpaper64 does", "[shader][conditions
 TEST_CASE ("a shader unit's final text has its conditions resolved", "[shader][conditions]") {
     struct Unit {
 	Assets::AssetLocator locator { std::make_unique<FileSystem::Container> () };
-	ShaderConstantMap constants;
 	TextureMap passTextures, overrideTextures;
 	ComboMap combos, overrideCombos;
 	std::unique_ptr<ShaderUnit> unit;
@@ -197,8 +199,8 @@ TEST_CASE ("a shader unit's final text has its conditions resolved", "[shader][c
 	explicit Unit (const std::string& source, ComboMap withCombos = {}) : combos (std::move (withCombos)) {
 	    ShaderCache::get ().setEnabled (false);
 	    unit = std::make_unique<ShaderUnit> (
-		GLSLContext::UnitType_Fragment, "conditions.frag", source, locator, constants, passTextures,
-		overrideTextures, combos, overrideCombos
+		GLSLContext::UnitType_Fragment, "conditions.frag", source, locator, passTextures, overrideTextures,
+		combos, overrideCombos
 	    );
 	}
 

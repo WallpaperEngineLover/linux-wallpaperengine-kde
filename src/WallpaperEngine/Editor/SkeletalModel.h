@@ -5,6 +5,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,11 +14,16 @@
 #include "AssimpScene.h"
 
 namespace WallpaperEngine::Editor {
-// What resourcecompiler64 -mdl makes of an .fbx with animations (the scene that Assimp::importFbxScene +
-// Assimp::postProcess give): MDLV0023 (with `skinning`: the 80 byte vertex of format 0x180000f, four bone indices and
+// a scene that the original writes as a static model although it has animations
+struct NoSkeleton : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// What resourcecompiler64 -mdl (WE 2.9.50) makes of an .fbx with animations (the scene that Assimp::importFbxScene +
+// Assimp::postProcess give): MDLV0026 (with `skinning`: the 80 byte vertex of format 0x180000f, four bone indices and
 // weights; without it the 48 byte vertex of format 0xf), MDLS0004 with the skeleton (the skinned bones and all their
-// ancestors, breadth first from the root node) and MDLA0006 with one clip per animation, every bone baked to `length +
-// 1` frames of origin, angles and scale
+// ancestors, breadth first from the root node) and MDLA0007 with one clip per animation, every bone baked to `length`
+// frames of origin, angles and scale for a looping clip (flag 4), else `length + 1`
 struct SkeletalModel {
     std::vector<uint8_t> mdl;
     std::vector<std::string> materials;
@@ -32,6 +39,10 @@ struct SkeletalModel {
 	std::vector<uint32_t> indices;
 	std::vector<uint32_t> boneIndices;
 	std::vector<float> boneWeights;
+	std::vector<float> normals;
+	// four a vertex, the last one is the bitangent's sign
+	std::vector<float> tangents;
+	size_t morphTargets = 0;
     };
     std::vector<MeshInfo> meshes;
     struct ClipInfo {
@@ -44,12 +55,20 @@ struct SkeletalModel {
 	std::vector<std::vector<std::array<float, 16>>> poses;
     };
     std::vector<ClipInfo> clips;
+    // .osmodel: the name a label's material is looked up by in a features file (featureMaterial, else name) and the
+    // labels of billboard submeshes
+    std::map<std::string, std::string> featureNameOf;
+    std::set<std::string> billboardMaterials;
+    // whether any mesh has vertex colours, and one with alpha below 1
+    bool hasVertexColors = false;
+    float height = 0.0f;
+    bool hasVertexAlpha = false;
 };
 
 // A cut copy of an animation (the `clips` list of the "editor" object in the model's json): the frames `start` to `end`
 // of `animation`, written as a clip that refers to its source
 struct CutClip {
-    uint32_t id = 0;
+    uint64_t id = 0;
     std::string name;
     std::string animation;
     int start = 0;
@@ -74,31 +93,44 @@ struct EventSpec {
     bool hasClip = false;
     uint64_t clip = 0;
     std::string animation;
+    // WE 2.9: 0, or 1 (kept in the event's text)
+    uint32_t type = 0;
 };
 
 // What the compiler reads from the "editor" object of the model's json: `animationmapping` (clip ids by animation
 // name), `clips`, `attachments`, `events` and `constraints` (the text of a bone's physics settings)
 struct SkeletalOptions {
-    // Better than the original where it is plainly wrong, at the price of not being byte for byte what it writes: an
-    // event named by `animation` goes to the clip of that name (the original tests "not equal"), a cut clip may be cut
-    // from another cut clip (the original writes garbage), blend shape keys for a shape the model does not have are
-    // dropped (the original sends them to shape 0), and a `matchloop` clip really closes the rotation of its loop (the
-    // original works the correction out and then blends it in with the weight 0). On by default; `"fixbugs": false` in
-    // the json's "editor" object (the Model Editor's "Keep the original compiler's behaviour") or false here gives what
-    // resourcecompiler64 writes, which the comparison with it uses
+    // Better than the original where it is plainly wrong, at the price of not being byte for byte what it writes: a
+    // cut clip may be cut from another cut clip (the original writes garbage) and blend shape keys for a shape the
+    // model does not have are dropped (the original sends them to shape 0). WE 2.9 fixed the event lookup by animation
+    // name and the `matchloop` rotation itself, both are the same either way now. On by default; false gives what
+    // resourcecompiler64 writes, which only the comparison with it uses (lwe-editor-tool skelmdl without `fixed`)
     bool fixBugs = true;
+    // the options file's `vertexcolors` (WE 2.9): every mesh gets a packed colour last in its vertices (vertex format
+    // 0x8000000; a mesh without colours is white). Only the .osmodel reader has colours so far
+    bool vertexColors = false;
+    // the options file's `separatedtrs` (WE 2.9 Model Editor "Transform composition: Separated TRS"): model flag 2 in
+    // the v26 tail, the engine composes the bones' translation, rotation and scale apart
+    bool separatedTrs = false;
+    // WE 2.9 refuses the model when a clip's `motionflags` asks for X or Z root rotation (0x4000, 0x10000): the
+    // first such clip's name
+    std::optional<std::string> unsupportedRootRotation;
     std::vector<AttachmentSpec> attachments;
     std::vector<EventSpec> events;
     std::vector<std::pair<std::string, std::string>> constraints;
-    std::map<std::string, uint32_t> animationIds;
+    std::map<std::string, uint64_t> animationIds;
     std::vector<CutClip> clips;
     // `additionalfiles`: FBX files (paths below the folder that holds "models") whose animations become clips of this
     // skeleton, after the model's own
     std::vector<std::string> additionalFiles;
     std::vector<Assimp::Animation> extraAnimations;
+    // the json's "editor" object as text when it has state machines, blend parameters or blend animations (WE 2.9),
+    // written after the clips by writeAnimationGraph
+    std::string animationGraph;
 };
 
 SkeletalOptions skeletalOptionsFromJson (const std::string& json);
+[[nodiscard]] bool separatedTrsOf (const std::string& json);
 
 void loadAdditionalAnimations (SkeletalOptions& options, const std::string& fbxPath);
 
@@ -110,6 +142,15 @@ void loadAdditionalAnimations (
 SkeletalModel compileSkeletalScene (
     const Assimp::Scene& scene, bool skinning,
     const std::function<std::string (const std::string& material)>& materialPath, const SkeletalOptions& options = {}
+);
+
+// WE 2.9 OpenSpace model (`.osmodel` json and its one buffer) as resourcecompiler64 writes it. Throws for input it
+// cannot read
+// `optionsJson`: the model's options file (`vertexcolors` is read). A colour outside 0..1 or not finite is refused
+// like the compiler does, whether or not the colours are written
+SkeletalModel compileOpenSpaceModel (
+    const std::string& json, const std::vector<uint8_t>& blob,
+    const std::function<std::string (const std::string& material)>& materialPath, const std::string& optionsJson = {}
 );
 
 SkeletalModel compileSkeletalFbx (

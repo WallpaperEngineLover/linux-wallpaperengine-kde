@@ -24,7 +24,7 @@ from pathlib import Path
 CACHE = Path.home () / '.cache/lwe-v8-headers'
 PATTERNS = (
     '/Scripting/', 'Objects/CImage.cpp', 'Objects/CMesh.cpp', 'Testing/Cases/ModuleNamespaceTiming.cpp',
-    'Testing/Cases/ScriptWatchdog.cpp', 'Testing/Cases/ScriptLimits.cpp'
+    'Testing/Cases/Script', '/src/main.cpp'
 )
 
 
@@ -49,9 +49,11 @@ def headers (version):
 
 
 def v8_include (command):
-    for argument in command:
+    for argument, following in zip (command, command[1:] + ['']):
         if argument.startswith ('-I') or argument.startswith ('-isystem'):
             path = argument[2:] if argument.startswith ('-I') else argument[8:]
+            # CMake writes the headers of an imported target as two words
+            path = path or following
             if (Path (path) / 'v8.h').exists ():
                 return path
 
@@ -71,7 +73,7 @@ def check (entry, version, include):
         if argument == '-o':
             skip = True
             continue
-        swapped.append (argument.replace (original, str (include)) if original else argument)
+        swapped.append (argument.replace (original, str (include)))
 
     # the file that derives from a V8 class is compiled for real: libnode has no RTTI, so a reference to the typeinfo of
     # one of V8's classes is a link error on the distributions whose headers need it (undefined reference to `typeinfo
@@ -104,6 +106,11 @@ def main ():
 
     commands = json.loads ((args.build / 'compile_commands.json').read_text ())
     entries = {entry['file']: entry for entry in commands if any (pattern in entry['file'] for pattern in PATTERNS)}
+    entries = {file: entry for file, entry in entries.items () if v8_include (shlex.split (entry['command']))}
+
+    if not entries:
+        sys.exit (f'no source in {args.build} is compiled with V8 headers that can be swapped')
+
     jobs = [(entry, version, headers (version)) for version in args.versions for entry in entries.values ()]
     failed = False
 

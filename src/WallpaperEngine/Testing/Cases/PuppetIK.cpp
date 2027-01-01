@@ -422,3 +422,16 @@ TEST_CASE ("Extra controllers follow the bone their rules name") {
 	CHECK (std::isfinite (arm.extras[0][3].x));
     }
 }
+
+TEST_CASE ("A rope without joints is left alone") {
+    Arm arm;
+
+    arm.chain.links[0].entries[0].flags = 5;
+    arm.chain.links[0].entries[0].bones.clear ();
+    arm.stepRope ({});
+    arm.solve ();
+
+    for (const auto& matrix : arm.model) {
+	CHECK (std::isfinite (matrix[3].x));
+    }
+}

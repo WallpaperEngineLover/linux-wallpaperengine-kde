@@ -177,13 +177,13 @@ regionsFor (const TileMap& map, const glm::vec2 maskSize, const float reach, con
 	runs.clear ();
 
 	for (int x = 0; y < ny && x < nx; x++) {
-	    if (active[static_cast<size_t> (y * nx + x)] == 0) {
+	    if (active[static_cast<size_t> (y) * nx + x] == 0) {
 		continue;
 	    }
 
 	    int end = x;
 
-	    while (end + 1 < nx && active[static_cast<size_t> (y * nx + end + 1)] != 0) {
+	    while (end + 1 < nx && active[static_cast<size_t> (y) * nx + end + 1] != 0) {
 		end++;
 	    }
 

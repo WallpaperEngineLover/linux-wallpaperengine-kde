@@ -1,5 +1,6 @@
 #include "WallpaperParser.h"
 
+#include "DynamicValueParser.h"
 #include "ObjectParser.h"
 #include "WallpaperEngine/Data/Model/Model.h"
 #include "WallpaperEngine/Data/Model/Object.h"
@@ -334,12 +335,40 @@ WallpaperUniquePtr WallpaperParser::parse (const JSON& file, Project& project) {
     }
 }
 
+namespace {
+std::map<int, std::shared_ptr<const PropertyAnimation>> parseGlobalAnimations (const JSON& scene) {
+    std::map<int, std::shared_ptr<const PropertyAnimation>> result;
+    const auto entries = scene.find ("globalanimations");
+
+    if (entries == scene.end () || !entries->is_array ()) {
+	return result;
+    }
+
+    for (const auto& entry : *entries) {
+	const auto id = entry.is_object () ? entry.find ("id") : entry.end ();
+
+	if (id == entry.end () || !id->is_number_integer ()) {
+	    continue;
+	}
+
+	if (auto animation = DynamicValueParser::parseGlobalAnimation (entry); animation != nullptr) {
+	    result.insert_or_assign (id->get<int> (), std::move (animation));
+	}
+    }
+
+    return result;
+}
+}
+
 SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) {
     const auto scene = JSON::parseAsset (project.assetLocator->readString (file));
 
     if (scene.is_object () && !scene.contains ("camera") && !scene.contains ("objects") && scene.contains ("script")) {
 	sLog.exception ("This is a script module, not a wallpaper");
     }
+
+    // WE reads them before the objects: linked camera path entries take their options
+    project.globalAnimations = parseGlobalAnimations (scene);
 
     const auto camera = scene.require ("camera", "Scenes must have a camera section");
     const auto general = scene.require ("general", "Scenes must have a general section");
@@ -386,6 +415,8 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
     // missing keys use the scene constructor's defaults; spritesheetrefreshsync is a plain bool
     const auto syncIt = general.find ("spritesheetrefreshsync");
     const bool spriteSheetRefreshSync = syncIt != general.end () && syncIt->is_boolean () && syncIt->get<bool> ();
+    ObjectIds ids;
+    auto parsedObjects = parseObjects (objects, project, ids);
 
     return std::make_unique <Scene> (
         WallpaperData {
@@ -470,7 +501,9 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
                 .windStrength = general.user ("windstrength", properties, 1.0f),
             },
             .engineProperties = parseEngineProperties (general, objects, perspective),
-            .objects = parseObjects (objects, project),
+            .objects = std::move (parsedObjects),
+            .ids = ids,
+            .globalAnimations = project.globalAnimations,
         }
     );
 }
@@ -490,12 +523,54 @@ WebUniquePtr WallpaperParser::parseWeb (const JSON& file, Project& project) {
     });
 }
 
-ObjectList WallpaperParser::parseObjects (const JSON& objects, const Project& project) {
+namespace {
+// WE only logs an object whose files it cannot load, the layer itself stays for its children and scripts
+ObjectUniquePtr parseObjectOrGroup (const JSON& data, const Project& project) {
+    try {
+	return ObjectParser::parse (data, project);
+    } catch (const std::exception& e) {
+	const auto name = data.is_object () ? data.find ("name") : data.end ();
+
+	sLog.error ("Cannot load object ", name != data.end () ? name->dump () : "without a name", ": ", e.what ());
+    }
+
+    try {
+	JSON group = data;
+
+	for (const auto* type :
+	     { "image", "sound", "particle", "text", "light", "model", "camera", "sprite", "shape" }) {
+	    group.erase (type);
+	}
+
+	return ObjectParser::parse (group, project);
+    } catch (const std::exception&) {
+	return nullptr;
+    }
+}
+}
+
+ObjectList WallpaperParser::parseObjects (const JSON& objects, const Project& project, ObjectIds& ids) {
     ObjectList result = {};
+    bool hasText = false;
+
+    ids.allocate ();
 
     for (const auto& cur : objects) {
-	result.emplace_back (ObjectParser::parse (cur, project));
+	auto parsed = parseObjectOrGroup (cur, project);
+
+	if (parsed == nullptr) {
+	    continue;
+	}
+
+	auto& object = result.emplace_back (std::move (parsed));
+	const auto idIt = cur.find ("id");
+
+	object->id = ids.place (*object, idIt != cur.end () && idIt->is_number ());
+	ids.loadsOf (*object, project.assetLocator.get ());
+	hasText = hasText || object->is<Text> ();
     }
+
+    ids.finishLoad (hasText);
 
     dropDeepPassthroughParents (result);
 

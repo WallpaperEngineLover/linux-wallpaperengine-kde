@@ -12,7 +12,7 @@ import glob, json, os, re, sys
 import numpy as np
 from PIL import Image
 
-REFS = os.environ.get('REFS', os.path.expanduser('~/.local/share/we_live/refs'))
+REFS = os.environ.get('REFS', os.environ.get('WE_LIVE_DIR', os.path.expanduser('~/.local/share/we_live')) + '/refs')
 
 
 def log_problems(path):

@@ -10,10 +10,10 @@ namespace {
 constexpr char VALUE_MAGIC[] = "LSKV0001";
 
 LocalStorageObject& storageOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    return *static_cast<LocalStorageObject*> (info.Data ().As<v8::External> ()->Value ());
+    return *JS::unwrap<LocalStorageObject> (info.Data ());
 }
 
-// WE throws at module top level, messages copied as is
+// WE throws at module top level, messages copied as is (2.9.72 wording)
 bool rejectGlobalScope (const v8::FunctionCallbackInfo<v8::Value>& info, const char* message) {
     if (!storageOf (info).evaluatingModuleBody ()) {
 	return false;
@@ -23,12 +23,21 @@ bool rejectGlobalScope (const v8::FunctionCallbackInfo<v8::Value>& info, const c
     return true;
 }
 
-bool rejectKey (const v8::FunctionCallbackInfo<v8::Value>& info) {
+bool rejectEditorDraw (const v8::FunctionCallbackInfo<v8::Value>& info, const std::string& name) {
+    if (!storageOf (info).drawingInEditor ()) {
+	return false;
+    }
+
+    JS::throwSyntaxError (info.GetIsolate (), name + " cannot be called from editorDraw.");
+    return true;
+}
+
+bool rejectKey (const v8::FunctionCallbackInfo<v8::Value>& info, const char* message) {
     if (info.Length () > 0 && info[0]->IsString ()) {
 	return false;
     }
 
-    JS::throwSyntaxError (info.GetIsolate (), "LocalStorageSet key not a string.");
+    JS::throwSyntaxError (info.GetIsolate (), message);
     return true;
 }
 
@@ -46,7 +55,9 @@ std::string storageKey (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void localstorage_delete (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    if (rejectGlobalScope (info, "LocalStorageDelete cannot be cleared from global scope.") || rejectKey (info)) {
+    if (rejectEditorDraw (info, "localStorage.delete")
+	|| rejectGlobalScope (info, "LocalStorageDelete cannot be called from global scope.")
+	|| rejectKey (info, "LocalStorageDelete key not a string.")) {
 	return;
     }
 
@@ -55,7 +66,9 @@ void localstorage_delete (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void localstorage_set (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    if (rejectGlobalScope (info, "LocalStorageSet cannot be cleared from global scope.") || rejectKey (info)) {
+    if (rejectEditorDraw (info, "localStorage.set")
+	|| rejectGlobalScope (info, "LocalStorageSet cannot be called from global scope.")
+	|| rejectKey (info, "LocalStorageSet key not a string.")) {
 	return;
     }
 
@@ -86,7 +99,8 @@ void localstorage_set (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void localstorage_get (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    if (rejectGlobalScope (info, "LocalStorageGet cannot be cleared from global scope.") || rejectKey (info)) {
+    if (rejectGlobalScope (info, "LocalStorageGet cannot be called from global scope.")
+	|| rejectKey (info, "LocalStorageGet key not a string.")) {
 	return;
     }
 
@@ -109,7 +123,8 @@ void localstorage_get (const v8::FunctionCallbackInfo<v8::Value>& info) {
 }
 
 void localstorage_clear (const v8::FunctionCallbackInfo<v8::Value>& info) {
-    if (rejectGlobalScope (info, "LocalStorageClear cannot be cleared from global scope.")) {
+    if (rejectEditorDraw (info, "localStorage.clear")
+	|| rejectGlobalScope (info, "LocalStorageClear cannot be called from global scope.")) {
 	return;
     }
 
@@ -121,7 +136,7 @@ void localstorage_clear (const v8::FunctionCallbackInfo<v8::Value>& info) {
 LocalStorageObject::LocalStorageObject (v8::Isolate* isolate, v8::Local<v8::Context> context, Host host) :
     m_isolate (isolate), m_host (std::move (host)) {
     const v8::Local<v8::Object> instance = v8::Object::New (isolate);
-    const v8::Local<v8::External> self = v8::External::New (isolate, this);
+    const v8::Local<v8::External> self = JS::external (isolate, this);
 
     JS::set (context, instance, "set", JS::function (context, localstorage_set, self));
     JS::set (context, instance, "get", JS::function (context, localstorage_get, self));

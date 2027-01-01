@@ -66,9 +66,13 @@ private:
     enum class FrameMode { Shm, Dmabuf };
 
     [[nodiscard]] FrameMode chooseFrameMode () const;
-    void spawnHost (const std::filesystem::path& resolvedBackgroundPath);
+    [[nodiscard]] bool spawnHost (const std::filesystem::path& resolvedBackgroundPath);
     void stopHost (bool graceful);
+    void closeDmabufSocket ();
     void fallBackToShm (const char* reason);
+    /** a host that died (the kernel's memory killer picks Chromium first) is started again, once it had shown a page */
+    void watchHost ();
+    void restartHost ();
     void renderDmabufFrame ();
     void noteFirstContent ();
     void requestPageFrame ();
@@ -102,6 +106,7 @@ private:
     uint32_t m_statsRenders = 0;
     uint32_t m_statsFrames = 0;
     pid_t m_hostPid = -1;
+    std::chrono::steady_clock::time_point m_hostRestartAt {};
     std::unique_ptr<Audio::Drivers::PulseProcessVolume> m_streamVolume;
     int m_spectrumListenerId = 0;
     // the application can swap recorders on a hotswap, the listener has to come off the one it went on

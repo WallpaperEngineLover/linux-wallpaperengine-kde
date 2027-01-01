@@ -19,8 +19,7 @@ def sway(desktop_factory):
 
 @pytest.fixture(scope="module")
 def probe():
-    if not PROBE.exists():
-        subprocess.run([str(PROBE.parent / "build.sh")], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(PROBE.parent / "build.sh")], check=True, stdout=subprocess.DEVNULL)
     return PROBE
 
 

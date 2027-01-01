@@ -29,6 +29,12 @@ void SharedMemoryRenderHandler::OnPaint (
 	return;
     }
 
+    // pixels instead of GPU buffers: the browser composites in software
+    if (this->m_dmabufSocket >= 0) {
+	this->m_shm->dmabufMissing.store (true, std::memory_order_release);
+	return;
+    }
+
     // GetViewRect clamps to the capacity, guard anyway
     if (width <= 0 || height <= 0 || static_cast<uint32_t> (width) > this->m_shm->maxWidth
 	|| static_cast<uint32_t> (height) > this->m_shm->maxHeight) {

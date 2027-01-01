@@ -78,7 +78,8 @@ IkConstraintBox::IkConstraintBox (const Options& options, QWidget* parent) : QWi
 	change ("ikd", value);
 	refresh ();
     });
-    connect (m_behavior, &QComboBox::activated, this, [this] (int index) {
+    // not `activated`: the same one again would put the mass and friction back
+    connect (m_behavior, &QComboBox::currentIndexChanged, this, [this] (int index) {
 	const std::string mode = m_behavior->itemData (index).toString ().toStdString ();
 	const json preset
 	    = WallpaperEngine::Editor::ObjectTemplates::physicsConstraints (mode == "rope" ? "ikrope4" : "ik2limbs", 0);

@@ -40,7 +40,7 @@ namespace {
 	    }
 	}
 
-	combo.label = annotation.value ("material", combo.name);
+	combo.label = stringField (annotation, "material", combo.name);
 	combo.defaultValue = annotation.contains ("default") ? intOf (annotation["default"]) : 0;
 
 	if (annotation.contains ("options") && annotation["options"].is_object ()) {
@@ -69,17 +69,13 @@ namespace {
 	Texture texture;
 
 	texture.slot = slot;
-	texture.label = annotation.value ("label", annotation.value ("material", std::string ()));
+	texture.label = stringField (annotation, "label", stringField (annotation, "material"));
 	texture.defaultTexture = stringField (annotation, "default");
 	texture.combo = stringField (annotation, "combo");
-	texture.hidden = annotation.value ("hidden", false);
+	texture.hidden = boolField (annotation, "hidden");
 
-	if (annotation.contains ("components") && annotation["components"].is_array ()) {
-	    for (const auto& component : annotation["components"]) {
-		texture.components.emplace_back (
-		    component.value ("label", std::string ()), component.value ("combo", std::string ())
-		);
-	    }
+	for (const auto& component : listField (annotation, "components")) {
+	    texture.components.emplace_back (stringField (component, "label"), stringField (component, "combo"));
 	}
 
 	if (annotation.contains ("require") && annotation["require"].is_object ()) {
@@ -95,11 +91,11 @@ namespace {
 
 	constant.uniform = uniform.name;
 	constant.key = annotation["material"].get<std::string> ();
-	constant.label = annotation.value ("label", constant.key);
+	constant.label = stringField (annotation, "label", constant.key);
 	constant.glslType = uniform.type;
 	constant.defaultValue = annotation.contains ("default") ? annotation["default"] : json ();
-	constant.group = annotation.value ("group", std::string ());
-	constant.hidden = annotation.value ("hidden", false);
+	constant.group = stringField (annotation, "group");
+	constant.hidden = boolField (annotation, "hidden");
 
 	if (annotation.contains ("range") && annotation["range"].is_array () && annotation["range"].size () == 2
 	    && annotation["range"][0].is_number () && annotation["range"][1].is_number ()) {
@@ -143,14 +139,12 @@ namespace {
     }
 
     void read (const std::string& source, Schema& schema) {
-	static const std::regex comboLine (R"(^[ \t]*//[ \t]*\[COMBO\][ \t]*(\{.*\})[ \t]*$)");
-	static const std::regex slotName (R"(^g_Texture(\d+)$)");
+	static const std::regex comboLine (R"(^[ \t]*//[ \t]*\[COMBO\][ \t]*$)");
+	static const std::regex slotName (R"(^g_Texture(\d{1,4})$)");
 
 	for (const auto& line : sourceLines (source)) {
-	    std::smatch match;
-
-	    if (std::regex_match (line, match, comboLine)) {
-		addCombo (json::parse (match[1].str (), nullptr, false), schema.combos);
+	    if (const auto combo = annotatedLine (line, comboLine)) {
+		addCombo (combo->annotation, schema.combos);
 
 		continue;
 	    }
@@ -557,6 +551,52 @@ bool satisfied (const json& require, const std::map<std::string, int>& values) {
     }
 
     return true;
+}
+
+std::vector<std::vector<std::pair<std::string, std::string>>> blendingsOf (const std::string& shader) {
+    static const std::set<std::string> ALL
+	= { "generic4", "foliage4", "fur4", "chroma4", "billboard4", "genericparticle", "genericropeparticle" };
+    static const std::set<std::string> IMAGES = { "genericimage", "genericimage2", "genericimage3", "genericimage4" };
+
+    std::vector<std::vector<std::pair<std::string, std::string>>> groups
+	= { { { "normal", "ui_editor_properties_normal" },
+	      { "translucent", "ui_editor_properties_translucent" },
+	      { "additive", "ui_editor_properties_additive" },
+	      { "alphatocoverage", "ui_editor_properties_alpha_to_coverage" } } };
+
+    if (ALL.count (shader) > 0) {
+	groups.push_back (
+	    { { "screen", "ui_editor_blending_screen" },
+	      { "multiply", "ui_editor_blending_multiply" },
+	      { "subtractive", "ui_editor_blending_subtractive" },
+	      { "exclusion", "ui_editor_blending_exclusion" },
+	      { "modulate2x", "ui_editor_blending_modulate2x" },
+	      { "negativetint", "ui_editor_blending_negativetint" },
+	      { "inversemultiply", "ui_editor_blending_inversemultiply" },
+	      { "modulatedadditive", "ui_editor_blending_modulatedadditive" } }
+	);
+	groups.push_back ({ { "lighten", "ui_editor_blending_lighten" }, { "darken", "ui_editor_blending_darken" } });
+    } else if (IMAGES.count (shader) > 0) {
+	groups.push_back (
+	    { { "subtractive", "ui_editor_blending_subtractive" },
+	      { "lighten", "ui_editor_blending_lighten" },
+	      { "darken", "ui_editor_blending_darken" } }
+	);
+    }
+
+    return groups;
+}
+
+bool writesDepth (const std::string& blending) { return blending == "normal" || blending == "alphatocoverage"; }
+
+bool castsShadow (const std::string& shader, const std::map<std::string, int>& values) {
+    if (shader == "billboard4") {
+	const auto sprite = values.find ("SPRITE");
+
+	return sprite == values.end () || sprite->second == 0;
+    }
+
+    return shader == "generic4" || shader == "foliage4" || shader == "fur4" || shader == "chroma4";
 }
 
 std::string blankMaterial (const std::string& shader) {

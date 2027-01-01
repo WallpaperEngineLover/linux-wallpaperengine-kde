@@ -2,7 +2,41 @@
 
 #include <GL/glew.h>
 
+#include "DrawStats.h"
+
 namespace WallpaperEngine::Render {
+/** The framebuffer, vertex array and viewport a pass that draws into targets of its own puts back; blend, depth and
+ * cull stay as the pass left them */
+class GlTargetScope {
+public:
+    GlTargetScope () {
+	glGetIntegerv (GL_FRAMEBUFFER_BINDING, &this->m_framebuffer);
+	glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &this->m_vertexArray);
+	glGetIntegerv (GL_VIEWPORT, this->m_viewport);
+    }
+
+    GlTargetScope (const GlTargetScope&) = delete;
+    GlTargetScope& operator= (const GlTargetScope&) = delete;
+
+    ~GlTargetScope () {
+	this->restoreTarget ();
+	glBindVertexArray (static_cast<GLuint> (this->m_vertexArray));
+    }
+
+    [[nodiscard]] GLint framebuffer () const { return this->m_framebuffer; }
+
+    /** back to the framebuffer and viewport before the end, for a last draw into them */
+    void restoreTarget () const {
+	DrawStats::bindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (this->m_framebuffer));
+	glViewport (this->m_viewport[0], this->m_viewport[1], this->m_viewport[2], this->m_viewport[3]);
+    }
+
+private:
+    GLint m_framebuffer = 0;
+    GLint m_vertexArray = 0;
+    GLint m_viewport[4] = {};
+};
+
 class GlStateScope {
 public:
     GlStateScope () {

@@ -8,10 +8,18 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
+#include <vector>
+
+#include "WallpaperEngine/Data/Utils/Fnv1a.h"
 
 namespace WallpaperEngine::Testing {
+inline uint64_t fnv (const std::vector<uint8_t>& bytes) {
+    return Data::Utils::fnv1a ({ reinterpret_cast<const char*> (bytes.data ()), bytes.size () });
+}
+
 class EnvGuard {
 public:
     EnvGuard (const char* name, const char* value) : m_name (name) {
@@ -93,6 +101,18 @@ inline std::string hexOf (const uint8_t* bytes, const size_t count) {
     for (size_t i = 0; i < count; i++) {
 	out += DIGITS[bytes[i] >> 4];
 	out += DIGITS[bytes[i] & 15];
+    }
+
+    return out;
+}
+
+inline std::string hexOf (const std::vector<uint8_t>& bytes) { return hexOf (bytes.data (), bytes.size ()); }
+
+template <typename Byte = uint8_t> std::vector<Byte> bytesOfHex (const std::string& hex) {
+    std::vector<Byte> out;
+
+    for (size_t i = 0; i + 1 < hex.size (); i += 2) {
+	out.push_back (static_cast<Byte> (std::stoi (hex.substr (i, 2), nullptr, 16)));
     }
 
     return out;

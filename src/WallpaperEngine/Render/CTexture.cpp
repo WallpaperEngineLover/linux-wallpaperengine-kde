@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ImageDecoder.h"
+#include "WallpaperEngine/Render/TextureWrap.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 
@@ -21,8 +22,7 @@
 
 using namespace WallpaperEngine::Render;
 
-extern float g_Time;
-extern float g_TimeLast;
+extern double g_Time;
 
 CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
     Helpers::ContextAware (context), m_header (std::move (header)) {
@@ -413,13 +413,8 @@ void CTexture::setupOpenGLParameters (const uint32_t textureID) const {
 	GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint> (this->m_header->images[textureID].size () - 1)
     );
 
-    if (this->m_header->flags & TextureFlags_ClampUVs) {
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else {
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    }
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, textureWrapS (this->m_header->flags));
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, textureWrapT (this->m_header->flags));
 
     if (this->m_header->flags & TextureFlags_NoInterpolation) {
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -514,9 +509,11 @@ void CTexture::update () const {
     // once per frame AdvanceGIF with the frame's duration, a new frame is
     // copied over the whole texture
     if (this->m_gif && !WallpaperEngine::Data::Utils::sameFloat (this->m_gifTime, g_Time)) {
+	// a scene on a slower output leaves turns of the main loop out
+	const double since = std::clamp (g_Time - this->m_gifTime, 0.0, 0.25);
 	this->m_gifTime = g_Time;
 
-	if (this->m_gif->advance (std::max (g_Time - g_TimeLast, 0.0f))) {
+	if (this->m_gif->advance (static_cast<float> (since))) {
 	    glBindTexture (GL_TEXTURE_2D, this->m_textureID[0]);
 	    glTexSubImage2D (
 		GL_TEXTURE_2D, 0, 0, 0, this->m_gif->width (), this->m_gif->height (), GL_RGBA, GL_UNSIGNED_BYTE,

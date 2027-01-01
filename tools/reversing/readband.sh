@@ -1,7 +1,7 @@
 #!/bin/bash
 # readband.sh <ida db dir> <min> <max> <skip> <count> [width] - skeletons (skeleton.py) of the next functions of a size band
 # that are still shape-read / editor:strings / app:strings, each followed by its line of the strings catalogue
-# (editor/unread_by_strings_2026_11_16.md) when it has one.
+# (editor/unread_by_strings_*.md in the db dir) when it has one.
 DB=$1; LO=$2; HI=$3; SKIP=$4; N=$5; W=${6:-900}
 HERE=$(cd "$(dirname "$0")" && pwd)
 EAS=$(python3 -I - "$DB" "$LO" "$HI" "$SKIP" "$N" <<'PY'

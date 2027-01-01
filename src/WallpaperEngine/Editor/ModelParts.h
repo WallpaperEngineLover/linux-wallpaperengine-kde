@@ -7,6 +7,9 @@
 #include "ModelCompiler.h"
 
 namespace WallpaperEngine::Editor::Parts {
+// the number `finish` gives a vertex no face uses, which is dropped
+constexpr uint32_t UNUSED_VERTEX = 0xFFFFFFFFu;
+
 // The steps of the compiler's vertex pipeline (ModelCompiler.cpp) for models that do not come from an .obj text: a face
 // of `ids` (vertices with 12 floats each: position, normal, tangent slots, texture coordinates at 10 and 11) is
 // triangulated like Assimp's TriangulateProcess (`last` is the NGONEncoder's state per mesh, 0xFFFFFFFF at the start)

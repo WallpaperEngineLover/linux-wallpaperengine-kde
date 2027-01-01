@@ -2,9 +2,11 @@
 #include "WallpaperEngine/Render/Fonts/SystemFonts.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -84,6 +86,10 @@ void trimTrailingSpaces (std::u32string& line) {
     while (!line.empty () && isBreakSpace (line.back ())) {
 	line.pop_back ();
     }
+}
+
+void trimLeadingSpaces (std::u32string& line) {
+    line.erase (line.begin (), std::ranges::find_if_not (line, isBreakSpace));
 }
 
 // what the last line kept by the row limit gets
@@ -687,9 +693,9 @@ bool TextLayout::renderPlainGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out
     return true;
 }
 
-// WE for a colour glyph in MSDF mode: the bitmap's alpha (inside from 128 on) becomes a signed distance
-// field laid out like the MSDF glyphs (32 px per em, 12 px of range around it), stored in all four channels, and the
-// colours are resampled at the colour atlas' scale into its colour texture
+// What WE makes of a colour glyph in MSDF mode: the bitmap's alpha (inside from 128 on) becomes a signed distance field
+// laid out like the MSDF glyphs (32 px per em, 12 px of range around it), stored in all four channels, and the colours
+// are resampled at the colour atlas' scale into its colour texture
 bool TextLayout::renderColorMsdfGlyph (FT_Face face, uint32_t glyph, AtlasGlyph& out) {
     if (FT_Load_Glyph (face, glyph, FT_LOAD_RENDER | FT_LOAD_COLOR) != 0) {
 	return false;
@@ -1052,6 +1058,7 @@ std::vector<std::u32string> TextLayout::splitLines (const std::u32string& text, 
 	}
 
 	lines.push_back (text.substr (start, newline == std::u32string::npos ? newline : newline - start));
+	trimLeadingSpaces (lines.back ());
 
 	if (newline == std::u32string::npos) {
 	    break;
@@ -1127,7 +1134,7 @@ TextLayout::Overflow TextLayout::wrapAtOverflow (
 	}
 
 	std::u32string rest = line.substr (breakAt);
-	rest.erase (0, std::min (rest.size (), rest.find_first_not_of (U"\t\r ")));
+	trimLeadingSpaces (rest);
 	line.resize (breakAt);
 	trimTrailingSpaces (line);
 	wrapped[i] = true;
@@ -1141,8 +1148,14 @@ TextLayout::Overflow TextLayout::wrapAtOverflow (
 	wrapped.resize (i + 1);
 
 	if (params.ellipsis) {
-	    // the longest start of the line that still fits with the ellipsis after it
+	    // the longest start of the line that still fits with the ellipsis after it. The candidates are measured
+	    // without the letter spacing, so a line cut before can still be too wide: it has to lose a character then
+	    // or it would be cut the same way forever
 	    size_t length = glyph.cluster;
+
+	    if (length > 0 && length + 1 == line.size () && line.back () == kEllipsis) {
+		length--;
+	    }
 
 	    while (true) {
 		std::u32string candidate = line.substr (0, std::min (length, line.size ()));
@@ -1177,9 +1190,15 @@ void TextLayout::placeQuads (
     TextLayoutResult& result
 ) {
     float lineY = 0.0f;
+    const bool path = params.pathGroups != 0;
 
     for (const auto& line : finished) {
 	float shift = 0.0f;
+	const auto firstGroup = static_cast<uint32_t> (result.pathGroups.size ());
+
+	if (path && !line.groups.empty ()) {
+	    result.pathGroups.resize (firstGroup + line.groups.back () + 1, TextPathGroup { .lineY = lineY });
+	}
 
 	if (params.align == TextAlign::Center) {
 	    shift = (widest - line.width) * 0.5f;
@@ -1196,6 +1215,20 @@ void TextLayout::placeQuads (
 		const AtlasGlyph& entry = it->second;
 		// WE puts colour glyphs into a vertex buffer of their own
 		const auto atlasSize = static_cast<float> (entry.color ? m_colorAtlas.size : m_atlas.size);
+		uint32_t group = 0;
+
+		if (path && glyph.cluster < line.groups.size ()) {
+		    group = firstGroup + line.groups[glyph.cluster];
+
+		    TextPathGroup& record = result.pathGroups[group];
+		    const float left = pen + shift;
+		    const float right = left + glyph.advance;
+
+		    record.start = std::min ({ left, right, record.start });
+		    record.end = std::max ({ left, right, record.end });
+		    result.pathStart = std::min (record.start, result.pathStart);
+		    result.pathEnd = std::max (record.end, result.pathEnd);
+		}
 
 		(entry.color ? result.colorQuads : result.quads)
 		    .push_back (
@@ -1205,6 +1238,7 @@ void TextLayout::placeQuads (
 			    .uv = { static_cast<float> (entry.x) / atlasSize, static_cast<float> (entry.y) / atlasSize,
 				    static_cast<float> (entry.x + entry.width) / atlasSize,
 				    static_cast<float> (entry.y + entry.height) / atlasSize },
+			    .group = group,
 			}
 		    );
 	    }
@@ -1213,6 +1247,102 @@ void TextLayout::placeQuads (
 	}
 
 	lineY -= pitch;
+    }
+}
+
+std::vector<uint32_t>
+TextLayout::pathGroupIds (const std::u32string& line, const std::vector<size_t>& clusterStarts, const int mode) {
+    std::vector<bool> starts (line.size (), false);
+
+    for (const size_t start : clusterStarts) {
+	if (start < line.size ()) {
+	    starts[start] = true;
+	}
+    }
+
+    hb_unicode_funcs_t* unicode = hb_unicode_funcs_get_default ();
+    const auto isSpace = [unicode] (char32_t c) {
+	const auto category = hb_unicode_general_category (unicode, c);
+
+	return category == HB_UNICODE_GENERAL_CATEGORY_LINE_SEPARATOR
+	    || category == HB_UNICODE_GENERAL_CATEGORY_PARAGRAPH_SEPARATOR
+	    || category == HB_UNICODE_GENERAL_CATEGORY_SPACE_SEPARATOR || (c >= 9 && c <= 13) || c == 0x85;
+    };
+    const auto joinsPrevious = [unicode] (char32_t c, char32_t previous) {
+	const auto category = hb_unicode_general_category (unicode, c);
+
+	return category == HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK
+	    || category == HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK
+	    || category == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK || c == 0x200C || c == 0x200D
+	    || previous == 0x200D || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F);
+    };
+
+    std::vector<uint32_t> ids (line.size (), 0);
+    uint32_t group = 0;
+
+    for (size_t i = 1; i < line.size (); i++) {
+	if (starts[i] && !joinsPrevious (line[i], line[i - 1])
+	    && (mode == 1 || isSpace (line[i]) || isSpace (line[i - 1]))) {
+	    group++;
+	}
+
+	ids[i] = group;
+    }
+
+    return ids;
+}
+
+void TextLayout::measurePathGroups (
+    const std::vector<LayoutLine>& finished, const TextLayoutParams& params, TextLayoutResult& result
+) {
+    const FT_Size_Metrics& metrics = m_faces.front ()->face->size->metrics;
+    const auto ascender = static_cast<float> (metrics.ascender >> 6);
+    const auto lines = static_cast<float> (finished.size ());
+
+    if (params.verticalAlign == 2) {
+	result.pathLineOffset = -ascender;
+    } else if (params.verticalAlign == 1) {
+	result.pathLineOffset = -(ascender - (lines - 1.0f) * result.pitch) * 0.5f;
+    }
+
+    // the distance field reaches 12 of every 32 pixels per em past a glyph's box
+    const float margin = params.msdf ? static_cast<float> (std::max<int> (1, metrics.y_ppem)) * 12.0f * 0.03125f : 0.0f;
+
+    for (const auto* quads : { &result.quads, &result.colorQuads }) {
+	for (const auto& quad : *quads) {
+	    if (quad.group >= result.pathGroups.size ()) {
+		continue;
+	    }
+
+	    const TextPathGroup& group = result.pathGroups[quad.group];
+	    const float center = (group.start + group.end) * 0.5f;
+	    const float lift = std::abs (group.lineY);
+	    const float left = quad.rect.x - center;
+	    const float right = quad.rect.z - center;
+	    const float top = quad.rect.w - group.lineY + result.pathLineOffset;
+	    const float bottom = quad.rect.y - group.lineY + result.pathLineOffset;
+	    // corners in WE's vertex order with the margin's sign per corner as it applies them
+	    const std::array<std::array<float, 4>, 4> corners { {
+		{ left, top, margin, -margin },
+		{ right, top, -margin, -margin },
+		{ left, bottom, margin, margin },
+		{ right, bottom, -margin, margin },
+	    } };
+
+	    for (const auto& [x, y, mx, my] : corners) {
+		result.pathRadius = std::max (std::sqrt (x * x + y * y) + lift, result.pathRadius);
+
+		if (margin > 0.0f) {
+		    const float fx = x + mx;
+		    const float fy = y + my;
+		    result.pathFieldRadius = std::max (std::sqrt (fx * fx + fy * fy) + lift, result.pathFieldRadius);
+		}
+	    }
+	}
+    }
+
+    if (margin <= 0.0f) {
+	result.pathFieldRadius = result.pathRadius;
     }
 }
 
@@ -1254,13 +1384,21 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 
 	for (size_t i = 0; i < lines.size ();) {
 	    const std::vector<ShapedGlyph> glyphs = this->shape (lines[i], params);
+	    // the glyphs of right to left text come from the line's end to its start, it still fills up from the start
+	    const bool reversed = !std::ranges::is_sorted (glyphs, {}, &ShapedGlyph::cluster);
+	    std::vector<ShapedGlyph> logical;
 	    std::vector<ShapedGlyph> kept;
 	    float pen = 0.0f;
 	    int64_t previousCluster = -1;
 	    bool reshape = false;
 	    bool lastLine = false;
 
-	    for (const auto& glyph : glyphs) {
+	    if (reversed) {
+		logical = glyphs;
+		std::ranges::stable_sort (logical, {}, &ShapedGlyph::cluster);
+	    }
+
+	    for (const auto& glyph : reversed ? logical : glyphs) {
 		const bool overflows = params.maxWidth > 0.0f && !kept.empty () && !isBreakSpace (glyph.codepoint)
 		    && static_cast<int64_t> (glyph.cluster) != previousCluster && pen + glyph.x1 > params.maxWidth;
 
@@ -1282,6 +1420,15 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 		continue;
 	    }
 
+	    if (reversed && !kept.empty ()) {
+		const uint32_t last = kept.back ().cluster;
+
+		kept.clear ();
+		std::ranges::copy_if (glyphs, std::back_inserter (kept), [last] (const ShapedGlyph& glyph) {
+		    return glyph.cluster <= last;
+		});
+	    }
+
 	    const auto [lineMinX, lineMinY, lineMaxX, lineMaxY] = measureLine (kept, lines[i], wrapped[i], params);
 	    const float width = lineMaxX - lineMinX;
 	    const float lineY = static_cast<float> (finished.size ()) * -pitch;
@@ -1292,7 +1439,24 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 	    maxX = std::max (lineMaxX, maxX);
 	    widest = std::max (width, widest);
 	    glyphCount += kept.size ();
-	    finished.push_back ({ std::move (kept), width });
+
+	    std::vector<uint32_t> groups;
+
+	    if (params.pathGroups != 0) {
+		std::vector<size_t> starts;
+
+		for (const auto& run : this->itemize (lines[i])) {
+		    starts.push_back (run.start);
+		}
+
+		for (const auto& glyph : kept) {
+		    starts.push_back (glyph.cluster);
+		}
+
+		groups = pathGroupIds (lines[i], starts, params.pathGroups);
+	    }
+
+	    finished.push_back ({ std::move (kept), width, std::move (groups) });
 
 	    if (lastLine) {
 		break;
@@ -1323,6 +1487,10 @@ TextLayoutResult TextLayout::layout (const std::string& utf8, const TextLayoutPa
 	result.descender = static_cast<float> (metrics.descender >> 6);
 
 	this->placeQuads (finished, widest, pitch, params, result);
+
+	if (params.pathGroups != 0) {
+	    this->measurePathGroups (finished, params, result);
+	}
 
 	result.valid = true;
 	break;

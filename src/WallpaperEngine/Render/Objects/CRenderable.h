@@ -21,8 +21,8 @@ public:
     [[nodiscard]] std::shared_ptr<const TextureProvider> getTexture () const;
 
     [[nodiscard]] double getAnimationTime () const;
-    /** WE when every frame time is 0: each rendered frame moves on one frame (back when the clock runs
-     *  backwards), a clock that did not move keeps it */
+    /** WE when every frame time is 0: each rendered frame moves on one frame (back when the clock runs backwards), a
+     *  clock that did not move keeps it */
     [[nodiscard]] int zeroLengthTextureFrame (int count) const;
 
     void setup () override;
@@ -33,6 +33,8 @@ public:
     [[nodiscard]] virtual const glm::vec3& getColor () const = 0;
     [[nodiscard]] virtual const glm::vec4& getColor4 () const = 0;
     [[nodiscard]] virtual const glm::vec3& getCompositeColor () const = 0;
+    /** 3D models draw with the camera's matrices, layers with quads of their own */
+    [[nodiscard]] virtual bool isModel () const { return false; }
     /** Frame (index in the texture's frame list) every animated texture shows while this draws, instead of the
      *  shared clock (renderer +4908) */
     [[nodiscard]] virtual std::optional<int> getTextureFrameOverride () const { return std::nullopt; }
@@ -49,10 +51,12 @@ public:
 
 protected:
     void detectTexture ();
+    /** the same for models and particles, which WE draws with the missing texture when theirs cannot be loaded */
+    void detectTextureOrMissing ();
 
     double m_animationTime = 0.0;
     mutable int m_zeroLengthFrame = 0;
-    mutable std::optional<float> m_zeroLengthClock = std::nullopt;
+    mutable std::optional<double> m_zeroLengthClock = std::nullopt;
 
     std::shared_ptr<const TextureProvider> m_texture = nullptr;
     const Material& m_material;

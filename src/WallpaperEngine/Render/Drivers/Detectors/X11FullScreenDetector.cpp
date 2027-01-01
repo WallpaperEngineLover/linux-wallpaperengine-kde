@@ -26,7 +26,8 @@ static void CustomXIOErrorExitHandler (Display* dsp, void* userdata) {
 
     sLog.debugerror ("Critical XServer error detected. Attempting to recover...");
 
-    context->reset ();
+    // Xlib is still inside the call that failed, the display can only go away once that has returned
+    context->requestReset ();
 }
 
 static int CustomXErrorHandler (Display* dpy, XErrorEvent* event) {
@@ -69,6 +70,13 @@ X11FullScreenDetector::X11FullScreenDetector (Application::ApplicationContext& a
 X11FullScreenDetector::~X11FullScreenDetector () { this->stop (); }
 
 bool X11FullScreenDetector::anythingFullscreen () const {
+    // windows are told apart by the monitors they are on, those come and go
+    if (this->m_resetPending
+	|| (this->m_screenChangeEvent != 0 && this->m_display != nullptr
+	    && takeScreenChanges (this->m_display, this->m_screenChangeEvent))) {
+	const_cast<X11FullScreenDetector*> (this)->reset ();
+    }
+
     if (this->m_display == nullptr) {
 	return false;
     }
@@ -396,9 +404,13 @@ void X11FullScreenDetector::reset () {
     this->initialize ();
 }
 
+void X11FullScreenDetector::requestReset () { this->m_resetPending = true; }
+
 void X11FullScreenDetector::initialize () {
+    this->m_resetPending = false;
     this->m_display = XOpenDisplay (nullptr);
     this->m_screens.clear ();
+    this->m_screenChangeEvent = 0;
 
     if (this->m_display == nullptr) {
 	sLog.error ("Cannot open the X display, fullscreen detection is off until the next reset");
@@ -416,6 +428,7 @@ void X11FullScreenDetector::initialize () {
 	return;
     }
 
+    this->m_screenChangeEvent = watchScreenChanges (this->m_display, xrandr_result);
     this->m_root = DefaultRootWindow (this->m_display);
     XRRScreenResources* screenResources = XRRGetScreenResources (this->m_display, this->m_root);
 

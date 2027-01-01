@@ -10,6 +10,10 @@
 // Fresh objects with the keys the 2.8.42 editor gives each kind (the smallest object of each kind among the library's
 // version 5 scenes); ids come from `SceneDocument::addObject`
 namespace WallpaperEngine::Editor::ObjectTemplates {
+// WE 2.9's way: the sign, inf / nan, or six fixed decimals without trailing zeros and point, "-0" as "0"
+std::string compactNumber (float value);
+std::string compactVector2 (float x, float y);
+std::string compactVector3 (float x, float y, float z);
 std::string vector2 (float x, float y);
 std::string vector3 (float x, float y, float z);
 
@@ -23,6 +27,13 @@ compositionLayer (const std::string& kind, const std::string& name, float width,
 
 nlohmann::json transformLayer (const std::string& name, float x, float y);
 
+// where WE puts something new into a 3D scene: the view's meeting point with the ground, 10 units away at most
+std::array<float, 3> placeInView (const std::array<float, 3>& eye, const std::array<float, 3>& centre);
+// "Auto scale" of a model import: a model over 0.9 or under 0.2 of `target` high is brought to that share of it
+float autoScale (float height, float target);
+// the scale of a layer in a 3D scene, 3 units high at most
+std::string autoScaleVector (float height);
+
 nlohmann::json
 light (const std::string& type, float x, float y, float z, int sceneWidth = 1920, bool perspective = false);
 
@@ -33,13 +44,15 @@ nlohmann::json text (const std::string& text, float x, float y);
 
 nlohmann::json particleSystem (const std::string& name, float x, float y);
 
-// A PUED0002 source for a picture of the given height: a base and a tip bone at the bottom of the picture (the mesh
+// A PUED0003 source for a picture of the given height: a base and a tip bone at the bottom of the picture (the mesh
 // is the automatic one, centred, y up), skin weights that grow from the base to the tip along the picture's height
 // and, with `swayRadians` above zero, a looping 4 second clip that turns the tip bone to both sides ("sway":
 // plants, hair, banners)
 nlohmann::json swayPuppet (int height, int subdivision, double swayRadians);
 // one entry of a puppet's or model's "animationlayers" with the original's defaults, playing clip `animation`
 nlohmann::json animationLayer (int id, int64_t animation, const std::string& name);
+
+nlohmann::json key (int frame, double value);
 // A puppet source with a chain of bones through `joints` (the joint positions in the picture's frame, x right, y up
 // from the middle of the picture, root first), `subdivision` as in the automatic mesh, and, when `swayRadians` is
 // above 0, a looping "Sway" clip that turns every bone but the root, each `delayFrames` later than the one before

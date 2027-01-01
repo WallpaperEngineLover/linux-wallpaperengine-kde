@@ -120,8 +120,9 @@ std::vector<std::filesystem::path> Steam::FileSystem::workshopContentDirectories
 std::filesystem::path Steam::FileSystem::workshopDirectory (int appID, const std::string& contentID) {
     for (const auto& library : steamLibraries ()) {
 	auto currentpath = library / "steamapps/workshop/content" / std::to_string (appID) / contentID;
+	std::error_code error;
 
-	if (!std::filesystem::exists (currentpath) || !std::filesystem::is_directory (currentpath)) {
+	if (!std::filesystem::is_directory (currentpath, error)) {
 	    continue;
 	}
 
@@ -134,8 +135,9 @@ std::filesystem::path Steam::FileSystem::workshopDirectory (int appID, const std
 std::filesystem::path Steam::FileSystem::appDirectory (const std::string& appDirectory, const std::string& path) {
     for (const auto& library : steamLibraries ()) {
 	auto currentpath = library / "steamapps/common" / appDirectory / path;
+	std::error_code error;
 
-	if (!std::filesystem::exists (currentpath) || !std::filesystem::is_directory (currentpath)) {
+	if (!std::filesystem::is_directory (currentpath, error)) {
 	    continue;
 	}
 

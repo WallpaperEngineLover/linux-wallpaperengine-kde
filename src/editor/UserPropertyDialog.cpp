@@ -1,255 +1,505 @@
 #include "UserPropertyDialog.h"
 
-#include <iterator>
+#include <algorithm>
+#include <vector>
 
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QFormLayout>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QVBoxLayout>
-#include <utility>
 
 #include "EditorHelpers.h"
 #include "PropertyEditors.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
+#include "WallpaperEngine/Editor/PropertyCondition.h"
+#include "WallpaperEngine/Editor/UserProperty.h"
 
 using WallpaperEngine::Editor::hasNumber;
-using WallpaperEngine::Editor::hasString;
-using WallpaperEngine::Editor::intField;
+using WallpaperEngine::Editor::numberField;
+using WallpaperEngine::Editor::stringField;
 
 namespace Editor {
 namespace {
     using nlohmann::json;
+    namespace Rules = WallpaperEngine::Editor::UserProperty;
+    namespace Condition = WallpaperEngine::Editor::PropertyCondition;
+
+    enum Where { Everywhere, Scenes, Pages };
 
     struct Kind {
-	const char* type;
-	const char* label;
-	int page;
+	const char* type = nullptr;
+	const char* label = nullptr;
+	Where where = Everywhere;
+	bool layout = false;
     };
 
-    constexpr Kind KINDS[]
-	= { { "slider", "Slider", 0 },   { "bool", "Checkbox", 1 },        { "color", "Color", 2 },
-	    { "combo", "Combo box", 3 }, { "textinput", "Text input", 4 }, { "text", "Label", 5 },
-	    { "file", "File", 6 },       { "directory", "Directory", 4 },  { "scenetexture", "Texture", 4 } };
+    bool isKey (const QString& key) { return QRegularExpression ("^[A-Za-z_][A-Za-z0-9_]*$").match (key).hasMatch (); }
 
-    QDoubleSpinBox* spin (double value, double low = -1e9, double high = 1e9, int decimals = 4) {
-	auto* box = doubleSpin (low, high, decimals, value);
+    constexpr Kind KINDS[] = { { "bool", "Checkbox" },
+			       { "color", "Color" },
+			       { "combo", "Combo" },
+			       { "directory", "Directory", Pages },
+			       { "file", "File", Pages },
+			       { "slider", "Slider" },
+			       { "textinput", "Text" },
+			       { "scenetexture", "Texture", Scenes },
+			       { "usershortcut", "User shortcut", Scenes },
+			       { "text", "Description", Everywhere, true },
+			       { "divider", "Divider", Everywhere, true },
+			       { "group", "Group", Everywhere, true },
+			       { "groupend", "Group end", Everywhere, true },
+			       { "image", "Image", Everywhere, true },
+			       { "title", "Title", Everywhere, true } };
+
+    constexpr const char* MARKDOWN
+	= "Supported Markdown formatting:\n*text* creates italic text.\n**text** creates bold text.\n"
+	  "~~text~~ creates strikethrough text.\n[Wallpaper Engine](www.wallpaperengine.io) creates a link.";
+
+    QString swatchStyle (const std::string& value) {
+	return QString (
+		   "QPushButton { background-color: %1; min-width: 60px; min-height: 22px; border: 1px solid #3a3f4a; }"
+	)
+	    .arg (PropertyEditors::colourFromText (value, Qt::white).name ());
+    }
+
+    QComboBox* choice (std::initializer_list<std::pair<const char*, const char*>> entries) {
+	auto* box = new QComboBox;
+
+	for (const auto& [value, label] : entries) {
+	    box->addItem (label, QString (value));
+	}
 
 	return box;
     }
 
-    QString swatchStyle (const QString& value) {
-	const QColor colour = PropertyEditors::colourFromText (value.toStdString (), Qt::white);
+    // a value the window does not know stays the chosen one
+    void choose (QComboBox* box, const std::string& value) {
+	const QString wanted = QString::fromStdString (value);
 
-	return QString (
-		   "QPushButton { background-color: %1; min-width: 60px; min-height: 22px; border: 1px solid #3a3f4a; }"
-	)
-	    .arg (colour.name ());
+	if (box->findData (wanted) < 0) {
+	    box->addItem (wanted, wanted);
+	}
+
+	box->setCurrentIndex (box->findData (wanted));
     }
+
+    std::string chosen (const QComboBox* box) { return box->currentData ().toString ().toStdString (); }
+
+    // the library's combos have numbers as option values as often as strings
+    QString shown (const json& value) {
+	return QString::fromStdString (
+	    value.is_string ()     ? value.get<std::string> ()
+		: value.is_null () ? std::string ()
+				   : value.dump ()
+	);
+    }
+
+    QString optionLine (const json& option) {
+	const bool object = option.is_object ();
+
+	return shown (object && option.contains ("label") ? option["label"] : json ()) + "="
+	    + shown (object && option.contains ("value") ? option["value"] : json ());
+    }
+
+    json number (double value) {
+	return value == std::floor (value) && std::abs (value) < 1e15 ? json (static_cast<int64_t> (value))
+								      : json (value);
+    }
+
+    // the boxes show rounded numbers and nothing for a value of another kind: what was not touched stays as it is
+    void enterNumber (json& out, const char* key, const QDoubleSpinBox* box, double fallback) {
+	const auto stored = numberField<double> (out, key, fallback);
+
+	if (const double now = enteredNumber (box, stored); now != stored || !out.contains (key)) {
+	    out[key] = number (now);
+	}
+    }
+
+    std::string plainText (const json& value) {
+	return value.is_string () ? value.get<std::string> () : std::string ();
+    }
+
+    int placesOf (const json& property) {
+	return std::clamp (static_cast<int> (numberField<double> (property, "precision", 1.0)) - 1, 0, 3);
+    }
+}
+
+QFormLayout* UserPropertyDialog::page (const char* type) {
+    auto* widget = new QWidget;
+
+    m_pages[type] = m_fields->addWidget (widget);
+
+    return new QFormLayout (widget);
 }
 
 void UserPropertyDialog::buildFieldPages (QVBoxLayout* layout) {
     m_fields = new QStackedWidget;
     layout->addWidget (m_fields);
+    m_fields->addWidget (new QWidget);
 
-    {
-	auto* page = new QWidget;
-	auto* grid = new QFormLayout (page);
+    auto* slider = page ("slider");
 
-	m_value = spin (0.0);
-	m_min = spin (0.0);
-	m_max = spin (100.0);
-	m_step = spin (1.0, 0.0001, 1e6);
-	grid->addRow ("Default Value", m_value);
-	grid->addRow ("Minimum Value", m_min);
-	grid->addRow ("Maximum Value", m_max);
-	grid->addRow ("Step", m_step);
-	m_precision = intSpin (0, 8);
-	m_precision->setSpecialValueText ("automatic");
-	grid->addRow ("Decimal Places", m_precision);
-	m_fields->addWidget (page);
+    m_value = doubleSpin (-1e9, 1e9, 4);
+    m_min = doubleSpin (-1e9, 1e9, 4);
+    m_max = doubleSpin (-1e9, 1e9, 4);
+    m_fraction = new QCheckBox;
+    m_places = intSpin (0, 3);
+    slider->addRow ("Default Value", m_value);
+    slider->addRow ("Minimum Value", m_min);
+    slider->addRow ("Maximum Value", m_max);
+    slider->addRow ("Fraction", m_fraction);
+    slider->addRow ("Decimal Places", m_places);
+    connect (m_fraction, &QCheckBox::toggled, this, [this, slider] (bool on) { slider->setRowVisible (m_places, on); });
+
+    m_checked = new QCheckBox;
+    page ("bool")->addRow ("Default Value", m_checked);
+
+    m_colour = new QPushButton;
+    page ("color")->addRow ("Default Value", m_colour);
+    connect (m_colour, &QPushButton::clicked, this, [this] { pickColour ("value", m_colour); });
+
+    auto* combo = page ("combo");
+
+    m_options = new QPlainTextEdit;
+    m_options->setPlaceholderText ("one option per line: label=value");
+    m_options->setFixedHeight (96);
+    m_comboValue = new QLineEdit;
+    m_comboValue->setPlaceholderText ("the value of the option that is chosen by default");
+    combo->addRow ("Default Value", m_comboValue);
+    combo->addRow ("Options", m_options);
+    connect (m_options, &QPlainTextEdit::textChanged, this, &UserPropertyDialog::validate);
+
+    m_text = new QLineEdit;
+    page ("textinput")->addRow ("Default Value", m_text);
+
+    auto* description = page ("text");
+
+    m_description = new QPlainTextEdit;
+    m_description->setToolTip (MARKDOWN);
+    m_alert = choice (
+	{ { "none", "None" },
+	  { "success", "Success" },
+	  { "info", "Info" },
+	  { "warning", "Warning" },
+	  { "danger", "Danger" } }
+    );
+    description->addRow ("Text", m_description);
+    description->addRow ("Style", m_alert);
+
+    m_fileType = choice ({ { "", "" }, { "image", "Image" }, { "video", "Video" } });
+    page ("file")->addRow ("File type", m_fileType);
+
+    auto* directory = page ("directory");
+
+    m_directoryType = choice ({ { "", "" }, { "image", "Image" }, { "video", "Video" } });
+    m_fetch = choice ({ { "ondemand", "On demand" }, { "fetchall", "All" } });
+    directory->addRow ("File type", m_directoryType);
+    directory->addRow ("Fetch mode", m_fetch);
+
+    auto* divider = page ("divider");
+    std::vector<Rules::DividerStyle> styles = Rules::dividerStyles ();
+
+    std::ranges::sort (styles, [] (const auto& a, const auto& b) { return std::string_view (a.label) < b.label; });
+    m_divider = new QComboBox;
+
+    for (const auto& style : styles) {
+	m_divider->addItem (style.label, QString (style.id));
     }
 
-    {
-	m_checked = new QCheckBox ("On by default");
-	m_fields->addWidget (m_checked);
+    m_dividerColourLabel = new QLabel;
+    m_dividerColour = new QPushButton;
+    m_hue = new QSlider (Qt::Horizontal);
+    m_hue->setRange (0, 359);
+    divider->addRow ("Style", m_divider);
+    divider->addRow (m_dividerColourLabel, m_dividerColour);
+    divider->addRow ("Hue shift", m_hue);
+    connect (m_divider, &QComboBox::activated, this, [this] {
+	// the same one again keeps its hue shift
+	if (chosen (m_divider) == stringField (m_property, "style")) {
+	    return;
+	}
+
+	m_property["style"] = chosen (m_divider);
+	Rules::fitDivider (m_property, true);
+	showDivider ();
+    });
+    connect (m_dividerColour, &QPushButton::clicked, this, [this] { pickColour ("color", m_dividerColour); });
+    connect (m_hue, &QSlider::valueChanged, this, [this] (int degrees) {
+	if (!m_showing) {
+	    m_property["hue"] = degrees / 360.0;
+	}
+    });
+
+    auto* picture = page ("image");
+
+    m_picture = new QPushButton;
+    m_picture->setMinimumHeight (96);
+    m_alignment = choice ({ { "center", "Center" }, { "fit", "Fit horizontally" } });
+    m_url = new QLineEdit;
+    picture->addRow ("Image", m_picture);
+    picture->addRow ("Alignment", m_alignment);
+    picture->addRow ("URL (optional)", m_url);
+    connect (m_picture, &QPushButton::clicked, this, [this] {
+	const QString file
+	    = QFileDialog::getOpenFileName (this, "Image", {}, "Pictures (*.png *.apng *.jpeg *.jpg *.gif *.webp)");
+	QString problem;
+
+	if (!file.isEmpty () && !usePicture (file, &problem)) {
+	    QMessageBox::warning (this, "Image Cannot Be Imported", problem);
+	}
+    });
+}
+
+bool UserPropertyDialog::usePicture (const QString& file, QString* problem) {
+    const auto refuse = [problem] (const QString& text) {
+	if (problem != nullptr) {
+	    *problem = text;
+	}
+
+	return false;
+    };
+    const QSize size = QImageReader (file).size ();
+
+    if (!size.isValid ()) {
+	return refuse ("The selected file could not be decoded as an image.");
     }
 
-    {
-	auto* page = new QWidget;
-	auto* grid = new QFormLayout (page);
-
-	m_colour = new QPushButton;
-	grid->addRow ("Color", m_colour);
-	connect (m_colour, &QPushButton::clicked, this, [this] {
-	    const auto parsed = PropertyEditors::parseVector (m_colourValue.toStdString ());
-	    const QColor start = parsed && parsed->size () >= 3
-		? QColor::fromRgbF ((*parsed)[0], (*parsed)[1], (*parsed)[2])
-		: QColor (Qt::white);
-	    const QColor chosen = QColorDialog::getColor (start, this, "Color");
-
-	    if (chosen.isValid ()) {
-		m_colourValue = QString::fromStdString (
-		    PropertyEditors::formatVector ({ chosen.redF (), chosen.greenF (), chosen.blueF () })
-		);
-		m_colour->setStyleSheet (swatchStyle (m_colourValue));
-	    }
-	});
-	m_fields->addWidget (page);
+    if (std::max (size.width (), size.height ()) > Rules::PICTURE_SIDE) {
+	return refuse (
+	    QString (
+		"The selected image has a resolution of %1 x %2 pixels.\n\nThe maximum resolution for a user "
+		"property image is %3 x %3 pixels."
+	    )
+		.arg (size.width ())
+		.arg (size.height ())
+		.arg (Rules::PICTURE_SIDE)
+	);
     }
 
-    {
-	auto* page = new QWidget;
-	auto* grid = new QFormLayout (page);
+    try {
+	auto [path, bytes] = Rules::loadPicture (file.toStdString ());
 
-	m_options = new QPlainTextEdit;
-	m_options->setPlaceholderText ("one option per line: label=value");
-	m_options->setFixedHeight (96);
-	m_comboValue = new QLineEdit;
-	m_comboValue->setPlaceholderText ("the value of the option that is chosen by default");
-	grid->addRow ("Options", m_options);
-	grid->addRow ("Default", m_comboValue);
-	m_fields->addWidget (page);
+	m_property["image"] = path;
+	m_newPicture = std::move (bytes);
+    } catch (const std::exception& failure) {
+	return refuse (failure.what ());
     }
 
-    {
-	auto* page = new QWidget;
-	auto* grid = new QFormLayout (page);
+    showPicture ();
+    validate ();
 
-	m_text = new QLineEdit;
-	grid->addRow ("Default text", m_text);
-	m_fields->addWidget (page);
-    }
+    return true;
+}
 
-    m_fields->addWidget (new QLabel ("A label only shows its text in the property list, it holds no value."));
+void UserPropertyDialog::showSwatch (QPushButton* button, const std::string& colour) {
+    button->setStyleSheet (swatchStyle (colour));
+}
 
-    {
-	auto* page = new QWidget;
-	auto* grid = new QFormLayout (page);
+void UserPropertyDialog::pickColour (const char* key, QPushButton* button) {
+    const QColor start = PropertyEditors::colourFromText (stringField (m_property, key, "1 1 1"), Qt::white);
+    const QColor picked = QColorDialog::getColor (start, this, "Color");
 
-	m_fileType = new QLineEdit;
-	m_fileType->setPlaceholderText ("file type, e.g. video (empty: any file)");
-	m_filePath = new QLineEdit;
-	grid->addRow ("File type", m_fileType);
-	grid->addRow ("Default path", m_filePath);
-	m_fields->addWidget (page);
+    if (picked.isValid ()) {
+	m_property[key] = PropertyEditors::formatVector ({ picked.redF (), picked.greenF (), picked.blueF () });
+	showSwatch (button, stringField (m_property, key));
     }
 }
 
-void UserPropertyDialog::showExisting (const json& existing) {
-    const std::string type = existing.value ("type", std::string ("slider"));
+void UserPropertyDialog::showDivider () {
+    auto* form = qobject_cast<QFormLayout*> (m_divider->parentWidget ()->layout ());
+    const std::string style = stringField (m_property, "style", "fade");
 
-    for (int i = 0; i < m_type->count (); i++) {
-	if (m_type->itemData (i).toString ().toStdString () == type) {
-	    m_type->setCurrentIndex (i);
-	}
+    choose (m_divider, style);
+    m_dividerColourLabel->setText (style == "shimmer" ? "Sweep color" : style == "pulse" ? "Glow color" : "Color");
+    showSwatch (m_dividerColour, stringField (m_property, "color", "1 1 1"));
+    form->setRowVisible (m_dividerColour, m_property.contains ("color"));
+    form->setRowVisible (m_hue, m_property.contains ("hue"));
+    m_showing = true;
+    m_hue->setValue (static_cast<int> (std::lround (numberField<double> (m_property, "hue", 0.0) * 360.0)) % 360);
+    m_showing = false;
+}
+
+void UserPropertyDialog::showPicture () {
+    const std::string path = stringField (m_property, "image", "");
+    QByteArray bytes;
+    QPixmap picture;
+
+    if (m_newPicture) {
+	bytes = QByteArray (
+	    reinterpret_cast<const char*> (m_newPicture->data ()), static_cast<qsizetype> (m_newPicture->size ())
+	);
+    } else if (Rules::isPicturePath (path) && m_wallpaper.read) {
+	bytes = QByteArray::fromStdString (m_wallpaper.read (path));
     }
 
-    const json value = existing.contains ("value") ? existing["value"] : json ();
+    picture.loadFromData (bytes);
 
-    if (type == "slider") {
-	m_value->setValue (value.is_number () ? value.get<double> () : 0.0);
-	m_min->setValue (existing.value ("min", 0.0));
-	m_max->setValue (existing.value ("max", 100.0));
-	m_step->setValue (existing.value ("step", 1.0));
-	m_precision->setValue (intField (existing, "precision", 0));
-    } else if (type == "bool") {
-	m_checked->setChecked (value.is_boolean () && value.get<bool> ());
-    } else if (type == "color") {
-	m_colourValue = value.is_string () ? QString::fromStdString (value.get<std::string> ()) : QString ("1 1 1");
-    } else if (type == "combo") {
-	QStringList lines;
+    m_picture->setIcon (picture.isNull () ? QIcon () : QIcon (picture));
+    m_picture->setIconSize ({ 240, 88 });
+    m_picture->setText (picture.isNull () ? "Click to import an image" : QString ());
+}
 
-	// the library's combos have numbers as option values as often as strings
-	const auto shown = [] (const json& entry) {
-	    return QString::fromStdString (
-		entry.is_string ()     ? entry.get<std::string> ()
-		    : entry.is_null () ? std::string ()
-				       : entry.dump ()
-	    );
-	};
+void UserPropertyDialog::showProperty () {
+    const json value = m_property.contains ("value") ? m_property["value"] : json ();
+    const std::string text = plainText (value);
 
-	for (const auto& option : existing.value ("options", json::array ())) {
-	    const bool object = option.is_object ();
+    m_value->setValue (value.is_number () ? value.get<double> () : 0.0);
+    m_min->setValue (numberField<double> (m_property, "min", 0.0));
+    m_max->setValue (numberField<double> (m_property, "max", 1.0));
+    m_fraction->setChecked (m_property.value ("fraction", json (false)) == true);
+    m_places->setValue (placesOf (m_property));
+    emit m_fraction->toggled (m_fraction->isChecked ());
+    m_checked->setChecked (value.is_boolean () && value.get<bool> ());
+    showSwatch (m_colour, text);
+    m_text->setText (QString::fromStdString (text));
+    m_comboValue->setText (shown (value));
 
-	    lines << shown (object && option.contains ("label") ? option["label"] : json ()) + "="
-		    + shown (object && option.contains ("value") ? option["value"] : json ());
+    QStringList lines;
+
+    for (const auto& option : m_property.value ("options", json::array ())) {
+	lines << optionLine (option);
+    }
+
+    m_options->setPlainText (lines.join ('\n'));
+    m_description->setPlainText (QString::fromStdString (stringField (m_property, "text", "")));
+    choose (m_alert, stringField (m_property, "alerttype", "none"));
+    choose (m_fileType, stringField (m_property, "fileType", ""));
+    choose (m_directoryType, stringField (m_property, "fileType", ""));
+    choose (m_fetch, stringField (m_property, "mode", "ondemand"));
+    choose (m_alignment, stringField (m_property, "alignment", "center"));
+    m_url->setText (QString::fromStdString (stringField (m_property, "url", "")));
+
+    if (type () == "divider") {
+	Rules::fitDivider (m_property);
+    }
+
+    showDivider ();
+    showPicture ();
+}
+
+void UserPropertyDialog::fillTypes (const std::string& existing) {
+    bool layout = false;
+
+    for (const Kind& kind : KINDS) {
+	const bool fits = kind.where == Everywhere || (kind.where == Scenes) == m_wallpaper.scene;
+
+	if (!fits && existing != kind.type) {
+	    continue;
 	}
 
-	m_options->setPlainText (lines.join ('\n'));
-	m_comboValue->setText (shown (value));
-    } else if (type == "textinput" || type == "directory" || type == "scenetexture") {
-	m_text->setText (value.is_string () ? QString::fromStdString (value.get<std::string> ()) : QString ());
-    } else if (type == "file") {
-	m_filePath->setText (value.is_string () ? QString::fromStdString (value.get<std::string> ()) : QString ());
-	m_fileType->setText (QString::fromStdString (existing.value ("fileType", std::string ())));
+	if (kind.layout && !layout) {
+	    m_type->insertSeparator (m_type->count ());
+	    layout = true;
+	}
+
+	m_type->addItem (kind.label, QString (kind.type));
+    }
+
+    if (!existing.empty () && m_type->findData (QString::fromStdString (existing)) < 0) {
+	m_type->addItem (QString::fromStdString (existing), QString::fromStdString (existing));
     }
 }
 
 UserPropertyDialog::UserPropertyDialog (
-    const std::string& name, const json& existing, QStringList taken, QWidget* parent
-) : QDialog (parent), m_taken (std::move (taken)), m_editing (!name.empty ()) {
+    const std::string& name, const json& existing, QStringList taken, Wallpaper wallpaper, QWidget* parent
+) :
+    QDialog (parent), m_taken (std::move (taken)), m_wallpaper (std::move (wallpaper)), m_editing (!name.empty ()),
+    m_property (existing.is_object () ? existing : json::object ()) {
     setWindowTitle (m_editing ? "Edit Property" : "Add Property");
     setMinimumWidth (480);
 
-    auto* layout = new QVBoxLayout (this);
-    auto* form = new QFormLayout;
-
-    m_name = new QLineEdit (QString::fromStdString (name));
-    m_name->setReadOnly (m_editing);
-    m_name->setPlaceholderText ("name used by layers and scripts, e.g. speed");
-    m_label = new QLineEdit (
-	hasString (existing, "text") ? QString::fromStdString (existing["text"].get<std::string> ()) : QString ()
-    );
-    m_label->setPlaceholderText ("shown in the wallpaper's property list");
-    m_type = new QComboBox;
-
-    for (const Kind& kind : KINDS) {
-	m_type->addItem (kind.label, QString (kind.type));
+    if (!m_editing) {
+	m_property["text"] = "New Property";
+	Rules::setType (m_property, "bool");
     }
 
-    form->addRow ("Type", m_type);
-    form->addRow ("Title", m_label);
-    form->addRow ("Key", m_name);
-    layout->addLayout (form);
+    auto* layout = new QVBoxLayout (this);
 
-    m_existing = existing.is_object () ? existing : json::object ();
+    m_head = new QFormLayout;
+    m_name = new QLineEdit (QString::fromStdString (m_editing ? name : Rules::keyOf ("New Property")));
+    m_name->setReadOnly (m_editing);
+    m_name->setPlaceholderText ("name used by layers and scripts, e.g. speed");
+    m_label = new QLineEdit (QString::fromStdString (stringField (m_property, "text", "")));
+    m_label->setPlaceholderText ("shown in the wallpaper's property list");
+    m_label->setToolTip (MARKDOWN);
+    m_type = new QComboBox;
 
-    this->buildFieldPages (layout);
+    if (!m_property.contains ("type")) {
+	m_type->addItem ("None", QString (""));
+    }
 
-    m_condition = new QLineEdit (
-	hasString (m_existing, "condition") ? QString::fromStdString (m_existing["condition"].get<std::string> ())
-					    : QString ()
+    fillTypes (stringField (m_property, "type", ""));
+    choose (m_type, stringField (m_property, "type", ""));
+    m_head->addRow ("Type", m_type);
+    m_head->addRow ("Title", m_label);
+    m_head->addRow ("Key", m_name);
+    layout->addLayout (m_head);
+    buildFieldPages (layout);
+
+    m_conditionBox = new QWidget;
+
+    auto* conditionRow = new QFormLayout (m_conditionBox);
+
+    m_condition = new QLineEdit (QString::fromStdString (stringField (m_property, "condition", "")));
+    m_condition->setPlaceholderText ("otherkey.value == true");
+    m_conditionHint = new QLabel (
+	"Invalid or unsupported condition. Conditions that cannot be evaluated are ignored and do not hide this "
+	"property."
     );
-    m_condition->setPlaceholderText ("shown only while this is true, e.g. mode.value == 1");
-
-    auto* conditionRow = new QFormLayout;
-
+    m_conditionHint->setWordWrap (true);
+    m_conditionHint->setStyleSheet ("color: #e0a030;");
     conditionRow->addRow ("Display Condition", m_condition);
-    layout->addLayout (conditionRow);
+    conditionRow->addRow (m_conditionHint);
+    layout->addWidget (m_conditionBox);
 
     auto* buttons = okCancelBox (this);
 
     m_ok = buttons->button (QDialogButtonBox::Ok);
     layout->addWidget (buttons);
-    connect (m_type, &QComboBox::currentIndexChanged, this, &UserPropertyDialog::typeChanged);
+    connect (m_type, &QComboBox::activated, this, [this] {
+	const std::string before = stringField (m_property, "type", "");
+
+	// the same one again keeps what was entered for it
+	if (type () == before) {
+	    return;
+	}
+
+	// the title and the description are one text
+	const QString text = before == "text" ? m_description->toPlainText () : m_label->text ();
+
+	m_label->setText (text);
+	m_property["text"] = text.toStdString ();
+	Rules::setType (m_property, type ());
+	m_newPicture.reset ();
+	showProperty ();
+	typeChanged ();
+    });
+    connect (m_name, &QLineEdit::textEdited, this, [this] { m_ownName = true; });
     connect (m_name, &QLineEdit::textChanged, this, [this] { validate (); });
+    connect (m_condition, &QLineEdit::textChanged, this, [this] { validate (); });
+    connect (m_label, &QLineEdit::textEdited, this, [this] (const QString& text) {
+	if (!m_editing && !m_ownName) {
+	    m_name->setText (QString::fromStdString (Rules::keyOf (text.toStdString ())));
+	}
+    });
 
-    this->showExisting (existing);
+    showProperty ();
     alignForms ();
-
-    m_colour->setStyleSheet (swatchStyle (m_colourValue));
-    typeChanged (m_type->currentIndex ());
-    validate ();
+    typeChanged ();
 }
 
 // the rows of each type live in their own form: one label width and no page margin keep every field in one column
@@ -275,8 +525,25 @@ void UserPropertyDialog::alignForms () {
     }
 }
 
-void UserPropertyDialog::typeChanged (int index) {
-    m_fields->setCurrentIndex (KINDS[std::clamp (index, 0, static_cast<int> (std::size (KINDS)) - 1)].page);
+std::string UserPropertyDialog::type () const { return chosen (m_type); }
+
+void UserPropertyDialog::typeChanged () {
+    const std::string kind = type ();
+    const bool titled = kind != "image" && kind != "divider" && kind != "groupend" && kind != "text";
+
+    m_fields->setCurrentIndex (m_pages.contains (kind) ? m_pages[kind] : 0);
+    m_head->setRowVisible (m_label, titled);
+
+    const bool keyShown = titled && kind != "group" && kind != "title";
+
+    m_head->setRowVisible (m_name, keyShown);
+
+    // a key that is not shown can't be corrected
+    if (!m_editing && !keyShown && !isKey (m_name->text ().trimmed ())) {
+	m_name->setText (QString::fromStdString (Rules::keyOf (name ())));
+    }
+
+    m_conditionBox->setVisible (kind != "groupend");
 
     // the stack is as tall as the shown page, not the tallest one
     for (int page = 0; page < m_fields->count (); page++) {
@@ -286,101 +553,154 @@ void UserPropertyDialog::typeChanged (int index) {
     }
 
     adjustSize ();
+    validate ();
 }
 
 void UserPropertyDialog::validate () {
-    const QString text = m_name->text ().trimmed ();
-    const bool valid = QRegularExpression ("^[A-Za-z_][A-Za-z0-9_]*$").match (text).hasMatch ()
-	&& (m_editing || !m_taken.contains (text));
+    const std::string kind = type ();
+    const std::string condition = m_condition->text ().trimmed ().toStdString ();
+    const auto known = [this] (const std::string& other) -> std::optional<Condition::Value> {
+	return m_wallpaper.properties.contains (other) || other == name () ? std::optional (Condition::Value (1.0))
+									   : std::nullopt;
+    };
 
-    m_ok->setEnabled (valid);
+    m_conditionHint->setVisible (!condition.empty () && !Condition::evaluate (condition, known));
+
+    const bool named = isKey (m_name->text ().trimmed ());
+    const bool filled = kind == "combo" ? !m_options->toPlainText ().trimmed ().isEmpty ()
+	: kind == "image"               ? !stringField (m_property, "image", "").empty ()
+					: true;
+
+    m_ok->setEnabled ((m_editing || named) && filled);
 }
 
 std::string UserPropertyDialog::name () const { return m_name->text ().trimmed ().toStdString (); }
 
 json UserPropertyDialog::property () const {
-    const std::string type = m_type->currentData ().toString ().toStdString ();
-    json out = m_existing;
+    const std::string kind = type ();
+    json out = m_property;
 
-    out["text"] = m_label->text ().toStdString ();
-    out["type"] = type;
-
-    if (m_condition->text ().trimmed ().isEmpty ()) {
-	out.erase ("condition");
-    } else {
-	out["condition"] = m_condition->text ().trimmed ().toStdString ();
+    if (!kind.empty ()) {
+	out["type"] = kind;
     }
 
-    if (type == "slider") {
-	out["value"] = m_value->value ();
-	out["min"] = m_min->value ();
-	out["max"] = m_max->value ();
-	out["step"] = m_step->value ();
-	out["fraction"] = std::abs (m_step->value () - std::round (m_step->value ())) > 1e-9
-	    || std::abs (m_min->value () - std::round (m_min->value ())) > 1e-9 || m_precision->value () > 0;
-
-	if (m_precision->value () > 0) {
-	    out["precision"] = m_precision->value ();
-	} else {
-	    out.erase ("precision");
+    if (kind == "text") {
+	if (m_description->document ()->isModified () || !out.contains ("text")) {
+	    out["text"] = m_description->toPlainText ().toStdString ();
 	}
-    } else if (type == "bool") {
-	out["value"] = m_checked->isChecked ();
-    } else if (type == "color") {
-	out["value"] = m_colourValue.toStdString ();
-    } else if (type == "combo") {
-	json options = json::array ();
-	std::string first;
+    } else if (m_label->text ().toStdString () != stringField (out, "text", "") || !out.contains ("text")) {
+	out["text"] = m_label->text ().toStdString ();
+    }
 
-	const auto typed = [this] (const std::string& text) {
-	    for (const auto& option : m_existing.value ("options", json::array ())) {
-		if (hasNumber (option, "value") && option["value"].dump () == text) {
+    if (const std::string condition = m_condition->text ().trimmed ().toStdString ();
+	condition != stringField (out, "condition", "")) {
+	if (condition.empty ()) {
+	    out.erase ("condition");
+	} else {
+	    out["condition"] = condition;
+	}
+    }
+
+    if (kind == "slider") {
+	enterNumber (out, "value", m_value, 0.0);
+	enterNumber (out, "min", m_min, 0.0);
+	enterNumber (out, "max", m_max, 1.0);
+	out["fraction"] = m_fraction->isChecked ();
+
+	if (m_places->value () != placesOf (out) || !out.contains ("precision")) {
+	    out["precision"] = m_places->value () + 1;
+	}
+    } else if (kind == "bool") {
+	out["value"] = m_checked->isChecked ();
+    } else if (kind == "combo") {
+	json options = json::array ();
+	const auto typed = [this] (const QString& text) {
+	    for (const auto& option : m_property.value ("options", json::array ())) {
+		if (hasNumber (option, "value") && option["value"].dump () == text.toStdString ()) {
 		    return option["value"];
 		}
 	    }
 
-	    return json (text);
+	    return json (text.toStdString ());
 	};
 
+	const json before = m_property.value ("options", json::array ());
+
 	for (const QString& line : m_options->toPlainText ().split ('\n', Qt::SkipEmptyParts)) {
+	    const auto untouched = std::ranges::find_if (before, [&line] (const json& option) {
+		return option.is_object () && optionLine (option) == line;
+	    });
+
+	    if (untouched != before.end ()) {
+		options.push_back (*untouched);
+		continue;
+	    }
+
 	    const int equals = line.indexOf ('=');
 	    const QString label = equals >= 0 ? line.left (equals).trimmed () : line.trimmed ();
 	    const QString value = equals >= 0 ? line.mid (equals + 1).trimmed () : line.trimmed ();
 
-	    if (first.empty ()) {
-		first = value.toStdString ();
-	    }
+	    const auto same = std::ranges::find_if (before, [&value] (const json& option) {
+		return option.is_object () && option.contains ("value") && shown (option["value"]) == value;
+	    });
+	    json option = same != before.end () ? *same : json::object ();
 
-	    options.push_back ({ { "label", label.toStdString () }, { "value", typed (value.toStdString ()) } });
+	    option["label"] = label.toStdString ();
+	    option["value"] = typed (value);
+	    options.push_back (std::move (option));
 	}
 
 	out["options"] = options;
-	out["value"] = typed (
-	    m_comboValue->text ().trimmed ().isEmpty () ? first : m_comboValue->text ().trimmed ().toStdString ()
-	);
-    } else if (type == "textinput" || type == "directory" || type == "scenetexture") {
-	out["value"] = m_text->text ().toStdString ();
-    } else if (type == "file") {
-	out["value"] = m_filePath->text ().toStdString ();
 
-	if (m_fileType->text ().trimmed ().isEmpty ()) {
+	if (m_comboValue->text () != shown (out.value ("value", json ())) || !out.contains ("value")) {
+	    out["value"] = typed (m_comboValue->text ().trimmed ());
+	}
+    } else if (kind == "textinput") {
+	if (m_text->text ().toStdString () != plainText (out.value ("value", json ())) || !out.contains ("value")) {
+	    out["value"] = m_text->text ().toStdString ();
+	}
+    } else if (kind == "text") {
+	out["alerttype"] = chosen (m_alert);
+    } else if (kind == "file" || kind == "directory") {
+	const std::string files = chosen (kind == "file" ? m_fileType : m_directoryType);
+
+	if (files.empty ()) {
 	    out.erase ("fileType");
 	} else {
-	    out["fileType"] = m_fileType->text ().trimmed ().toStdString ();
+	    out["fileType"] = files;
 	}
+
+	if (kind == "directory") {
+	    out["mode"] = chosen (m_fetch);
+	}
+    } else if (kind == "image") {
+	out["alignment"] = chosen (m_alignment);
+	out["url"] = m_url->text ().trimmed ().toStdString ();
     }
+
+    Rules::finish (out);
 
     return out;
 }
 
-std::optional<std::pair<std::string, json>>
-UserPropertyDialog::ask (QWidget* parent, const std::string& name, const json& existing, const QStringList& taken) {
-    UserPropertyDialog dialog (name, existing, taken, parent);
+UserPropertyDialog::Made UserPropertyDialog::made () const {
+    std::string key = name ();
 
-    if (dialog.exec () != QDialog::Accepted) {
-	return std::nullopt;
+    // a number after one that is taken, like the original: the layout types do not even show their key
+    for (int n = 1; !m_editing && m_taken.contains (QString::fromStdString (key)); n++) {
+	key = name () + std::to_string (n);
     }
 
-    return std::pair<std::string, json> { dialog.name (), dialog.property () };
+    return { .name = std::move (key), .property = property (), .picture = m_newPicture };
+}
+
+std::optional<UserPropertyDialog::Made> UserPropertyDialog::ask (
+    QWidget* parent, const std::string& name, const json& existing, const QStringList& taken, const Wallpaper& wallpaper
+) {
+    UserPropertyDialog dialog (name, existing, taken, wallpaper, parent);
+
+    askBeforeLosing (&dialog, [&dialog] { return std::pair { dialog.name (), dialog.property () }; });
+
+    return dialog.exec () == QDialog::Accepted ? std::optional (dialog.made ()) : std::nullopt;
 }
 }

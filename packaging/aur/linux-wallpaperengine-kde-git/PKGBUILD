@@ -7,11 +7,12 @@ pkgdesc="Wallpaper Engine live wallpapers on Linux, fork of linux-wallpaperengin
 arch=('x86_64')
 url="https://github.com/WallpaperEngineLover/linux-wallpaperengine-kde"
 license=('GPL-3.0-only')
-depends=('libnode' 'mpv' 'ffmpeg' 'glew' 'glfw' 'sdl2' 'freeglut' 'glu' 'fftw' 'lz4' 'freetype2' 'harfbuzz' 'gmp'
+depends=('libnode' 'mpv' 'ffmpeg' 'glew' 'glfw' 'sdl2' 'freeglut' 'glu' 'lz4' 'freetype2' 'harfbuzz' 'gmp'
     'dbus' 'wayland' 'libpulse' 'libglvnd' 'libx11' 'libxext' 'libxrandr' 'libxinerama' 'libxcursor' 'libxi' 'libxxf86vm'
     'nss' 'at-spi2-core' 'libcups' 'libxcomposite' 'libxdamage' 'libxkbcommon' 'pango' 'cairo' 'alsa-lib' 'libdrm'
     'mesa' 'libxshmfence' 'qt6-base')
 makedepends=('git' 'cmake' 'glm' 'wayland-protocols' 'python')
+optdepends=('onnxruntime: lwe-editor makes depth maps, water masks, moving clouds and fog for Quick Effects from a picture')
 provides=('linux-wallpaperengine')
 conflicts=('linux-wallpaperengine' 'linux-wallpaperengine-git' 'linux-wallpaperengine-kde-bin')
 # CEF ships its own stripped libraries, stripping them again only costs time

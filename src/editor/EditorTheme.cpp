@@ -43,7 +43,7 @@ QToolBar { background-color: #1c1e24; border: none; spacing: 3px; padding: 4px 8
 QToolBar::separator { background: #2e323b; width: 1px; margin: 5px 8px; }
 QToolButton { background: transparent; border: none; border-radius: 6px; color: #b4b9c2; padding: 4px; min-width: 24px; min-height: 22px; }
 QToolButton:hover { background-color: #2e323b; color: #ffffff; }
-QToolButton:checked { background-color: #343062; color: #b9b2ff; }
+QToolButton:checked, QPushButton:checked { background-color: #343062; color: #b9b2ff; }
 QToolButton:disabled { color: #565b65; background: transparent; }
 QToolButton::menu-indicator { image: none; }
 QToolBar#tools { padding: 0 6px; spacing: 4px; }

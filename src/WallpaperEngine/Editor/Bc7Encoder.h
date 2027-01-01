@@ -11,4 +11,7 @@ namespace WallpaperEngine::Editor::Bc7 {
 // order, so this file is built without fused multiply-adds.
 
 std::array<uint8_t, 16> compressBlock (const uint8_t (&pixels)[16][4]);
+
+// all eight modes, a block without a mode is transparent black
+void decompressBlock (const uint8_t* block, uint8_t (&pixels)[16][4]);
 }

@@ -8,7 +8,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WINVM=${WINVM:-$HOME/.local/share/winvm}
 SCENE=$(cd "$1" && pwd); OUT=$2; WAIT=${3:-30}
 NAME=$(basename "$SCENE")
-rm -rf "$WINVM/share/$NAME"; cp -r "$SCENE" "$WINVM/share/$NAME"
+case $NAME in cmd | out | out2 | in) echo "a scene folder called $NAME would replace the agent's own, rename it" >&2; exit 1 ;; esac
+[ "$SCENE" -ef "$WINVM/share/$NAME" ] || { rm -rf "$WINVM/share/$NAME"; cp -r "$SCENE" "$WINVM/share/$NAME"; }
 # one agent job per step: the agent runs jobs one after the other and a stuck one blocks all that follow (winvm.sh run waits up to
 # 10 minutes for it), so every step gets a timeout; if one fires, `winvm.sh kill && winvm.sh start` and wait for the agent
 vm() { timeout 90 "$HERE/winvm.sh" run -c "$1" >/dev/null || { echo "VM step failed or timed out: $1" >&2; exit 1; }; }

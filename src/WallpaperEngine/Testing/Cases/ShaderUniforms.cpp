@@ -16,19 +16,14 @@ using namespace WallpaperEngine::Data::Model;
 namespace {
 struct Unit {
     Assets::AssetLocator locator { std::make_unique<FileSystem::Container> () };
-    ShaderConstantMap constants;
     TextureMap passTextures, overrideTextures;
     ComboMap combos, overrideCombos;
     std::unique_ptr<ShaderUnit> unit;
 
-    Unit (const std::vector<std::string>& materials, const std::string& source) {
-	for (const auto& name : materials) {
-	    constants.emplace (name, std::make_unique<UserSetting> ());
-	}
-
+    explicit Unit (const std::string& source) {
 	unit = std::make_unique<ShaderUnit> (
-	    GLSLContext::UnitType_Vertex, "test.vert", source, locator, constants, passTextures, overrideTextures,
-	    combos, overrideCombos
+	    GLSLContext::UnitType_Vertex, "test.vert", source, locator, passTextures, overrideTextures, combos,
+	    overrideCombos
 	);
     }
 
@@ -47,7 +42,6 @@ struct Unit {
 
 TEST_CASE ("A uniform that names a material constant needs no default") {
     const Unit unit (
-	{ "speed", "color", "size", "tint", "steps" },
 	"uniform float g_Speed; // {\"material\":\"speed\"}\n"
 	"uniform vec3 g_Color; // {\"material\":\"color\"}\n"
 	"uniform vec2 g_Size; // {\"material\":\"size\"}\n"
@@ -66,7 +60,6 @@ TEST_CASE ("A uniform that names a material constant needs no default") {
 
 TEST_CASE ("A default written as text keeps its fraction") {
     const Unit unit (
-	{ "mix", "count", "plain" },
 	"uniform float g_Mix; // {\"material\":\"mix\",\"default\":\"0.1\"}\n"
 	"uniform int g_Count; // {\"material\":\"count\",\"default\":\"3\"}\n"
 	"uniform float g_Plain; // {\"material\":\"plain\",\"default\":0.25}\n"
@@ -78,13 +71,13 @@ TEST_CASE ("A default written as text keeps its fraction") {
     CHECK_THAT (unit.parameter ("g_Plain").getFloat (), Catch::Matchers::WithinULP (0.25f, 0));
 }
 
-TEST_CASE ("A uniform with neither a default nor a constant to take the value from is still refused") {
-    CHECK_THROWS (Unit ({}, "uniform float g_Lost; // {\"material\":\"lost\"}\nvoid main () { }\n"));
+TEST_CASE ("A uniform with neither a default nor a constant is 0, the shader is not refused") {
+    const Unit unit ("uniform float g_Relief; // {\"material\":\"fogrelief\",\"hidden\":true}\nvoid main () { }\n");
+    CHECK_THAT (unit.parameter ("g_Relief").getFloat (), Catch::Matchers::WithinULP (0.0f, 0));
 }
 
 TEST_CASE ("A uniform declaration padded with spaces or tabs keeps its type and name") {
     const Unit unit (
-	{ "sun", "ray", "tint" },
 	"uniform vec3  u_sunColor; // {\"material\":\"sun\",\"default\":\"1.0 0.95 0.85\"}\n"
 	"uniform\tvec2\tu_ray;\t// {\"material\":\"ray\",\"default\":\"0.5 2\"}\n"
 	"uniform vec4 u_tint ; // {\"material\":\"tint\",\"default\":\"0 0 1 1\"}\n"
@@ -99,7 +92,6 @@ TEST_CASE ("A uniform declaration padded with spaces or tabs keeps its type and 
 
 TEST_CASE ("A combo line that is not valid JSON is skipped and the others still count") {
     const Unit unit (
-	{},
 	"// [COMBO] {\"material\":\"Category\",\"combo\":\"CATEGORY\",\"default\":1,\"options\":{Color\":0,\"UV\":1}}\n"
 	"// [COMBO] {\"material\":\"Mode\",\"combo\":\"MODE\",\"default\":2}\n"
 	"void main () { }\n"
@@ -113,11 +105,44 @@ TEST_CASE ("A combo line that is not valid JSON is skipped and the others still 
 TEST_CASE ("A uniform comment with a leading zero number still binds its material constant") {
     // the shift_hue effect (workshop 2114826643) writes "range":[0,01], WE binds Speed from it anyway
     const Unit unit (
-	{ "Speed" },
 	"uniform float u_userSpeed; // {\"material\":\"Speed\",\"default\":1,\"range\":[0,01]}\n"
 	"uniform float u_other; // {\"material\":\"Speed\",\"default\":0.50,\"range\":[00,010.5,-01]}\n"
 	"void main () { }\n"
     );
 
     REQUIRE (unit.unit->getParameters ().size () == 2);
+}
+
+TEST_CASE ("A vector default written as a number or with components missing fills up with zeros") {
+    const Unit unit (
+	"uniform vec3 u_color; // {\"material\":\"color\",\"default\":1}\n"
+	"uniform vec2 u_size; // {\"material\":\"size\",\"default\":\"0.5\"}\n"
+	"uniform vec4 u_tint; // {\"material\":\"tint\",\"default\":\"0.25, 1\"}\n"
+	"uniform vec2 u_ray; // {\"material\":\"ray\",\"default\":[1,2]}\n"
+	"void main () { }\n"
+    );
+
+    CHECK (unit.parameter ("u_color").getVec3 () == glm::vec3 (1.0f, 0.0f, 0.0f));
+    CHECK (unit.parameter ("u_size").getVec2 () == glm::vec2 (0.5f, 0.0f));
+    CHECK (unit.parameter ("u_tint").getVec4 () == glm::vec4 (0.25f, 1.0f, 0.0f, 0.0f));
+    CHECK (unit.parameter ("u_ray").getVec2 () == glm::vec2 (0.0f));
+}
+
+TEST_CASE ("A combo line that names no combo is skipped") {
+    const Unit unit (
+	"// [COMBO] {\"material\":\"Category\",\"default\":1}\n"
+	"// [COMBO] {\"combo\":3}\n"
+	"// [COMBO] [1]\n"
+	"// [COMBO] {\"material\":\"Mode\",\"combo\":\"MODE\",\"default\":2}\n"
+	"void main () { }\n"
+    );
+
+    REQUIRE (unit.unit->getDiscoveredCombos ().size () == 1);
+    CHECK (unit.unit->getDiscoveredCombos ().at ("MODE") == 2);
+}
+
+TEST_CASE ("A sampler without a slot number is none of the texture slots") {
+    const Unit unit ("uniform sampler2D g_Texture; // {\"default\":\"util/white\"}\nvoid main () { }\n");
+
+    CHECK (unit.unit->getTextures ().empty ());
 }

@@ -108,6 +108,8 @@ inline bool writeBytes (const std::filesystem::path& path, const void* data, siz
     std::ofstream out (path, std::ios::binary | std::ios::trunc);
 
     out.write (static_cast<const char*> (data), static_cast<std::streamsize> (size));
+    // the rest of it is only written now
+    out.close ();
 
     return static_cast<bool> (out);
 }

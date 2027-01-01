@@ -316,7 +316,7 @@ def render_env (args, preload, display):
         env['DISPLAY'] = display.name
         # software rendering (llvmpipe) starts a thread per core in every instance, which just
         # thrashes when several renders run at once
-        env.setdefault ('LP_NUM_THREADS', str (max (1, (os.cpu_count () or 1) // (args.jobs + (getattr (args, 'video_jobs', 0) or args.jobs)))))
+        env.setdefault ('LP_NUM_THREADS', str (max (1, (os.cpu_count () or 1) // (args.jobs + (getattr (args, 'video_jobs', 0) or 1)))))
 
     return env
 
@@ -364,11 +364,15 @@ def render (args, preload, display, wallpaper):
 
 def cmd_run (args):
     if args.jobs is None:
-        cores = os.cpu_count () or 2
-        args.jobs = max (1, cores // 2 if args.gpu else min (8, cores // 4))
+        args.jobs = min (3, max (1, (os.cpu_count () or 1) // 4))
 
     args.binary = args.binary.resolve ()
     args.out = args.out.resolve ()
+
+    # every render empties <out>/<id> first
+    if args.out == args.workshop.resolve ():
+        sys.exit ('the out folder must not be the workshop content folder')
+
     args.out.mkdir (parents = True, exist_ok = True)
 
     variants = {}
@@ -389,7 +393,7 @@ def cmd_run (args):
     videos = [wallpaper for wallpaper in wallpapers if 'video' in animated_textures (wallpaper[1])]
     video_ids = {wallpaper[0] for wallpaper in videos}
     others = [wallpaper for wallpaper in wallpapers if wallpaper[0] not in video_ids]
-    video_jobs = min (args.video_jobs or args.jobs, len (videos)) if videos else 0
+    video_jobs = min (args.video_jobs or 1, len (videos)) if videos else 0
 
     try:
         for _ in range (args.jobs + video_jobs):
@@ -536,6 +540,10 @@ def cmd_compare (args):
                'expect small differences everywhere', file = sys.stderr)
 
     report = args.report.resolve ()
+
+    if report.exists () and not {p.name for p in report.iterdir ()} <= {'img', 'index.html', 'summary.json'}:
+        sys.exit (f'{report} holds other files than a report, pick another folder with --report')
+
     shutil.rmtree (report, ignore_errors = True)
     (report / 'img').mkdir (parents = True)
 
@@ -639,6 +647,9 @@ def cmd_compare (args):
 
     print (f'report: {report / "index.html"}')
 
+    if not any (r['base'] != 'missing' and r['new'] != 'missing' for r in rows):
+        sys.exit ('nothing was compared: no wallpaper is in both runs')
+
     regressed = any (r['verdict'] in ('broken', 'new errors', 'less motion', 'changed') for r in rows)
     sys.exit (1 if regressed else 0)
 
@@ -726,9 +737,9 @@ def main ():
     run.add_argument ('--variants', type = Path, default = HERE / 'variants.json',
                       help = 'extra renders with user properties set (default: variants.json next to this script)')
     run.add_argument ('--types', default = 'scene', help = 'project types to include, comma separated (default: scene)')
-    run.add_argument ('--jobs', type = int, help = 'renders at once (default: cores/4 up to 8, cores/2 with --gpu)')
+    run.add_argument ('--jobs', type = int, help = 'renders at once (default: cores/4 up to 3, more can hang the GPU)')
     run.add_argument ('--video-jobs', type = int,
-                      help = 'extra renders at once for wallpapers with video textures, started first (default: --jobs)')
+                      help = 'extra renders at once for wallpapers with video textures, started first (default: 1)')
     run.add_argument ('--gpu', nargs = '?', const = 'auto', metavar = 'RENDER_NODE',
                       help = 'render on the GPU without Xvfb, optionally on this /dev/dri/renderD* node')
     run.add_argument ('--frame', type = int, default = 30, help = 'frame to screenshot (default: 30)')

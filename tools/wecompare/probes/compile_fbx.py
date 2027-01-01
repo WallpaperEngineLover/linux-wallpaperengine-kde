@@ -6,6 +6,7 @@ and ASCII) and from ASCII variants with node transforms (translation, scaling, r
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -25,9 +26,13 @@ def compare(work, tag, fbx_path, config='{"normals": true, "tangentspace": true}
             os.unlink(path)
     open(os.path.splitext(fbx_path)[0] + '.json', 'w').write(config)
     subprocess.run([COMPILE, 'mdl', fbx_path, real], capture_output=True)
-    subprocess.run([TOOL, 'obj', fbx_path, mine, 'materials/models/' + tag], capture_output=True)
+    ours = subprocess.run([TOOL, 'obj', fbx_path, mine, 'materials/models/' + tag], capture_output=True)
+    # a refusal of ours ends with 1, anything else is a crash
+    if not os.path.exists(real) and not os.path.exists(mine) and ours.returncode == 1:
+        print('%-22s refused by both' % tag)
+        return True
     if not (os.path.exists(real) and os.path.exists(mine)):
-        print('%-22s no output (real %s, ours %s)' % (tag, os.path.exists(real), os.path.exists(mine)))
+        print('%-22s no output (real %s, ours %s, ended with %d)' % (tag, os.path.exists(real), os.path.exists(mine), ours.returncode))
         return False
     same = open(real, 'rb').read() == open(mine, 'rb').read()
     print('%-22s %s' % (tag, 'identical' if same else 'DIFFERS'))
@@ -36,7 +41,7 @@ def compare(work, tag, fbx_path, config='{"normals": true, "tangentspace": true}
 
 def main():
     work = sys.argv[1] if len(sys.argv) > 1 else '/tmp/we_fbx'
-    ok = total = 0
+    targets = []
     for name, text in compile_obj.CASES.items():
         if name in ('plain', 'normalsonly', 'tangentsonly'):
             continue
@@ -51,8 +56,7 @@ def main():
             target = os.path.join(folder, tag + '.fbx')
             subprocess.run(['assimp', 'export', source, target, '-f' + fmt], capture_output=True)
             if os.path.exists(target):
-                total += 1
-                ok += compare(work, tag, target)
+                targets.append((tag, target))
     base = open(os.path.join(work, 'models', 'cube_fbxa', 'cube_fbxa.fbx')).read()
     for name, props in {
         'trans': 'P: "Lcl Translation", "Lcl Translation", "", "A", 10,20,30',
@@ -64,8 +68,10 @@ def main():
         os.makedirs(folder, exist_ok=True)
         target = os.path.join(folder, name + '.fbx')
         open(target, 'w').write(base.replace('P: "InheritType", "enum", "", "", 1', 'P: "InheritType", "enum", "", "", 1\n\t\t\t' + props))
-        total += 1
-        ok += compare(work, name, target)
+        targets.append((name, target))
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as pool:
+        ok = sum(pool.map(lambda one: compare(work, *one), targets))
+    total = len(targets)
     print('%d of %d identical (the rest: one ulp of rounding in rotated or computed normals)' % (ok, total))
 
 

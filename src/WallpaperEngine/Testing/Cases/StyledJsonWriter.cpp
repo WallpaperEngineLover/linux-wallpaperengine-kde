@@ -161,3 +161,11 @@ TEST_CASE ("doubles are written with %g's six digits first and more only when th
     CHECK (text.find ("\"million\" : 1234567.0") != std::string::npos);
     CHECK (text.find ("\"third\" : 0.30000000000000004") != std::string::npos);
 }
+
+TEST_CASE ("the text inside a model has eight digits and no spaces", "[editor]") {
+    const json value = json::parse (
+	R"({"b": [6.900000095367432, 5.0, 123456789.123, 1e-7, 100000000.0, -12], "a": {}, "c": {"\"": null}})"
+    );
+
+    CHECK (writeCompact (value) == R"({"a":{},"b":[6.9000001,5.0,1.2345679e+08,1e-07,1e+08,-12],"c":{"\"":null}})");
+}

@@ -11,17 +11,21 @@
 #include "WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <numeric>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace WallpaperEngine::Scripting;
 
-extern float g_Time;
-extern float g_TimeLast;
 extern float g_Daytime;
 
 namespace {
+void engine_animate (const v8::FunctionCallbackInfo<v8::Value>& info);
+
 EngineObject& engineOf (const v8::FunctionCallbackInfo<v8::Value>& info) {
     return ScriptEngine::from (info.GetIsolate ()).getEngineObject ();
 }
@@ -113,9 +117,9 @@ void engine_get_canvas_size (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
     const auto& camera = engine.getScene ().getCamera ();
 
-    info.GetReturnValue ().Set (
-	engine.getAdapters ().vec2->create (glm::vec2 (camera.getWidth (), camera.getHeight ()))
-    );
+    info.GetReturnValue ().Set (engine.getAdapters ().vec2->create (
+	camera.isPerspective () ? glm::vec2 (0.0f) : glm::vec2 (camera.getWidth (), camera.getHeight ())
+    ));
 }
 
 glm::vec2 engine_screen_size (const ScriptEngine& engine) {
@@ -150,7 +154,6 @@ void engine_query_orientation (const v8::FunctionCallbackInfo<v8::Value>& info, 
     info.GetReturnValue ().Set (landscape != 0 ? size.x >= size.y : size.y > size.x);
 }
 
-// layers are never destroyed from scripts here, so any layer handle is still valid
 void engine_is_object_valid (const v8::FunctionCallbackInfo<v8::Value>& info) {
     info.GetReturnValue ().Set (
 	info.Length () > 0
@@ -163,7 +166,9 @@ void engine_get_frametime (const v8::FunctionCallbackInfo<v8::Value>& info) {
 	return;
     }
 
-    info.GetReturnValue ().Set (static_cast<double> (g_Time - g_TimeLast));
+    info.GetReturnValue ().Set (
+	static_cast<double> (ScriptEngine::from (info.GetIsolate ()).getScene ().getDeltaTime ())
+    );
 }
 
 void engine_get_runtime (const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -171,7 +176,9 @@ void engine_get_runtime (const v8::FunctionCallbackInfo<v8::Value>& info) {
 	return;
     }
 
-    info.GetReturnValue ().Set (static_cast<double> (g_Time));
+    info.GetReturnValue ().Set (
+	static_cast<double> (ScriptEngine::from (info.GetIsolate ()).getScene ().getSceneClock ())
+    );
 }
 
 void engine_get_daytime (const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -186,7 +193,7 @@ void engine_get_daytime (const v8::FunctionCallbackInfo<v8::Value>& info) {
 void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto& engine = ScriptEngine::from (info.GetIsolate ());
 
-    if (JS::rejectInModuleBody (info, "timeout", "cleared")) {
+    if (JS::rejectInModuleBody (info, "timeout", "cleared") || JS::rejectInEditorDraw (info, "clearTimeout")) {
 	return;
     }
 
@@ -198,7 +205,8 @@ void engine_clear_timeout (const v8::FunctionCallbackInfo<v8::Value>& info) {
 // engine.setTimeout (callback, delay) / setInterval (callback, delay): delays are
 // milliseconds, a timeout's is optional, an interval needs one above 0
 void engine_add_timer (const v8::FunctionCallbackInfo<v8::Value>& info, int interval) {
-    if (JS::rejectInModuleBody (info, interval ? "setInterval" : "setTimeout", "called")) {
+    if (JS::rejectInModuleBody (info, interval ? "setInterval" : "setTimeout", "called")
+	|| JS::rejectInEditorDraw (info, interval ? "setInterval" : "setTimeout")) {
 	return;
     }
 
@@ -285,6 +293,7 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     method ("isLandscape", JS::bind<engine_query_orientation, 1>, 0);
     method ("clearTimeout", engine_clear_timeout, 1);
     method ("isObjectValid", engine_is_object_valid, 1);
+    method ("animate", engine_animate, 0);
 
     this->m_instance.Reset (isolate, instance);
 }
@@ -397,7 +406,7 @@ void EngineObject::tick () {
 
     // script by script, each one's timers in the order they were started; timers started by a callback wait for the
     // next frame. Only ids are kept, callbacks stop and start timers
-    const float frameTime = std::clamp (g_Time - g_TimeLast, 0.0f, 0.25f);
+    const float frameTime = this->getScene ().getDeltaTime ();
     std::vector<size_t> order (this->m_timers.size ());
     std::iota (order.begin (), order.end (), 0);
     std::ranges::stable_sort (order, {}, [this] (size_t index) { return this->m_timers[index].ownerOrder; });
@@ -449,4 +458,643 @@ void EngineObject::tick () {
 	    this->m_timers.erase (timer);
 	}
     }
+
+    this->tickAnimations (this->getScene ().getDeltaTime ());
+}
+
+namespace {
+bool runningScript (ScriptEngine& engine) {
+    return engine.getRunningModule () != nullptr && !engine.isEvaluatingModuleBody ();
+}
+
+// WE 2.9.72 (`sub_1813644B0`): a finite number, or an instance of Vec2, Vec3 or Vec4 with finite number components; the
+// error message otherwise
+const char* readAnimationValue (
+    v8::Local<v8::Context> context, v8::Local<v8::Value> value, std::array<double, 4>& out, int& components
+) {
+    static constexpr const char* names[] = { "x", "y", "z", "w" };
+
+    components = 0;
+
+    if (value->IsNumber ()) {
+	out[0] = value.As<v8::Number> ()->Value ();
+	components = 1;
+	return std::isfinite (out[0]) ? nullptr : "Animation values must be finite.";
+    }
+
+    // instanceof VecN: baseclasses.js publishes VecN.prototype as globalThis._VecN, the classes themselves are no
+    // globals
+    for (int count = 2; count <= 4 && components == 0 && value->IsObject (); count++) {
+	const auto prototype = JS::get (context, context->Global (), "_Vec" + std::to_string (count));
+	v8::Local<v8::Value> link = value.As<v8::Object> ()->GetPrototype ();
+
+	for (int depth = 0; depth < 64 && prototype->IsObject () && link->IsObject (); depth++) {
+	    if (link->StrictEquals (prototype)) {
+		components = count;
+		break;
+	    }
+
+	    link = link.As<v8::Object> ()->GetPrototype ();
+	}
+    }
+
+    if (components == 0) {
+	return "Animation values must be numbers or Vec2, Vec3 or Vec4 objects.";
+    }
+
+    for (int index = 0; index < components; index++) {
+	const auto component = JS::get (context, value, names[index]);
+
+	if (!component->IsNumber () || !std::isfinite (component.As<v8::Number> ()->Value ())) {
+	    return "Animation vector components must be finite numbers.";
+	}
+
+	out[index] = component.As<v8::Number> ()->Value ();
+    }
+
+    return nullptr;
+}
+
+// the first of the three option names present; nothing when none is, a negative or non finite value is refused
+std::optional<double> readSeconds (
+    v8::Local<v8::Context> context, v8::Local<v8::Value> options, const std::array<const char*, 3>& names, bool& bad
+) {
+    for (int index = 0; index < 3; index++) {
+	const auto value = JS::get (context, options, names[index]);
+
+	if (value->IsUndefined ()) {
+	    continue;
+	}
+
+	const double number = value->IsNumber () ? value.As<v8::Number> ()->Value () : -1.0;
+
+	if (!std::isfinite (number) || number < 0.0) {
+	    bad = true;
+	    return std::nullopt;
+	}
+
+	return index == 1 ? number : number / 1000.0;
+    }
+
+    return std::nullopt;
+}
+
+double ease (int easing, double t) {
+    switch (easing) {
+	case 1:
+	    return t * t;
+	case 2:
+	    return (2.0 - t) * t;
+	case 3:
+	    return t >= 0.5 ? 1.0 - (1.0 - t + 1.0 - t) * (1.0 - t) : (t + t) * t;
+	default:
+	    return t;
+    }
+}
+
+void animation_stop (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto& engine = ScriptEngine::from (info.GetIsolate ());
+
+    if (!runningScript (engine)) {
+	JS::throwTypeError (
+	    info.GetIsolate (), "Animations can only be cancelled from a running script event or callback."
+	);
+	return;
+    }
+
+    const auto id = JS::get (engine.getContext (), info.Data (), 0u);
+
+    info.GetReturnValue ().Set (
+	id->IsNumber ()
+	&& engine.getEngineObject ().cancelAnimation (static_cast<uint64_t> (id.As<v8::Number> ()->Value ()))
+    );
+}
+
+void animation_then (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto& engine = ScriptEngine::from (info.GetIsolate ());
+
+    if (!runningScript (engine)) {
+	JS::throwTypeError (
+	    info.GetIsolate (),
+	    "Animation completion callbacks must be registered from a running script event or callback."
+	);
+	return;
+    }
+
+    if (info.Length () != 1 || !info[0]->IsFunction ()) {
+	JS::throwTypeError (info.GetIsolate (), "Animation then requires one callback function.");
+	return;
+    }
+
+    const auto context = engine.getContext ();
+    const auto id = JS::get (context, info.Data (), 0u);
+
+    if (id->IsNumber ()) {
+	engine.getEngineObject ().addAnimationCallback (
+	    static_cast<uint64_t> (id.As<v8::Number> ()->Value ()), info[0].As<v8::Function> ()
+	);
+    }
+
+    info.GetReturnValue ().Set (JS::get (context, info.Data (), 1u));
+}
+
+void engine_animate (const v8::FunctionCallbackInfo<v8::Value>& info) { engineOf (info).animate (info); }
+
+// a data property marked read only, or a read only accessor of the API (getter with JS::readOnlyMark setter), found on
+// the object or its prototypes; WE asks V8 for the property's attributes the same way
+bool writable (v8::Local<v8::Context> context, v8::Local<v8::Object> target, v8::Local<v8::Name> name) {
+    auto* isolate = context->GetIsolate ();
+    v8::Local<v8::Value> at = target;
+
+    for (int depth = 0; depth < 64 && at->IsObject (); depth++) {
+	v8::Local<v8::Value> found;
+
+	if (at.As<v8::Object> ()->GetOwnPropertyDescriptor (context, name).ToLocal (&found) && found->IsObject ()) {
+	    const auto setter = JS::get (context, found, "set");
+
+	    if (JS::get (context, found, "writable")->IsFalse ()) {
+		return false;
+	    }
+
+	    return !setter->IsFunction ()
+		|| !setter.As<v8::Function> ()->HasPrivate (context, JS::readOnlyMark (isolate)).FromMaybe (false);
+	}
+
+	at = at.As<v8::Object> ()->GetPrototype ();
+    }
+
+    return true;
+}
+}
+
+void EngineObject::animate (const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* isolate = info.GetIsolate ();
+    const auto context = this->m_engine.getContext ();
+    const auto* owner = this->m_engine.getRunningModule ();
+
+    if (!runningScript (this->m_engine) || owner == nullptr) {
+	JS::throwTypeError (isolate, "engine.animate must be called from a running script event or callback.");
+	return;
+    }
+
+    if ((info.Length () != 4 && info.Length () != 5) || !info[info.Length () - 1]->IsObject ()) {
+	JS::throwTypeError (
+	    isolate,
+	    "engine.animate requires a target and property, or getter and setter, followed by [from,] to and options."
+	);
+	return;
+    }
+
+    Animation animation { .id = ++this->m_nextAnimationId, .owner = owner->key };
+    const bool accessors = info[0]->IsFunction () && info[1]->IsFunction ();
+
+    if (accessors) {
+	animation.getter.Reset (isolate, info[0].As<v8::Function> ());
+	animation.setter.Reset (isolate, info[1].As<v8::Function> ());
+    } else if (info[0]->IsObject () && (info[1]->IsString () || info[1]->IsNumber ())) {
+	const auto target = info[0].As<v8::Object> ();
+
+	// an API object (layer, effect, material, sound, particle instance ...) animates only its own writable number
+	// and vector properties; a plain object needs no such property yet, but a read only one is refused (2.9.72
+	// engine.animate, probes/api_cases.py animate29, effects_animate29d, spmethods_animate29e)
+	const std::string name = JS::toString (isolate, info[1]);
+
+	if (const auto own = this->m_engine.getAdapters ().object->animationTarget (target, name)) {
+	    std::array<double, 4> current {};
+	    int components = 0;
+	    const auto value
+		= *own ? target->Get (context, info[1]).FromMaybe (v8::Local<v8::Value> ()) : v8::Local<v8::Value> ();
+
+	    if (value.IsEmpty () || readAnimationValue (context, value, current, components) != nullptr) {
+		JS::throwTypeError (isolate, "The animation target must be a writable property.");
+		return;
+	    }
+	} else if (info[1]->IsName () && !writable (context, target, info[1].As<v8::Name> ())) {
+	    JS::throwTypeError (isolate, "The animation property is not writable.");
+	    return;
+	}
+
+	animation.target.Reset (isolate, target);
+	animation.property.Reset (isolate, info[1]);
+    } else {
+	JS::throwTypeError (
+	    isolate, "engine.animate requires an object and property name, or getter and setter functions."
+	);
+	return;
+    }
+
+    animation.hasFrom = info.Length () == 5;
+    animation.writesStart = animation.hasFrom;
+
+    const auto options = info[info.Length () - 1];
+
+    bool bad = false;
+    const auto duration = readSeconds (context, options, { "milliseconds", "seconds", "duration" }, bad);
+
+    if (bad || !duration.has_value ()) {
+	JS::throwTypeError (
+	    isolate,
+	    bad ? "Animation duration must be a finite, nonnegative number."
+		: "Animation options require milliseconds, seconds or duration."
+	);
+	return;
+    }
+
+    animation.duration = *duration;
+    animation.delay
+	= readSeconds (context, options, { "delaymilliseconds", "delayseconds", "delay" }, bad).value_or (0.0);
+
+    if (bad) {
+	JS::throwTypeError (isolate, "Animation delay must be a finite, nonnegative number.");
+	return;
+    }
+
+    for (const auto& [key, slot] :
+	 { std::pair<const char*, v8::Global<v8::Function>*> { "onComplete", &animation.onComplete },
+	   { "onCancelled", &animation.onCancelled } }) {
+	const auto callback = JS::get (context, options, key);
+
+	if (callback->IsUndefined ()) {
+	    continue;
+	}
+
+	if (!callback->IsFunction ()) {
+	    JS::throwTypeError (isolate, "Animation callbacks must be functions.");
+	    return;
+	}
+
+	slot->Reset (isolate, callback.As<v8::Function> ());
+    }
+
+    if (const auto easing = JS::get (context, options, "easing"); !easing->IsUndefined ()) {
+	static constexpr const char* easings[] = { "linear", "easeIn", "easeOut", "easeInOut" };
+	const std::string name = easing->IsString () ? *v8::String::Utf8Value (isolate, easing) : "";
+	const auto found = std::ranges::find (easings, name);
+
+	if (found == std::end (easings)) {
+	    JS::throwTypeError (isolate, "Animation easing must be linear, easeIn, easeOut or easeInOut.");
+	    return;
+	}
+
+	animation.easing = static_cast<int> (found - std::begin (easings));
+    }
+
+    // after the options: the end value, then the start one (given, or without a delay the property's value now)
+    int components = 0;
+
+    if (const char* error = readAnimationValue (context, info[info.Length () - 2], animation.to, components)) {
+	JS::throwTypeError (isolate, error);
+	return;
+    }
+
+    animation.components = components;
+
+    if (animation.hasFrom || animation.delay <= 0.0) {
+	v8::Local<v8::Value> from = info[2];
+
+	if (!animation.hasFrom && !this->currentAnimationValue (animation, from)) {
+	    return;
+	}
+
+	if (const char* error = readAnimationValue (context, from, animation.from, components)) {
+	    JS::throwTypeError (isolate, error);
+	    return;
+	}
+
+	if (components != animation.components) {
+	    JS::throwTypeError (isolate, "Animation endpoints must have the same numeric or vector type.");
+	    return;
+	}
+
+	animation.hasFrom = true;
+    }
+
+    for (const auto& running : this->m_animations) {
+	const bool same = accessors
+	    ? running.setter.Get (isolate) == animation.setter.Get (isolate)
+	    : !running.target.IsEmpty () && running.target.Get (isolate)->StrictEquals (animation.target.Get (isolate))
+		&& running.property.Get (isolate)->StrictEquals (animation.property.Get (isolate));
+
+	if (same) {
+	    this->finishAnimation (running.id, false);
+	    break;
+	}
+    }
+
+    const uint64_t id = animation.id;
+    const auto data = v8::Array::New (isolate, 2);
+
+    data->Set (context, 0, v8::Number::New (isolate, static_cast<double> (id))).Check ();
+
+    const auto stop = JS::function (context, animation_stop, data, 0);
+
+    data->Set (context, 1, stop).Check ();
+    JS::set (context, stop, "then", JS::function (context, animation_then, data, 1));
+
+    this->m_animations.push_back (std::move (animation));
+
+    if (this->m_animations.back ().delay <= 0.0 && info.Length () == 5) {
+	[[maybe_unused]] const bool applied = this->applyAnimation (id, 0.0);
+    }
+
+    info.GetReturnValue ().Set (stop);
+}
+
+bool EngineObject::currentAnimationValue (const Animation& animation, v8::Local<v8::Value>& value) const {
+    auto* isolate = this->m_engine.getIsolate ();
+    const auto context = this->m_engine.getContext ();
+
+    return animation.getter.IsEmpty ()
+	? animation.target.Get (isolate)->Get (context, animation.property.Get (isolate)).ToLocal (&value)
+	: animation.getter.Get (isolate)->Call (context, v8::Undefined (isolate), 0, nullptr).ToLocal (&value);
+}
+
+// WE (`sub_1813675E0`) makes the script that started it the running one, for the getter and setter's thisLayer
+bool EngineObject::applyAnimation (uint64_t id, double progress) {
+    const auto found = std::ranges::find (this->m_animations, id, &Animation::id);
+
+    if (found == this->m_animations.end ()) {
+	return false;
+    }
+
+    const std::string owner = found->owner;
+
+    return this->m_engine.runAsModule (owner, "engine.animate", [this, id, progress] {
+	return this->writeAnimation (id, progress);
+    });
+}
+
+bool EngineObject::writeAnimation (uint64_t id, double progress) {
+    auto* isolate = this->m_engine.getIsolate ();
+    const auto context = this->m_engine.getContext ();
+    const v8::TryCatch tryCatch (isolate);
+    auto found = std::ranges::find (this->m_animations, id, &Animation::id);
+
+    if (found == this->m_animations.end ()) {
+	return false;
+    }
+
+    if (!std::exchange (found->started, true) && !found->hasFrom) {
+	v8::Local<v8::Value> current;
+	std::array<double, 4> from {};
+	int components = 0;
+	const bool read = this->currentAnimationValue (*found, current)
+	    && readAnimationValue (context, current, from, components) == nullptr;
+
+	// the script's getters may have started or stopped animations
+	found = std::ranges::find (this->m_animations, id, &Animation::id);
+
+	if (found == this->m_animations.end ()) {
+	    return false;
+	}
+
+	if (!read || components != found->components) {
+	    sLog.error ("engine.animate: Animation endpoints must match the target property's numeric or vector type.");
+	    return false;
+	}
+
+	found->from = from;
+	found->hasFrom = true;
+    }
+
+    const Animation& animation = *found;
+    std::array<double, 4> value {};
+
+    for (int index = 0; index < animation.components; index++) {
+	value[index] = progress <= 0.0 ? animation.from[index]
+	    : progress < 1.0           ? animation.to[index] * progress + (1.0 - progress) * animation.from[index]
+				       : animation.to[index];
+    }
+
+    // everything below can run script code, which may change the list
+    const auto target = animation.target.Get (isolate);
+    const auto property = animation.property.Get (isolate);
+    const auto setter = animation.setter.Get (isolate);
+    v8::Local<v8::Value> result;
+    const auto& adapters = this->m_engine.getAdapters ();
+
+    switch (animation.components) {
+	case 1:
+	    result = v8::Number::New (isolate, value[0]);
+	    break;
+	case 2:
+	    result = adapters.vec2->create (glm::vec2 (value[0], value[1]));
+	    break;
+	case 3:
+	    result = adapters.vec3->create (glm::vec3 (value[0], value[1], value[2]));
+	    break;
+	default:
+	    result = adapters.vec4->create (glm::vec4 (value[0], value[1], value[2], value[3]));
+	    break;
+    }
+
+    // WE 2.9 writes through Reflect.set and cancels the animation when it answers false (a getter without a setter, a
+    // proxy refusing the write), where a plain set would pass silently
+    bool written = false;
+
+    if (setter.IsEmpty ()) {
+	v8::Local<v8::Value> reflect;
+	v8::Local<v8::Value> set;
+	v8::Local<v8::Value> answer;
+	v8::Local<v8::Value> arguments[] = { target, property, result };
+
+	written = context->Global ()->Get (context, JS::string (isolate, "Reflect")).ToLocal (&reflect)
+	    && reflect->IsObject ()
+	    && reflect.As<v8::Object> ()->Get (context, JS::string (isolate, "set")).ToLocal (&set)
+	    && set->IsFunction () && set.As<v8::Function> ()->Call (context, reflect, 3, arguments).ToLocal (&answer)
+	    && answer->BooleanValue (isolate);
+    } else {
+	written = !setter->Call (context, v8::Undefined (isolate), 1, &result).IsEmpty ();
+    }
+
+    if (!written && tryCatch.HasCaught () && !tryCatch.HasTerminated ()) {
+	logJSException (isolate, tryCatch, "engine.animate");
+    }
+
+    return written;
+}
+
+bool EngineObject::finishAnimation (uint64_t id, bool completed) {
+    auto* isolate = this->m_engine.getIsolate ();
+    const auto found = std::ranges::find (this->m_animations, id, &Animation::id);
+
+    if (found == this->m_animations.end ()) {
+	return false;
+    }
+
+    Animation animation = std::move (*found);
+
+    this->m_animations.erase (found);
+
+    const auto queue = [this, isolate, &animation] (const v8::Global<v8::Function>& callback) {
+	this->m_finishedCallbacks.emplace_back (
+	    animation.owner, v8::Global<v8::Function> (isolate, callback.Get (isolate))
+	);
+    };
+
+    if (completed) {
+	if (!animation.onComplete.IsEmpty ()) {
+	    queue (animation.onComplete);
+	}
+
+	for (const auto& callback : animation.completions) {
+	    queue (callback);
+	}
+    } else if (!animation.onCancelled.IsEmpty ()) {
+	queue (animation.onCancelled);
+    }
+
+    return true;
+}
+
+void EngineObject::runFinishedCallbacks () {
+    auto* isolate = this->m_engine.getIsolate ();
+    const auto callbacks = std::exchange (this->m_finishedCallbacks, {});
+
+    for (const auto& [owner, callback] : callbacks) {
+	// the callback before may have ended it
+	if (this->m_engine.isDropped (owner)) {
+	    continue;
+	}
+
+	const v8::TryCatch tryCatch (isolate);
+
+	if (this->m_engine.callAsModule (owner, callback.Get (isolate)).IsEmpty ()) {
+	    logJSException (isolate, tryCatch, "engine.animate");
+	}
+    }
+}
+
+bool EngineObject::cancelAnimation (uint64_t id) { return this->finishAnimation (id, false); }
+
+void EngineObject::addAnimationCallback (uint64_t id, v8::Local<v8::Function> callback) {
+    const auto found = std::ranges::find (this->m_animations, id, &Animation::id);
+
+    if (found != this->m_animations.end ()) {
+	found->completions.emplace_back (this->m_engine.getIsolate (), callback);
+    }
+}
+
+void EngineObject::dropScript (const std::string& key) {
+    std::erase_if (this->m_timers, [&key] (const Timer& timer) { return timer.owner == key; });
+    std::erase_if (this->m_animations, [&key] (const Animation& animation) { return animation.owner == key; });
+    std::erase_if (this->m_finishedCallbacks, [&key] (const auto& finished) { return finished.first == key; });
+}
+
+void EngineObject::dropTarget (const ScriptableObject& object) {
+    auto* isolate = this->m_engine.getIsolate ();
+    const v8::HandleScope handleScope (isolate);
+
+    std::erase_if (this->m_animations, [&] (const Animation& animation) {
+	return !animation.target.IsEmpty ()
+	    && this->m_engine.getAdapters ().object->getObject (animation.target.Get (isolate)) == &object;
+    });
+}
+
+std::vector<uint64_t> EngineObject::animationIds () const {
+    std::vector<uint64_t> ids;
+
+    ids.reserve (this->m_animations.size ());
+    for (const auto& animation : this->m_animations) {
+	ids.push_back (animation.id);
+    }
+
+    return ids;
+}
+
+void EngineObject::activateAnimations () {
+    if (this->m_animations.empty () && this->m_finishedCallbacks.empty ()) {
+	return;
+    }
+
+    const v8::HandleScope handleScope (this->m_engine.getIsolate ());
+
+    for (const auto id : this->animationIds ()) {
+	const auto animation = std::ranges::find (this->m_animations, id, &Animation::id);
+
+	if (animation == this->m_animations.end ()) {
+	    continue;
+	}
+
+	if (animation->pending) {
+	    animation->pending = false;
+	    animation->frame = this->m_animationFrame;
+	}
+
+	if (animation->writesStart && animation->delay <= 0.0 && animation->frame == this->m_animationFrame
+	    && !this->applyAnimation (id, 0.0)) {
+	    this->finishAnimation (id, false);
+	}
+    }
+
+    this->runFinishedCallbacks ();
+}
+
+// one pass over the animations running at the start of the frame: a delay counts down first, then the time runs
+// on to the duration; callbacks may start and stop animations, so only ids are kept
+void EngineObject::tickAnimations (float frameTime) {
+    this->m_animationFrame++;
+
+    if ((this->m_animations.empty () && this->m_finishedCallbacks.empty ()) || !std::isfinite (frameTime)) {
+	return;
+    }
+
+    const v8::HandleScope handleScope (this->m_engine.getIsolate ());
+
+    for (const auto id : this->animationIds ()) {
+	auto animation = std::ranges::find (this->m_animations, id, &Animation::id);
+
+	if (animation == this->m_animations.end ()) {
+	    continue;
+	}
+
+	if (animation->pending && (animation->writesStart || animation->duration > 0.0 || animation->delay > 0.0)) {
+	    continue;
+	}
+
+	animation->frame = this->m_animationFrame;
+
+	if (animation->delay > 0.0) {
+	    if (frameTime <= 0.0f) {
+		continue;
+	    }
+
+	    animation->delay = std::max (animation->delay - frameTime, 0.0);
+
+	    if (animation->delay > 0.0) {
+		continue;
+	    }
+
+	    const double progress = animation->hasFrom || animation->duration != 0.0 ? 0.0 : 1.0;
+
+	    if (!this->applyAnimation (id, progress)) {
+		this->finishAnimation (id, false);
+	    } else if (progress >= 1.0) {
+		this->finishAnimation (id, true);
+	    }
+
+	    continue;
+	}
+
+	animation->writesStart = false;
+
+	if (animation->duration > 0.0 && !(frameTime > 0.0f)) {
+	    continue;
+	}
+
+	animation->elapsed = std::min (std::max (0.0f, frameTime) + animation->elapsed, animation->duration);
+
+	const double progress = animation->duration <= 0.0 ? 1.0 : animation->elapsed / animation->duration;
+
+	if (!this->applyAnimation (id, ease (animation->easing, progress))) {
+	    this->finishAnimation (id, false);
+	    continue;
+	}
+
+	if (progress >= 1.0) {
+	    this->finishAnimation (id, true);
+	}
+    }
+
+    this->runFinishedCallbacks ();
 }

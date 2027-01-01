@@ -122,22 +122,40 @@ public:
     void freeze () { kill (this->m_daemons.back (), SIGSTOP); }
     void thaw () { kill (this->m_daemons.back (), SIGCONT); }
 
+    // the shell ends at once, so the player is no child of ours like the wallpaper's own web host
     void startPlayer () {
 	this->stopPlayer ();
+	this->m_player = static_cast<pid_t> (std::strtol (
+	    this->run (
+		    { "sh", "-c",
+		      "pacat --playback --raw --format=s16le --rate=48000 --channels=2 --latency-msec=20 </dev/zero "
+		      ">/dev/null 2>&1 & echo $!" }
+	    )
+		.first.c_str (),
+	    nullptr, 10
+	));
+    }
 
+    void startOwnPlayer () {
 	const int zero = open ("/dev/zero", O_RDONLY | O_CLOEXEC);
-	this->m_player = this->spawn (
-	    { "pacat", "--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20" },
-	    zero
-	);
+	this->m_ownPlayer = this->spawn ({ "pacat", "--playback", "--raw", "--latency-msec=20" }, zero);
 	close (zero);
     }
 
     void stopPlayer () {
 	if (this->m_player > 0) {
 	    kill (this->m_player, SIGTERM);
-	    waitpid (this->m_player, nullptr, 0);
 	    this->m_player = -1;
+
+	    for (int i = 0; i < 40 && this->firstSinkInput () >= 0; i++) {
+		std::this_thread::sleep_for (50ms);
+	    }
+	}
+
+	if (this->m_ownPlayer > 0) {
+	    kill (this->m_ownPlayer, SIGTERM);
+	    waitpid (this->m_ownPlayer, nullptr, 0);
+	    this->m_ownPlayer = -1;
 	}
     }
 
@@ -198,7 +216,8 @@ private:
     std::pair<std::string, int> run (const std::vector<std::string>& argv) {
 	int fds[2];
 
-	if (pipe (fds) != 0) {
+	// a player started through a shell would keep the writing end open otherwise
+	if (pipe2 (fds, O_CLOEXEC) != 0) {
 	    return { "", -1 };
 	}
 
@@ -224,6 +243,7 @@ private:
     std::vector<std::string> m_env;
     std::vector<pid_t> m_daemons;
     pid_t m_player = -1;
+    pid_t m_ownPlayer = -1;
     bool m_ready = false;
 };
 
@@ -312,6 +332,20 @@ TEST_CASE ("automute finds a stream that was already playing when the detector s
     REQUIRE (pumpUntil (detector, [&] { return detector.anythingPlaying (); }));
 }
 
+TEST_CASE ("automute does not count the sound of the engine's own child processes") {
+    REQUIRE_PRIVATE_SERVER ();
+
+    auto context = makeContext ();
+    context.settings.audio.automute = true;
+    FakeFullScreen fullscreen (context);
+    PulseAudioPlayingDetector detector (context, fullscreen);
+
+    REQUIRE (pumpUntil (detector, [&] { return server ().firstSinkInput () < 0; }));
+    server ().startOwnPlayer ();
+    REQUIRE (pumpUntil (detector, [&] { return server ().firstSinkInput () >= 0; }));
+    CHECK_FALSE (pumpUntil (detector, [&] { return detector.anythingPlaying (); }, 700ms));
+}
+
 TEST_CASE ("automute never makes a frame wait for the sound server") {
     REQUIRE_PRIVATE_SERVER ();
 
@@ -381,6 +415,25 @@ TEST_CASE ("automute without a reachable sound server does not hang and reports 
     }
 
     CHECK_FALSE (detector->anythingPlaying ());
+}
+
+TEST_CASE ("automute finds the sound server once it is back") {
+    REQUIRE_PRIVATE_SERVER ();
+
+    auto context = makeContext ();
+    context.settings.audio.automute = true;
+    FakeFullScreen fullscreen (context);
+    std::unique_ptr<PulseAudioPlayingDetector> detector;
+
+    {
+	const WallpaperEngine::Testing::EnvGuard missing ("PULSE_SERVER", server ().missingSocket ());
+
+	detector = std::make_unique<PulseAudioPlayingDetector> (context, fullscreen);
+	detector->update ();
+    }
+
+    server ().startPlayer ();
+    CHECK (pumpUntil (*detector, [&] { return detector->anythingPlaying (); }, 20s));
 }
 
 TEST_CASE ("automute off reports silence and a fullscreen window counts as playing") {

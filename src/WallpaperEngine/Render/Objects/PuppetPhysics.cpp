@@ -8,16 +8,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <glm/gtc/constants.hpp>
+#include <limits>
 
 using JSON = WallpaperEngine::Data::JSON::JSON;
 
-// Ported from wallpaper64.exe 2.8.42. The math keeps WE's row-vector convention: a 3x3 is three rows, points
-// transform as v * M, and quaternions are w, x, y, z.
+// Ported from wallpaper64.exe 2.9.72 (its step is a rewrite of the 2.8 one). The math keeps WE's row-vector convention:
+// a 3x3 is three rows, points transform as v * M, and quaternions are w, x, y, z.
 
 namespace WallpaperEngine::Render::Objects {
 namespace {
     constexpr float kDegToRad = Maths::DEG_TO_RAD;
-    constexpr float kRadToDeg = Maths::RAD_TO_DEG;
     constexpr float kPi = glm::pi<float> ();
     constexpr float kTwoPi = glm::two_pi<float> ();
 
@@ -135,18 +135,6 @@ namespace {
 	return { x, y, z };
     }
 
-    float wrapAngle (float angle, bool locked) {
-	if (locked) {
-	    return 0.0f;
-	}
-
-	if (angle < 0.0f) {
-	    return std::fmod (angle - kPi, kTwoPi) + kPi;
-	}
-
-	return std::fmod (angle + kPi, kTwoPi) - kPi;
-    }
-
     glm::vec3 parseVector (const std::string& text) {
 	glm::vec3 result (0.0f);
 	const char* cursor = text.c_str ();
@@ -249,154 +237,343 @@ PuppetBonePhysics PuppetBonePhysics::parse (const std::string& text) {
     return result;
 }
 
-namespace {
-    void stepRotation (
-	const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, uint32_t flags, bool rigid, const Quat& arc,
-	float distance, float dt
-    ) {
-	Quat& velocity = state.angularVelocity;
+void PuppetBonePhysics::convertFromBefore29 () {
+    if ((this->flags & Rotation) == 0) {
+	return;
+    }
 
-	velocity = multiply (
-	    velocity, slerp (kIdentity, arc, std::min (distance * physics.rotationInertia * kDegToRad, 1.0f))
-	);
-	if (!rigid) {
-	    velocity = multiply (
-		velocity,
-		slerp (
-		    kIdentity, fromEuler (-state.angles), std::min (physics.rotationStiffness * kDegToRad * dt, 1.0f)
-		)
+    if (this->flags & SimulateRigid) {
+	if (this->flags & Gravity) {
+	    if ((this->flags & Translation) == 0) {
+		this->mass *= this->rotationInertia * 6.0f;
+	    }
+
+	    this->rotationFriction *= 2.0f / 3.0f;
+	}
+
+	this->rotationInertia *= 0.5f;
+    } else if (this->flags & Simulate) {
+	this->rotationInertia *= 0.7f;
+	this->rotationStiffness *= 0.75f;
+    }
+}
+
+namespace {
+    constexpr float FRAME_RATE = 60.0f;
+    constexpr float LONGEST_STEP = 1.0f / 15.0f;
+
+    bool sees (const glm::vec3& v) { return glm::dot (v, v) > std::numeric_limits<float>::min (); }
+
+    Quat conjugate (const Quat& q) { return { q.x, -q.y, -q.z, -q.w }; }
+
+    // a flattened bone would have no inverse
+    glm::mat3 invertible (glm::mat3 m) {
+	const auto usable = [] (const glm::mat3& n) {
+	    const float determinant = glm::determinant (n);
+	    const float lengths = glm::dot (n[0], n[0]) * glm::dot (n[1], n[1]) * glm::dot (n[2], n[2]);
+	    return std::isfinite (determinant) && std::isfinite (lengths)
+		&& determinant * determinant > lengths * 1e-8f;
+	};
+
+	if (usable (m)) {
+	    return m;
+	}
+
+	const float longest = std::max ({ glm::dot (m[0], m[0]), glm::dot (m[1], m[1]), glm::dot (m[2], m[2]) });
+	const float nudge = std::isfinite (longest) ? std::max (std::sqrt (longest) * 1e-4f, 1e-4f) : 1e-4f;
+
+	m += glm::mat3 (nudge);
+	return usable (m) ? m : glm::mat3 (nudge);
+    }
+
+    float wrapped (float angle) {
+	return angle >= 0.0f ? std::fmod (angle + kPi, kTwoPi) - kPi : std::fmod (angle - kPi, kTwoPi) + kPi;
+    }
+
+    class BoneStep {
+    public:
+	BoneStep (const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, float dt) :
+	    m_physics (physics), m_state (state), m_dt (std::min (dt, LONGEST_STEP)),
+	    m_rigid (physics.flags & PuppetBonePhysics::SimulateRigid) {
+	    for (int axis = 0; axis < 3; axis++) {
+		m_free[axis] = physics.flags & (PuppetBonePhysics::LockRotationX << axis) ? 0.0f : 1.0f;
+	    }
+	    m_oneAxis = glm::dot (m_free, m_free) == 1.0f;
+	    m_hinge = m_oneAxis && (physics.flags & PuppetBonePhysics::AngleLimits);
+	}
+
+	void translate (const Rows& current, const glm::vec3& moved, float objectScale) {
+	    const uint32_t flags = m_physics.flags;
+	    glm::vec3 velocity = m_state.velocity;
+	    glm::vec3 offset = m_state.offset - (moved + m_state.offset) * m_physics.translationInertia;
+
+	    if (flags & PuppetBonePhysics::Gravity) {
+		velocity += m_physics.gravityDirection * (m_dt * m_physics.mass * 1000.0f);
+	    }
+
+	    glm::vec3 middle = velocity;
+	    if (!m_rigid && m_physics.translationStiffness > 0.0f) {
+		// the spring solved at the middle of the step, stable for any stiffness
+		const float half = m_dt * 0.5f;
+		const float pull = m_physics.translationStiffness * half;
+		const float damp = 1.0f / (pull * half + 1.0f);
+
+		middle = damp * velocity - pull * damp * offset;
+		velocity = middle * 2.0f - velocity;
+	    }
+	    offset += m_dt * middle;
+
+	    this->lockTranslation (current, offset, velocity);
+
+	    const float limit = objectScale * m_physics.maxTranslation;
+	    const float distance = glm::dot (offset, offset);
+	    if (limit > 0.0f && distance > 0.0f && distance >= limit * limit) {
+		const glm::vec3 outwards = offset / std::sqrt (distance);
+
+		offset = limit * outwards;
+		velocity -= std::max (glm::dot (outwards, velocity), 0.0f) * outwards;
+	    }
+
+	    m_state.offset = offset;
+	    m_state.velocity = velocity - std::min (m_dt * m_physics.translationFriction, 1.0f) * velocity;
+	}
+
+	// previous: last frame's target seen from this frame's bone, gravity: in bone space
+	void rotate (const glm::vec3& previous, const glm::vec3& gravity) {
+	    Quat& velocity = m_state.angularVelocity;
+	    const float frames = m_dt * FRAME_RATE;
+	    const float frameFriction = std::min (m_physics.rotationFriction / FRAME_RATE, 1.0f);
+	    float friction = frameFriction * frames;
+	    float steps = frames;
+
+	    if (frames != 1.0f && frameFriction > 0.00000011920929f) {
+		friction = 1.0f - std::pow (1.0f - frameFriction, frames);
+		steps = friction / frameFriction;
+	    }
+
+	    this->follow (previous);
+	    this->limitAngles ();
+	    this->fall (gravity);
+
+	    if (m_hinge) {
+		const Quat turning (velocity.x, glm::vec3 (velocity.y, velocity.z, velocity.w) * m_free);
+		velocity = glm::dot (turning, turning) > 1.4210855e-14f ? normalize (turning) : kIdentity;
+	    }
+
+	    if (!m_rigid) {
+		velocity = multiply (
+		    slerp (
+			kIdentity, conjugate (fromEuler (m_state.angles)),
+			std::min (m_physics.rotationStiffness * kDegToRad * m_dt, 1.0f)
+		    ),
+		    velocity
+		);
+	    }
+
+	    if (m_physics.flags & PuppetBonePhysics::TotalAngleLimit) {
+		this->limitVelocity ();
+	    }
+
+	    const glm::vec3 before = m_state.angles;
+	    this->turn (velocity, steps);
+
+	    // what a limit or a lock took away is no longer moving either
+	    auto stopped = this->limitAngles ();
+	    if (m_physics.flags & PuppetBonePhysics::AngleLimits) {
+		for (int axis = 0; axis < 3; axis++) {
+		    const float angle = m_state.angles[axis];
+		    stopped[axis] = stopped[axis]
+			|| (angle != before[axis]
+			    && (angle == m_physics.angleMin[axis] || angle == m_physics.angleMax[axis]));
+		}
+	    }
+
+	    if (glm::any (stopped) && steps > 0.0f) {
+		const Quat left = multiply (
+		    fromEuler (m_state.angles), conjugate (fromEuler (glm::mix (before, m_state.angles, stopped)))
+		);
+		velocity = slerp (kIdentity, left, 1.0f / steps);
+	    }
+
+	    velocity = slerp (velocity, kIdentity, friction);
+	}
+
+    private:
+	void lockTranslation (const Rows& current, glm::vec3& offset, glm::vec3& velocity) const {
+	    const bool x = m_physics.flags & PuppetBonePhysics::LockTranslationX;
+	    const bool y = m_physics.flags & PuppetBonePhysics::LockTranslationY;
+	    const bool z = m_physics.flags & PuppetBonePhysics::LockTranslationZ;
+
+	    switch (x + y + z) {
+		case 1:
+		    {
+			const glm::vec3 normal = glm::cross (current.r[z ? 1 : 2], current.r[x ? 1 : 0]);
+			const float length = glm::dot (normal, normal);
+
+			offset -= glm::dot (offset, normal) / length * normal;
+			velocity -= glm::dot (velocity, normal) / length * normal;
+			break;
+		    }
+		case 2:
+		    {
+			const glm::vec3 direction = glm::normalize (current.r[!x ? 0 : !y ? 1 : 2]);
+
+			offset = glm::dot (offset, direction) * direction;
+			velocity = glm::dot (velocity, direction) * direction;
+			break;
+		    }
+		case 3:
+		    offset = velocity = glm::vec3 (0.0f);
+		    break;
+		default:
+		    break;
+	    }
+	}
+
+	// inertia: the target stays behind where it was
+	void follow (const glm::vec3& previous) {
+	    const glm::vec3 target = mulRow (m_physics.target, eulerRows (m_state.angles));
+
+	    if (!m_oneAxis) {
+		if (sees (target) && sees (previous)) {
+		    this->turn (
+			rotationArc (glm::normalize (target), glm::normalize (previous)), m_physics.rotationInertia
+		    );
+		}
+		return;
+	    }
+
+	    const auto flat = [this] (const glm::vec3& v) { return v * (glm::vec3 (1.0f) - m_free); };
+	    const auto tooShort = [&flat] (const glm::vec3& v) {
+		return glm::dot (flat (v), flat (v))
+		    <= std::max (glm::dot (v, v) * 1.4210855e-14f, std::numeric_limits<float>::min ());
+	    };
+
+	    if (tooShort (target) || tooShort (previous)) {
+		return;
+	    }
+
+	    const float sine = glm::dot (m_free, glm::cross (flat (target), flat (previous)));
+	    const float cosine = glm::dot (flat (target), flat (previous));
+	    const float angle = sine == 0.0f && cosine < 0.0f ? kPi : std::atan2 (sine, cosine);
+
+	    m_state.angles += m_free * (angle * m_physics.rotationInertia);
+	}
+
+	void fall (const glm::vec3& gravity) {
+	    if (!(m_physics.flags & PuppetBonePhysics::Gravity) || !sees (m_physics.target)) {
+		return;
+	    }
+
+	    const glm::vec3 target = mulRow (m_physics.target, eulerRows (m_state.angles));
+	    const glm::vec3 direction = glm::normalize (target);
+	    const glm::vec3 pulled = target - (gravity - glm::dot (direction, gravity) * direction);
+
+	    if (sees (pulled) && sees (target)) {
+		m_state.angularVelocity = multiply (
+		    slerp (kIdentity, rotationArc (glm::normalize (pulled), direction), m_dt), m_state.angularVelocity
+		);
+	    }
+	}
+
+	void turn (const Quat& rotation, float amount) {
+	    if (m_hinge) {
+		const float sine = glm::dot (m_free, glm::vec3 (rotation.y, rotation.z, rotation.w));
+		const float half = std::atan2 (rotation.x < 0.0f ? -sine : sine, std::abs (rotation.x));
+
+		m_state.angles += m_free * (half * 2.0f * amount);
+		return;
+	    }
+
+	    const Rows angles = eulerRows (m_state.angles);
+	    const Rows step = quatRows (slerp (kIdentity, rotation, amount));
+
+	    m_state.angles = eulerFromRows (
+		{ { mulRow (angles.r[0], step), mulRow (angles.r[1], step), mulRow (angles.r[2], step) } }
 	    );
 	}
 
-	if (flags & PuppetBonePhysics::TotalAngleLimit) {
-	    const float w = velocity.x;
-	    velocity = { 1.0f, velocity.y / w, velocity.z / w, velocity.w / w };
+	glm::bvec3 limitAngles () {
+	    constexpr uint32_t locks = PuppetBonePhysics::LockRotationX | PuppetBonePhysics::LockRotationY
+		| PuppetBonePhysics::LockRotationZ;
+	    const uint32_t flags = m_physics.flags;
+	    glm::vec3& angles = m_state.angles;
 
-	    for (int i = 1; i < 4; i++) {
-		float angle = std::atan (velocity[i]) * kRadToDeg * 2.0f;
-		angle = std::max (std::min (angle, physics.maxAngle), -physics.maxAngle);
-		velocity[i] = std::tan (angle * kDegToRad * 0.5f);
+	    if (m_rigid && (flags & (locks | PuppetBonePhysics::AngleLimits)) == 0) {
+		return glm::bvec3 (false);
+	    }
+
+	    // only y free: past a quarter turn the same pose reads as x and z turned half around
+	    if ((flags & locks) == (PuppetBonePhysics::LockRotationX | PuppetBonePhysics::LockRotationZ)
+		&& std::abs (angles.x) > glm::half_pi<float> () && std::abs (angles.z) > glm::half_pi<float> ()) {
+		angles = { wrapped (angles.x + kPi), wrapped (kPi - angles.y), wrapped (angles.z + kPi) };
+	    }
+
+	    for (int axis = 0; !m_rigid && !m_hinge && axis < 3; axis++) {
+		if (m_free[axis] != 0.0f) {
+		    angles[axis] = wrapped (angles[axis]);
+		}
+	    }
+
+	    const glm::vec3 wanted = angles;
+	    if (flags & PuppetBonePhysics::AngleLimits) {
+		angles = glm::min (glm::max (angles, m_physics.angleMin), m_physics.angleMax);
+	    }
+	    for (int axis = 0; axis < 3; axis++) {
+		if (m_free[axis] == 0.0f) {
+		    angles[axis] = 0.0f;
+		}
+	    }
+
+	    return glm::notEqual (wanted, angles);
+	}
+
+	void limitVelocity () {
+	    Quat& velocity = m_state.angularVelocity;
+
+	    if (m_physics.maxAngle < 180.0f) {
+		velocity.x = std::copysign (std::max (std::abs (velocity.x), 0.00000011920929f), velocity.x);
+		const float limit
+		    = std::tan (std::max (m_physics.maxAngle, 0.0f) * kDegToRad * 0.5f) * std::abs (velocity.x);
+
+		for (int i = 1; i < 4; i++) {
+		    velocity[i] = std::max (std::min (velocity[i], limit), -limit);
+		}
 	    }
 
 	    velocity = normalize (velocity);
 	}
 
-	// velocity is per 60 Hz frame
-	const Quat step = slerp (kIdentity, velocity, std::min (dt / 0.016666668f, 1.0f));
-	const Rows angles = eulerRows (state.angles);
-	const Rows rotation = quatRows (step);
-	const Rows combined { { mulRow (angles.r[0], rotation), mulRow (angles.r[1], rotation),
-				mulRow (angles.r[2], rotation) } };
-	const glm::vec3 next = eulerFromRows (combined);
-
-	if (rigid) {
-	    state.angles = next;
-	} else {
-	    state.angles = {
-		wrapAngle (next.x, flags & PuppetBonePhysics::LockRotationX),
-		wrapAngle (next.y, flags & PuppetBonePhysics::LockRotationY),
-		wrapAngle (next.z, flags & PuppetBonePhysics::LockRotationZ),
-	    };
-	}
-
-	if (flags & PuppetBonePhysics::AngleLimits) {
-	    const glm::vec3 clamped = glm::min (glm::max (state.angles, physics.angleMin), physics.angleMax);
-	    const Quat overshoot = fromEuler (state.angles - clamped);
-
-	    state.angles = clamped;
-	    velocity = multiply ({ overshoot.x, -overshoot.y, -overshoot.z, -overshoot.w }, velocity);
-	}
-
-	if (rigid) {
-	    for (int axis = 0; axis < 3; axis++) {
-		if (flags & (PuppetBonePhysics::LockRotationX << axis)) {
-		    state.angles[axis] = 0.0f;
-		}
-	    }
-	}
-
-	velocity = slerp (velocity, kIdentity, std::min (dt * physics.rotationFriction, 1.0f));
-    }
-
-    glm::vec3 stepTranslation (
-	const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, uint32_t flags, bool rigid,
-	const Rows& current, const glm::vec3& currentOrigin, const glm::vec3& previousOrigin, float dt,
-	float objectScale, const glm::mat3& inverse
-    ) {
-	const auto toBone = [&inverse] (const glm::vec3& v) { return inverse * v; };
-
-	const glm::vec3 pulled
-	    = state.offset - (state.offset + currentOrigin - previousOrigin) * physics.translationInertia;
-	glm::vec3 velocity = rigid ? state.velocity : state.velocity - (dt * physics.translationStiffness) * pulled;
-	glm::vec3 offset = pulled + dt * velocity;
-
-	for (int axis = 0; axis < 3; axis++) {
-	    if (flags & (PuppetBonePhysics::LockTranslationX << axis)) {
-		const glm::vec3& direction = current.r[axis];
-		offset -= glm::dot (offset, direction) / glm::dot (direction, direction) * direction;
-	    }
-	}
-
-	const float limit = objectScale * physics.maxTranslation;
-	if (limit > 0.0f && limit * limit < glm::dot (offset, offset)) {
-	    offset *= limit / glm::length (offset);
-	}
-
-	velocity -= std::min (dt * physics.translationFriction, 1.0f) * velocity;
-
-	state.offset = offset;
-	state.velocity = velocity;
-	return toBone (offset);
-    }
+	const PuppetBonePhysics& m_physics;
+	PuppetBonePhysicsState& m_state;
+	float m_dt;
+	bool m_rigid;
+	bool m_oneAxis = false;
+	// one free axis between angle limits: turns are counted around it instead of wrapping
+	bool m_hinge = false;
+	glm::vec3 m_free { 1.0f };
+    };
 }
 
 glm::mat4 stepPuppetBonePhysics (
     const PuppetBonePhysics& physics, PuppetBonePhysicsState& state, const glm::mat4& world,
     const glm::mat4& previousWorld, float dt, float objectScale
 ) {
-    const uint32_t flags = physics.flags;
-    const Rows current { { glm::vec3 (world[0]), glm::vec3 (world[1]), glm::vec3 (world[2]) } };
-    const Rows previous { { glm::vec3 (previousWorld[0]), glm::vec3 (previousWorld[1]),
-			    glm::vec3 (previousWorld[2]) } };
-    const glm::vec3 currentOrigin (world[3]);
-    const glm::vec3 previousOrigin (previousWorld[3]);
+    const glm::mat3 axes = invertible (glm::mat3 (world));
+    const glm::mat3 inverse = glm::inverse (axes);
+    const glm::vec3 moved = glm::vec3 (world[3]) - glm::vec3 (previousWorld[3]);
+    BoneStep step (physics, state, dt);
 
-    const glm::mat3 inverse = glm::inverse (glm::mat3 (world));
-    const auto toBone = [&inverse] (const glm::vec3& v) { return inverse * v; };
-
-    const glm::vec3 previousTarget = toBone (mulRow (physics.target, previous) + previousOrigin - currentOrigin);
-    const glm::vec3 previousDirection = glm::normalize (previousTarget);
-    glm::vec3 localOffset = toBone (state.offset);
-
-    const glm::vec3 rotatedTarget = mulRow (physics.target, eulerRows (state.angles));
-    glm::vec3 predicted = rotatedTarget + localOffset;
-
-    if (flags & PuppetBonePhysics::Gravity) {
-	const glm::vec3 gravity = toBone (physics.gravityDirection) * (physics.mass * objectScale);
-	const glm::vec3 direction = glm::normalize (rotatedTarget);
-	predicted -= gravity - glm::dot (direction, gravity) * direction;
-
-	if (flags & PuppetBonePhysics::Translation) {
-	    state.velocity += physics.gravityDirection * (physics.mass * dt * 1000.0f);
-	}
+    if (physics.flags & PuppetBonePhysics::Translation) {
+	step.translate ({ { axes[0], axes[1], axes[2] } }, moved, objectScale);
     }
 
-    const float distance = std::min (glm::length (predicted - previousTarget), dt * 900.0f);
-    const Quat arc = rotationArc (glm::normalize (predicted), previousDirection);
+    const glm::vec3 offset = inverse * state.offset;
 
-    // rigid "re" bones: no stiffness, no angle wrapping, axis locks after the angle limits
-    const bool rigid = flags & PuppetBonePhysics::SimulateRigid;
+    if (physics.flags & PuppetBonePhysics::Rotation) {
+	const glm::vec3 previousTarget = invertible (glm::mat3 (previousWorld)) * physics.target - moved;
 
-    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
-	&& (flags & PuppetBonePhysics::Rotation)) {
-	stepRotation (physics, state, flags, rigid, arc, distance, dt);
-    }
-
-    if ((flags & (PuppetBonePhysics::Simulate | PuppetBonePhysics::SimulateRigid))
-	&& (flags & PuppetBonePhysics::Translation)) {
-	localOffset = stepTranslation (
-	    physics, state, flags, rigid, current, currentOrigin, previousOrigin, dt, objectScale, inverse
-	);
+	step.rotate (inverse * previousTarget - offset, inverse * physics.gravityDirection * physics.mass);
     }
 
     const Rows rotation = eulerRows (state.angles);
@@ -405,7 +582,7 @@ glm::mat4 stepPuppetBonePhysics (
 	glm::vec4 (rotation.r[0], 0.0f),
 	glm::vec4 (rotation.r[1], 0.0f),
 	glm::vec4 (rotation.r[2], 0.0f),
-	glm::vec4 (localOffset, 1.0f),
+	glm::vec4 (offset, 1.0f),
     };
 }
 

@@ -11,6 +11,7 @@
 #include <glm/vec4.hpp>
 
 #include "ApplicationState.h"
+#include "DayNight.h"
 #include "WallpaperEngine/Audio/AudioInput.h"
 #include "WallpaperEngine/Data/JSON.h"
 
@@ -37,13 +38,9 @@ public:
 
     void applyParsedSettings ();
 
-    [[nodiscard]] std::optional<bool> resolveObjectVisibility (int id, const std::string& name) const;
-
-    [[nodiscard]] std::optional<bool> resolveEffectVisibility (int id, const std::string& name) const;
-
-    [[nodiscard]] std::optional<float> resolveAudioSensitivity (int id, const std::string& name) const;
-
-    [[nodiscard]] std::optional<float> resolveSoundVolume (int id, const std::string& name) const;
+    /** what the command line sets on the wallpapers of a background key (a screen, a slot or "span:<first>") */
+    [[nodiscard]] WallpaperEngine::Data::Model::WallpaperOverrides
+    launchOverrides (const std::string& background) const;
 
     enum WINDOW_MODE {
 	NORMAL_WINDOW = 0,
@@ -80,6 +77,10 @@ public:
 	bool playIntro = false;
 	std::optional<Render::WeTransition::Choice> transition;
 	int transitionMs = 0;
+	/** settings.mode "daynight": mode then holds settings.daynighttiming */
+	std::optional<DayNightSettings> dayNight;
+	/** WE's general.user.geolocation, the place a location sourced day / night playlist follows */
+	std::optional<GeoLocation> place;
 
 	[[nodiscard]] bool hasIntro () const { return this->mode == "timer" && this->beginFirst && this->playIntro; }
 	[[nodiscard]] bool isDaytime () const { return this->mode == "daytime"; }
@@ -98,6 +99,7 @@ public:
 	    std::string file;
 	    std::string name;
 	    std::optional<WallpaperEngine::Data::JSON::JSON> values;
+	    bool night = false;
 	};
 	std::vector<ItemPreset> presets;
 	/**
@@ -116,6 +118,14 @@ public:
 	    this->items.push_back (std::move (path));
 	    this->presets.push_back (std::move (preset));
 	}
+
+	/** a day / night playlist's items of both lists, items and presets then hold the list shown */
+	std::vector<std::filesystem::path> allItems;
+	std::vector<ItemPreset> allPresets;
+	std::optional<bool> showingNight;
+
+	/** keeps the items of the night or the day list, false when that list is empty (nothing changes then) */
+	bool selectDayNight (bool night);
 
 	[[nodiscard]] std::vector<float> scheduleEnds () const;
 	[[nodiscard]] const WallpaperEngine::Data::JSON::JSON* presetValues (std::size_t index) const {
@@ -181,6 +191,10 @@ public:
 	    bool displayHDR = false;
 	    int volumetricsQuality = 2;
 	    int shadowQuality = 2;
+	    bool pcss = false;
+	    /** Wallpaper Engine 2.9's ambient occlusion in 3D scenes: 0 disabled (default) .. 4 ultra, medium and up
+	     * apply */
+	    int ssaoQuality = 0;
 	    int msaaSamples = 0;
 	    int supersampling = 1;
 	    /** Wallpaper Engine's "resolution" setting: 0 full, 1 half, 2 quarter (renderer flags 0x10 and 0x20) */
@@ -205,7 +219,6 @@ public:
 	    std::map<std::string, WallpaperEngine::Render::WallpaperState::Alignment> screenAlignments;
 	    std::map<std::string, std::optional<glm::vec4>> screenCornerColors;
 	    std::map<std::string, WallpaperEngine::Data::Model::ImageAdjustments> screenImageAdjustments;
-	    std::map<std::string, WallpaperEngine::VideoPlayback::VideoSegments> screenVideoSegments;
 	    std::map<std::string, PlaylistDefinition> screenPlaylists;
 	    std::optional<PlaylistDefinition> defaultPlaylist;
 	    std::vector<SpanGroup> spanGroups;
@@ -216,6 +229,7 @@ public:
 	    int webHostSocket = -1;
 	    uint32_t webHostWidth = 0;
 	    uint32_t webHostHeight = 0;
+	    std::map<std::string, std::string> webHostPreset;
 	    std::optional<std::filesystem::path> controlFile;
 	    std::optional<std::filesystem::path> pauseFile;
 	} general;
@@ -234,6 +248,8 @@ public:
 	    bool transitionChosen = false;
 	    bool transitionMsChosen = false;
 	    bool freezeAnimations = false;
+	    bool editorDraw = false;
+	    bool editorFloor = false;
 	    bool pauseOnFullscreen = false;
 	    // only fullscreen toplevels that are also activated count (scrollable tiling compositors)
 	    bool pauseOnFullscreenOnlyWhenActive = false;
@@ -299,6 +315,8 @@ public:
 	    bool scene;
 	    bool video;
 	    std::string sourceMonitor;
+	    std::vector<std::string> skipDevices;
+	    std::vector<std::string> offDevices;
 	} leds;
 
 	struct {
@@ -349,7 +367,6 @@ public:
             .screenAlignments = {},
             .screenCornerColors = {},
             .screenImageAdjustments = {},
-            .screenVideoSegments = {},
             .screenPlaylists = {},
             .defaultPlaylist = std::nullopt,
             .spanGroups = {},
@@ -360,6 +377,7 @@ public:
             .webHostSocket = -1,
             .webHostWidth = 0,
             .webHostHeight = 0,
+            .webHostPreset = {},
             .controlFile = std::nullopt,
             .pauseFile = std::nullopt,
         },
@@ -375,6 +393,8 @@ public:
             .transition = "none",
             .transitionMs = 600,
             .freezeAnimations = false,
+            .editorDraw = false,
+            .editorFloor = false,
             .pauseOnFullscreen = true,
             .pauseOnFullscreenOnlyWhenActive = false,
             .pauseOnFocus = false,
@@ -431,6 +451,8 @@ public:
             .scene = true,
             .video = true,
             .sourceMonitor = "",
+            .skipDevices = {},
+            .offDevices = {},
         },
         .mouse = {
             .enabled = true,
@@ -513,4 +535,5 @@ private:
 };
 
 bool screenshotPatternValid (const std::string& pattern);
+std::string screenshotPatternPath (const std::string& pattern, uint32_t number);
 }

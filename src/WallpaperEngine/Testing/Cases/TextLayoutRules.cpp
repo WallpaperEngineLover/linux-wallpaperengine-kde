@@ -67,6 +67,19 @@ TEST_CASE ("Text layout follows wallpaper64.exe's line rules") {
 	CHECK_THAT (width (spaced), Catch::Matchers::WithinULP (width (plain) + 10.0f, 0));
     }
 
+    // live WE 2.9.74, tools/wecompare/probes/clock_calls.py spaces
+    SECTION ("spaces and tabs at the start of a line go, no-break spaces stay") {
+	const auto plain = layout.layout ("Aa\nAa", params);
+	const auto padded = layout.layout ("  Aa\n \tAa", params);
+	const auto kept = layout.layout ("\u00a0Aa\nAa", params);
+
+	REQUIRE (plain.valid);
+	REQUIRE (padded.valid);
+	REQUIRE (kept.valid);
+	CHECK_THAT (width (padded), Catch::Matchers::WithinULP (width (plain), 0));
+	CHECK (width (kept) > width (plain));
+    }
+
     SECTION ("limitwidth breaks at the last space and blockalign fills maxwidth") {
 	params.maxWidth = 300.0f;
 	const auto wrapped = layout.layout ("the quick brown fox jumps over the lazy dog", params);
@@ -93,6 +106,52 @@ TEST_CASE ("Text layout follows wallpaper64.exe's line rules") {
 	REQUIRE (result.valid);
 	CHECK (result.lines == 1);
 	CHECK (result.maxX <= 300.0f);
+    }
+
+    SECTION ("an ellipsis ends the line at every width, letter spacing included") {
+	params.maxRows = 1;
+	params.ellipsis = true;
+	params.spacing = { 12.0f, 0.0f };
+
+	for (int step = 40; step < 700; step += 7) {
+	    const auto limit = static_cast<float> (step);
+
+	    params.maxWidth = limit;
+	    const auto result = layout.layout ("the quick brown fox", params);
+
+	    REQUIRE (result.valid);
+	    CHECK (result.lines == 1);
+	    CHECK ((result.maxX <= limit || result.quads.size () == 1));
+	}
+    }
+
+    SECTION ("right to left text wraps from its start and loses nothing") {
+	// three words of four, three and five Hebrew letters
+	const std::string text = "\u05e9\u05dc\u05d5\u05dd \u05d9\u05d5\u05dd \u05d7\u05d3\u05e9\u05d5\u05ea";
+	const auto whole = layout.layout (text, params);
+
+	if (!whole.valid || whole.quads.size () < 12) {
+	    SKIP ("no font with Hebrew letters");
+	}
+
+	for (int step = 20; static_cast<float> (step) < width (whole) + 40.0f; step += 5) {
+	    const auto limit = static_cast<float> (step);
+
+	    params.maxWidth = limit;
+	    const auto result = layout.layout (text, params);
+
+	    REQUIRE (result.valid);
+	    // the space a line is broken at goes
+	    CHECK (result.quads.size () + static_cast<size_t> (result.lines) >= whole.quads.size () + 1);
+	}
+
+	params.maxWidth = 0.0f;
+	const float word = width (layout.layout ("\u05e9\u05dc\u05d5\u05dd", params));
+	params.maxWidth = word + 1.0f;
+	const auto first = layout.layout (text, params);
+
+	REQUIRE (first.lines >= 3);
+	CHECK (first.quads.size () >= 12);
     }
 
     SECTION ("a row limit also drops whole lines") {

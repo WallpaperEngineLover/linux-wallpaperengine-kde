@@ -5,6 +5,7 @@
 #include <glm/vec4.hpp>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,8 @@ public:
     void* getImageBuffer () const override;
     uint32_t getImageBufferSize () const override;
     void updateRender () const override;
+    void dispatchWhilePaused () const override;
+    [[nodiscard]] bool changePending () const override;
 
 private:
     void loadScreenInfo ();
@@ -42,6 +45,10 @@ private:
     void free ();
 
     [[nodiscard]] static bool desktopHidesRootWindow ();
+
+    [[nodiscard]] std::map<std::string, glm::ivec4> requestedOutputs (XRRScreenResources* screenResources) const;
+    [[nodiscard]] bool layoutChanged () const;
+    void expectLayoutChange () const;
 
     void updateDesktopWindow () const;
 #ifdef HAVE_X11_DESKTOP_ICONS
@@ -70,5 +77,7 @@ private:
     mutable bool m_iconsTried = false;
 #endif
     mutable std::atomic<bool> m_resetPending = false;
+    int m_screenChangeEvent = 0;
+    mutable std::optional<std::chrono::steady_clock::time_point> m_layoutCheckAt = std::nullopt;
 };
 }

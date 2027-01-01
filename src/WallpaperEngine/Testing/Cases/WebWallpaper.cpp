@@ -17,6 +17,7 @@ namespace VW = WallpaperEngine::Editor::VideoWallpaper;
 using nlohmann::json;
 
 namespace {
+using WallpaperEngine::Testing::EnvGuard;
 using WallpaperEngine::Testing::readFile;
 using WallpaperEngine::Testing::writeFile;
 
@@ -89,7 +90,7 @@ TEST_CASE ("a web wallpaper is not made from what is not a page or not a page's 
     );
 
     writeFile (scratch.root / "home/index.html", "<html></html>");
-    setenv ("HOME", (scratch.root / "home").c_str (), 1);
+    const EnvGuard home ("HOME", (scratch.root / "home").string ());
     CHECK_THROWS_WITH (
 	WebWallpaper::createProject (scratch.root / "ws", scratch.root / "home/index.html", {}),
 	Catch::Matchers::ContainsSubstring ("not its own")
@@ -103,7 +104,7 @@ TEST_CASE ("a page folder that is a web wallpaper already keeps what it says abo
     writeFile (scratch.root / "old/index.html", "<html></html>");
     writeFile (
 	scratch.root / "old/project.json",
-	R"({"title": "Old", "type": "Web", "file": "index.html", "description": "from the Workshop", "contentrating": "Mature", "tags": ["Game"],
+	R"({"title": "Old", "type": "Web", "file": "index.html", "description": "from the Workshop", "contentrating": "Mature", "ratingsex": "full", "ratingviolence": "included", "tags": ["Game"],
 	    "general": {"properties": {"speed": {"type": "slider", "value": 3, "min": 0, "max": 10, "text": "Speed"}}}})"
     );
 
@@ -118,8 +119,16 @@ TEST_CASE ("a page folder that is a web wallpaper already keeps what it says abo
     CHECK (kept->title == "Mine");
     CHECK (kept->description == "from the Workshop");
     CHECK (kept->contentRating == "Mature");
+    CHECK (kept->sexualContent == "full");
+    CHECK (kept->violence == "included");
     CHECK (kept->tags == std::vector<std::string> { "Game" });
     CHECK (WebWallpaper::readProperties (folder)["speed"]["max"] == 10);
+
+    settings.title.clear ();
+
+    const auto unnamed = WebWallpaper::createProject (scratch.root / "ws", scratch.root / "old/index.html", settings);
+
+    CHECK (VW::readSettings (unnamed)->title == "Old");
 }
 
 TEST_CASE ("saving the settings of a web wallpaper keeps its type spelling and its other keys", "[editor]") {
@@ -187,6 +196,12 @@ TEST_CASE ("user properties are written into project.json and checked", "[editor
 
     CHECK (WebWallpaper::propertiesProblem (properties).empty ());
     CHECK (WebWallpaper::propertiesHints (properties).empty ());
+    CHECK (
+	WebWallpaper::propertiesHints (
+	    json::parse (R"({"a": {"type": "groupend"}, "b": {"type": "image"}, "c": {"type": "divider"}})")
+	)
+	    .empty ()
+    );
     WebWallpaper::writeProperties (folder, properties);
     CHECK (WebWallpaper::readProperties (folder) == properties);
     CHECK (VW::readSettings (folder)->title == "Props");

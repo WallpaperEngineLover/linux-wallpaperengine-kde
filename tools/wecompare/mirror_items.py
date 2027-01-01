@@ -19,9 +19,14 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     out = sys.argv[1]
+    if os.path.realpath(out) == os.path.realpath(SOURCE):
+        sys.exit('the out dir must not be the workshop content dir')
     for item in sys.argv[2:]:
         source = os.path.join(SOURCE, item)
         target = os.path.join(out, item)
+        # a path would lead out of the out dir, to the item itself
+        if item in ('', '.', '..') or os.path.basename(item) != item or not os.path.isdir(source):
+            sys.exit('%s is not an item id in %s' % (item, SOURCE))
         shutil.rmtree(target, ignore_errors=True)
         os.makedirs(target)
         for name in os.listdir(source):

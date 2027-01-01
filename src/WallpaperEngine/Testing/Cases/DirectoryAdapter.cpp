@@ -6,7 +6,10 @@
 #include <unistd.h>
 
 #include "WallpaperEngine/FileSystem/Adapters/Directory.h"
+#include "WallpaperEngine/FileSystem/Adapters/Virtual.h"
+#include "WallpaperEngine/FileSystem/Container.h"
 
+using WallpaperEngine::FileSystem::Container;
 using WallpaperEngine::FileSystem::Adapters::DirectoryAdapter;
 
 TEST_CASE ("A directory adapter does not reach into a sibling that shares its name as a prefix") {
@@ -141,4 +144,24 @@ TEST_CASE ("A workshop dependency alias must sit exactly one workshop segment be
     CHECK_FALSE (isWorkshopDependencyAliasOf ("materials/a.json", "materials/a.json"));
     CHECK_FALSE (isWorkshopDependencyAliasOf ("other/workshop/1/a.json", "materials/a.json"));
     CHECK_FALSE (isWorkshopDependencyAliasOf ("materials/workshop/1/b.json", "materials/a.json"));
+}
+
+TEST_CASE ("A container reads a file by its path with and without a leading slash") {
+    TempTree tree;
+    tree.file ("materials/a.json", "a");
+
+    Container container;
+    container.mount (tree.root, "/");
+
+    CHECK (container.readString ("materials/a.json") == "a");
+    CHECK (container.readString ("/materials/a.json") == "a");
+    CHECK (container.physicalPath ("/materials/a.json") == tree.root / "materials/a.json");
+}
+
+TEST_CASE ("A virtual file can be read more than once") {
+    const Container container;
+    container.getVFS ().add ("shaders/copy.frag", "void main () { }");
+
+    CHECK (container.readString ("shaders/copy.frag") == "void main () { }");
+    CHECK (container.readString ("shaders/copy.frag") == "void main () { }");
 }

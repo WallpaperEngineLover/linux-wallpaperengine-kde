@@ -31,11 +31,6 @@ void runScript (const CefRefPtr<CefFrame>& frame, const std::string& script) {
     frame->ExecuteJavaScript (script, frame->GetURL (), 0);
 }
 
-// pages get every string as it is on disk / on the bus, which is not guaranteed to be valid UTF-8
-std::string toJson (const nlohmann::json& value) {
-    return value.dump (-1, ' ', false, nlohmann::json::error_handler_t::replace);
-}
-
 using WallpaperEngine::Data::Utils::lowerExtension;
 
 // Same split Wallpaper Engine makes for directory properties: images unless the project asks for videos
@@ -264,7 +259,7 @@ void PageBridge::forwardProperties (const CefRefPtr<CefFrame>& frame) {
     }
 
     if (!changed.empty ()) {
-	runScript (frame, "window.__lweChangedProperties&&window.__lweChangedProperties(" + changed.dump () + ");");
+	runScript (frame, "window.__lweChangedProperties&&window.__lweChangedProperties(" + toJson (changed) + ");");
     }
 }
 
@@ -319,10 +314,14 @@ void PageBridge::forwardMedia (const CefRefPtr<CefFrame>& frame) {
 	};
     }
 
-    sLog.out (
-	"--web-host: media state ", state, " (0 stopped, 1 playing, 2 paused), title '", title, "', artist '", artist,
-	"', cover ", coverPath.empty () ? "none" : coverPath
-    );
+    // the position alone moves every two seconds for as long as something plays
+    std::string logged = std::to_string (state) + " (0 stopped, 1 playing, 2 paused), title '" + title + "', artist '"
+	+ artist + "', cover " + (coverPath.empty () ? "none" : coverPath);
+
+    if (logged != this->m_loggedMedia) {
+	sLog.out ("--web-host: media state ", logged);
+	this->m_loggedMedia = std::move (logged);
+    }
 
     runScript (frame, "window.__lweMedia&&window.__lweMedia(" + toJson (event) + ");");
 }

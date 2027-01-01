@@ -75,6 +75,6 @@ private:
     GLPlayerUniquePtr m_player;
     std::unique_ptr<GifAnimation> m_gif;
     /** g_Time of the last GIF step, a texture shared by several layers steps once per frame */
-    mutable float m_gifTime = 0.0f;
+    mutable double m_gifTime = 0.0;
 };
 }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Opens every editable scene of the Workshop library in lwe-editor (offscreen, never on a real display) and selects each object in turn,
 # so every property panel is built: none may crash or throw. Prints the failures and "of N: ok=.. bad=..".
+# JOBS scenes at a time (3).
 # usage: tools/check_editor_panels.sh <lwe-editor> [workshop content folder]
 set -u
 
@@ -20,23 +21,30 @@ run () {
     offscreen_qt LWE_WORKSHOP_DIR="$library" timeout 120 "$editor" "$@"
 }
 
-ok=0
-bad=0
-total=0
+check () {
+    local id=$1 out status=0
 
-for id in $(run --list-library 2>/dev/null | awk '$2=="scene" && $3=="editable"{print $1}'); do
-    total=$((total + 1))
-    out=$(run "$library/$id" --workspace "$work/ws" --select-all 2>&1 | tail -1)
+    out=$(run "$library/$id" --workspace "$work/$id" --select-all 2>&1) || status=$?
+    out=$(tail -1 <<< "$out")
+    rm -rf "${work:?}/$id"
 
-    if echo "$out" | grep -q "panels built"; then
-        ok=$((ok + 1))
+    if [ $status -eq 0 ] && grep -q "panels built" <<< "$out"; then
+        echo "ok $id $out"
     else
-        bad=$((bad + 1))
-        echo "FAIL $id: $out"
+        echo "FAIL $id: $out (exit $status)"
     fi
+}
 
-    rm -rf "$work/ws"
-done
+export -f check run offscreen_qt
+export editor library work
 
-echo "of $total: ok=$ok bad=$bad"
-[ "$bad" -eq 0 ]
+run --list-library 2>/dev/null | awk '$2=="scene" && $3=="editable"{print $1}' \
+    | xargs -P "${JOBS:-3}" -I{} bash -c 'check {}' > "$work/results"
+
+[ -z "${RESULTS:-}" ] || cp "$work/results" "$RESULTS"
+total=$(wc -l < "$work/results")
+bad=$(grep -c '^FAIL' "$work/results")
+
+grep '^FAIL' "$work/results"
+echo "of $total: ok=$((total - bad)) bad=$bad"
+[ "$total" -gt 0 ] && [ "$bad" -eq 0 ]

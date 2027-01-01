@@ -39,4 +39,8 @@ TEST_CASE ("parseColor rejects malformed input") {
     CHECK_FALSE (CFBO::parseColor ("gggggg").has_value ());
     CHECK_FALSE (CFBO::parseColor ("1234567").has_value ());
     CHECK_FALSE (CFBO::parseColor ("123456789").has_value ());
+    CHECK_FALSE (CFBO::parseColor ("0x1234").has_value ());
+    CHECK_FALSE (CFBO::parseColor ("+12345").has_value ());
+    CHECK_FALSE (CFBO::parseColor (" 12345").has_value ());
+    CHECK_FALSE (CFBO::parseColor ("-1234567").has_value ());
 }

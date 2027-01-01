@@ -19,6 +19,7 @@ fi
 WARMUP=${WARMUP:-15}
 SAMPLED=${SECONDS_SAMPLED:-15}
 OUT=$(mktemp -d)
+. "$(dirname "$0")/lib/env.sh"
 RUNNER=
 trap '[ -n "$RUNNER" ] && kill "$RUNNER" 2>/dev/null; rm -rf "$OUT"' EXIT
 
@@ -30,7 +31,7 @@ HEADLESS_RENDER_KEEP_RUNNING=1 HEADLESS_RENDER_SIZE=$SIZE HEADLESS_RENDER_DELAY=
 RUNNER=$!
 sleep "$WARMUP"
 
-PID=$(pgrep -f "^$BINARY --window 0x0x$SIZE" | head -1 || true)
+PID=$(rendering_engine "$RUNNER" 2>/dev/null || true)
 if [ -z "$PID" ]; then
     echo "engine did not start, log:" >&2
     cat "$OUT/log" >&2

@@ -5,7 +5,7 @@ B=$HOME/.local/share/we_live
 note() { echo "$(date +%H:%M:%S) $* pids=$(cat /sys/fs/cgroup/pids.current) zombies=$(ps -eo stat | grep -c '^Z')" >> $B/queue_2026_11_24.log; }
 stage() { name=$1; shift; note "start $name"; "$@" > $B/sweep_${name}_2026_11_24.run.log 2>&1; note "end $name"; }
 until grep -q ALLDONE $B/sweep_hdrbloom_2026_11_24/results.txt 2>/dev/null; do sleep 10; done
-until python3 -c "import json,sys; sys.exit(0 if json.load(open('$B/we28/config.json'))['claude']['general']['user']['postprocessing'] == 'enabled' else 1)"; do sleep 5; done
+until python3 -c "import getpass,json,sys; sys.exit(0 if json.load(open('$B/we28/config.json'))[getpass.getuser()]['general']['user']['postprocessing'] == 'enabled' else 1)"; do sleep 5; done
 note "hdrbloom ended"
 stage quad4 bash sweep/probe_cases.sh $B/sweep_quad4_2026_11_24 effect_quad.py mid last first none
 stage hdr0 bash sweep/hdr_bloom_cases.sh $B/sweep_hdr0_2026_11_24 d_default d_strength_4 d_threshold_05 d_scatter_06 d_feather_05 d_iterations_4

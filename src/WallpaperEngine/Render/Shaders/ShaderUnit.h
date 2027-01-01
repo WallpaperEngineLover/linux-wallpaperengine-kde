@@ -25,13 +25,14 @@ class ShaderUnit {
 public:
     ShaderUnit (
 	GLSLContext::UnitType type, std::string file, std::string content, const AssetLocator& assetLocator,
-	const ShaderConstantMap& constants, const TextureMap& passTextures, const TextureMap& overrideTextures,
-	const ComboMap& combos, const ComboMap& overrideCombos
+	const TextureMap& passTextures, const TextureMap& overrideTextures, const ComboMap& combos,
+	const ComboMap& overrideCombos
     );
     ~ShaderUnit () = default;
 
     void linkToUnit (const ShaderUnit* unit);
     void feedGeometryStage ();
+    void drawModel ();
     [[nodiscard]] const ShaderUnit* getLinkedUnit () const;
 
     [[nodiscard]] const std::string& compile ();
@@ -104,12 +105,21 @@ private:
     // WE compiles every shader as HLSL, so `#if HLSL` / `v_ScreenCoord.y = -v_ScreenCoord.y;` / `#endif` after a read
     // of g_EffectModelViewProjectionMatrix (Direct3D clip space, y up) always flips: the flip is made unconditional
     [[nodiscard]] std::string applyEffectMatrixFlipCompatibility (std::string source) const;
+    [[nodiscard]] static std::string morphLayoutCompatibility (std::string source);
+    static std::string lightSamplerFallback (std::string source);
+    [[nodiscard]] static std::string softBlendDepthCompatibility (const std::string& filename, std::string source);
     // a_Position of WE's quads points up, ours down (the matrices make up for it): a vertex shader that moves the
     // vertex before the matrix multiplication gets WE's direction on the way in and ours on the way out
     [[nodiscard]] std::string applyVertexPositionFlipCompatibility (std::string source) const;
+    // the y flip of our scene buffer is in the projection: a model shader that works out gl_Position without one gets
+    // it after main ()
+    [[nodiscard]] std::string applyModelClipFlipCompatibility (std::string source) const;
     // the translator names the SV_POSITION input of the pixel shader gl_Position, same data as
     // gl_FragCoord
     [[nodiscard]] std::string applyFragmentPositionCompatibility (std::string source) const;
+    [[nodiscard]] std::string applyCoverageDitherCompatibility (std::string source) const;
+    /** a fragment unit of an alphatocoverage pass, which dithers its alpha on a single sampled target */
+    [[nodiscard]] bool ditheredCoverage () const;
     [[nodiscard]] std::string applyConstFunctionReturnCompatibility (std::string source) const;
     // HLSL allows non-constant `const` locals, drops the `const`
     [[nodiscard]] std::string applyNonConstantConstCompatibility (std::string source) const;
@@ -118,7 +128,9 @@ private:
     // strips HLSL flow control attributes (`[loop]`, `[unroll(4)]`, `[branch]`)
     [[nodiscard]] std::string applyHlslAttributeCompatibility (std::string source) const;
     [[nodiscard]] std::string applyPuppetFrameCompatibility (std::string source) const;
+    [[nodiscard]] std::string applyPuppetShadowCompatibility (std::string source) const;
     [[nodiscard]] std::string applyHlslRefractionOffsetCompatibility (std::string source) const;
+    [[nodiscard]] std::string applyReflectionOffsetCompatibility (std::string source) const;
     [[nodiscard]] std::string applyHlslTangentFlipCompatibility (std::string source) const;
     [[nodiscard]] std::string applyPackedFloatArrayCompatibility (std::string source) const;
     [[nodiscard]] std::string applyGeometryDialect (std::string source) const;
@@ -137,6 +149,7 @@ private:
     mutable std::optional<uint64_t> m_fileDigest;
     std::string m_preprocessed;
     bool m_feedsGeometry { false };
+    bool m_drawsModel { false };
     std::string m_final;
     std::map<std::string, int> m_trimmedVaryingArrays;
     bool m_released { false };
@@ -147,7 +160,6 @@ private:
     const ComboMap& m_overrideCombos;
     ComboMap m_discoveredCombos = {};
     std::map<std::string, bool> m_usedCombos = {};
-    const ShaderConstantMap& m_constants;
     const TextureMap& m_passTextures;
     const TextureMap& m_overrideTextures;
     TextureMap m_defaultTextures = {};

@@ -20,8 +20,8 @@ shift 3
 PORT=${LEDS_PROBE_PORT:-16742}
 ASSETS=${ASSETS_DIR:-}
 
-rm -rf "$OUT"
 mkdir -p "$OUT"
+rm -rf "$OUT/frames" "$OUT/frame.ppm" "$OUT/frame.png"
 python3 "$HERE/openrgb_probe.py" --port "$PORT" --out "$OUT/frames" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
@@ -32,7 +32,7 @@ extra=()
 HEADLESS_RENDER_KEEP_RUNNING=1 HEADLESS_RENDER_TIMEOUT=${LEDS_RUN_SECONDS:-12} "$HERE/headless_render.sh" "$BINARY" "$OUT/screenshot.png" \
     "${extra[@]}" --fps 30 --leds-server "127.0.0.1:$PORT" --leds-no-boost "$@" "$SCENE" > "$OUT/engine.log" 2>&1 || true
 
-last=$(ls "$OUT"/frames/probe_*.ppm 2>/dev/null | tail -1)
+last=$(ls "$OUT"/frames/probe_*.ppm 2>/dev/null | tail -1 || true)
 [ -n "$last" ] || { echo "no frame reached the probe server, see $OUT/engine.log" >&2; exit 1; }
 cp "$last" "$OUT/frame.ppm"
 python3 - "$OUT/frame.ppm" "$OUT/frame.png" <<'PY'

@@ -11,6 +11,6 @@
 - fogdistance*/fogheight* (color, start, end and their densities): fog
 - gravitydirection, gravitystrength, windenabled, winddirection, windstrength: forces rope chains and particles read
 - lightconfig: number of point, spot, tube and directional lights and their shadow/cookie settings
-- transparentsorting, spritesheetrefreshsync
+- transparentsorting, customsortorder (objects draw by their `sortorder`, without transparentsorting only), spritesheetrefreshsync
 
 Most of these accept scripts and animations like object properties.

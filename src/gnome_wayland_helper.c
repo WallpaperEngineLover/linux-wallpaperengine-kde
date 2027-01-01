@@ -54,7 +54,7 @@ int main (int argc, char** argv) {
     char* end = NULL;
     const long fd = wayland ? strtol (wayland, &end, 10) : connect_display ();
 
-    if (fd < 0 || (wayland && (!end || *end != '\0'))) {
+    if (fd < 0 || (wayland && (end == NULL || end == wayland || *end != '\0'))) {
 	fprintf (stderr, "no WAYLAND_SOCKET from the compositor and no WAYLAND_DISPLAY to connect to\n");
 	return 2;
     }

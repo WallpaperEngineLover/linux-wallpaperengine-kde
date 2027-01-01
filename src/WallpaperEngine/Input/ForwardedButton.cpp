@@ -21,5 +21,11 @@ bool WallpaperEngine::Input::forwardedLeftDown (
     std::ifstream file (path);
     const auto state = Data::JSON::JSON::parse (file, nullptr, false);
 
-    return state.is_object () && state.value ("leftDown", false);
+    if (!state.is_object ()) {
+	return false;
+    }
+
+    const auto left = state.find ("leftDown");
+
+    return left != state.end () && left->is_boolean () && left->get<bool> ();
 }

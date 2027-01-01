@@ -22,6 +22,7 @@ public:
 
     v8::Local<v8::Object> instantiate (Data::Model::DynamicValue& value) const;
     v8::Local<v8::Object> create (const glm::vec<components, float>& value) const;
+    v8::Local<v8::Object> create (const glm::vec<components, double>& value) const;
 
 private:
     ScriptEngine& m_engine;

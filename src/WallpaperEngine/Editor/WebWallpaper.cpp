@@ -9,6 +9,7 @@
 #include "FileIo.h"
 #include "PathSafety.h"
 #include "StyledJsonWriter.h"
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 #include "WallpaperSource.h"
 
@@ -138,8 +139,17 @@ fs::path createProject (const fs::path& workspace, const fs::path& page, VideoWa
     settings.type = VideoWallpaper::ProjectType::Web;
     settings.file = name;
 
+    // a page's folder may be a web wallpaper already (a Workshop download, an earlier export): what it says about
+    // itself stays unless the caller gave something of its own, and every other key of its project.json (the user
+    // properties) is kept by writeSettings
+    auto existing = VideoWallpaper::readSettings (source);
+
+    if (existing && existing->type != VideoWallpaper::ProjectType::Web) {
+	existing.reset ();
+    }
+
     if (settings.title.empty ()) {
-	settings.title = page.stem ().string ();
+	settings.title = existing && !existing->title.empty () ? existing->title : page.stem ().string ();
     }
 
     fs::create_directories (workspace);
@@ -151,11 +161,7 @@ fs::path createProject (const fs::path& workspace, const fs::path& page, VideoWa
     try {
 	copyAll (source, folder);
 
-	// a page's folder may be a web wallpaper already (a Workshop download, an earlier export): what it says about
-	// itself stays unless the caller gave something of its own, and every other key of its project.json (the user
-	// properties) is kept by writeSettings
-	if (const auto existing = VideoWallpaper::readSettings (folder);
-	    existing && existing->type == VideoWallpaper::ProjectType::Web) {
+	if (existing) {
 	    if (settings.description.empty ()) {
 		settings.description = existing->description;
 	    }
@@ -169,6 +175,8 @@ fs::path createProject (const fs::path& workspace, const fs::path& page, VideoWa
 	    }
 
 	    settings.contentRating = existing->contentRating;
+	    settings.violence = existing->violence;
+	    settings.sexualContent = existing->sexualContent;
 	    settings.schemeColor = existing->schemeColor;
 	}
 
@@ -235,8 +243,8 @@ std::vector<std::string> propertiesHints (const json& properties) {
     // the types of the library's properties; a few more spellings exist in the wild and work, these are what the
     // property panel of the engine's own UI offers
     static const std::set<std::string> kinds
-	= { "bool", "slider",    "color",        "combo",        "text", "textinput",
-	    "file", "directory", "scenetexture", "usershortcut", "group" };
+	= { "bool",         "slider",       "color", "combo",    "text",  "textinput", "file",   "directory",
+	    "scenetexture", "usershortcut", "group", "groupend", "title", "image",     "divider" };
     std::vector<std::string> hints;
 
     if (!properties.is_object ()) {
@@ -291,7 +299,7 @@ void writeProperties (const fs::path& folder, const json& properties) {
 
     project["general"]["properties"] = properties;
 
-    if (!writeText (folder / "project.json", writeStyled (project))) {
+    if (!Data::Utils::writeFileAtomic (folder / "project.json", writeStyled (project))) {
 	throw std::runtime_error ("project.json could not be written");
     }
 }

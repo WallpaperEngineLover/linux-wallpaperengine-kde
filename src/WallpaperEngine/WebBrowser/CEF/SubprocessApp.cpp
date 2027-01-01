@@ -12,9 +12,66 @@ void SubprocessApp::OnRegisterCustomSchemes (CefRawPtr<CefSchemeRegistrar> regis
 
 CefRefPtr<CefRenderProcessHandler> SubprocessApp::GetRenderProcessHandler () { return this; }
 
+void SubprocessApp::OnBrowserCreated (CefRefPtr<CefBrowser> browser, CefRefPtr<CefDictionaryValue> extraInfo) {
+    if (extraInfo != nullptr) {
+	this->m_urlWallpaper = extraInfo->GetBool (URL_WALLPAPER);
+    }
+}
+
 void SubprocessApp::OnContextCreated (
     CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefV8Context> context
 ) {
+    // WE 2.9 (webwallpaper64 OnContextCreated): no clipboard for wallpapers
+    static const char* hardening = R"JS(
+(() => {
+	'use strict';
+	delete Navigator.prototype.clipboard;
+	const execCommand = Document.prototype.execCommand;
+	const apply = Reflect.apply;
+	const lowerCase = String.prototype.toLowerCase;
+	Document.prototype.execCommand = function(command) {
+		if (arguments.length) {
+			const name = `${command}`;
+			switch (apply(lowerCase, name, [])) {
+			case 'copy':
+			case 'cut':
+			case 'paste':
+				return false;
+			}
+
+			arguments[0] = name;
+		}
+
+		return apply(execCommand, this, arguments);
+	};
+})();
+)JS";
+    // no navigation away from a page of the wallpaper's files, a web address may go on to other ones; the guard stops
+    // later handlers so a page cannot redirect even a same URL navigation
+    static const char* navigationGuard = R"JS(
+(function() {
+	const apply = Reflect.apply;
+	const getDestination = Object.getOwnPropertyDescriptor(NavigateEvent.prototype, 'destination').get;
+	const getUrl = Object.getOwnPropertyDescriptor(NavigationDestination.prototype, 'url').get;
+	const preventDefault = Event.prototype.preventDefault;
+	const stopImmediatePropagation = Event.prototype.stopImmediatePropagation;
+	navigation.addEventListener('navigate', event => {
+		const url = apply(getUrl, apply(getDestination, event, []), []);
+		if (url !== location.href) {
+			apply(preventDefault, event, []);
+		}
+
+		apply(stopImmediatePropagation, event, []);
+	}, true);
+})();
+)JS";
+
+    frame->ExecuteJavaScript (hardening, frame->GetURL (), 0);
+
+    if (frame->IsMain () && !this->m_urlWallpaper) {
+	frame->ExecuteJavaScript (navigationGuard, frame->GetURL (), 0);
+    }
+
     // WE's web runtime beyond user properties, PageBridge calls the __lwe* functions; must exist before the first page
     // script, a missing wallpaperRegister*Listener throws
     static const char* script = R"JS(

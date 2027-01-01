@@ -3,6 +3,9 @@
 #include "CRenderable.h"
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Render/Objects/Effects/CPass.h"
+#include "WallpaperEngine/Render/Objects/ParticlePath.h"
+#include "WallpaperEngine/Render/Objects/ParticleRenderers.h"
+#include "WallpaperEngine/Render/Objects/ParticleSphereCollision.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Scripting/ScriptableObject.h"
 
@@ -13,6 +16,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -36,6 +40,7 @@ struct ParticleInstance {
     glm::vec3 position { 0.0f };
     /** Where the particle was when this frame's operators started, collisionquad tests the step in between */
     glm::vec3 previousPosition { 0.0f };
+    glm::vec3 checkedPosition { 0.0f };
     glm::vec3 velocity { 0.0f };
     glm::vec3 acceleration { 0.0f };
 
@@ -60,6 +65,17 @@ struct ParticleInstance {
 
     /** Random 0..1 picked at spawn, WE's turbulence operator uses it for the particle's phase and speed */
     float seed { 0.0f };
+
+    struct {
+	/** fraction of the path, below 0 until the particle is put on the path */
+	float progress { -1.0f };
+	/** units per second, percent per second or path fractions per second by the travel mode */
+	float speed { 0.0f };
+	glm::vec3 point { 0.0f };
+	/** mode 1: the path's motion of this frame, or the particle's own velocity while it is added in */
+	glm::vec3 velocity { 0.0f };
+	uint32_t flags { 0 };
+    } path;
 
     /** Unique per system, eventfollow children find the particle they follow by it (indices shift on compaction) */
     uint32_t id { 0 };
@@ -108,6 +124,9 @@ struct EmitterClock {
     int emittedInPeriod { 0 };
     uint32_t pendingBurst { 0 };
     bool finished { false };
+    /** layerpath: the spot the next sequential particle takes and which way the sequence walks */
+    double sequence { 0.0 };
+    float sequenceDirection { 1.0f };
 };
 
 using InitializerFunc = std::function<void (ParticleInstance&)>;
@@ -123,9 +142,12 @@ public:
     ~CParticle () override;
 
     void noteStats (double milliseconds) const;
+    [[nodiscard]] std::optional<std::array<float, 6>> liveBox () const;
 
     void setup () override;
     void render () override;
+    void updateTextures () const override;
+    void idleVideoTextures () const override;
     /** before scripts */
     void simulate ();
     void update (float dt);
@@ -201,6 +223,27 @@ protected:
     void remapStoreInitial (const ParticleRemap& remap, ParticleInstance& p, const glm::vec3& value);
 
     OperatorFunc createMovementOperator (const MovementOperator& op);
+    OperatorFunc createCursorAttractOperator (const ControlPointAttractOperator& op);
+    /** nullptr when flag 0x10 of the particle or the operator takes it off the instance's speed */
+    [[nodiscard]] DynamicValue* speedOverride (uint32_t overrideFlags) const {
+	return ((m_particle.flags | overrideFlags) & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get ()
+								: nullptr;
+    }
+    OperatorFunc createMovementPathOperator (const MovementPathOperator& op);
+    OperatorFunc createForcePathOperator (const ForcePathOperator& op);
+    EmitterFunc createLayerPathEmitter (const ParticleEmitter& emitter);
+
+    [[nodiscard]] std::optional<ParticlePath::Frame> pathFrame () const;
+    /** what WE's spawn does for movementpath after the initializers; progress is NaN unless layerpath picked one */
+    void startPathState (ParticleInstance& p, float progress);
+    /** what every emitter ends a particle's spawn with */
+    void finishSpawn (ParticleInstance& p, uint32_t& count, float progress = std::numeric_limits<float>::quiet_NaN ());
+    static bool attachToPath (
+	ParticleInstance& p, const MovementPathOperator& op, const ParticlePath::Frame& frame, float low, float high
+    );
+    /** mode 1: the operators before and after the others that keep the path's motion out of their velocity */
+    static OperatorFunc createMovementPathHold ();
+    static OperatorFunc createMovementPathRelease ();
     OperatorFunc createAngularMovementOperator (const AngularMovementOperator& op);
     OperatorFunc createAlphaFadeOperator (const AlphaFadeOperator& op);
     OperatorFunc createSizeChangeOperator (const SizeChangeOperator& op);
@@ -230,29 +273,44 @@ protected:
     [[nodiscard]] glm::mat4 localControlPointMatrix (size_t index) const;
     /** Operators scale some forces by how long frames take: dt * min(1, 0.025 / frame time)^0.7 */
     [[nodiscard]] float frameScaledDelta (float dt) const;
+    [[nodiscard]] int frameRateSetting () const;
     /** wallpaper64.exe's time since the layer became visible (+1904), the remap input layertime */
     [[nodiscard]] float layerTime () const;
 
-    void renderSprites ();
-    void renderRope ();
+    /** the vertices the renderers of one kind share, built once a frame */
+    struct RendererGeometry {
+	std::vector<float> vertices;
+	GLuint vbo { 0 };
+	GLuint ebo { 0 };
+	/** what glDraw gets: the indices of the quads, or points for a geometry shader */
+	GLsizei count { 0 };
+	bool points { false };
+    };
+    struct RendererDraw {
+	ParticleDetail::RendererPlan plan;
+	RendererGeometry& geometry;
+	std::unique_ptr<ImageEffectPassOverride> passOverride;
+	std::unique_ptr<Effects::CPass> pass;
+	GLuint vao { 0 };
+	GLint previousVao { 0 };
+    };
+    void renderParticles ();
+    void buildSprites ();
+    static void uploadGeometry (RendererGeometry& geometry, uint32_t vertices, int floatsPerVertex);
     /** REFRACT: fills the _rt_FullFrameBuffer copy, like WE's copy of the bound target */
     void copyRefractSource () const;
     /** The copies of this system and of its children, taken before anything of the object is drawn (a refract child
      * never sees what its parent drew first: in live WE the dripping water preset's refract ribbons cover the parent's)
      */
     void copyRefractSources () const;
-    void buildRopeTrail (uint32_t& vertexIndex, uint32_t& indexOffset);
-    void buildRopeSegments (uint32_t& vertexIndex, uint32_t& indexOffset);
+    void buildRopeTrail ();
+    void buildRopeSegments ();
 
-    struct CollisionCapsule {
-	glm::vec3 start;
-	glm::vec3 direction;
-	float length;
-	float radius;
-    };
-    [[nodiscard]] std::vector<CollisionCapsule> collisionCapsules (int index) const;
+    [[nodiscard]] std::vector<SphereCollision::Capsule> collisionCapsules (int index) const;
     [[nodiscard]] glm::mat4 worldToParticles () const;
     [[nodiscard]] const CObject* componentDependency (const char* type, int index) const;
+    /** the layer's own system, child systems share its pause, its time and what it is connected to */
+    [[nodiscard]] const CParticle& root () const;
 
     struct ImagePixel {
 	uint8_t r = 0, g = 0, b = 0;
@@ -288,22 +346,32 @@ protected:
     static void downsampleLayerBuffer (ImageEmitter& state, const CFBO& buffer);
     static void assignImagePixelBones (ImageEmitter& state, const PuppetRig& rig);
     OperatorFunc createCollisionModelOperator (const CollisionOperator& op);
+    OperatorFunc createStaticCollisionOperator (const CollisionOperator& op);
     int m_collisionModels { 0 };
-    [[nodiscard]] float ropeUVScale () const;
-    void setupPass ();
-    void setupPassCombos ();
+    int m_staticCollisionModels { 0 };
+    /** WE 2.9 ops 51 / 52: the cursor attract marks the particles it moved (a bit each, groups of four) for the
+     *  precision sliced static collision */
+    bool m_markAttractMoves { false };
+    std::vector<uint8_t> m_attractMoved;
+    double m_attractMarkTime { -1.0 };
+    /** the marks count only in the frame they were made (WE: no 51 / 52 this run, no list) */
+    [[nodiscard]] bool attractMoved (uint32_t index) const;
+    [[nodiscard]] bool anyAttractMoved () const;
+    [[nodiscard]] std::pair<float, float> ropeUVLayout () const;
+    void allocateGeometry ();
+    void setupPasses ();
+    void setupPass (RendererDraw& draw, const MaterialPass& firstPass);
+    [[nodiscard]] std::unique_ptr<ImageEffectPassOverride> passOverrideFor (const RendererDraw& draw) const;
     void setupRefractCopy ();
     static void setupRopeAttributes (GLuint program);
-    void setupGeometryCallbacks ();
-    void setupTrailPass (const MaterialPass& firstPass);
     static void setupSpriteAttributes (GLuint program);
-    void setupParticleUniforms ();
-    void addParticleUniforms (Effects::CPass& pass, const glm::vec4* renderVar0);
+    void addParticleUniforms (Effects::CPass& pass);
     void updateMatrices ();
     void updateParticleViewProjection ();
     /** g_OrientationForward/Right/Up from the renderer's orientation */
-    void updateOrientation ();
-    void updateParticleRenderVars ();
+    void updateOrientation (const ParticleRenderer& renderer);
+    void updateRenderVar0 (const ParticleDetail::RendererPlan& plan);
+    void updateRenderVar1 ();
 
     void prewarm (double now);
     void draw (const glm::mat4& base);
@@ -324,7 +392,6 @@ protected:
     void resetFromSpawnValues ();
     void updateSpriteFrames ();
     void pushTrailHistory (float dt);
-    /** where an event child sits for one of this system's particles */
     [[nodiscard]] glm::mat4 eventPlacement (const ParticleChild& child, const glm::vec3& position) const;
 
     CParticle (CParticle& parent, const ParticleChild& child);
@@ -338,7 +405,6 @@ protected:
     void restart ();
     /** timers, sequences and emitters back to their start, particles are kept */
     void restartEmission ();
-    /** a periodic emitter starts a new period */
     void startEmitterPeriod ();
     [[nodiscard]] bool isFinished () const;
     [[nodiscard]] bool emittersExhausted () const;
@@ -356,40 +422,23 @@ private:
 
     std::vector<ControlPointData> m_controlPoints;
 
-    std::vector<float> m_vertices;
-    std::vector<uint32_t> m_indices;
-
     double m_time { 0.0 };
     bool m_prewarmed { false };
 
     // Mouse-linked systems run on unscaled real time so cursor trails track 1:1 regardless of --speed
     bool m_hasMouseControlPoint { false };
 
-    Effects::CPass* m_pass { nullptr };
-    std::unique_ptr<ImageEffectPassOverride> m_passOverride;
+    ParticleDetail::RenderersPlan m_plan;
+    RendererGeometry m_sprites;
+    RendererGeometry m_rope;
+    RendererGeometry m_ropeTrail;
     std::shared_ptr<FBOProvider> m_passFBOProvider;
     TextureMap m_passBinds;
-    GLsizei m_activeIndexCount { 0 };
+    /** one per renderer of the file, their callbacks keep references */
+    std::deque<RendererDraw> m_draws;
 
     bool m_hasRefract { false };
     std::shared_ptr<CFBO> m_refractFBO;
-
-    GLuint m_vao { 0 };
-    GLuint m_vbo { 0 };
-    GLuint m_ebo { 0 };
-    GLint m_prevVAO { 0 };
-
-    // a sprite system that lists a spritetrail renderer as well draws its particles twice, the second time stretched
-    // along their velocity; same vertices, own pass and vertex array
-    bool m_hasTrailPass { false };
-    Effects::CPass* m_trailPass { nullptr };
-    std::unique_ptr<ImageEffectPassOverride> m_trailPassOverride;
-    GLuint m_trailVao { 0 };
-    GLint m_trailPrevVAO { 0 };
-    glm::vec4 m_trailRenderVar0 { 0.0f };
-    float m_extraTrailLength { 0.05f };
-    float m_extraTrailMaxLength { 10.0f };
-    float m_extraTrailMinLength { 0.0f };
 
     glm::mat4 m_modelMatrix { 1.0f };
     glm::mat4 m_worldModelMatrix { 1.0f };
@@ -417,18 +466,11 @@ private:
     float m_overbright { 1.0f };
     float m_refractAmount { 0.05f };
 
-    bool m_useTrailRenderer { false };
-    float m_trailLength { 0.05f };
-    float m_trailMaxLength { 10.0f };
-    float m_trailMinLength { 0.0f };
-    bool m_useRopeRenderer { false };
-    int m_ropeSubdivision { 4 };
-    int m_ropeSegments { 4 };
-    float m_ropeUVScale { 1.0f };
-    bool m_ropeUVScrolling { false };
+    glm::vec4 m_nearFadePlane { 0.0f, 0.0f, 0.0f, 1.0f };
+    /** the first emitter rate and the first lifetimerandom mean that are not 0, read at load (2.9 rope UV length) */
+    float m_ropeEmitterRate { 0.0f };
+    float m_ropeMeanLifetime { 0.0f };
     uint32_t m_ropeDeaths { 0 };
-    bool m_trailFadeAlpha { false };
-    bool m_trailFadeSize { false };
     std::vector<glm::vec3> m_trailHistory;
     std::vector<uint16_t> m_trailCount;
     std::vector<uint16_t> m_trailScroll;
@@ -438,18 +480,24 @@ private:
 
     static constexpr int SPRITE_FLOATS_PER_VERTEX = 17;
     static constexpr int ROPE_FLOATS_PER_VERTEX = 26;
-    bool m_geometryStage { false };
 
     std::mt19937 m_rng;
+    /** for the "randomframe" pictures alone, so picking one leaves everything else a system draws as it is */
+    std::mt19937 m_frameRng;
+    /** the system's movementpath operator, its spawn state is set up after the initializers */
+    const MovementPathOperator* m_movementPath = nullptr;
+    bool m_firstHalfStep = false;
     /** Only drawn when an operator needs it, so systems without one keep the same random sequence */
     bool m_usesParticleSeed = false;
 
     bool m_initialized { false };
 
     struct EventChildSlot {
-	const ParticleChild* child;
+	const ParticleChild* child = nullptr;
 	std::vector<std::unique_ptr<CParticle>> active;
 	std::vector<std::unique_ptr<CParticle>> pool;
+	/** it could not be set up, nothing spawns from it any more */
+	bool broken = false;
     };
 
     CParticle* m_parent { nullptr };
@@ -461,6 +509,7 @@ private:
     glm::mat4 m_placement { 1.0f };
     glm::mat4 m_frame { 1.0f };
     bool m_worldSpace { false };
+    [[nodiscard]] float distanceToCamera (const glm::vec3& position) const;
     glm::mat3 m_emitOrientation { 1.0f };
     std::optional<uint32_t> m_eventId;
     ParticleInstance m_eventParticle;
@@ -482,7 +531,7 @@ private:
     struct SequenceCounter {
 	float step = 0.0f;
 	float sequence { 0.0f };
-	/** Starts over with every new emitter period (mapsequencebetweencontrolpoints flag 0x20) */
+	/** Starts over with every new emitter period (flag 0x20 between two control points, 2 around one) */
 	bool periodReset { false };
     };
     std::deque<SequenceCounter> m_sequences;
@@ -508,8 +557,8 @@ private:
     std::vector<uint8_t> m_ghostUsed;
     bool m_hasBoids { false };
     /** wallpaper64.exe +1008: simulated time since the system started, the remapinitialvalue particlesystemtime */
-    float m_systemTime { 0.0f };
-    float m_layerTime { 0.0f };
+    double m_systemTime { 0.0 };
+    double m_layerTime { 0.0 };
     FrameClock m_realClock;
     struct ColorOverride {
 	/** override color given and further than 0.9/255 from the particle file's reference color */

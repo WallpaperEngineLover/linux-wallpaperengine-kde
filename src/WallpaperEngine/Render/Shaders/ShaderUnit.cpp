@@ -1,5 +1,7 @@
 #include "ShaderUnit.h"
+#include "WallpaperEngine/Render/DepthRange.h"
 
+#include "ClusteredLighting.h"
 #include "ConditionalDirectives.h"
 #include "ShaderCache.h"
 #include "SourceMemo.h"
@@ -33,8 +35,6 @@
 #include "WallpaperEngine/Render/Shaders/Variables/ShaderVariableVector2.h"
 #include "WallpaperEngine/Render/Shaders/Variables/ShaderVariableVector3.h"
 #include "WallpaperEngine/Render/Shaders/Variables/ShaderVariableVector4.h"
-
-#include "WallpaperEngine/Data/Builders/VectorBuilder.h"
 
 namespace {
 // libstdc++ looks the "w" class up by name for every \b and refetches the ctype facet per test (most of a model scene's
@@ -172,6 +172,8 @@ std::string shadowVaryingWithLocal (
 	  "#define union wpe_union\n"                                                                                  \
 	  "#define using wpe_using\n"                                                                                  \
 	  "#define GLSL 1\n"                                                                                           \
+	  "#define HINT_LOOP\n"                                                                                        \
+	  "#define rsqrt inversesqrt\n"                                                                                \
 	  "vec2 step(vec2 edge, float x) { return step(edge, vec2(x)); }\n"                                            \
 	  "vec3 step(vec3 edge, float x) { return step(edge, vec3(x)); }\n"                                            \
 	  "vec4 step(vec4 edge, float x) { return step(edge, vec4(x)); }\n"                                            \
@@ -597,7 +599,6 @@ const std::string& minMaxCompat (const int scan) {
 }
 
 using namespace WallpaperEngine::Render;
-using namespace WallpaperEngine::Data::Builders;
 using namespace WallpaperEngine::Render::Shaders;
 
 namespace {
@@ -941,6 +942,12 @@ const Regex& mainOpenPattern () {
     return pattern;
 }
 
+const Regex& mainEntryPattern () {
+    static const Regex pattern (R"(\bvoid\s+main\s*\(\s*(?:void)?\s*\))");
+
+    return pattern;
+}
+
 bool insertAtMainStart (std::string& source, const std::string& code) {
     std::smatch match;
 
@@ -1114,12 +1121,12 @@ std::optional<int> highestArrayIndex (
 
 ShaderUnit::ShaderUnit (
     const GLSLContext::UnitType type, std::string file, std::string content, const AssetLocator& assetLocator,
-    const ShaderConstantMap& constants, const TextureMap& passTextures, const TextureMap& overrideTextures,
-    const ComboMap& combos, const ComboMap& overrideCombos
+    const TextureMap& passTextures, const TextureMap& overrideTextures, const ComboMap& combos,
+    const ComboMap& overrideCombos
 ) :
     m_type (type), m_file (std::move (file)), m_content (std::move (content)), m_combos (combos),
-    m_overrideCombos (overrideCombos), m_constants (constants), m_passTextures (passTextures),
-    m_overrideTextures (overrideTextures), m_link (nullptr), m_assetLocator (assetLocator) {
+    m_overrideCombos (overrideCombos), m_passTextures (passTextures), m_overrideTextures (overrideTextures),
+    m_link (nullptr), m_assetLocator (assetLocator) {
     this->preprocess ();
 }
 
@@ -1278,7 +1285,12 @@ std::string ShaderUnit::expandIncludes (const std::string& source, std::set<std:
 	    sLog.error ("Malformed #include directive in shader ", this->m_file);
 	} else if (included.insert (*filename).second) {
 	    try {
-		out += this->expandIncludes (this->m_assetLocator.includeShader (*filename), included);
+		out += this->expandIncludes (
+		    morphLayoutCompatibility (lightSamplerFallback (
+			softBlendDepthCompatibility (*filename, this->m_assetLocator.includeShader (*filename))
+		    )),
+		    included
+		);
 	    } catch (AssetLoadException&) {
 		sLog.error ("Shader include ", *filename, " of ", this->m_file, " was not found");
 	    }
@@ -1342,25 +1354,10 @@ std::string ShaderUnit::resolveRequireModule (const std::string& moduleName) con
 }
 
 namespace {
-struct LightCounts {
-    int points = 0;
-    int spots = 0;
-    int tubes = 0;
-    int directionals = 0;
-    int spotShadowCookies = 0;
-    int spotShadows = 0;
-    int spotCookies = 0;
-    int directionalShadows = 0;
-    int pointShadows = 0;
-
-    // matrices and transforms the shadow and cookie lights share, three per shadowed directional light
-    [[nodiscard]] int features () const {
-	return spotShadowCookies + spotShadows + spotCookies + 3 * directionalShadows;
-    }
-};
-
 // WE 2.9.3 changed these three in common_pbr_2.h (clustered lights, PCSS); the loop below is 2.8.42's, so it carries
-// 2.8.42's versions under its own names and works with either header
+// 2.8.42's versions under its own names and works with either header. Without PCSS the 2.9 loop differs only where
+// SHADOW_CASCADE_LAST_FADE_FRACTION (a 2.9 header macro) switches in its rules: point shadow faces scaled by
+// 1 / tan(fov / 2) and the last directional cascade fading out at its edge
 const char* kLightingV1Helpers = R"(
 #ifdef SHADOW_ATLAS_SAMPLER
 float LweShadowAtlasSampleV1(vec3 coords)
@@ -1405,110 +1402,24 @@ vec4 LweProjectedCoordsPointV1(vec3 worldPos, vec3 lightOrigin, vec4 projectionI
 	vec3 lightDeltaAbs = abs(lightDelta);
 	vec2 viewportScale = vec2(0.5, 0.3333);
 
+#ifdef SHADOW_CASCADE_LAST_FADE_FRACTION
 #if LIGHTS_SHADOW_MAPPING_QUALITY == 2 || LIGHTS_SHADOW_MAPPING_QUALITY == 1
+	vec2 viewportPointCompensation = vec2(0.5, -0.5) / tan(radians(47.0));
+#elif LIGHTS_SHADOW_MAPPING_QUALITY == 3
+	vec2 viewportPointCompensation = vec2(0.5, -0.5) / tan(radians(46.0));
+#else
+	vec2 viewportPointCompensation = vec2(0.5, -0.5) / tan(radians(45.6));
+#endif
+#elif LIGHTS_SHADOW_MAPPING_QUALITY == 2 || LIGHTS_SHADOW_MAPPING_QUALITY == 1
 	vec2 viewportPointCompensation = vec2(0.47, -0.47);
 #elif LIGHTS_SHADOW_MAPPING_QUALITY == 3
 	vec2 viewportPointCompensation = vec2(0.48, -0.48);
 #else
 	vec2 viewportPointCompensation = vec2(0.49, -0.49);
 #endif
-
-	vec2 viewportOffset;
-	vec2 viewportOffsetSteps = atlasTransform.zw * viewportScale;
-	mat4 viewMatrix;
-
-	if (lightDeltaAbs.x >= lightDeltaAbs.y && lightDeltaAbs.x >= lightDeltaAbs.z)
-	{
-		if (lightDelta.x >= 0.0)
-		{
-			viewMatrix = mat4(
-				0, 0, -1, 0,
-				0, 1, 0, 0,
-				1, 0, 0, 0,
-				-lightOrigin.z, -lightOrigin.y, lightOrigin.x, 1
-			);
-			viewportOffset = vec2(0.0, 0.0);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				0, 0, 1, 0,
-				0, 1, 0, 0,
-				-1, 0, 0, 0,
-				lightOrigin.z, -lightOrigin.y, -lightOrigin.x, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, 0.0);
-		}
-	}
-	else if (lightDeltaAbs.y >= lightDeltaAbs.x && lightDeltaAbs.y >= lightDeltaAbs.z)
-	{
-		if (lightDelta.y >= 0.0)
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 0, -1, 0,
-				0, 1, 0, 0,
-				-lightOrigin.x, -lightOrigin.z, lightOrigin.y, 1
-			);
-			viewportOffset = vec2(0.0, viewportOffsetSteps.y);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 0, 1, 0,
-				0, -1, 0, 0,
-				-lightOrigin.x, lightOrigin.z, -lightOrigin.y, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y);
-		}
-	}
-	else
-	{
-		if (lightDelta.z >= 0.0)
-		{
-			viewMatrix = mat4(
-				-1, 0, 0, 0,
-				0, 1, 0, 0,
-				0, 0, -1, 0,
-				lightOrigin.x, -lightOrigin.y, lightOrigin.z, 1
-			);
-			viewportOffset = vec2(0.0, viewportOffsetSteps.y * 2);
-		}
-		else
-		{
-			viewMatrix = mat4(
-				1, 0, 0, 0,
-				0, 1, 0, 0,
-				0, 0, 1, 0,
-				-lightOrigin.x, -lightOrigin.y, -lightOrigin.z, 1
-			);
-			viewportOffset = vec2(viewportOffsetSteps.x, viewportOffsetSteps.y * 2);
-		}
-	}
-
-	mat4 project = mat4(
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, projectionInfo.x, projectionInfo.z,
-		0, 0, projectionInfo.y, projectionInfo.w
-	);
-
-	vec4 projectedCoords = mul(mul(vec4(worldPos, 1.0), viewMatrix), project);
-	projectedCoords.xyz /= projectedCoords.w;
-
-	projectedCoords.xy = projectedCoords.xy	* viewportPointCompensation + CAST2(0.5);
-	projectedCoords.y = mix(projectedCoords.y, 2.0, step(projectedCoords.w, 0.0));
-
-	projectedCoords.xy *= atlasTransform.zw * viewportScale;
-	projectedCoords.xy += atlasTransform.xy + viewportOffset;
-	return projectedCoords;
-}
-)";
-
-void declareLightUniform (std::string& out, const char* type, const char* name, const int size) {
-    out += std::string ("uniform ") + type + " " + name + "[" + std::to_string (size) + "];\n";
-}
+)"
+#include "WallpaperEngine/Render/Shaders/PointShadowProjection.inc"
+				 R"()";
 
 std::string lightIndexConstant (const char* name, const int value) {
     return std::string ("\tconst uint ") + name + " = " + std::to_string (value) + "u;\n";
@@ -1518,31 +1429,31 @@ void declareLightUniforms (std::string& out, const LightCounts& lights) {
     const int features = lights.features ();
 
     if (lights.points) {
-	declareLightUniform (out, "vec4", "g_LPoint_Color", lights.points);
-	declareLightUniform (out, "vec4", "g_LPoint_Origin", lights.points);
+	declareUniformArray (out, "vec4", "g_LPoint_Color", lights.points);
+	declareUniformArray (out, "vec4", "g_LPoint_Origin", lights.points);
     }
     if (lights.spots) {
-	declareLightUniform (out, "vec4", "g_LSpot_Color", lights.spots);
-	declareLightUniform (out, "vec4", "g_LSpot_Origin", lights.spots);
-	declareLightUniform (out, "vec4", "g_LSpot_Direction", lights.spots);
-	declareLightUniform (out, "vec4", "g_LSpot_Exponent", lights.spots);
+	declareUniformArray (out, "vec4", "g_LSpot_Color", lights.spots);
+	declareUniformArray (out, "vec4", "g_LSpot_Origin", lights.spots);
+	declareUniformArray (out, "vec4", "g_LSpot_Direction", lights.spots);
+	declareUniformArray (out, "vec4", "g_LSpot_Exponent", lights.spots);
     }
     if (lights.tubes) {
-	declareLightUniform (out, "vec4", "g_LTube_Color", lights.tubes);
-	declareLightUniform (out, "vec4", "g_LTube_OriginA", lights.tubes);
-	declareLightUniform (out, "vec4", "g_LTube_OriginB", lights.tubes);
+	declareUniformArray (out, "vec4", "g_LTube_Color", lights.tubes);
+	declareUniformArray (out, "vec4", "g_LTube_OriginA", lights.tubes);
+	declareUniformArray (out, "vec4", "g_LTube_OriginB", lights.tubes);
     }
     if (lights.directionals) {
-	declareLightUniform (out, "vec4", "g_LDirectional_Color", lights.directionals);
-	declareLightUniform (out, "vec4", "g_LDirectional_Direction", lights.directionals);
+	declareUniformArray (out, "vec4", "g_LDirectional_Color", lights.directionals);
+	declareUniformArray (out, "vec4", "g_LDirectional_Direction", lights.directionals);
     }
     if (features) {
-	declareLightUniform (out, "mat4", "g_LFeature_ShadowProjection", features);
-	declareLightUniform (out, "vec4", "g_LFeature_ShadowProjectionTransform", features);
+	declareUniformArray (out, "mat4", "g_LFeature_ShadowProjection", features);
+	declareUniformArray (out, "vec4", "g_LFeature_ShadowProjectionTransform", features);
     }
     if (lights.pointShadows) {
-	declareLightUniform (out, "vec4", "g_LFeature_ShadowPointProjection", lights.pointShadows);
-	declareLightUniform (out, "vec4", "g_LFeature_ShadowPointProjectionTransform", lights.pointShadows);
+	declareUniformArray (out, "vec4", "g_LFeature_ShadowPointProjection", lights.pointShadows);
+	declareUniformArray (out, "vec4", "g_LFeature_ShadowPointProjectionTransform", lights.pointShadows);
     }
 }
 
@@ -1638,6 +1549,10 @@ void addDirectionalLights (std::string& out, const LightCounts& lights) {
 	       "\tuvTransforms = mix(uvTransforms, g_LFeature_ShadowProjectionTransform[p3], projectedCoords2.w);\n"
 	       "\tfloat shadowFactor = max(projectedCoords3.w, LweShadowMappingV1(projectedCoords1.xyz, "
 	       "uvTransforms));\n"
+	       "#ifdef SHADOW_CASCADE_LAST_FADE_FRACTION\n"
+	       "\tshadowFactor = mix(shadowFactor, 1.0, projectedCoords2.w * "
+	       "CalculateLastShadowCascadeFade(projectedCoords3.xy));\n"
+	       "#endif\n"
 	       "\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[i].xyz, viewVector, color, "
 	       "g_LDirectional_Color[i].rgb, specularTint, ambient, roughness, metallic, shadowFactor);\n"
 	       "}\n";
@@ -1662,6 +1577,22 @@ std::string ShaderUnit::generateLightingV1 () const {
 	}
 	return 0;
     };
+    // WE 2.9's own loop when the assets carry its common_pbr_2.h, CPass sets the marker
+    if (count ("LWE_CLUSTERED_LIGHTING") > 0) {
+	// the marker carries the scene's array length (1 = the old fixed 32)
+	const int lights = count ("LWE_CLUSTERED_LIGHTING");
+	const ClusteredLightingCombos combos {
+	    .lights = lights > 1 ? lights : kClusterLightStep,
+	    .directionals = count ("LIGHTS_DIRECTIONAL"),
+	    .directionalShadows = count ("LIGHTS_DIRECTIONAL_SHADOW"),
+	    .shadows = count ("LIGHTS_SHADOW_MAPPING_QUALITY") > 0,
+	    .puppetDepth = count ("PUPPET_VIRTUAL_DEPTH") > 0,
+	};
+
+	return "// begin of generated module LightingV1\n#if LIGHTING\n" + clusteredLightingModule (combos)
+	    + "#endif\n// end of generated module LightingV1\n";
+    }
+
     LightCounts lights;
 
     lights.points = count ("LIGHTS_POINT");
@@ -2370,6 +2301,7 @@ constexpr AssetPatch ASSET_PATCHES[] = {
     { "refraction offset", "genericparticle", GLSLContext::UnitType_Fragment },
     { "refraction offset", "genericropeparticle", GLSLContext::UnitType_Fragment },
     { "tangent flip", "genericimage2", GLSLContext::UnitType_Vertex },
+    { "reflection offset", "generic2", GLSLContext::UnitType_Fragment },
 };
 }
 
@@ -2448,6 +2380,42 @@ std::string ShaderUnit::applyPuppetFrameCompatibility (std::string source) const
     return source;
 }
 
+std::string ShaderUnit::applyPuppetShadowCompatibility (std::string source) const {
+    // WE 2.9 genericimage4.vert lifts a lit puppet's shadow lookup by its bones' shadow heights inside its GPU skinning
+    // branch; puppets are skinned on the CPU here, so the lifted height comes in per vertex when LWE_PUPPET_SHADOW is
+    // set
+    if (this->m_type != GLSLContext::UnitType_Vertex) {
+	return source;
+    }
+
+    const auto lift = source.find ("localShadowPos.z +=");
+
+    if (lift == std::string::npos) {
+	return source;
+    }
+
+    const auto branch = source.rfind ("#if SKINNING", lift);
+    const auto main = source.find ("void main");
+
+    if (branch == std::string::npos || main == std::string::npos || main > branch) {
+	return source;
+    }
+
+    source.replace (
+	branch, std::string_view ("#if SKINNING").size (),
+	"#if LWE_PUPPET_SHADOW\n\tlocalShadowPos.z += a_LweShadowHeight;\n\tshadowReceiverBias = "
+	"length(mul(vec4(0.0, 0.0, g_LwePuppetShadowHeightScale, 0.0), M_MDL).xyz) * "
+	"PUPPET_SHADOW_RECEIVER_BIAS_SCALE;\n#elif SKINNING"
+    );
+    source.insert (
+	main,
+	"#if LWE_PUPPET_SHADOW\nattribute float a_LweShadowHeight;\nuniform float "
+	"g_LwePuppetShadowHeightScale;\n#endif\n"
+    );
+
+    return source;
+}
+
 std::string ShaderUnit::applyHlslRefractionOffsetCompatibility (std::string source) const {
     // genericparticle.frag and genericropeparticle.frag mirror the refraction offset in y inside "#ifndef HLSL"; live
     // WE runs the HLSL build and only matches without the mirror (tools/wecompare/probes/refract_probe.py)
@@ -2469,6 +2437,24 @@ std::string ShaderUnit::applyHlslRefractionOffsetCompatibility (std::string sour
     if (changed) {
 	sLog.out ("Dropped the refraction offset mirror in ", this->m_file);
     }
+
+    return result;
+}
+
+std::string ShaderUnit::applyReflectionOffsetCompatibility (std::string source) const {
+    // WE keeps _rt_Reflection upside down and generic2 looks it up with y up, here both run down: the offset along the
+    // normal turns around (live WE 2.9.74)
+    static const Regex offset (R"((\bscreenUV\s*\+\s*normal\.xy\s*\*\s*)0\.01\b)");
+
+    if (source.find ("_rt_Reflection") == std::string::npos) {
+	this->noteAssetPatch ("reflection offset", false);
+
+	return source;
+    }
+
+    std::string result = std::regex_replace (source, offset, "$1vec2 (0.01, -0.01)");
+
+    this->noteAssetPatch ("reflection offset", result != source);
 
     return result;
 }
@@ -2960,6 +2946,60 @@ std::string ShaderUnit::applyMacroRedefinitionCompatibility (std::string source)
     return result;
 }
 
+// common_softblending.h moves the particle's clip depth from GL's -1..1 to 0..1 outside HLSL; scenes here are drawn
+// with a 0..1 clip depth when the driver can map it (DepthRange), where that step would double it
+std::string ShaderUnit::softBlendDepthCompatibility (const std::string& filename, std::string source) {
+    static const Regex mapping (
+	R"(#ifndef[ \t]+HLSL\r?\n[ \t]*particleDepthSample[ \t]*=[ \t]*particleDepthSample[ \t]*\*[ \t]*0\.5[ \t]*\+[ \t]*0\.5[ \t]*;\r?\n[ \t]*#endif)"
+    );
+
+    if (filename.find ("common_softblending") == std::string::npos || !DepthRange::supported ()) {
+	return source;
+    }
+
+    return std::regex_replace (source, mapping, "");
+}
+
+// WE 2.9 builds its shaders with SHADERVERSION 82: morph_vertex_v1.h's version 70 layout (g_MorphTargetCount,
+// g_MorphPositionScale, 16 offsets and weights from slot 0) is the one CMesh fills, the texture read stays (no HLSL)
+std::string ShaderUnit::morphLayoutCompatibility (std::string source) {
+    static const Regex below70 (R"(#if[ \t]+SHADERVERSION[ \t]*<[ \t]*70\b)");
+
+    if (source.find ("MORPH_TARGET_COUNT") == std::string::npos
+	|| source.find ("g_MorphTargetCount") == std::string::npos) {
+	return source;
+    }
+
+    return std::regex_replace (source, below70, "#if 0");
+}
+
+// below SHADERVERSION 70 common_pbr_2.h takes the shadow atlas and the cookie from macros the shader defines before the
+// include; a shader written for WE 2.9 alone leaves them out (its header declares the samplers), CPass binds these then
+std::string ShaderUnit::lightSamplerFallback (std::string source) {
+    if (source.find ("SHADOW_ATLAS_SAMPLER") == std::string::npos
+	|| source.find ("COOKIE_SAMPLER") == std::string::npos) {
+	return source;
+    }
+
+    return R"(#if LIGHTING
+#ifndef COOKIE_SAMPLER
+uniform sampler2D g_LweLightCookie;
+#define COOKIE_SAMPLER g_LweLightCookie
+#endif
+#if LIGHTS_SHADOW_MAPPING_QUALITY
+#ifndef SHADOW_ATLAS_SAMPLER
+uniform sampler2DComparison g_LweShadowAtlas;
+#define SHADOW_ATLAS_SAMPLER g_LweShadowAtlas
+#endif
+#ifndef SHADOW_ATLAS_TEXEL
+uniform vec4 g_LweShadowAtlasTexel;
+#define SHADOW_ATLAS_TEXEL g_LweShadowAtlasTexel
+#endif
+#endif
+#endif
+)" + source;
+}
+
 std::string ShaderUnit::applyEffectMatrixFlipCompatibility (std::string source) const {
     static const Regex effectMatrix (R"(\bg_EffectModelViewProjectionMatrix\b)");
 
@@ -3057,6 +3097,67 @@ std::string ShaderUnit::applyVectorBraceInitializerCompatibility (std::string so
     if (count != 0) {
 	sLog.out ("Rewrote ", count, " vector brace initializer(s) in ", this->m_file);
     }
+
+    return source;
+}
+
+std::string ShaderUnit::applyModelClipFlipCompatibility (std::string source) const {
+    if (this->m_type != GLSLContext::UnitType_Vertex || !this->m_drawsModel || this->m_feedsGeometry) {
+	return source;
+    }
+
+    static const Regex projected (R"(\bg_\w*Projection\w*\b(?!\s*;))");
+    if (std::regex_search (activeCode (source), projected) || !std::regex_search (source, mainEntryPattern ())) {
+	return source;
+    }
+
+    sLog.out ("Flipped the clip position of the model shader ", this->m_file);
+
+    source = std::regex_replace (
+	source, mainEntryPattern (), "void lweModelMain ()", std::regex_constants::format_first_only
+    );
+    source += "\nvoid main () {\n    lweModelMain ();\n    gl_Position.y = -gl_Position.y;\n}\n";
+
+    return source;
+}
+
+bool ShaderUnit::ditheredCoverage () const {
+    const auto is = [this] (const char* name, const int value) {
+	const auto combo = this->m_combos.find (name);
+	return combo != this->m_combos.end () && combo->second == value;
+    };
+
+    return this->m_type == GLSLContext::UnitType_Fragment && (is ("NATIVEBLENDPREP", 2) || is ("ALPHATOCOVERAGE", 1));
+}
+
+std::string ShaderUnit::applyCoverageDitherCompatibility (std::string source) const {
+    if (!this->ditheredCoverage ()) {
+	return source;
+    }
+
+    if (!std::regex_search (source, mainEntryPattern ())) {
+	return source;
+    }
+
+    // the stock shaders drop the lower half of the sharpened edge themselves in GLSL, WE's HLSL leaves it to the
+    // coverage
+    static const Regex halfDiscard (R"(\bif\s*\(\s*(?:gl_FragColor|out_FragColor)\.a\s*<\s*0\.5\s*\)\s*discard\s*;)");
+    source = std::regex_replace (source, halfDiscard, "");
+
+    // live WE's alphatocoverage tiles on a single sampled target: of each 2x2 cell (rows top first) floor (4 alpha +
+    // 0.5) pixels are drawn, filled top left, bottom right, top right, bottom left
+    source = std::regex_replace (
+	source, mainEntryPattern (), "void lweCoverageMain ()", std::regex_constants::format_first_only
+    );
+    source += "\nuniform int g_LweCoverageDither;\n"
+	      "void main () {\n"
+	      "    lweCoverageMain ();\n"
+	      "    if (g_LweCoverageDither != 0) {\n"
+	      "        ivec2 cell = ivec2 (gl_FragCoord.xy) & 1;\n"
+	      "        float rank = cell.x == cell.y ? float (cell.x) : 3.0 - float (cell.x);\n"
+	      "        if (out_FragColor.a < (rank + 0.5) * 0.25) discard;\n"
+	      "    }\n"
+	      "}\n";
 
     return source;
 }
@@ -3360,7 +3461,15 @@ void ShaderUnit::parseComboConfiguration (const std::string& content, const int 
 	sLog.out ("Ignoring combo metadata that is not valid JSON in shader ", this->m_file, ": ", e.what ());
 	return;
     }
-    const auto combo = data.require<std::string> ("combo", "cannot parse combo information");
+    // nor does it take one that names no combo
+    const auto name = data.is_object () ? data.find ("combo") : data.end ();
+
+    if (name == data.end () || !name->is_string ()) {
+	sLog.out ("Ignoring combo metadata without a combo in shader ", this->m_file);
+	return;
+    }
+
+    const auto combo = name->get<std::string> ();
     // "type" is editor-only
     const auto defvalue = data.find ("default");
 
@@ -3465,26 +3574,49 @@ bool isSamplerType (const std::string& type) {
     return type == "sampler2D" || type == "sampler2DComparison" || type == "sampler2DBackBuffer";
 }
 
+// WE keeps a default as text, whether it was written as text or as a number, and the components it leaves out are zero
+template <int length> glm::vec<length, float> vectorDefault (const std::optional<JSON>& defvalue) {
+    glm::vec<length, float> result (0.0f);
+
+    if (!defvalue.has_value () || !(defvalue->is_string () || defvalue->is_number ())) {
+	return result;
+    }
+
+    std::string text = defvalue->is_string () ? defvalue->get<std::string> () : defvalue->dump ();
+
+    std::ranges::replace (text, ',', ' ');
+
+    const char* at = text.c_str ();
+
+    for (int component = 0; component < length; component++) {
+	char* end = nullptr;
+	const float value = std::strtof (at, &end);
+
+	if (end == at) {
+	    break;
+	}
+
+	result[component] = value;
+	at = end;
+    }
+
+    return result;
+}
+
 // a uniform may name a material constant and leave "default" out (shadowcasterfoliage4.vert), the constant gives
 // the value then and the default is only a placeholder: zero. Nothing for a type that is not a value type
 std::unique_ptr<Variables::ShaderVariable>
 makeValueParameter (const std::string& type, const std::optional<JSON>& defvalue) {
     if (type == "vec4") {
-	return std::make_unique<Variables::ShaderVariableVector4> (
-	    defvalue.has_value () ? VectorBuilder::parse<glm::vec4> (defvalue->get<std::string> ()) : glm::vec4 (0.0f)
-	);
+	return std::make_unique<Variables::ShaderVariableVector4> (vectorDefault<4> (defvalue));
     }
 
     if (type == "vec3") {
-	return std::make_unique<Variables::ShaderVariableVector3> (
-	    defvalue.has_value () ? VectorBuilder::parse<glm::vec3> (*defvalue) : glm::vec3 (0.0f)
-	);
+	return std::make_unique<Variables::ShaderVariableVector3> (vectorDefault<3> (defvalue));
     }
 
     if (type == "vec2") {
-	return std::make_unique<Variables::ShaderVariableVector2> (
-	    defvalue.has_value () ? VectorBuilder::parse<glm::vec2> (*defvalue) : glm::vec2 (0.0f)
-	);
+	return std::make_unique<Variables::ShaderVariableVector2> (vectorDefault<2> (defvalue));
     }
 
     if (type == "float") {
@@ -3493,7 +3625,8 @@ makeValueParameter (const std::string& type, const std::optional<JSON>& defvalue
 	if (defvalue.has_value ()) {
 	    // a default written as text is a number as well ("0.1" went through stoi and became 0)
 	    number = defvalue->is_string () ? std::strtof (defvalue->get<std::string> ().c_str (), nullptr)
-					    : defvalue->get<float> ();
+		: defvalue->is_number ()    ? defvalue->get<float> ()
+					    : 0.0f;
 	}
 
 	return std::make_unique<Variables::ShaderVariableFloat> (number);
@@ -3505,7 +3638,8 @@ makeValueParameter (const std::string& type, const std::optional<JSON>& defvalue
 	if (defvalue.has_value ()) {
 	    number = defvalue->is_string ()
 		? static_cast<int> (std::strtol (defvalue->get<std::string> ().c_str (), nullptr, 10))
-		: defvalue->get<int> ();
+		: defvalue->is_number () ? defvalue->get<int> ()
+					 : 0;
 	}
 
 	return std::make_unique<Variables::ShaderVariableInteger> (number);
@@ -3535,34 +3669,24 @@ void ShaderUnit::discoverTextureCombo (size_t index, const JSON& data, const std
 	// texture already exists, so the combo must be set; these tend to have no default value
 	isRequired = true;
     } else if (require != data.end ()) {
-	if (requireany != data.end () && requireany->get<bool> ()) {
-	    // requireany: any one mismatching value makes this required (OR semantics)
-	    for (const auto& item : require->items ()) {
-		const std::string& macro = item.key ();
-		const auto it = this->m_combos.find (macro);
+	// the pass's own override wins, like in the defines
+	const auto meets = [this] (const auto& item) {
+	    const auto overridden = this->m_overrideCombos.find (item.key ());
+	    const auto own = this->m_combos.find (item.key ());
 
-		if (it == this->m_combos.end () || this->m_overrideCombos.contains (macro)
-		    || it->second != item.value ()) {
-		    isRequired = true;
-		    break;
-		}
-	    }
-	} else {
-	    isRequired = true;
+	    return overridden != this->m_overrideCombos.end ()
+		? overridden->second == item.value ()
+		: own != this->m_combos.end () && own->second == item.value ();
+	};
+	const bool any = requireany != data.end () && requireany->get<bool> ();
+	size_t met = 0;
 
-	    // require without requireany: every listed value must match (AND semantics)
-	    for (const auto& item : require->items ()) {
-		const std::string& macro = item.key ();
-		const auto it = this->m_combos.find (macro);
-
-		// a missing macro is fine here, only the value comparison matters
-		if ((it != this->m_combos.end () || this->m_overrideCombos.contains (macro))
-		    && it->second == item.value ()) {
-		    isRequired = false;
-		    break;
-		}
-	    }
+	for (const auto& item : require->items ()) {
+	    met += meets (item) ? 1 : 0;
 	}
+
+	// requireany: one value that differs is enough, else none may match
+	isRequired = any ? met < require->size () : met == 0;
     }
 
     if (isRequired && !textureSlotUsed) {
@@ -3572,7 +3696,10 @@ void ShaderUnit::discoverTextureCombo (size_t index, const JSON& data, const std
 	    if (this->m_combos.contains (*combo) || this->m_overrideCombos.contains (*combo)) {
 		isRequired = false;
 	    } else if (defvalue->is_string ()) {
-		comboValue = std::stoi (defvalue->get<std::string> ());
+		// the name of a texture leaves the combo on
+		const std::string text = defvalue->get<std::string> ();
+
+		std::from_chars (text.data (), text.data () + text.size (), comboValue);
 	    } else if (defvalue->is_number ()) {
 		comboValue = *defvalue;
 	    } else {
@@ -3600,7 +3727,8 @@ void ShaderUnit::parseSamplerParameter (
     const char* digits = name.data () + std::min (name.size (), prefix.size ());
     const char* nameEnd = name.data () + name.size ();
 
-    if (!name.starts_with (prefix) || std::from_chars (digits, nameEnd, index).ptr != nameEnd) {
+    if (const auto slot = std::from_chars (digits, nameEnd, index);
+	!name.starts_with (prefix) || slot.ec != std::errc () || slot.ptr != nameEnd) {
 	sLog.error ("Cannot determine texture slot for ", name, " in shader ", this->m_file);
 	return;
     }
@@ -3609,7 +3737,7 @@ void ShaderUnit::parseSamplerParameter (
 
     // an empty "default" (refract.frag's normal map) means no texture unless the effect supplies one, not a blank
     // asset lookup
-    if (textureName != data.end () && !textureName->get<std::string> ().empty ()) {
+    if (textureName != data.end () && textureName->is_string () && !textureName->get<std::string> ().empty ()) {
 	this->m_defaultTextures.emplace (index, *textureName);
     }
 
@@ -3643,11 +3771,6 @@ void ShaderUnit::parseParameterConfiguration (
     const JSON& data = *parsed;
     const auto material = data.optional ("material");
     const auto defvalue = data.optional ("default");
-
-    if (const auto constant = material.has_value () ? this->m_constants.find (*material) : this->m_constants.end ();
-	constant == this->m_constants.end () && !defvalue.has_value () && !isSamplerType (type)) {
-	sLog.exception ("Cannot parse parameter data for ", name, " in shader ", this->m_file);
-    }
 
     if (isSamplerType (type)) {
 	this->parseSamplerParameter (name, data, defvalue);
@@ -3724,6 +3847,8 @@ uint64_t ShaderUnit::getFileDigest () const {
 void ShaderUnit::linkToUnit (const ShaderUnit* unit) { this->m_link = unit; }
 
 void ShaderUnit::feedGeometryStage () { this->m_feedsGeometry = true; }
+
+void ShaderUnit::drawModel () { this->m_drawsModel = true; }
 
 const ShaderUnit* ShaderUnit::getLinkedUnit () const { return this->m_link; }
 
@@ -3903,7 +4028,8 @@ void ShaderUnit::defineCombos () {
 // the key the rewritten text is kept under: those passes only read what is in the key (plus the defines for geometry),
 // so permutations share results
 std::string ShaderUnit::compatKey () const {
-    const std::string type = std::to_string (this->m_type) + (this->m_feedsGeometry ? "g" : "");
+    const std::string type = std::to_string (this->m_type) + (this->m_feedsGeometry ? "g" : "")
+	+ (this->m_drawsModel ? "m" : "") + (this->ditheredCoverage () ? "c" : "");
     std::string comboKey;
 
     if (this->m_type == GLSLContext::UnitType_Geometry) {
@@ -3929,7 +4055,9 @@ std::string ShaderUnit::rewriteForGlsl () const {
     static constexpr Rewrite rewrites[] = {
 	&ShaderUnit::applyHlslTangentFlipCompatibility,
 	&ShaderUnit::applyHlslRefractionOffsetCompatibility,
+	&ShaderUnit::applyReflectionOffsetCompatibility,
 	&ShaderUnit::applyPuppetFrameCompatibility,
+	&ShaderUnit::applyPuppetShadowCompatibility,
 	&ShaderUnit::applyPackedFloatArrayCompatibility,
 	&ShaderUnit::applyHlslAttributeCompatibility,
 	&ShaderUnit::applyNonConstantGlobalConstCompatibility,
@@ -3954,6 +4082,8 @@ std::string ShaderUnit::rewriteForGlsl () const {
 	&ShaderUnit::applyScalarVectorComparisonCompatibility,
 	&ShaderUnit::applyVectorOperandNarrowingCompatibility,
 	&ShaderUnit::applyVertexVaryingInitCompatibility,
+	&ShaderUnit::applyModelClipFlipCompatibility,
+	&ShaderUnit::applyCoverageDitherCompatibility,
     };
 
     std::string compat = this->m_type == GLSLContext::UnitType_Geometry

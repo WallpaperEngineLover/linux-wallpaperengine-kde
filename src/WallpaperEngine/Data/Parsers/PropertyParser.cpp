@@ -1,6 +1,7 @@
 #include "PropertyParser.h"
 #include "../Model/Property.h"
 
+#include <cmath>
 #include <filesystem>
 
 using namespace WallpaperEngine::Data::Parsers;
@@ -38,12 +39,32 @@ PropertySharedPtr PropertyParser::parse (const JSON& it, const std::string& name
 	return parseUserShortcut (it, name);
     }
 
+    // WE 2.9's design-only layout entries and the Quick Effects toggle hold nothing a scene reads
+    if (type == "divider" || type == "image" || type == "button" || type == "quickeffect") {
+	return nullptr;
+    }
+
     if (type.has_value () && type != "group") {
 	sLog.error ("Unexpected type for property: ", type);
 	sLog.error (it.dump ());
     }
 
     return nullptr;
+}
+
+namespace {
+// the options are told apart by their text, a slideshow interval of 0.16 or 0.5 minutes is one too
+std::string comboText (const JSON& value) {
+    if (value.is_number_float ()) {
+	const auto number = value.get<double> ();
+
+	if (std::abs (number) < 1e15 && std::trunc (number) == number) {
+	    return std::to_string (static_cast<int64_t> (number));
+	}
+    }
+
+    return value.is_number () || value.is_boolean () ? value.dump () : value.get<std::string> ();
+}
 }
 
 PropertySharedPtr PropertyParser::parseCombo (const JSON& it, const std::string& name) {
@@ -60,28 +81,30 @@ PropertySharedPtr PropertyParser::parseCombo (const JSON& it, const std::string&
 	    continue;
 	}
 
-	const auto value = cur.require ("value", "Combo option must have a value");
-
 	optionsMap.emplace (
-	    value.is_number () ? std::to_string (value.get<int> ()) : value.get<std::string> (),
+	    comboText (cur.require ("value", "Combo option must have a value")),
 	    cur.require ("label", "Combo option must have a label")
 	);
     }
-
-    const auto value = it.require ("value", "Combo property must have a value");
 
     return std::make_shared<PropertyCombo> (
 	PropertyData {
 	    .name = name,
 	    .text = it.optional<std::string> ("text", ""),
 	},
-	ComboData { .values = optionsMap },
-	value.is_number () ? std::to_string (value.get<int> ()) : value.get<std::string> ()
+	ComboData { .values = optionsMap }, comboText (it.require ("value", "Combo property must have a value"))
     );
 }
 
 PropertySharedPtr PropertyParser::parseColor (const JSON& it, const std::string& name) {
-    const auto value = it.require ("value", "Property must have a value");
+    // WE 2.9's Quick Effects template (assets/scenes/qfx) ships schemecolor without a value and loads; a binding to it
+    // keeps its own value
+    const auto found = it.find ("value");
+    if (found == it.end () || found->is_null ()) {
+	return nullptr;
+    }
+
+    const auto& value = *found;
 
     if (!value.is_string ()) {
 	sLog.error ("Color property ", name, " has a value that is not text (", value.dump (), "), using white");

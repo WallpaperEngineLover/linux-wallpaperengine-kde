@@ -3,7 +3,7 @@
 # we_manager compares) onto the golden disk of GNOME VMs: boots a fresh overlay, writes the files, lists the extension in
 # org.gnome.shell enabled-extensions if it is not there (the shell loads it at the next login), powers off and commits the
 # overlay into golden.qcow2 (the UEFI vars are copied as well). Nothing is committed when one of the steps fails.
-# GNOME 46-48 also need linux-wallpaperengine-gnome-helper in the extension folder: it is copied when LWE_EXTENSION_DIR has
+# GNOME 45-48 also need linux-wallpaperengine-gnome-helper in the extension folder: it is copied when LWE_EXTENSION_DIR has
 # one (the folder of a build or tarball), a golden without it and without a given one is refused.
 HERE=$(cd "$(dirname "$0")" && pwd)
 extdir=${LWE_EXTENSION_DIR:-$HERE/../../gnome-shell-extension/linux-wallpaperengine@wallpaperenginelover.github.io}
@@ -36,7 +36,7 @@ if [ -f ~/new-helper ]; then
 fi
 shell=$(gnome-shell --version | sed -n 's/^GNOME Shell \([0-9]*\).*/\1/p')
 [ -n "$shell" ] || { echo "no GNOME Shell version"; exit 1; }
-if [ "$shell" -ge 46 ] && [ "$shell" -le 48 ]; then
+if [ "$shell" -ge 45 ] && [ "$shell" -le 48 ]; then
     [ -x "$d/$2" ] || { echo "GNOME Shell $shell needs $2 in the extension folder"; exit 1; }
     if ldd "$d/$2" 2>&1 | grep -q 'not found'; then echo "$2 does not run on this system"; exit 1; fi
 fi

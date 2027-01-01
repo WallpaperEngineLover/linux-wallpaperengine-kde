@@ -1,6 +1,8 @@
-#include <catch2/catch_test_macros.hpp>
-
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
+
+#undef CHECK
+
+#include <catch2/catch_test_macros.hpp>
 
 using WallpaperEngine::Render::Wallpapers::CScene;
 

@@ -1,12 +1,13 @@
 # Sound objects
-These are the simplest ones. They contain a simple list of sounds to play (one after another? needs to be confirmed) and simple information like volume, playmode, etc...
+A list of sound files and how they are played (`Render/Objects/CSound.cpp`).
 
-## Specific json entries
-- sound: An array of music files to play
-- volume: The volume to play the music at. 0.0f - 1.0f
-- mintime: The minimum delay between background rendering starting and sound starting
-- maxtime: The maximum delay between background rendering starting and sound starting
-- playbackmode: Whether the sound has to be looped or played oneshot...
+- sound: a file name or an array of them
+- volume: 0.0 - 1.0
+- playbackmode: `loop` (also for a missing or unknown value), `random` or `single`. A single file on `loop` repeats, with several
+  files the next one is picked at random when one is over; `random` waits between two sounds, `single` plays once
+- mintime, maxtime: the seconds `random` waits, a random time between the two (default 1 and 5)
+- startsilent: nothing plays until a script starts it
+- spatialization, attenuation, mindistance: the sound comes from the object's place and gets quieter with the distance
+- muteineditor: the original editor's preview leaves the sound out
 
-## Editor json entries
-- muteineditor: Whether the sound has to be muted by default
+Every value but `sound` and `playbackmode` can be bound to a user property.

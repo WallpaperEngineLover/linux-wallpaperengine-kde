@@ -18,6 +18,8 @@ public:
     static uint32_t parseAlignment (const std::string& alignment);
     static ObjectUniquePtr parse (const JSON& it, const Project& project);
     static ImageAnimationLayerUniquePtr parseAnimationLayer (const JSON& it, const Project& project);
+    /** the ids of the paths and sources again, after they changed in the json of a finished object */
+    static void readLayerReferences (const JSON& it, Object& object);
 
 private:
     static ObjectUniquePtr parseObject (const JSON& it, const Project& project);
@@ -35,6 +37,7 @@ private:
     static TextUniquePtr parseText (const JSON& it, const Project& project, ObjectData base);
     static LightUniquePtr parseLight (const JSON& it, const Project& project, ObjectData base);
     static MeshUniquePtr parseMesh (const JSON& it, const Project& project, ObjectData base);
+    static MeshUniquePtr parseSprite (const JSON& it, const Project& project, ObjectData base);
     static SceneCameraUniquePtr parseCamera (const JSON& it, const Project& project, ObjectData base);
     static std::vector<ImageEffectUniquePtr> parseEffects (const JSON& it, const Project& project);
     static ImageEffectUniquePtr parseEffect (const JSON& it, const Project& project);

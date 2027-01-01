@@ -10,9 +10,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "TestSupport.h"
 #include "WallpaperEngine/Media/DBusMediaSource.h"
@@ -108,6 +111,7 @@ struct PlayerSetup {
     std::string title = "Some Song";
     int timeType = DBUS_TYPE_INT64;
     bool answers = true;
+    std::shared_ptr<std::atomic<bool>> hangs = std::make_shared<std::atomic<bool>> (false);
 };
 
 void appendNumber (DBusMessageIter* parent, int type, double value) {
@@ -173,7 +177,7 @@ DBusHandlerResult playerFilter (DBusConnection* connection, DBusMessage* message
 	return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
 
-    if (!setup.answers) {
+    if (!setup.answers || *setup.hangs) {
 	return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -368,6 +372,66 @@ TEST_CASE ("A player that plays wins over a paused one") {
     CHECK (source.getMediaInfo ().playbackState == MediaSource::Playing);
 }
 
+TEST_CASE ("A player that quits is not playing any more") {
+    const std::string& address = sharedBusAddress ();
+
+    if (address.empty ()) {
+	SKIP ("dbus-daemon is not available");
+    }
+
+    auto player = std::make_unique<FakePlayer> (
+	address, PlayerSetup { .name = "org.mpris.MediaPlayer2.quits", .title = "Last one" }
+    );
+    DBusMediaSource source (milliseconds (10));
+    int stopped = 0;
+
+    const auto remove = source.addMetadataListener ([&stopped] (const MediaSource::MediaInfo& info) {
+	stopped += info.playbackState == MediaSource::Stopped ? 1 : 0;
+    });
+
+    REQUIRE (updateUntil (source, [&] {
+	return source.getMediaInfo ().title == "Last one"
+	    && source.getMediaInfo ().playbackState == MediaSource::Playing;
+    }));
+
+    stopped = 0;
+    player.reset ();
+
+    REQUIRE (updateUntil (source, [&] { return source.getMediaInfo ().playbackState == MediaSource::Stopped; }));
+    CHECK (stopped == 1);
+    CHECK_FALSE (source.getMediaInfo ().available);
+    remove ();
+}
+
+TEST_CASE ("A player that hangs goes on playing") {
+    const std::string& address = sharedBusAddress ();
+
+    if (address.empty ()) {
+	SKIP ("dbus-daemon is not available");
+    }
+
+    const PlayerSetup setup { .name = "org.mpris.MediaPlayer2.hangs", .title = "Slow one" };
+    const FakePlayer player (address, setup);
+    DBusMediaSource source (milliseconds (10));
+    int stopped = 0;
+
+    REQUIRE (updateUntil (source, [&] {
+	return source.getMediaInfo ().title == "Slow one"
+	    && source.getMediaInfo ().playbackState == MediaSource::Playing;
+    }));
+
+    const auto remove = source.addMetadataListener ([&stopped] (const MediaSource::MediaInfo& info) {
+	stopped += info.playbackState == MediaSource::Stopped ? 1 : 0;
+    });
+    const auto until = std::chrono::steady_clock::now () + milliseconds (1500);
+
+    *setup.hangs = true;
+    updateUntil (source, [&] { return std::chrono::steady_clock::now () > until; });
+    remove ();
+    CHECK (stopped == 0);
+    CHECK (source.getMediaInfo ().playbackState == MediaSource::Playing);
+}
+
 TEST_CASE ("Idle players are not shown") {
     const std::string& address = sharedBusAddress ();
 
@@ -379,4 +443,87 @@ TEST_CASE ("Idle players are not shown") {
     DBusMediaSource source (milliseconds (10));
 
     CHECK_FALSE (updateUntil (source, [&] { return !source.getMediaInfo ().title.empty (); }, milliseconds (600)));
+}
+
+namespace {
+using Fill = std::function<void (DBusMessageIter*)>;
+
+// the metadata variant of a signal, without a bus
+void parse (DBusMediaSource& source, const std::vector<std::pair<const char*, Fill>>& entries) {
+    DBusMessage* message = dbus_message_new_signal ("/a", "a.b", "c");
+    DBusMessageIter out;
+    DBusMessageIter dict;
+
+    dbus_message_iter_init_append (message, &out);
+    dbus_message_iter_open_container (&out, DBUS_TYPE_ARRAY, "{sv}", &dict);
+
+    for (const auto& [key, value] : entries) {
+	appendEntry (&dict, key, value);
+    }
+
+    dbus_message_iter_close_container (&out, &dict);
+
+    DBusMessageIter metadata;
+
+    dbus_message_iter_init (message, &metadata);
+    source.parseMetadata (metadata);
+    dbus_message_unref (message);
+}
+
+Fill text (const char* value) {
+    return [value] (DBusMessageIter* entry) { appendString (entry, value); };
+}
+}
+
+TEST_CASE ("Metadata of the wrong type is read as far as it goes") {
+    if (sharedBusAddress ().empty ()) {
+	SKIP ("dbus-daemon is not available");
+    }
+
+    DBusMediaSource source (milliseconds (10));
+
+    parse (source, { { "xesam:title", text ("One") }, { "xesam:artist", text ("Somebody") } });
+    CHECK (source.getMediaInfo ().title == "One");
+    CHECK (source.getMediaInfo ().artist == "Somebody");
+
+    parse (
+	source,
+	{ { "xesam:title", [] (DBusMessageIter* entry) { appendNumber (entry, DBUS_TYPE_INT32, 7); } },
+	  { "xesam:artist", [] (DBusMessageIter* entry) { appendNumber (entry, DBUS_TYPE_DOUBLE, 1); } } }
+    );
+    CHECK (source.getMediaInfo ().title.empty ());
+    CHECK (source.getMediaInfo ().artist.empty ());
+}
+
+TEST_CASE ("A track does not keep the artist and cover of the one before") {
+    if (sharedBusAddress ().empty ()) {
+	SKIP ("dbus-daemon is not available");
+    }
+
+    DBusMediaSource source (milliseconds (10));
+    int covers = 0;
+    const auto unregister = source.addAlbumArtListener ([&covers] (const MediaSource::MediaInfo&) { covers++; });
+
+    parse (
+	source,
+	{ { "xesam:title", text ("One") },
+	  { "xesam:artist", text ("Somebody") },
+	  { "mpris:artUrl", text ("file:///nowhere/cover.png") } }
+    );
+    CHECK (covers == 1);
+    CHECK (source.getMediaInfo ().url.has_value ());
+
+    parse (source, { { "xesam:title", text ("Two") } });
+    CHECK (source.getMediaInfo ().title == "Two");
+    CHECK (source.getMediaInfo ().artist.empty ());
+    CHECK_FALSE (source.getMediaInfo ().url.has_value ());
+    CHECK (covers == 2);
+
+    parse (source, { { "xesam:title", text ("Two") }, { "mpris:artUrl", text ("") } });
+    CHECK (covers == 2);
+
+    parse (source, {});
+    CHECK (source.getMediaInfo ().title == "Two");
+
+    unregister ();
 }

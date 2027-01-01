@@ -90,6 +90,11 @@ std::string hostExecutable () {
     sLog.out ("CWeb: engine executable was replaced on disk, starting the web host from ", original);
     return original;
 }
+
+// finding out takes seconds of black, so the next page of this run starts on shared memory right away
+bool dmabufFailedBefore = false;
+
+constexpr auto HOST_RESTART_DELAY = std::chrono::seconds (5);
 }
 
 CWeb::CWeb (
@@ -129,7 +134,14 @@ CWeb::CWeb (
 
     this->m_hostBackgroundPath = resolvedBackgroundPath;
     this->m_frameMode = this->chooseFrameMode ();
-    this->spawnHost (resolvedBackgroundPath);
+
+    if (!this->spawnHost (resolvedBackgroundPath)) {
+	// ~CWeb () does not run for a constructor that throws, and the recorder writes into the segment
+	this->m_spectrumRecorder->removeSpectrumListener (this->m_spectrumListenerId);
+	this->closeDmabufSocket ();
+	closeSharedMemory (this->m_shm, this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true);
+	sLog.exception ("CWeb: fork() failed while spawning the web host process");
+    }
 
     this->m_streamVolume = std::make_unique<Audio::Drivers::PulseProcessVolume> (this->m_hostPid);
     this->setAudioPolicy (false, std::nullopt);
@@ -138,7 +150,7 @@ CWeb::CWeb (
 CWeb::FrameMode CWeb::chooseFrameMode () const {
     const std::string& request = this->getContext ().getApp ().getContext ().settings.render.webFrames;
 
-    if (request == "shm") {
+    if (request == "shm" || dmabufFailedBefore) {
 	return FrameMode::Shm;
     }
 
@@ -177,7 +189,7 @@ CWeb::FrameMode CWeb::chooseFrameMode () const {
     return FrameMode::Dmabuf;
 }
 
-void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
+bool CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
     auto& appContext = this->getContext ().getApp ().getContext ();
     const std::string executable = hostExecutable ();
     int hostSocket = -1;
@@ -187,6 +199,10 @@ void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
 	    sLog.error ("CWeb: cannot make the dmabuf socket, using shared memory frames");
 	    this->m_frameMode = FrameMode::Shm;
 	    this->m_dmabufSocket = -1;
+	    // a host before this one may have sent dmabufs, the slots were given back then
+	    WallpaperEngine::WebBrowser::IPC::setFrameSlotsResident (
+		this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true
+	    );
 	} else if (this->m_dmabufImport == nullptr) {
 	    this->m_dmabufImport = std::make_unique<WebDmabufImport> ();
 	}
@@ -234,14 +250,11 @@ void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
     const pid_t pid = fork ();
 
     if (pid < 0) {
-	// sLog.exception() throws before ~CWeb() runs, unlink the shm segment here
-	closeSharedMemory (this->m_shm, this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true);
-
 	if (hostSocket >= 0) {
 	    close (hostSocket);
 	}
 
-	sLog.exception ("CWeb: fork() failed while spawning the web host process");
+	return false;
     }
 
     if (pid == 0) {
@@ -284,9 +297,16 @@ void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
 	    args.emplace_back (appContext.settings.general.assets.string ());
 	}
 
-	// the host reads the wallpaper's project on its own, so it only knows about property values that were passed on
-	// the command line or through a hotswap request if they are handed to it again
-	for (const auto& [name, value] : appContext.settings.general.properties) {
+	// the host reads the wallpaper's project on its own, so it only knows about a playlist item's saved preset and
+	// the property values of the command line or a hotswap request if they are handed to it again
+	const auto& project = this->getWallpaperData ().project;
+
+	for (const auto& [name, value] : project.savedPreset) {
+	    args.emplace_back ("--web-host-preset");
+	    args.emplace_back (name + "=" + value);
+	}
+
+	for (const auto& [name, value] : project.overrides.properties) {
 	    args.emplace_back ("--set-property");
 	    args.emplace_back (name + "=" + value);
 	}
@@ -312,6 +332,8 @@ void CWeb::spawnHost (const std::filesystem::path& resolvedBackgroundPath) {
     if (hostSocket >= 0) {
 	close (hostSocket);
     }
+
+    return true;
 }
 
 void CWeb::publishFps () {
@@ -379,6 +401,7 @@ void CWeb::renderFrame (const glm::ivec4& viewport) {
 	this->setSize (viewport.z, viewport.w);
     }
 
+    this->watchHost ();
     this->publishFps ();
     this->updateMouse (this->cursorViewport ());
     this->updateMedia ();
@@ -473,6 +496,12 @@ void CWeb::renderDmabufFrame () {
 	    return;
 	}
 
+	if (this->m_dmabufFrames == 0 && this->m_shm->dmabufMissing.load (std::memory_order_acquire)) {
+	    this->fallBackToShm ("the browser made no GPU buffer");
+	    return;
+	}
+
+	// a page that never gets to run animation frames can't tell
 	if (this->m_dmabufFrames == 0 && this->m_shm->helperReady.load (std::memory_order_acquire)) {
 	    if (this->m_helperReadyAt == steady_clock::time_point {}) {
 		this->m_helperReadyAt = steady_clock::now ();
@@ -527,30 +556,75 @@ void CWeb::renderDmabufFrame () {
 void CWeb::fallBackToShm (const char* reason) {
     sLog.out ("CWeb: dmabuf frames do not work here (", reason, "), restarting the web host with shared memory frames");
 
+    dmabufFailedBefore = true;
     this->m_frameMode = FrameMode::Shm;
     this->stopHost (false);
     this->m_dmabufImport.reset ();
+    this->closeDmabufSocket ();
 
-    if (this->m_dmabufSocket >= 0) {
-	close (this->m_dmabufSocket);
-	this->m_dmabufSocket = -1;
-    }
+    WallpaperEngine::WebBrowser::IPC::setFrameSlotsResident (
+	this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true
+    );
+    this->restartHost ();
+}
 
+void CWeb::restartHost () {
     auto& shm = *this->m_shm;
     shm.quitRequested.store (false, std::memory_order_release);
     shm.helperReady.store (false, std::memory_order_release);
     shm.helperFailed.store (false, std::memory_order_release);
     shm.dmabufRejected.store (false, std::memory_order_release);
-    WallpaperEngine::WebBrowser::IPC::setFrameSlotsResident (
-	this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true
-    );
+    shm.dmabufMissing.store (false, std::memory_order_release);
+    shm.dmabufSent.store (0, std::memory_order_release);
+    shm.dmabufTaken.store (0, std::memory_order_release);
+    // the slots as both sides have them at the start
+    shm.frameSlot.store (1, std::memory_order_release);
+    this->m_frontSlot = 2;
+    this->m_dmabufFrames = 0;
 
     this->m_helperReadyAt = {};
     this->m_helperFailureLogged = false;
-    this->spawnHost (this->m_hostBackgroundPath);
+    this->m_pageHasContent = false;
+
+    if (!this->spawnHost (this->m_hostBackgroundPath)) {
+	shm.helperFailed.store (true, std::memory_order_release);
+	return;
+    }
+
     this->m_streamVolume = std::make_unique<Audio::Drivers::PulseProcessVolume> (this->m_hostPid);
     this->m_streamVolume->setVolume (this->m_audioVolume);
     this->requestPageFrame ();
+}
+
+void CWeb::watchHost () {
+    const auto now = std::chrono::steady_clock::now ();
+
+    if (this->m_hostPid > 0) {
+	if (waitpid (this->m_hostPid, nullptr, WNOHANG) != this->m_hostPid) {
+	    return;
+	}
+
+	this->m_hostPid = -1;
+
+	if (!this->m_pageHasContent) {
+	    sLog.error ("CWeb: the web host ended before the page showed anything, it is not started again");
+	    return;
+	}
+
+	sLog.error ("CWeb: the web host died, starting it again in ", HOST_RESTART_DELAY.count (), " s");
+	this->m_hostRestartAt = now + HOST_RESTART_DELAY;
+	return;
+    }
+
+    if (this->m_hostRestartAt == std::chrono::steady_clock::time_point {} || now < this->m_hostRestartAt) {
+	return;
+    }
+
+    this->m_hostRestartAt = {};
+    this->closeDmabufSocket ();
+    // the dead one's profile folder
+    WallpaperEngine::WebBrowser::IPC::removeStaleWebHostFiles ();
+    this->restartHost ();
 }
 
 bool CWeb::hasContent () const {
@@ -711,15 +785,23 @@ CWeb::~CWeb () {
     this->m_spectrumRecorder->removeSpectrumListener (this->m_spectrumListenerId);
 
     this->stopHost (true);
-
-    if (this->m_dmabufSocket >= 0) {
-	close (this->m_dmabufSocket);
-    }
-
+    this->closeDmabufSocket ();
     closeSharedMemory (this->m_shm, this->m_shmName, this->m_shmMaxWidth, this->m_shmMaxHeight, true);
 }
 
+void CWeb::closeDmabufSocket () {
+    if (this->m_dmabufSocket >= 0) {
+	close (this->m_dmabufSocket);
+	this->m_dmabufSocket = -1;
+    }
+}
+
 void CWeb::stopHost (const bool graceful) {
+    // waitpid () and kill () take -1 for every process there is
+    if (this->m_hostPid <= 0) {
+	return;
+    }
+
     this->m_shm->quitRequested.store (true, std::memory_order_release);
 
     // let the host close CEF cleanly before killing it, bounded like the old embedded loop

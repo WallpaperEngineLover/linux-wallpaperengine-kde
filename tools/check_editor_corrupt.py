@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Opens mutated copies of library scenes in lwe-editor (offscreen, never on a real display): a damaged scene.json, particle, model
 # or puppet source must give an error or an editor with fewer panels, never a crash, a hang or a sanitizer report.
-# usage: tools/check_editor_corrupt.py <lwe-editor> [--library <Workshop content folder>] [--rounds N] [--seed S]
+# usage: tools/check_editor_corrupt.py <lwe-editor> [--library <Workshop content folder>] [--rounds N] [--seed S] [--engine <engine>]
 # Run it with the ASan + UBSan build for the memory errors that do not crash (ASAN_OPTIONS=detect_leaks=0).
-import argparse, json, os, random, shutil, subprocess, sys, tempfile
+import argparse, json, os, random, resource, shutil, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser ()
 parser.add_argument ('editor')
@@ -21,6 +21,7 @@ env = {k: v for k, v in os.environ.items () if k not in ('DISPLAY', 'WAYLAND_DIS
 env['QT_QPA_PLATFORM'] = 'offscreen'
 env['LWE_WORKSHOP_DIR'] = args.library
 rng = random.Random (args.seed)
+resource.setrlimit (resource.RLIMIT_CORE, (0, 0))
 
 
 def run (*extra, timeout=180):
@@ -90,7 +91,16 @@ def mutate_file (path):
     return kind
 
 
+def failed (result):
+    text = result.stdout + result.stderr
+    return result.returncode < 0 or result.returncode in (134, 139) or 'AddressSanitizer' in text or 'runtime error' in text
+
+
 ids = scenes ()
+
+if not ids:
+    sys.exit (f'the editor lists no editable scene in {args.library}')
+
 bad = 0
 mutated = 0
 refused = 0
@@ -102,7 +112,17 @@ try:
         sid = rng.choice (ids)
         ws = os.path.join (work, 'ws')
         shutil.rmtree (ws, ignore_errors=True)
-        first = run (os.path.join (args.library, sid), '--workspace', ws, '--select-all')
+        try:
+            first = run (os.path.join (args.library, sid), '--workspace', ws, '--select-all')
+        except subprocess.TimeoutExpired:
+            bad += 1
+            print (f'FAIL round {round_} scene {sid} as it is, timeout')
+            continue
+        if failed (first):
+            bad += 1
+            print (f'FAIL round {round_} scene {sid} as it is, exit {first.returncode}')
+            print ((first.stdout + first.stderr).strip ().splitlines ()[-3:])
+            continue
         if 'panels built' not in first.stdout + first.stderr:
             continue
         project = os.path.join (ws, sid)
@@ -125,8 +145,7 @@ try:
                 opened += 1
             else:
                 refused += 1
-            crashed = result.returncode < 0 or result.returncode in (134, 139) or 'AddressSanitizer' in text \
-                or 'runtime error' in text
+            crashed = failed (result)
         except subprocess.TimeoutExpired:
             crashed, text, result = True, 'timeout', None
         if crashed:
@@ -140,4 +159,4 @@ finally:
     shutil.rmtree (work, ignore_errors=True)
 
 print (f'{args.rounds} rounds, {mutated} mutated files, {opened} still opened, {refused} refused with a message: {bad} failures')
-sys.exit (1 if bad else 0)
+sys.exit (1 if bad or not mutated else 0)

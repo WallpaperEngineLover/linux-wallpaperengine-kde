@@ -130,7 +130,7 @@ stbi_uc* decodeImageRGBA (const void* data, size_t size, int& width, int& height
     }
 
     const auto* bytes = static_cast<const unsigned char*> (data);
-    // WE decodes JPEGs with FreeImage's libjpeg 9c, whose chroma upsampling stb does not share
+    // WE decodes JPEGs with FreeImage's IJG libjpeg, whose chroma upsampling stb does not share
     const bool jpeg = size > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
     const bool fast = fastJpeg;
     const auto withStb = [&] {

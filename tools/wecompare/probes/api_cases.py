@@ -11,7 +11,229 @@ Layers of the scene: img (solid, id 1), a, b, c (small solids, ids 2 3 4), txt (
 """
 import json, os, shutil, sys
 
+ORDER = "thisScene.enumerateLayers().filter(l => l.name.length < 6 && !l.name.startsWith('out')).map(l => l.name).join(',')"
+PLACED = "(() => { const l = thisScene.createLayer({name: 'n%s', image: 'models/util/solidlayer.json', visible: false}%s); return String(l && l.name) + ' ' + (l ? thisScene.getLayerIndex(l) : '') + ' of ' + thisScene.getLayerCount() + ' ' + " + ORDER + "; })()"
+DUP = "(() => { const s = thisScene, n = l => l.name + ':' + s.getLayerIndex(l); const show = () => s.enumerateLayers().filter(l => /^(img|a|b|c|mark|txt|probe)$/.test(l.name)).map(l => l.name + (l.getParent() ? '<' + s.getLayerIndex(l.getParent()) : '')).join(' '); %s; return show(); })()"
+FROM = "const from = (c, s, o) => e.animate(() => 0, v => put(c + v.toFixed(1)), 0.5, 1, Object.assign({seconds: s}, o || {})); "
+def kid(log, more='', tag=''):
+    """A script that writes down what runs for it, with the layer thisLayer is then."""
+    say = "shared.%s.push('%s%%s ' + (thisLayer && thisLayer.name)); " % (log, tag)
+    body = "'use strict'; shared.%s = shared.%s || []; " % (log, log) + say % 'top' + "let first = true; "
+    body += "export function init(v) { " + say % 'init' + more + "} "
+    for name, short in (('applyUserProperties', 'user'), ('applyGeneralSettings', 'general'), ('mediaStatusChanged', 'media')):
+        body += "export function " + name + "(x) { " + say % short + "} "
+    return body + "export function update(v) { if (first) { first = false; " + say % 'update' + "if (shared.now === engine.runtime) shared.%s.push('same'); " % log + "} return v; }"
+
+
+def kid_layer(name, log, more=''):
+    return ("thisScene.createLayer({name: '%s', image: 'models/util/solidlayer.json', visible: true, size: '10 10', alpha: {value: 1, script: %s}})"
+            % (name, json.dumps(kid(log, more))))
+
+
+KEYS = "Object.keys(thisScene.getLayer('%s')).slice(%d, %d).join()"
+MEMBER_LAYERS = ('a', 'txt', 'lit', 'spr', 'cam', 'mesh', 'pA', 'snd', 'grp', 'way')
+MEMBER_TYPES = "(() => { const l = thisScene.getLayer('%s'); return l.name + ' ' + Object.keys(l).map(k => { const v = l[k]; return v === null ? '0' : typeof v === 'object' ? 'V' : (typeof v)[0]; }).join(''); })()"
+MEMBER_WRITES = "(() => { const l = thisScene.getLayer('%s'), kept = [], text = v => typeof v === 'object' ? JSON.stringify(v) : String(v); for (const k of Object.keys(l)) { const v = l[k]; if (typeof v === 'function' || k === 'path' || k === 'name') continue; const was = text(v); const next = typeof v === 'number' ? (v === 1 ? 0 : 1) : typeof v === 'boolean' ? !v : typeof v === 'object' && v !== null && 'x' in v ? v.add(1) : null; if (next === null) continue; try { l[k] = next; } catch (e) { kept.push('!' + k); continue; } if (text(l[k]) === was) kept.push(k); l[k] = v; } return l.name + ' ' + kept.join(); })()"
+TRY = "(() => { try { %s; } catch (e) { return e.name + ' ' + e.message; } })()"
+
+
 GROUPS = {
+    # what a light, a sprite, a camera's path entry, a material and a model hold for scripts, and what is read only there
+    'members29': [
+        KEYS % ('lit', 0, 13), KEYS % ('lit', 13, 32), KEYS % ('spr', 0, 14), KEYS % ('spr', 14, 26),
+        "(() => { const l = thisScene.getLayer('lit'); l.volumetricsscattering = 0.25; l.distance += 1; l.penumbra = 2; return [l.volumetricsscattering, l.distance, l.penumbra].join(' '); })()",
+        "(() => { const s = thisScene.getLayer('spr'); const was = [s.size, s.alpha, s.rotation, s.pivot, s.orientation, s.occlusion].join(' '); s.size = 3; s.alpha = 0.5; s.rotation = 45; s.color = new Vec3(1, 0, 0); return was + ' | ' + [s.size, s.alpha, s.rotation, s.color].join(' '); })()",
+        "(() => { const s = thisScene.getLayer('spr'); return ['rootmotion', 'castshadow', 'getAnimationLayer', 'perspective'].map(k => k in s).join(' '); })()",
+        "Object.keys(thisScene.getLayer('a').getEffect(0).getMaterial(0)).join()",
+        "(() => { const m = thisScene.getLayer('a').getEffect(0).getMaterial(0); const was = [m.colorwrite, m.castshadow, m.castshadowalphatocoverage].join(' '); m.colorwrite = 'disabled'; m.castshadow = false; const now = m.colorwrite + ' ' + m.castshadow; m.colorwrite = 'x'; return was + ' | ' + now + ' | ' + m.colorwrite; })()",
+        TRY % "const l = thisScene.getLayer('mesh'); const was = l.rootMotionDeltaYaw; l.rootMotionDeltaYaw = 5; return was + ' ' + l.rootMotionDeltaYaw",
+        TRY % "const l = thisScene.getLayer('mesh'); l.rootMotionDeltaTranslation = new Vec3(1); return String(l.rootMotionDeltaTranslation)",
+        TRY % "engine.animate(thisScene.getLayer('mesh'), 'rootMotionDeltaYaw', 1, {seconds: 1}); return 'ok'",
+        TRY % "const p = thisScene.getLayer('cam').getPath(1); p.name = 'zz'; const q = p.name + ' ' + (thisScene.getLayer('cam').getPath('zz') === p); p.name = null; return q + ' ' + p.name + ' ' + p.visible",
+        TRY % "const c = thisScene.getLayer('cam'), p = c.getPath(1); p.visible = 0; const kept = p.visible; p.visible = false; return kept + ' ' + p.visible + ' ' + c.playPath(1) + ' ' + c.queuePath(1) + ' ' + c.playPath(0)",
+        TRY % "const c = thisScene.getLayer('cam'), n = () => String((c.getCurrentPath() || {}).name); const was = n(); c.getCurrentPath().visible = false; const gone = n(); return was + ' ' + gone",
+        TRY % "thisScene.getLayer('cam').getPath(2).id = '5'; return 'ok'"],
+    # every member of each kind of layer: its type (first letters, V a vector, in Object.keys () order), then the ones a
+    # script's write does not change
+    'membertypes': [MEMBER_TYPES % name for name in MEMBER_LAYERS] + [MEMBER_WRITES % name for name in MEMBER_LAYERS],
+    # Object.keys () of the kinds of layer nobody looked at one name at a time, and a write to the size of a picture and a text
+    'memberkeys': [KEYS % (name, start, start + 9) for name in ('cam', 'mesh') for start in range(0, 45, 9)]
+    + ["(() => { const l = thisScene.getLayer('%s'), was = String(l.size); l.size = new Vec2(33, 44); return was + ' ' + l.size; })()" % name
+       for name in ('a', 'img', 'txt')]
+    + ["(() => { const l = thisScene.getLayer('a'), d = Object.getOwnPropertyDescriptor(l, 'size') || {}; return typeof d.get + ' ' + typeof d.set + ' ' + d.writable + ' ' + d.enumerable; })()"],
+    # what indices count while a layer destroyed earlier in the same call is still in the list
+    'goneindex': [
+        "(() => { const s = thisScene; const i = n => n + ':' + s.getLayerIndex(n); const g = k => String((s.getLayer(k) || {}).name); s.destroyLayer('a'); return ['img', 'a', 'b', 'c', 'txt'].map(i).join(' ') + ' ' + s.getLayerCount() + ' | ' + [0, 1, 2, 3].map(g).join(' '); })()",
+        "(() => { const s = thisScene; const at = () => ['img', 'b', 'c', 'txt'].map(n => s.getLayerIndex(n)).join(' '); const l = s.createLayer({name: 'n1', image: 'models/util/solidlayer.json', visible: false}, 1); s.destroyLayer(l); const r = s.sortLayer('txt', 2); return r + ' ' + at() + ' | ' + s.sortLayer(l, 0) + ' ' + s.getLayerIndex(l) + ' ' + at(); })()",
+        "['img', 'b', 'c', 'txt'].map(n => thisScene.getLayerIndex(n)).join(' ')",
+        "(() => { const s = thisScene; s.destroyLayer('b'); const l = s.createLayer({name: 'n2', image: 'models/util/solidlayer.json', visible: false}, 2); return s.getLayerIndex(l) + ' ' + ['img', 'c', 'txt'].map(n => s.getLayerIndex(n)).join(' '); })()",
+        "['img', 'c', 'txt', 'n2'].map(n => thisScene.getLayerIndex(n)).join(' ')"],
+    # what runs inside createLayer for the new layer's own script, and whose layer thisLayer is then and afterwards;
+    # the last lines: a layer made by an init () while the scene starts, and the rest of the first log two frames on
+    'createscript': [
+        "(() => { const was = thisLayer.name; " + kid_layer('kid', 'one') + "; return was + ' -> ' + thisLayer.name + ' | ' + shared.one.join(', '); })()",
+        "thisLayer.name",
+        "(() => { const l = " + kid_layer('kid2', 'two') + "; return l.name + ' ' + thisLayer.name + ' ' + thisObject.name; })()",
+        "(() => { thisScene.createLayer({name: 'plain', image: 'models/util/solidlayer.json', visible: false}); return thisLayer.name; })()",
+        "(() => { shared.one = []; const l = thisScene.duplicateLayer('kid'); return l.name + ' ' + thisLayer.name + ' | ' + shared.one.join(', '); })()",
+        "shared.boot.slice(0, 7).join(', ')", "shared.boot.slice(7, 14).join(', ')", "shared.boot.slice(14, 21).join(', ')",
+        "(() => { engine.setTimeout(() => { shared.lines[shared.lines.length - 1] = '08 ' + thisLayer.name + ' | ' + shared.two.join(', '); }, 300); return 'later'; })()"],
+    # two scripts on one new layer, its index while init () runs, whose layer a timer started there has, a layer made by
+    # that init () and the frame of the first update ()
+    'createscript2': [
+        "(() => { shared.now = engine.runtime; thisScene.createLayer({name: 'pair', image: 'models/util/solidlayer.json', size: '10 10', alpha: {value: 1, script: %s}, color: {value: '1 1 1', script: %s}}); return shared.pair.join(', '); })()" % (json.dumps(kid('pair', tag='A ')), json.dumps(kid('pair', tag='C '))),
+        "(() => { const l = thisScene.createLayer({name: 'placed', image: 'models/util/solidlayer.json', size: '10 10', alpha: {value: 1, script: %s}}, 1); return thisScene.getLayerIndex(l) + ' | ' + shared.placed.join(', '); })()" % json.dumps(kid('placed', "shared.placed.push('at ' + thisScene.getLayerIndex(thisLayer) + ' of ' + thisScene.getLayerCount()); engine.setTimeout(() => { shared.placed.push('timer ' + thisLayer.name); }, 50); ")),
+        "(() => { " + kid_layer('outer', 'nest', kid_layer('inner', 'nest') + "; shared.nest.push('made ' + thisLayer.name); ") + "; return thisLayer.name + ' | ' + shared.nest.join(', '); })()",
+        "(() => { const l = thisScene.createLayer({name: 'thrower', image: 'models/util/solidlayer.json', alpha: {value: 1, script: \"export function init() { throw new Error('x'); }\"}}); return String(l && l.name) + ' ' + thisLayer.name; })()",
+        "(() => { engine.setTimeout(() => { shared.lines[shared.lines.length - 2] = '04 ' + shared.pair.slice(-2).join(', '); shared.lines[shared.lines.length - 1] = '05 ' + shared.placed.slice(-3).join(', '); }, 300); return 'later'; })()", "'later'"],
+    # setFrame of a layer's texture clock: past either end, odd arguments, after stop and join (six frames)
+    'texframe': [
+        "(() => { const t = thisScene.getLayer('gif').getTextureAnimation(); const out = []; for (const f of [2, 5, 6, 99, -1, -99]) { t.setFrame(f); out.push(t.getFrame()); } return t.frameCount + ' | ' + out.join(' ') + ' ' + t.isPlaying(); })()", "(() => { const t = thisScene.getLayer('gif').getTextureAnimation(); const out = []; for (const f of [3.7, true, null, 1e12, NaN]) { t.setFrame(f); out.push(t.getFrame()); } return t.frameCount + ' | ' + out.join(' ') + ' ' + t.isPlaying(); })()",
+        "(() => { const t = thisScene.getLayer('gif').getTextureAnimation(); t.stop(); const a = t.getFrame() + ' ' + t.isPlaying(); t.setFrame(4); const b = t.getFrame() + ' ' + t.isPlaying(); t.pause(); t.setFrame(-3); return a + ' | ' + b + ' | ' + t.getFrame() + ' ' + t.isPlaying(); })()",
+        "(() => { const t = thisScene.getLayer('gif').getTextureAnimation(); t.setFrame(99); t.play(); return t.getFrame() + ' ' + t.isPlaying(); })()"],
+    'duporder': [
+        DUP % "", DUP % "s.duplicateLayer('b')", DUP % "s.getLayer('c').setParent('a')", DUP % "s.duplicateLayer('a')",
+        DUP % "s.sortLayer('c', 0)", DUP % "s.duplicateLayer('a')", DUP % "s.duplicateLayer('c')"],
+    'doc29': [
+        "String(engine.setInterval(() => {}))", "String(engine.setInterval(() => {}, 0))", "String(engine.setInterval(() => {}, 'x'))",
+        "typeof engine.setInterval(() => {}, 1000)", "String(engine.setTimeout(5))", "typeof engine.setTimeout(() => {})",
+        "engine.openUserShortcut('none')",
+        "(() => { try { localStorage.set('big', 'x'.repeat(99000)); localStorage.set('more', 'y'.repeat(2000)); return 'kept'; } catch (e) { return e.name + ' ' + e.message; } finally { localStorage.delete('big'); localStorage.delete('more'); } })()",
+        "(() => { try { localStorage.set('big', 'x'.repeat(99000), 'global'); localStorage.set('more', 'y'.repeat(500), 'global'); return 'kept'; } catch (e) { return e.name + ' ' + e.message; } finally { localStorage.delete('big', 'global'); localStorage.delete('more', 'global'); } })()",
+        "String(thisScene.getActiveCamera())", "String(thisScene.setActiveCamera(null))", "String(thisScene.setActiveCamera('none'))",
+        "String(thisScene.duplicateLayer('nope'))", "(() => { const l = thisScene.duplicateLayer('a'); return l.name + ' ' + thisScene.getLayerIndex(l) + ' ' + thisScene.getLayerCount(); })()",
+        "String(thisScene.getLayer('a').setParent('b', true)) + ' ' + thisScene.getLayer('a').getParent().name",
+        "(() => { const a = thisScene.getLayer('a'); a.setParent(); return String(a.getParent()); })()",
+        "JSON.stringify(Object.keys(IMaterial || {}).slice(0, 8))", "Object.getOwnPropertyNames(IMaterial).join(' ')",
+        "Object.getOwnPropertyNames(IAnimationLayer).join(' ')", "Object.getOwnPropertyNames(IEngineAnimationOptions).join(' ')",
+        "Object.getOwnPropertyNames(IModelData).join(' ')", "Object.getOwnPropertyNames(globalThis).filter(n => /^I[A-Z]/.test(n)).join(' ')",
+        "Object.getOwnPropertyNames(globalThis).filter(n => !/^I[A-Z]/.test(n) && /^[A-Z]/.test(n) && !/Array|Error/.test(n)).join(' ')"],
+    # engine.animate values and targets, localStorage keys (scenescript64 2.9.72 sub_1813644B0, sub_181364A40, sub_181365140)
+    'animate29': [
+        "(() => { const o = {p: new Vec2(0, 0)}; engine.animate(o, 'p', {x: 1, y: 2}, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {p: new Vec4(0, 0, 0, 0)}; engine.animate(o, 'p', {x: 1, y: 2, z: 3, w: 4}, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {p: new Vec3(0, 0, 0)}; engine.animate(o, 'p', new Vec3(1, NaN, 0), {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {p: new Vec3(0, 0, 0)}; const v = new Vec3(1, 2, 3); v.y = 'a'; engine.animate(o, 'p', v, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {p: 0}; engine.animate(o, 'p', '1', {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {}; Object.defineProperty(o, 'q', {value: 1, writable: false}); engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = Object.freeze({q: 1}); engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {get q () { return 1; }}; engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {get q () { return 1; }, set q (v) {}}; engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; })()",
+        "(() => { const o = {}; engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; })()",
+        "(() => { const l = thisScene.createLayer({image: 'models/util/solidlayer.json', name: 'z', visible: false}); thisScene.destroyLayer(l); engine.animate(l, 'alpha', 0.5, {seconds: 1}); return 'ok'; })()",
+        "(() => { const l = thisScene.getLayer('a'); engine.animate(l, 'alpha', 0.5, {seconds: 1}); return 'ok'; })()",
+        "(() => { const l = thisScene.getLayer('a'); engine.animate(l, 'name', 'x', {seconds: 1}); return 'ok'; })()",
+        "String(localStorage.get(5))", "String(localStorage.delete(5))", "String(localStorage.set(5, 'v'))"],
+    'animate29b': ["(() => { try { const l = thisScene.getLayer('a'); engine.animate(l, 'name', 'x', {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { const o = {}; engine.animate(o, 'q', 2, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { const o = {p: 0}; engine.animate(o, 'p', '1', {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { localStorage.get(5); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { localStorage.delete(5); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { localStorage.set(5, 'v'); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { const l = thisScene.getLayer('a'); engine.animate(l, 'nosuch', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(() => 1, () => {}, 'a', {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate({p: 0}, 'p', 1, 2); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()"],
+    'animate29c': ["(() => { try { engine.animate(thisScene.getLayer('a'), 'visible', 0, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'visible', false, true, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'origin', new Vec3(1, 2, 3), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'angles', new Vec3(1, 2, 3), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'origin', 5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('txt'), 'text', 'x', {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('txt'), 'pointsize', 20, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-34); } })()"],
+    # engine.animate on other API objects than layers (2.9.72 sub_181364440 native target rule)
+    # engine.animate writes at a tick that fail (Reflect.set false or a throw); each case rewrites its line 0.8 s later
+    # one letter per event, a bar where engine.runtime moves on: U the host's update, T / I a timer, A an animation's setter,
+    # C onComplete, H then, S / B a second animation
+    **{'animorder29' + part: ["(() => { let log = '', last = engine.runtime; const e = engine; const put = c => { if (e.runtime !== last) { last = e.runtime; log += '|'; } log += c; }; const anim = (c, s, o) => e.animate(() => 0, v => put(typeof c === 'function' ? c(v) : c), 1, Object.assign({seconds: s}, o || {})); shared.hooks.push(() => put('U')); %s; e.setTimeout(() => { shared.lines[%d] = '%02d ' + log.slice(0, 76); }, 1500); return 'started'; })()" % (code, i, i)
+        for i, code in enumerate(codes)] for part, codes in {
+        '': ["e.setInterval(() => put('I'), 0); anim('A', 0.4)",
+             "anim('A', 0.4); e.setInterval(() => put('I'), 0)",
+             "e.setTimeout(() => { put('T'); anim('A', 0.3); }, 100)",
+             "anim('A', 0.2, {onComplete: () => { put('C'); e.setTimeout(() => put('T'), 0); }}).then(() => put('H'))",
+             "anim('A', 0.2, {onComplete: () => { put('C'); anim('S', 0.2); }})",
+             "let n = 0; anim(v => { if (n++ === 1) { anim('S', 0.2); e.setTimeout(() => put('T'), 0); } return 'A'; }, 0.4)",
+             "anim('A', 0)",
+             "anim('A', 0, {delayseconds: 0.1, onComplete: () => put('C')})",
+             "e.setTimeout(() => { put('T'); anim('A', 0, {onComplete: () => put('C')}); }, 100)",
+             "anim('A', 0.3, {onComplete: () => put('C')}); anim('S', 0.3, {onComplete: () => put('B')}); e.setTimeout(() => put('T'), 300)",
+             "let stop; stop = anim('A', 1, {onCancelled: () => put('X')}); e.setTimeout(() => { put('T'); stop(); put('t'); }, 200)"],
+        # with a start value: from() is anim() with 0.5 as the first of the two, the setter's value behind the letter
+        'c': [FROM + c for c in (
+              "from('A', 0.3)", "e.setTimeout(() => { put('T'); from('A', 0.3); }, 100)", "from('A', 0)",
+              "e.setTimeout(() => { put('T'); from('A', 0, {onComplete: () => put('C')}); }, 100)", "from('A', 0.2, {delayseconds: 0.1})",
+              "e.setTimeout(() => { put('T'); from('A', 0.2, {delayseconds: 0.1}); }, 100)",
+              "anim('A', 0.2, {onComplete: () => { put('C'); from('S', 0.2); }})",
+              "let n = 0; anim(v => { if (n++ === 1) from('S', 0.2); return 'A'; }, 0.3)",
+              "e.setTimeout(() => { put('T'); anim('A', 0.2, {delayseconds: 0.1}); }, 100)",
+              "from('A', 0.2)(); put('x')", "const s = from('A', 0.5); shared.hooks.push(() => { if (s) s(); })",
+              "let once = false; shared.hooks.push(() => { if (!once) { once = true; from('A', 0.2); } })",
+              "let n = 0; const s = anim('A', 1, {onCancelled: () => put('X')}); s.then(() => put('H')); shared.hooks.push(() => { if (n++ === 2) { s(); put('s'); } })",
+              "let n = 0; const s = anim('A', 1, {onCancelled: () => put('X')}); shared.hooks.push(() => { if (n++ === 2) { from('S', 0.2); s(); } })")],
+        # E = animationEvent of another layer's script (one event, 0.4 s in)
+        'd': [FROM + "const event = f => shared.events.push(() => { put('E'); f(); }); " + c for c in (
+              "event(() => {})", "event(() => {}); e.setInterval(() => put('T'), 10); anim('A', 1)", "event(() => anim('A', 0.2))",
+              "event(() => from('A', 0.2))", "event(() => anim('A', 0, {onComplete: () => put('C')}))",
+              "event(() => e.setTimeout(() => put('T'), 0))", "const s = anim('A', 1, {onCancelled: () => put('X')}); event(() => s())")],
+        # how far the first steps are, in frames (value / frametime for a one second animation)
+        'b': ["let n = 0; anim(v => n++ < 4 ? '(' + (v / e.frametime).toFixed(1) + ')' : '', 1)",
+              "e.setTimeout(() => { put('T'); let n = 0; anim(v => n++ < 4 ? '(' + (v / e.frametime).toFixed(1) + ')' : '', 1); }, 100)",
+              "let n = 0; anim(v => n++ < 4 ? '(' + (v / e.frametime).toFixed(1) + ')' : '', 1, {delayseconds: 0.1})",
+              "let n = 0; anim(v => { if (n++ === 1) { let m = 0; anim(w => m++ < 3 ? '[' + (w / e.frametime).toFixed(1) + ']' : '', 1); } return ''; }, 0.5)"]}.items()},
+    'animtick29': ["(() => { const o = {}; Object.defineProperty(o, \'p\', {get: () => 0, configurable: true}); const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[0] = '00 getter only ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()",
+        "(() => { const o = {}; Object.defineProperty(o, \'p\', {value: 0, writable: false, configurable: true}); const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[1] = '01 read only ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()",
+        "(() => { const o = Object.freeze({p: 0}); const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[2] = '02 frozen ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()",
+        "(() => { let n = 0; const o = {get p() { return n; }, set p(v) { n++; throw new Error(\'no\'); }}; const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[3] = '03 accessor throws ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()",
+        "(() => { let n = 0; const o = new Proxy({p: 0}, {set: (a, k, v) => { n++; return false; }}); const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[4] = '04 proxy false ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()",
+        "(() => { const o = {p: 0}; const t = o; let log = ''; engine.animate(t, 'p', 1, {seconds: 0.2, onComplete: () => { log += 'C'; }, onCancelled: () => { log += 'X'; }}).then(() => { log += 'T'; }); engine.setTimeout(() => { shared.lines[5] = '05 plain ' + (log || 'none') + ' p=' + String(t.p) + (typeof n === 'number' ? ' n=' + n : ''); }, 800); return 'started'; })()"],
+    'effects_animate29d': ["(() => { try { engine.animate(thisScene.getLayer('a').getEffect(0), 'visible', 0, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a').getEffect(0), 'name', 0, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a').getEffect(0), 'nothing', 0, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a').getEffect(0).getMaterial(0), 'alpha', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a').getEffect(0).getMaterial(0), 'nothing', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene, 'bloomstrength', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene, 'clearcolor', new Vec3(1, 0, 0), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene, 'bloom', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(engine, 'timeOfDay', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(engine, 'frametime', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(input, 'cursorWorldPosition', new Vec3(1, 2, 3), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(new Vec3(1, 2, 3), 'x', 5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { (() => { const l = thisScene.createLayer({name: 'gone', image: 'models/util/solidlayer.json', visible: false}); thisScene.destroyLayer(l); engine.animate(l, 'alpha', 0.5, {seconds: 1}); })(); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'alpha', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'scale', new Vec3(2, 2, 2), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'id', 5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'getEffectCount', 5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'visible', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('a'), 'nothing', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { (() => { const l = thisScene.getLayer('a'); l.extra = 3; engine.animate(l, 'extra', 1, {seconds: 1}); })(); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()"],
+    'spmethods_animate29e': ["(() => { try { engine.animate(thisScene.getLayer('snd'), 'volume', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('snd'), 'playbackmode', 1, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('snd'), 'origin', new Vec3(1, 2, 3), {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('pA'), 'alpha', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('pA').instance, 'rate', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('pA').instance, 'count', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { engine.animate(thisScene.getLayer('pA'), 'instance', 0.5, {seconds: 1}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()"],
+    'modeldata29': ["(() => { try { thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['normal', 'position'], material: 'materials/util/flat.json'}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(15), vertexFormat: ['position', 'uv', 'uvVec4'], material: 'materials/util/flat.json'}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['position', 'nosuch', 'normal'], material: 'materials/util/flat.json'}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['position', 'position'], material: 'materials/util/flat.json'}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['position', 5, 'normal'], material: 'materials/util/flat.json'}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { const m = thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['position'], material: 'materials/util/flat.json'}]}); m.replaceData({shapes: [{vertexBuffer: new Float32Array(9)}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()",
+        "(() => { try { const m = thisScene.createModelData({shapes: [{vertexBuffer: new Float32Array(9), vertexFormat: ['position'], material: 'materials/util/flat.json'}]}); m.applyData({shapes: [{material: 'materials/util/flat.json'}, {}]}); return 'ok'; } catch (e) { return e.name + ' ' + e.message.slice(-40); } })()"],
+    # what 2.9.72 took out of the script environment
+    'removed2972': ["typeof WeakRef", "typeof FinalizationRegistry", "typeof SharedArrayBuffer", "typeof Atomics", "typeof WeakMap", "typeof ArrayBuffer",
+                    "typeof ArrayBuffer.prototype.resize", "typeof ArrayBuffer.prototype.transfer",
+                    "typeof ArrayBuffer.prototype.transferToFixedLength", "typeof ArrayBuffer.prototype.slice",
+                    "String('WeakRef' in globalThis)", "String('resize' in ArrayBuffer.prototype)",
+                    "String(new ArrayBuffer(4, {maxByteLength: 8}).resizable)"],
+    'insertlayer': [
+        PLACED % (n, place) for n, place in enumerate((
+            "", ", undefined", ", 0", ", 2", ", 2.9", ", -1", ", NaN", ", 1e10", ", IScene.BEFORE", ", IScene.AFTER", ", 'before'",
+            ", 'After'", ", null", ", true", ", {}", ", 1, 2"))
+    ] + ["(() => { const l = thisScene.createLayer(); return String(l && l.name === '') + ' ' + (l ? thisScene.getLayerIndex(l) : '') + ' of ' + thisScene.getLayerCount(); })()",
+         "(() => { const l = thisScene.createLayer(undefined, 1); return String(l && l.name === '') + ' ' + (l ? thisScene.getLayerIndex(l) : ''); })()",
+         "String(thisScene.createLayer(null))", "String(thisScene.createLayer(5))", "String(thisScene.createLayer('nothing/x.json'))",
+         "(() => { const l = thisScene.createLayer('models/util/solidlayer.json', 1); return l ? String(thisScene.getLayerIndex(l)) : String(l); })()",
+         "JSON.stringify(IScene)", "(() => { const l = thisScene.createLayer({}); return String(!!l); })()"],
     'modeldata1': [
         "(() => { return thisScene.createModelData({vertexBuffer: new Float32Array(9), vertexFormat: ['position'], material: 'materials/util/ccsimple.json'}); })()",
         "(() => { return thisScene.createModelData({vertexBuffer: new Float32Array(9), vertexFormat: ['position','bogus'], material: 'materials/util/ccsimple.json'}); })()",
@@ -995,7 +1217,7 @@ def make(out, group):
     for i, n in enumerate('abc'):
         objects.append({"id": 2 + i, "name": n, "image": solid, "size": "10 10", "origin": "%d 10 0" % (1800 + i * 20),
                         "color": "0.4 0.4 0.4", "alpha": 1.0, "visible": True})
-        if n == 'a' and (group.startswith('effects') or (group.startswith('matfuzz') or group == 'matnames')):
+        if n == 'a' and (group in ('members29', 'membertypes', 'memberkeys') or group.startswith('effects') or (group.startswith('matfuzz') or group == 'matnames')):
             objects[-1]["effects"] = [{"file": "effects/tint/effect.json", "id": 50, "name": "tintfx", "visible": True,
                                        "passes": [{"constantshadervalues": {"alpha": 0.5, "color": "0 1 0"}}]}]
         if n == 'a' and (group.startswith('matfuzz') or group == 'matnames'):
@@ -1036,7 +1258,37 @@ def make(out, group):
                         "alignment": "TopLeft", "anchor": "Center"})
         objects.append({"id": 74, "name": "lb", "origin": "500 300 100", "visible": True, "light": "bogus", "color": "1 1 1",
                         "radius": 100, "intensity": 1})
-    if group.startswith('meshshape') or group.startswith('propfuzz9') or group.startswith('meshmethods'):
+    if group == 'createscript':
+        objects[2]["alpha"] = {"value": 1, "script": kid('boot', "%s; shared.boot.push('made ' + thisLayer.name); " % kid_layer('early', 'boot'))}
+        objects[3]["alpha"] = {"value": 1, "script": kid('boot')}
+    if group == 'texframe':
+        import subprocess
+        from PIL import Image
+        os.makedirs(out + '/materials', exist_ok=True)
+        shots = [Image.new('RGB', (64, 64), (40 * k, 200 - 30 * k, 120)) for k in range(6)]
+        shots[0].save(out + '/materials/gif.gif', save_all=True, append_images=shots[1:], duration=20000, loop=0)
+        here = os.path.dirname(os.path.abspath(__file__))
+        subprocess.run([here + '/../wine/we_compile.sh', 'tex', out + '/materials/gif.gif', out + '/materials/gif.tex'], check=True,
+                       stdout=subprocess.DEVNULL)
+        os.makedirs(out + '/models', exist_ok=True)
+        json.dump({"passes": [{"blending": "translucent", "cullmode": "nocull", "depthtest": "disabled", "depthwrite": "disabled",
+                               "shader": "genericimage2", "combos": {"SPRITESHEET": 1}, "textures": ["gif"]}]},
+                  open(out + '/materials/gif.json', 'w'))
+        json.dump({"material": "materials/gif.json", "width": 64, "height": 64}, open(out + '/models/gif.json', 'w'))
+        objects.append({"id": 81, "name": "gif", "image": "models/gif.json", "size": "64 64", "origin": "1700 300 0", "scale": "3 3 1",
+                        "visible": True})
+    if group in ('members29', 'membertypes', 'memberkeys'):
+        for sub in ('materials', 'scripts'):
+            os.makedirs(out + '/' + sub, exist_ok=True)
+        json.dump({"passes": [{"shader": "billboard4", "combos": {"SPRITE": 1}, "blending": "additive", "textures": ["util/white"]}]},
+                  open(out + '/materials/spr.json', 'w'))
+        json.dump({"paths": [{"name": "p%d" % k, "id": "%d" % (k + 1), "visible": True, "options": {"fps": 30.0, "length": 300, "mode": "loop"}}
+                             for k in range(3)]}, open(out + '/scripts/paths.json', 'w'))
+        objects += [{"id": 7, "name": "lit", "origin": "500 500 100", "visible": True, "light": "point", "color": "1 1 1", "radius": 300, "intensity": 1},
+                    {"id": 11, "name": "spr", "sprite": "materials/spr.json", "origin": "1700 300 0", "size": 2, "visible": True},
+                    {"id": 12, "name": "cam", "camera": "default", "origin": "0 0 0", "visible": True, "fov": 50.0, "zoom": 1.0,
+                     "queuemode": "sequential", "path": "scripts/paths.json"}]
+    if group.startswith('meshshape') or group.startswith('propfuzz9') or group.startswith('meshmethods') or group in ('members29', 'membertypes', 'memberkeys'):
         import subprocess
         here = os.path.dirname(os.path.abspath(__file__))
         subprocess.run([sys.executable, here + '/../../unpack_pkg.py', MESH_PKG, out, 'N square'], check=True,
@@ -1059,7 +1311,10 @@ def make(out, group):
                     {"id": 10, "name": "grp", "origin": "0 0 0", "visible": True}]
     host = HOST.replace("'use strict';", "'use strict';\nimport * as WEMath from 'WEMath';\nimport * as WEColor from 'WEColor';", 1) \
         if group.startswith('modules') else HOST
-    if group.startswith('propfuzz8') or group.startswith('spmethods'):
+    if group.startswith('animorder'):
+        host = host.replace("let frames = 0;", "let frames = 0;\nshared.hooks = [];\nshared.events = [];", 1) \
+            .replace("export function update(value) {", "export function update(value) {\n  for (const hook of shared.hooks) hook();", 1)
+    if group.startswith('propfuzz8') or group.startswith('spmethods') or group == 'membertypes':
         import struct, math
         for sub in ('particles', 'materials/particle', 'sounds'):
             os.makedirs(out + '/' + sub, exist_ok=True)
@@ -1077,6 +1332,17 @@ def make(out, group):
         objects.append({"id": 60, "name": "pA", "particle": "particles/p.json", "origin": "700 500 0", "visible": True})
         objects.append({"id": 61, "name": "snd", "sound": ["sounds/tone.wav"], "playbackmode": "loop", "volume": 0.0,
                         "origin": "0 0 0", "visible": True})
+    if group == 'membertypes':
+        objects += [{"id": 10, "name": "grp", "origin": "0 0 0", "visible": True},
+                    {"id": 13, "name": "way", "origin": "0 0 0", "visible": True,
+                     "path": {"closed": False, "points": [{"id": 1, "mode": 2, "position": "0 0 0", "incoming": "-5 0 0", "outgoing": "5 0 0"},
+                                                          {"id": 2, "mode": 0, "position": "100 0 0"}]}}]
+    if group == 'animorder29d':
+        key = lambda f, v: {"back": {"enabled": False, "x": 0, "y": 0}, "frame": f, "front": {"enabled": False, "x": 0, "y": 0}, "value": v}
+        objects[-1 if objects[-1]["name"] == 'c' else [o["name"] for o in objects].index('c')]["alpha"] = {
+            "value": 1.0, "script": "'use strict';\nexport function animationEvent(event, value) { for (const f of shared.events || []) f(); }\n",
+            "animation": {"c0": [key(0, 1.0), key(300, 0.5)], "options": {"fps": 30, "length": 300, "mode": "loop", "name": "clip", "startpaused": False,
+                                                                          "wraploop": False, "events": [{"frame": 12, "name": "go"}]}, "relative": False}}
     objects.append({"id": 9, "name": "probe", "origin": "0 0 0",
                     "visible": {"script": host % (',\n  '.join('() => ' + c for c in cases), 'true' if group == 'top' else 'false'), "value": True}})
     for i in range(26):

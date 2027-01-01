@@ -337,9 +337,27 @@ namespace AutoMeshParts {
 	};
 
 	// icvApproximateChainTC89 with method CV_CHAIN_APPROX_TC89_L1
-	std::vector<Point> approximateChain (const Chain& chain) {
+	std::vector<Point> approximateChain (const Chain& chain, ChainApproximation approximation) {
 	    if (chain.codes.empty ()) {
 		return { chain.origin };
+	    }
+
+	    if (approximation == ChainApproximation::Simple) {
+		std::vector<Point> corners;
+		Point point = chain.origin;
+		int previous = chain.codes.back ();
+
+		for (const int code : chain.codes) {
+		    if (code != previous) {
+			corners.push_back (point);
+		    }
+
+		    previous = code;
+		    point.x += codeDeltaX[code];
+		    point.y += codeDeltaY[code];
+		}
+
+		return corners;
 	    }
 
 	    return ChainApproximator (chain).run ();
@@ -505,14 +523,16 @@ namespace AutoMeshParts {
 	}
     }
 
-    // cv::findContours (the chain code method with the TC89 L1 approximation): scans the padded image for borders,
+    // cv::findContours (the chain code method): scans the padded image for borders,
     // follows each one, hangs it into the tree of contours
     class ContourFinder {
     public:
-	ContourFinder (const std::vector<uint8_t>& mask, int width, int height, bool holes) :
+	ContourFinder (
+	    const std::vector<uint8_t>& mask, int width, int height, bool holes, ChainApproximation approximation
+	) :
 	    // cv::findContours pads the image by one pixel and shifts the points back
 	    paddedWidth (width + 2), paddedHeight (height + 2), step (paddedWidth), mode (holes ? 2 : 0),
-	    imgWidth (paddedWidth - 1), imgHeight (paddedHeight - 1),
+	    approximation (approximation), imgWidth (paddedWidth - 1), imgHeight (paddedHeight - 1),
 	    image (static_cast<size_t> (paddedWidth) * paddedHeight, 0), table (128, -1), nodes (1) {
 	    for (int y = 0; y < height; y++) {
 		for (int x = 0; x < width; x++) {
@@ -538,6 +558,7 @@ namespace AutoMeshParts {
 	const int paddedHeight;
 	const int step;
 	const int mode;
+	const ChainApproximation approximation;
 	const int imgWidth;
 	const int imgHeight;
 	const Point offset { -1, -1 };
@@ -696,7 +717,7 @@ namespace AutoMeshParts {
 	    const int node = static_cast<int> (nodes.size ());
 
 	    nodes.emplace_back ();
-	    nodes[node].points = approximateChain (chain);
+	    nodes[node].points = approximateChain (chain, approximation);
 
 	    const int parentNode = infos[parent].node;
 
@@ -763,14 +784,13 @@ namespace AutoMeshParts {
 	}
     };
 
-    std::vector<Contour> findContours (const std::vector<uint8_t>& mask, int width, int height, bool holes) {
-	return ContourFinder (mask, width, height, holes).run ();
+    std::vector<Contour> findContours (
+	const std::vector<uint8_t>& mask, int width, int height, bool holes, ChainApproximation approximation
+    ) {
+	return ContourFinder (mask, width, height, holes, approximation).run ();
     }
 
-    // -------------------------------------------------------------------------------------------------------------------------------
-    // approxPolyDP (Ramer-Douglas-Peucker), closed int contours
-    // -------------------------------------------------------------------------------------------------------------------------------
-    std::vector<Point> approxPolyDP (const std::vector<Point>& curve, double epsilon) {
+    std::vector<Point> approxPolyDP (const std::vector<Point>& curve, double epsilon, bool closed) {
 	const int count0 = static_cast<int> (curve.size ());
 
 	if (count0 == 0) {
@@ -785,7 +805,7 @@ namespace AutoMeshParts {
 	std::vector<Range> stack;
 	const Point* src = curve.data ();
 	Point* dst = destination.data ();
-	int initIterations = 3;
+	int initIterations = closed ? 3 : 1;
 	Range slice { 0, 0 }, rightSlice { 0, 0 };
 	Point startPoint { -1000000, -1000000 }, endPoint { 0, 0 }, pt { 0, 0 };
 	int i = 0, j, pos = 0, writePos, count = count0, newCount = 0;
@@ -800,12 +820,12 @@ namespace AutoMeshParts {
 	    }
 	};
 
-	(void)initIterations;
+	const bool ends = !closed && (src[0].x != src[count - 1].x || src[0].y != src[count - 1].y);
 
-	// 1. the two farthest points, approximately
-	rightSlice.start = 0;
+	// the two farthest points, approximately; an open curve has its ends
+	rightSlice.start = closed ? 0 : count;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; !ends && i < initIterations; i++) {
 	    double dist, maxDist = 0;
 
 	    pos = (pos + rightSlice.start) % count;
@@ -828,8 +848,9 @@ namespace AutoMeshParts {
 	    leEps = maxDist <= eps;
 	}
 
-	// 2. the stack
-	if (!leEps) {
+	if (ends) {
+	    stack.push_back ({ 0, count - 1 });
+	} else if (!leEps) {
 	    rightSlice.end = slice.start = pos % count;
 	    slice.end = rightSlice.start = (rightSlice.start + slice.start) % count;
 	    stack.push_back (rightSlice);
@@ -838,7 +859,6 @@ namespace AutoMeshParts {
 	    dst[newCount++] = startPoint;
 	}
 
-	// 3. the recursive part
 	while (!stack.empty ()) {
 	    slice = stack.back ();
 	    stack.pop_back ();
@@ -878,9 +898,13 @@ namespace AutoMeshParts {
 	    }
 	}
 
+	if (ends) {
+	    dst[newCount++] = src[count - 1];
+	}
+
 	// the clean up of points on straight lines
 	count = newCount;
-	pos = count - 1;
+	pos = closed ? count - 1 : 0;
 
 	const auto readDestination = [&] (Point& out, int& at) {
 	    out = dst[at];
@@ -894,7 +918,7 @@ namespace AutoMeshParts {
 	writePos = pos;
 	readDestination (pt, pos);
 
-	for (i = 0; i < count && newCount > 2; i++) {
+	for (i = closed ? 0 : 1; i < count - (closed ? 0 : 1) && newCount > 2; i++) {
 	    readDestination (endPoint, pos);
 
 	    const double dx = endPoint.x - startPoint.x;
@@ -923,6 +947,10 @@ namespace AutoMeshParts {
 	    }
 
 	    pt = endPoint;
+	}
+
+	if (!closed) {
+	    dst[writePos] = pt;
 	}
 
 	destination.resize (newCount);
@@ -994,9 +1022,6 @@ namespace AutoMeshParts {
 	return { xmin, ymin, xmax - xmin + 1, ymax - ymin + 1 };
     }
 
-    // -------------------------------------------------------------------------------------------------------------------------------
-    // Subdiv2D
-    // -------------------------------------------------------------------------------------------------------------------------------
     namespace {
 	enum {
 	    NEXT_AROUND_ORG = 0x00,
@@ -1419,9 +1444,6 @@ namespace AutoMeshParts {
     }
 }
 
-// -------------------------------------------------------------------------------------------------------------------------------
-// the compiler's mesh
-// -------------------------------------------------------------------------------------------------------------------------------
 namespace {
     using AutoMeshParts::PointF;
     using Ring = std::vector<PointF>;
@@ -1494,7 +1516,7 @@ namespace {
 	std::vector<Triangle> kept;
     };
 
-    // the vertically flipped alpha in a frame of zeros, cut to a mask, blurred, cut again
+    // the vertically flipped alpha in a frame of zeros, blurred, cut to a mask
     std::vector<uint8_t> alphaMask (const uint8_t* alpha, int w, int h, int kernel, int border) {
 	const int maskWidth = w + 2 * border;
 	const int maskHeight = h + 2 * border;
@@ -1504,9 +1526,7 @@ namespace {
 	    const uint8_t* line = alpha + static_cast<size_t> (h - 1 - y) * w;
 	    uint8_t* out = mask.data () + (static_cast<size_t> (y) + border) * maskWidth + border;
 
-	    for (int x = 0; x < w; x++) {
-		out[x] = line[x] > 8 ? 255 : 0;
-	    }
+	    std::copy_n (line, w, out);
 	}
 
 	if (kernel > 0) {
@@ -1565,7 +1585,6 @@ namespace {
 	return holeRings;
     }
 
-    // the triangles of the subdivision whose middle lies in the contour and in none of the holes
     // a point above, below or to the right of a ring's bounding box is outside it for pointPolygonTest (it counts no
     // edge and cannot lie on one), so the test is left out for it
     struct RingBox {

@@ -32,6 +32,7 @@ render "$OUT/new.png" $((FRAME + 5)) $TO
 echo "path=$CONTENT/$TO" > "$OUT/ctl"
 
 for id in "${IDS[@]}"; do
+    rm -f "$OUT/effect$id.ppm"
     LWE_TRANSITION_DUMP="$OUT/effect$id.ppm" LWE_TRANSITION_DUMP_AT=$AT LWE_HOTSWAP_AT_FRAME=$SWAP_FRAME \
         render "$OUT/effect$id.png" $((FRAME + 8)) $FROM --control-file "$OUT/ctl" --transition "$([ "$id" = random ] && echo we-random || echo we-$id)" \
         --transition-duration $DURATION
@@ -41,12 +42,14 @@ python3 -I - "$OUT" "${IDS[@]}" <<'PY'
 import sys
 from PIL import Image, ImageOps
 out, ids = sys.argv[1], sys.argv[2:]
+missing = 0
 tiles = [("old", Image.open(f"{out}/old.png").convert("RGB")), ("new", Image.open(f"{out}/new.png").convert("RGB"))]
 for i in ids:
     try:
         tiles.append((i, ImageOps.flip(Image.open(f"{out}/effect{i}.ppm").convert("RGB"))))
     except FileNotFoundError:
         print(f"no dump for effect {i}")
+        missing += 1
 w, h = 480, 270
 cols = 4
 sheet = Image.new("RGB", (cols * w, ((len(tiles) + cols - 1) // cols) * h))
@@ -54,4 +57,5 @@ for n, (_, im) in enumerate(tiles):
     sheet.paste(im.resize((w, h)), ((n % cols) * w, (n // cols) * h))
 sheet.save(f"{out}/montage.png")
 print(f"{out}/montage.png", [name for name, _ in tiles])
+sys.exit(1 if missing else 0)
 PY

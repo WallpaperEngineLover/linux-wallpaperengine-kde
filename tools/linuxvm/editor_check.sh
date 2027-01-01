@@ -7,7 +7,7 @@
 # The session must be running (sessenv). One PASS|FAIL|SKIP line per check, pictures go to the shots dir (default /tmp).
 HERE=$(cd "$(dirname "$0")" && pwd)
 vm=$1 shots=${2:-/tmp}
-[ -n "$vm" ] || { sed -n '2,8p' "$0"; exit 2; }
+[ -n "$vm" ] || { sed -n '2,7p' "$0"; exit 2; }
 sshv() { "$HERE/linuxvm.sh" ssh "$vm" "$@" </dev/null; }
 status=0
 pass() { echo "PASS $1"; }

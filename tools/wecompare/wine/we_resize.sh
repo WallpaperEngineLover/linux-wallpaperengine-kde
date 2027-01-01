@@ -25,6 +25,7 @@ EXE=$P/bin/wewinsize.exe
 if [ ! -f "$EXE" ] || [ "$HERE/wewinsize.c" -nt "$EXE" ]; then
     mkdir -p $P/bin && "$MINGW" -O2 -o "$EXE" "$HERE/wewinsize.c" -luser32 || exit 1
 fi
+set -- "$(realpath -s "$1")" "$(realpath -ms "$2")" "${@:3}"
 F=$1; [ -d "$F" ] && F=$F/scene.json
 WIN=$(echo "Z:$F" | tr '/' '\\')
 OUT=$2

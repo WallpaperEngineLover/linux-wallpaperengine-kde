@@ -200,7 +200,9 @@ std::vector<std::string> EffectParser::parseDependencies (const JSON& it) {
     }
 
     for (const auto& cur : it) {
-	result.push_back (cur);
+	if (cur.is_string ()) {
+	    result.push_back (cur);
+	}
     }
 
     return result;

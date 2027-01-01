@@ -336,6 +336,9 @@ export default class WallpaperEngineExtension extends Extension {
         this._place(window);
         const shownId = window.connect('shown', () => {
             window.disconnect(shownId);
+            // the extension may be off by now
+            if (!this._shown)
+                return;
             this._shown.add(window);
             this._place(window);
             this._keepBelowDesktopWindows();

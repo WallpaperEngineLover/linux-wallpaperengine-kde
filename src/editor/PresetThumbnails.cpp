@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 #include "PreviewRenderer.h"
@@ -32,7 +33,10 @@ PresetThumbnails::PresetThumbnails (const QString& engine, const QString& assets
 
 	QDir ().mkpath (QFileInfo (path).absolutePath ());
 
-	if (image.scaled (SOURCE, Qt::KeepAspectRatio, Qt::SmoothTransformation).save (path)) {
+	// a tile that is there is never drawn again, so none is left half written
+	if (QSaveFile file (path); file.open (QIODevice::WriteOnly)
+	    && image.scaled (SOURCE, Qt::KeepAspectRatio, Qt::SmoothTransformation).save (&file, "PNG")
+	    && file.commit ()) {
 	    emit ready (folder, path);
 	}
 

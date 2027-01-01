@@ -193,11 +193,12 @@ res=$(cdp "window.electronAPI.videoTools.quick(['$ID2']).then(r => r.optimized +
 expect_video hevc,1280,720 "quick optimize scaled to 1280x720" "$ID2"
 settings true none
 
-cdp "window.electronAPI.lwe.launch('$LIB/$ID', {screen: '$screen'})" >/dev/null; sleep 15
-engine_cmd() { sshv 'pgrep -af "/[l]inux-wallpaperengine(\.bin)? " | head -1'; }
-if [[ $(engine_cmd) == *"$LIB/$ID"* ]]; then
+wem_apply "$ID" "$screen" >/dev/null; sleep 15
+# started with the path or switched to it through the control file
+engine_plays() { sshv 'pgrep -af "/[l]inux-wallpaperengine(\.bin)? " && grep -hs "^path=" /run/user/$(id -u)/lwe-control-*'; }
+if [[ $(engine_plays) == *"$LIB/$ID"* ]]; then
     sleep 10
-    [[ $(engine_cmd) == *"$LIB/$ID"* ]] && pass "the engine plays the converted video" || fail "the engine quit on the converted video: $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"
+    [[ $(engine_plays) == *"$LIB/$ID"* ]] && pass "the engine plays the converted video" || fail "the engine quit on the converted video: $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"
 else
     fail "the engine does not run the converted video: $(sshv 'grep -v "^    at " ~/wem/app.log | tail -4')"
 fi

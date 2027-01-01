@@ -49,6 +49,16 @@ TEST_CASE ("writeFileAtomic joins the chunks, replaces the file and leaves nothi
     CHECK (filesIn (folder.root) == 1);
 }
 
+TEST_CASE ("writeFileAtomic writes a file with the longest name there is", "[helpers]") {
+    Folder folder;
+    const auto target = folder.root / std::string (255, 'n');
+
+    REQUIRE (Data::Utils::writeFileAtomic (target, std::string_view ("first")));
+    REQUIRE (Data::Utils::writeFileAtomic (target, std::string_view ("second")));
+    CHECK (readFile (target) == "second");
+    CHECK (filesIn (folder.root) == 1);
+}
+
 TEST_CASE ("writeFileAtomic fails without touching anything when the folder is missing", "[helpers]") {
     Folder folder;
 
@@ -78,6 +88,11 @@ TEST_CASE ("writeBytes and writeText replace the file whole", "[helpers]") {
     REQUIRE (read.has_value ());
     CHECK (*read == bytes);
     CHECK_FALSE (Editor::writeText (folder.root / "missing" / "out.bin", "x"));
+
+    if (fs::exists ("/dev/full")) {
+	CHECK_FALSE (Editor::writeText ("/dev/full", "x"));
+	CHECK_FALSE (Editor::writeText ("/dev/full", std::string (100000, 'x')));
+    }
 }
 
 TEST_CASE ("ByteOut writes little endian", "[helpers]") {
@@ -91,6 +106,12 @@ TEST_CASE ("ByteOut writes little endian", "[helpers]") {
     const std::vector<uint8_t> expected { 1, 2, 3, 4, 5, 6, 0, 0, 0x80, 0x3f, 'h', 'i', 0 };
 
     CHECK (out == expected);
+
+    // a reader stops at the first zero
+    out.clear ();
+    Editor::putText (out, std::string ("a\0b", 3));
+    Editor::putText (out, "");
+    CHECK (out == std::vector<uint8_t> { 'a', 0, 0 });
 }
 
 TEST_CASE ("spacedFloats reads the words like atof and pads with zero", "[helpers]") {

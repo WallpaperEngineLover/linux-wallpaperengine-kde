@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compares the automatic meshes of the real compiler (compile_automesh.py's out/*.mdl) with a program that prints one triangle per line
-(`x0 y0 x1 y1 x2 y2` in image pixels): the OpenCV 4.4.0 reference harness or `lwe-editor-tool automesh`.
+(`x0 y0 x1 y1 x2 y2` in image pixels): the OpenCV 4.4.0 reference harness.
 
     automesh_compare.py <work dir> <program> [case ...]
 

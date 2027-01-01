@@ -9,7 +9,6 @@ CLight::CLight (Wallpapers::CScene& scene, const Light& light, int slot) :
     this->registerProperty ("color", *light.color->value);
     this->registerProperty ("intensity", *light.intensity->value);
     this->registerProperty ("radius", *light.radius->value);
-    this->registerProperty ("visible", *light.visible->value);
 
     const std::pair<const char*, const UserSettingUniquePtr&> properties[] = {
 	{ "light", light.typeName },
@@ -26,6 +25,9 @@ CLight::CLight (Wallpapers::CScene& scene, const Light& light, int slot) :
 	{ "exponent", light.exponent },
 	{ "lightsourcesize", light.lightSourceSize },
 	{ "density", light.density },
+	{ "volumetricsscattering", light.volumetricsScattering },
+	{ "penumbra", light.penumbra },
+	{ "distance", light.distance },
     };
 
     for (const auto& [name, setting] : properties) {

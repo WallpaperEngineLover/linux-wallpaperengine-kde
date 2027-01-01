@@ -264,6 +264,48 @@ TEST_CASE ("a flat BC7 block decodes to its colour", "[editor][bc7]") {
     CHECK ((block[0] & 0x7F) == 0x40);
 }
 
+// random blocks of every mode, the pixels are what Pillow's decoder makes of them
+TEST_CASE ("BC7 blocks of every mode decode", "[editor][bc7]") {
+    const std::pair<const char*, const char*> blocks[] = {
+	{ "977c769f39d8644199c0e5bdbcfbc85b",
+	  "42c6b5ffefce08ff989bc5ffff2908ff73c884ffd7cd20ff7165bbfff53110ff"
+	  "becc39ffefce08ff4c32b2ffca5332ffd7cd20ff8bc96cff7165bbffbf5b3aff" },
+	{ "9a1fc1b0ea6b44f130436dd729fe69bd",
+	  "50b379ff9f3e54ff9f3e54ff30b942ff9f3e54ff6faeadff30b942ff3018cdff"
+	  "12bf0effb14440ff662b92ff60b193ff662b92ff30b942ff12bf0eff5424a5ff" },
+	{ "bc7d1dec25b1b087efe26c07ff0d21d7",
+	  "df28c0ffad5ac6ffad5ac6ffdf28c0ffad5ac6fff710bdfff710bdffdf28c0ff"
+	  "7b8418ff4ae7bdff18c6ceff5a7ea3ff4a7be7ff4ae7bdff4ae7bdff6b815cff" },
+	{ "d838a5c674d37ff136eac13f553223a6",
+	  "9fba5effa1dca6ffa1dca6ff9c9a1aff9fba5effa1dca6ff9fba5effa1dca6ff"
+	  "a45dabff8d2f83ffa45dabff8d2f83ffd2bcfeff8d2f83ffa45dabffa45dabff" },
+	{ "106aa1e68d682728f610fb1c7fd92d5f",
+	  "554fb6955242f7db554fb6ac5242f7d05242f795554fb6d0554fb6db5242f7ac"
+	  "5a6b3195575e72ac5a6b31db554fb6d05242f7a1575e72d05242f7db575e72a1" },
+	{ "a07152dea8651f3fce59796168e9338b",
+	  "b0c7c1d2b0a1c1d27ba1cdae48b5d98de3b5b5f348a1d98d7ba1cdae7b8fcdae"
+	  "e38fb5f348c7d98d488fd98d7bc7cdaee38fb5f3e3a1b5f348c7d98de3a1b5f3" },
+	{ "c0cfed925923d43f99735b0320db2ebb",
+	  "4b2fa2bd5b3161a2482faec355307aac623245964e3095b8482faec33e2ed6d4"
+	  "3e2ed6d4452fbac86232459668322d8b6c331d84452fbac86232459662324596" },
+	{ "80967c681d288c47b1829c2e219c95ea",
+	  "9238f3009238f3008a50b9439238f300816a7b88798241cb9238f300798241cb"
+	  "45148e4d8a50b9438a50b943816a7b885227a1965227a196816a7b88798241cb" },
+    };
+
+    for (const auto& [block, expected] : blocks) {
+	uint8_t bytes[16];
+	uint8_t pixels[16][4];
+
+	for (size_t i = 0; i < 16; i++) {
+	    bytes[i] = static_cast<uint8_t> (std::stoi (std::string (block).substr (i * 2, 2), nullptr, 16));
+	}
+
+	decompressBlock (bytes, pixels);
+	CHECK (hexOf (&pixels[0][0], 64) == expected);
+    }
+}
+
 TEST_CASE ("whole pictures through the BC7 encoder match the original", "[editor][bc7][.pictures]") {
     // LWE_BC7_PICTURES: a directory from tools/wecompare/dxt/make_blocks.py (64 x 64 pictures as <case>.rgba, blocks as
     // <case>.bc7.blocks)

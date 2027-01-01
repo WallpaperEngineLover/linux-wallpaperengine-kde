@@ -1,0 +1,14 @@
+<!doctype html><html><body style="margin:0;background:#000">
+<script>
+window.addEventListener('load', async function () {
+  var states = [];
+  for (const name of ['clipboard-read', 'clipboard-write']) {
+    try { states.push((await navigator.permissions.query({ name: name })).state); } catch (e) { states.push('error'); }
+  }
+  location.hash = 'away';
+  var held = location.hash === '';
+  var ok = navigator.clipboard === undefined && states[0] === 'denied' && held;
+  console.log('HARDENING clipboard=' + typeof navigator.clipboard + ' permissions=' + states.join(',') + ' navigation=' + (held ? 'held' : 'free'));
+  document.body.style.background = ok ? '#00ff00' : '#ff0000';
+});
+</script></body></html>

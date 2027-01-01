@@ -29,8 +29,8 @@ step () {
     "$@" > "$OUT/$label.log" 2>&1 || echo "   (exit $?, see $OUT/$label.log)"
 }
 
-step unit-tests "$BUILD/output/tests"
-step regress python3 "$ROOT/tools/regression/regress.py" run --gpu --jobs 4 "$BINARY" "$OUT/regress"
+step unit-tests "$ROOT/tools/run_unit_tests.sh" --build-dir "$BUILD" --no-build
+step regress python3 "$ROOT/tools/regression/regress.py" run --gpu --jobs 3 --video-jobs 1 "$BINARY" "$OUT/regress"
 step extras "$HERE/coverage_extras.sh" "$BINARY"
 step testscenes "$HERE/coverage_testscenes.sh" "$BINARY"
 step audio "$HERE/coverage_audio.sh" "$BINARY"

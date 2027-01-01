@@ -47,21 +47,16 @@ OUTPUT="$1"; shift
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARY_DIR="$(cd "$(dirname "$BINARY")" && pwd)"
-SHIM_SRC="$SCRIPT_DIR/dbus_noop_shim.c"
 SHIM_SO="/tmp/dbus_noop_shim.so"
 
-if [ ! -f "$SHIM_SO" ] || [ "$SHIM_SRC" -nt "$SHIM_SO" ]; then
-    gcc -shared -fPIC -o "$SHIM_SO" "$SHIM_SRC" -ldl
-fi
+. "$SCRIPT_DIR/lib/env.sh"
+preload_library "$SHIM_SO" "$SCRIPT_DIR/dbus_noop_shim.c"
 
 # LWE_FIXED_CLOCK=<unix seconds> pins the wall clock (text clocks, day/night, Date) for comparisons against a capture
 PRELOAD="$SHIM_SO"
 if [ -n "${LWE_FIXED_CLOCK:-}" ]; then
     CLOCK_SO="/tmp/lwe_fixed_clock.so"
-    CLOCK_SRC="$SCRIPT_DIR/regression/fixed_clock.c"
-    if [ ! -f "$CLOCK_SO" ] || [ "$CLOCK_SRC" -nt "$CLOCK_SO" ]; then
-        gcc -shared -fPIC -o "$CLOCK_SO" "$CLOCK_SRC" -ldl
-    fi
+    preload_library "$CLOCK_SO" "$SCRIPT_DIR/regression/fixed_clock.c"
     PRELOAD="$SHIM_SO:$CLOCK_SO"
 fi
 
@@ -86,7 +81,8 @@ DBUS_PID=
 WEB_XVFB_PID=
 XVFB_PID=
 HELPER_PID=
-trap 'kill $DBUS_PID $HELPER_PID $WEB_XVFB_PID $XVFB_PID 2>/dev/null || true; rm -rf "$RUNTIME_DIR"' EXIT
+ENGINE_PID=
+trap 'kill $ENGINE_PID $DBUS_PID $HELPER_PID $WEB_XVFB_PID $XVFB_PID 2>/dev/null || true; rm -rf "$RUNTIME_DIR"' EXIT
 BUS_ADDRESS=unix:path=/nonexistent-bus
 if command -v dbus-daemon >/dev/null; then
     DBUS_PID=$(dbus-daemon --session --fork --print-pid --address="unix:path=$RUNTIME_DIR/bus")
@@ -192,6 +188,7 @@ if [ -z "${HEADLESS_RENDER_KEEP_RUNNING:-}" ]; then
     done
 fi
 wait "$ENGINE_PID" || true
+ENGINE_PID=
 
 if [ -f "$OUTPUT" ]; then
     echo "Wrote $OUTPUT"

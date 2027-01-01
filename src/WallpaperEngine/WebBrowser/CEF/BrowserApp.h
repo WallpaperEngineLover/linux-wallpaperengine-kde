@@ -18,8 +18,12 @@ public:
 
     void OnContextInitialized () override;
     void OnBeforeCommandLineProcessing (const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override;
+    void OnBeforeChildProcessLaunch (CefRefPtr<CefCommandLine> command_line) override;
 
 private:
+    /** a page of the wallpaper's own files, not a web address (webwallpaper64 `-urlWallpaper 0`) */
+    [[nodiscard]] bool localPage () const;
+
     WallpaperEngine::Application::WallpaperApplication& m_application;
     IMPLEMENT_REFCOUNTING (BrowserApp);
     BrowserApp (const BrowserApp&) = delete;

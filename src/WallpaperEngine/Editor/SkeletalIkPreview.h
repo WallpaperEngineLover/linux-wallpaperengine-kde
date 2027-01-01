@@ -15,4 +15,13 @@ using IkPoses = std::map<uint32_t, std::vector<std::vector<std::array<float, 16>
 // (PuppetRig, the clip played alone from its start, one step a frame), so the Model Editor's view shows what a scene
 // shows. Bones in model space by clip id; empty when the model has no IK
 IkPoses ikPoses (const SkeletalModel& model);
+
+// a bone's box as the .mdl keeps it: half sizes and its place in the bone's space
+struct BoneBox {
+    std::array<float, 3> extents {};
+    std::array<float, 16> frame {};
+};
+
+// by bone, empty when the model has none
+std::vector<BoneBox> boneBoxes (const SkeletalModel& model);
 }

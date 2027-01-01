@@ -46,35 +46,79 @@ layerOf (const Node& geometry, const char* element, const char* values, const ch
     return out;
 }
 
+// a layer with `width` numbers for each vertex or corner as Assimp takes it: by control point or by corner, straight or
+// through an index (without one straight), and with as many entries as there are of these. Any other one is left out
+inline Layer vertexLayer (
+    const Node& geometry, const char* element, const char* values, const char* index, size_t width, size_t ordinal = 0
+) {
+    Layer layer = layerOf (geometry, element, values, index, ordinal);
+    const auto sizeOf = [&geometry] (const char* name) {
+	const Node* list = geometry.child (name);
+
+	return list != nullptr && !list->properties.empty () ? list->properties[0].array.size () : size_t { 0 };
+    };
+
+    if (layer.values == nullptr) {
+	return layer;
+    }
+
+    if (layer.reference == "IndexToDirect" && layer.index == nullptr) {
+	layer.reference = "Direct";
+    }
+
+    const bool indexed = layer.reference == "IndexToDirect";
+    const bool byPoint = layer.mapping == "ByVertice";
+    const size_t wanted = byPoint ? sizeOf ("Vertices") / 3 : sizeOf ("PolygonVertexIndex");
+    const size_t given = indexed ? layer.index->size () : layer.values->size () / width;
+
+    // more indices than corners do no harm
+    if ((indexed || layer.reference == "Direct") && (byPoint || layer.mapping == "ByPolygonVertex")
+	&& (given == wanted || (given > wanted && indexed && !byPoint))) {
+	return layer;
+    }
+
+    return {};
+}
+
+// assimp's colour sets: up to eight, the first empty one ends them
+inline std::vector<Layer> colorLayers (const Node& geometry) {
+    std::vector<Layer> out;
+
+    while (out.size () < 8) {
+	const Layer layer = vertexLayer (geometry, "LayerElementColor", "Colors", "ColorIndex", 4, out.size ());
+
+	if (layer.values == nullptr || layer.values->empty ()) {
+	    break;
+	}
+
+	out.push_back (layer);
+    }
+
+    return out;
+}
+
 // the tangent / binormal layer: the element has "Tangents" or "Tangent" (likewise Binormals) for its values
 inline Layer tangentLayer (const Node& geometry, const char* element, const char* name) {
     const std::string plural = std::string (name) + "s";
-    Layer plain = layerOf (geometry, element, plural.c_str (), (plural + "Index").c_str ());
+    Layer plain = vertexLayer (geometry, element, plural.c_str (), (plural + "Index").c_str (), 3);
 
     if (plain.values != nullptr) {
 	return plain;
     }
 
-    return layerOf (geometry, element, name, (std::string (name) + "Index").c_str ());
+    return vertexLayer (geometry, element, name, (std::string (name) + "Index").c_str (), 3);
 }
 
-inline long slotOf (const Layer& source, size_t corner, size_t polygon, size_t vertex) {
+// the place of a corner's entry in a layer of vertexLayer
+inline long slotOf (const Layer& source, size_t corner, size_t vertex) {
     if (source.values == nullptr) {
 	return -1;
     }
 
-    size_t position = 0;
+    const size_t position = source.mapping == "ByVertice" ? vertex : corner;
 
-    if (source.mapping == "ByPolygonVertex") {
-	position = corner;
-    } else if (source.mapping == "ByVertice" || source.mapping == "ByVertex") {
-	position = vertex;
-    } else if (source.mapping == "ByPolygon") {
-	position = polygon;
-    }
-
-    if (source.reference == "IndexToDirect" || source.reference == "Index") {
-	if (source.index == nullptr || position >= source.index->size ()) {
+    if (source.reference == "IndexToDirect") {
+	if (position >= source.index->size ()) {
 	    return -1;
 	}
 

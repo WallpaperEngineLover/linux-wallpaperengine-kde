@@ -131,7 +131,7 @@ static void parseOne (const std::vector<char>& data, const std::string& name) {
 	    rig.addSceneLayers ({});
 
 	    for (int i = 0; i < 4; i++) {
-		rig.updatePose (glm::mat4 (1.0f));
+		rig.updatePose (glm::mat4 (1.0f), static_cast<float> (i) * 0.1f, 0.1f);
 	    }
 	} catch (const std::exception&) { }
     }

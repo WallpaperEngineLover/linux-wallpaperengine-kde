@@ -42,7 +42,19 @@ void console_error (const v8::FunctionCallbackInfo<v8::Value>& info) {
 	return;
     }
 
-    sLog.error (joinArguments (info));
+    const std::string text = joinArguments (info);
+    std::size_t suppressed = 0;
+
+    // a script that reports the same thing in every update () would write it 60 times a second
+    if (!ScriptEngine::from (info.GetIsolate ()).errorFilter ().admit ("console.error", text, suppressed)) {
+	return;
+    }
+
+    if (suppressed > 0) {
+	sLog.error ("console.error: ", suppressed, " repeats of earlier messages not shown");
+    }
+
+    sLog.error (text);
 }
 }
 

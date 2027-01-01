@@ -193,13 +193,10 @@ public:
 
 	ss << this->name << " - scene texture" << std::endl
 	   << "\tText: " << this->text << std::endl
-	   << "\tValue: " << this->m_value << std::endl;
+	   << "\tValue: " << this->getString () << std::endl;
 
 	return ss.str ();
     }
-
-private:
-    std::string m_value;
 };
 
 class PropertyFile final : public Property {
@@ -221,7 +218,7 @@ public:
 
 	ss << this->name << " - file" << std::endl
 	   << "\tText: " << this->text << std::endl
-	   << "\tValue: " << this->m_value << std::endl;
+	   << "\tValue: " << this->getString () << std::endl;
 
 	return ss.str ();
     }
@@ -229,7 +226,6 @@ public:
 private:
     bool m_directory;
     std::string m_fileType;
-    std::string m_value;
 };
 
 // unassigned whatever the wallpaper ships, only a user value (--set-property or a hotswap) points it anywhere
@@ -269,12 +265,9 @@ public:
 
 	ss << this->name << " - textinput" << std::endl
 	   << "\tText: " << this->text << std::endl
-	   << "\tValue: " << this->m_value << std::endl;
+	   << "\tValue: " << this->getString () << std::endl;
 
 	return ss.str ();
     }
-
-private:
-    std::string m_value;
 };
 }

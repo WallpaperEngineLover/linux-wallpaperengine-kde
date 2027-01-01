@@ -1,3 +1,4 @@
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
@@ -30,7 +31,7 @@ Data::Model::MaterialPassUniquePtr passWith (const std::string& members) {
 }
 }
 
-// WE and siblings (the property tables behind blending, alphawriting, depthtest, depthwrite and cullmode)
+// the property tables behind blending, alphawriting, depthtest, depthwrite and cullmode
 TEST_CASE ("A render state that is there but not usable takes the first entry of WE's table") {
     const auto missing = passWith ("");
 
@@ -190,4 +191,30 @@ TEST_CASE ("usershadervalues bind a pass constant to a user property") {
     );
 
     CHECK (!unbound->constants.contains ("tint"));
+}
+
+TEST_CASE ("Material blending takes the modes WE 2.9 added in its table order") {
+    using namespace Data::Model;
+
+    const char* names[] = { "normal",     "translucent",  "additive",        "alphatocoverage",  "screen",
+			    "multiply",   "subtractive",  "exclusion",       "lighten",          "darken",
+			    "modulate2x", "negativetint", "inversemultiply", "modulatedadditive" };
+
+    for (int index = 0; index < 14; index++) {
+	const BlendingMode mode = MaterialParser::parseBlendMode (names[index]);
+
+	CHECK (weBlendingIndex (mode) == index);
+	CHECK (blendingFromWeIndex (index) == mode);
+    }
+
+    CHECK (MaterialParser::parseBlendMode ("overlay") == BlendingMode_Normal);
+    CHECK (blendingFromWeIndex (14) == BlendingMode_Normal);
+
+    // the switch of wallpaper64 2.9 over the same index
+    constexpr std::array prep = { 0, 0, 1, 2, 3, 3, 0, 3, 0, 0, 4, 3, 3, 3 };
+    for (int index = 0; index < static_cast<int> (prep.size ()); index++) {
+	CHECK (nativeBlendPrep (blendingFromWeIndex (index)) == prep[index]);
+	// normal and alphatocoverage are the solid ones
+	CHECK (isBlended (blendingFromWeIndex (index)) == (index != 0 && index != 3));
+    }
 }

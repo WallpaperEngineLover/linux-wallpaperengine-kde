@@ -126,6 +126,45 @@ TEST_CASE ("the atlas holds the pieces and the elements say where they come from
     CHECK (!error.empty ());
 }
 
+TEST_CASE ("a channel's picture comes back from the atlas") {
+    const TextureImage base = basePicture (64, 48);
+    TextureImage channel = base;
+
+    paint (channel, 10, 10, 12, 20, 7);
+    paint (channel, 40, 5, 50, 9, 90);
+
+    for (const bool alphaWriting : { true, false }) {
+	const auto atlas = buildChannelAtlas (base, { base, channel }, alphaWriting);
+
+	REQUIRE (atlas.has_value ());
+	CHECK (channelPicture (base, atlas->image, atlas->elements[1], alphaWriting).rgba == channel.rgba);
+	CHECK (channelPicture (base, atlas->image, atlas->elements[0], alphaWriting).rgba == base.rgba);
+    }
+
+    // a transposed piece, 2 wide and 3 high in the picture
+    TextureImage turned { 3, 2, {} };
+
+    for (uint8_t i = 0; i < 6; i++) {
+	turned.rgba.insert (turned.rgba.end (), { i, i, i, 255 });
+    }
+
+    const ChannelElement element { true, 4, 40, 6, 37, 0, 1, 1, 0 };
+    const TextureImage picture = channelPicture (base, turned, { element }, true);
+    const auto red = [&picture] (int x, int y) { return picture.rgba[(static_cast<size_t> (y) * 64 + x) * 4]; };
+
+    CHECK (red (4, 8) == 0);
+    CHECK (red (4, 9) == 1);
+    CHECK (red (5, 8) == 3);
+    CHECK (red (5, 10) == 5);
+
+    // a damaged file: what lies on the picture is drawn, and walking through the rest would take years
+    const ChannelElement endless { false, 0, 48, 2e9f, -2e9f, 0, 1, 1, 0 };
+    const ChannelElement away { false, -2e9f, 2e9f, -1e30f, 1e30f, 0, 1, 1, 0 };
+
+    CHECK (channelPicture (base, turned, { endless }, true).rgba[4] == 1);
+    CHECK (channelPicture (base, turned, { away }, true).rgba == base.rgba);
+}
+
 TEST_CASE ("without alpha writing the pixels a channel shares with the base are transparent in the atlas") {
     const TextureImage base = basePicture (64, 48);
     TextureImage channel = base;

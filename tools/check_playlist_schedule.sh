@@ -56,5 +56,5 @@ check "day of week does not switch" "$(grep -c 'dayofweek switches' "$work/dayof
 printf '{"steamuser":{"general":{"playlists":[{"name":"p","items":["%s","%s"],"settings":{"mode":"never"}}]}}}\n' \
     "$work/items/a/project.json" "$work/items/b/project.json" > "$steam/config.json"
 run never 12
-check "never does not switch" "$(grep -c 'switches to item' "$work/never.log")" 0
+check "never keeps its first video" "$(grep -c 'VO: \[libmpv\]' "$work/never.log")" 1
 exit $fail

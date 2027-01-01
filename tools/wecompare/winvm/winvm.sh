@@ -1,14 +1,15 @@
 #!/bin/bash
 # winvm.sh <command> - a Windows 11 VM for references only real Windows gives (live WE on Media Foundation, D3D11
-# through WARP: there is no GPU in the VM). Needs /dev/kvm in the container (docker-compose.yml) and the evaluation ISO
-# (free, 90 days) in $WINVM/iso, see README.md.
+# through WARP: there is no GPU in the VM). Needs /dev/kvm in the container and the evaluation ISO
+# (free, 90 days) in $WINVM/iso, see ../README.md.
 #   install          creates the disk and installs Windows unattended (autounattend.xml), ~15 min
 #   start            boots the installed VM (WINVM_RESTRICT=off: with internet, only for the evaluation's activation,
 #                    slmgr /ato, which an offline VM can't do, the license then reports "expired")
 #   stop | kill      shuts Windows down (ACPI) | kills QEMU
 #   shot <png>       screenshot; any other qmp.py command works the same way (keys, type, shots, raw)
 # Headless: the display is only reachable through QMP/the VNC unix socket in $WINVM/run, never the desktop's display.
-# No audio device. The network can't reach anything (restrict=on) except QEMU's SMB share of $WINVM/share, which
+# No audio device, unless WINVM_AUDIO=<file.wav> is set for start: a sound card that records into that file (48 kHz, never
+# the host's sound server; the file is only complete once QEMU has quit). The network can't reach anything (restrict=on) except QEMU's SMB share of $WINVM/share, which
 # Windows sees as \\10.0.2.4\qemu
 WINVM=${WINVM:-$HOME/.local/share/winvm}
 RUN=$WINVM/run
@@ -24,9 +25,15 @@ tpm () {
     sleep 0.5
 }
 
+# the saved pid only counts while it is this QEMU (a zombie has no command line, a reused pid another one)
+alive () { [ -f $RUN/qemu.pid ] && tr '\0' ' ' 2>/dev/null < "/proc/$(cat $RUN/qemu.pid)/cmdline" | grep -qF -- "-name winvm "; } 2>/dev/null
+
 qemu () {
     tpm
     [ -f $WINVM/vars.fd ] || cp /usr/share/edk2/ovmf/OVMF_VARS.fd $WINVM/vars.fd
+    local sound=()
+    [ -n "$WINVM_AUDIO" ] && sound=(-audiodev "wav,id=snd,path=$(realpath -m "$WINVM_AUDIO"),out.frequency=48000,out.channels=2,out.format=s16"
+        -device ich9-intel-hda -device hda-output,audiodev=snd)
     qemu-system-x86_64 -name winvm -machine q35 -accel kvm -cpu host -smp ${WINVM_CPUS:-8} -m ${WINVM_MEM:-8G} \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
         -drive if=pflash,format=raw,file=$WINVM/vars.fd \
@@ -36,7 +43,7 @@ qemu () {
         -nic user,model=e1000e,restrict=${WINVM_RESTRICT:-on},smb=$WINVM/share \
         -vga std -device qemu-xhci -device usb-tablet -display none -vnc unix:$RUN/vnc.sock \
         -qmp unix:$RUN/qmp.sock,server=on,wait=off -rtc base=localtime \
-        -daemonize -pidfile $RUN/qemu.pid "$@"
+        -daemonize -pidfile $RUN/qemu.pid "${sound[@]}" "$@"
 }
 
 case $1 in
@@ -53,14 +60,14 @@ install)
     echo "installing, watch with: $0 shot /tmp/x.png"
     ;;
 start)
-    [ -f $RUN/qemu.pid ] && kill -0 $(cat $RUN/qemu.pid) 2>/dev/null && { echo running; exit 0; }
+    alive && { echo running; exit 0; }
     qemu
     ;;
 stop)
     python3 $HERE/qmp.py $RUN/qmp.sock raw '{"execute":"system_powerdown"}'
     ;;
 kill)
-    [ -f $RUN/qemu.pid ] && kill $(cat $RUN/qemu.pid)
+    alive && kill $(cat $RUN/qemu.pid)
     pkill -f "swtpm socket.*$WINVM/tpm"
     ;;
 bootstrap)

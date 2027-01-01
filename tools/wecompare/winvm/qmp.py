@@ -6,6 +6,7 @@
 #   type <text>                types ASCII text
 #   pointer <x> <y> [w h]      moves an absolute pointer (usb-tablet) to pixel x, y of a w x h screen (default 1920x1080)
 #   click [left|right]         one button press and release at the pointer
+#   press | release [button]   one half of a click, to hold it
 #   raw '<json>'               any QMP command, prints the reply
 import json, os, socket, sys, time
 
@@ -87,6 +88,9 @@ def main():
         for down in (True, False):
             q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': button}}])
             time.sleep(0.08)
+    elif op == 'press' or op == 'release':
+        # press | release [left|right|middle]: only one half of a click
+        q.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': op == 'press', 'button': args[0] if args else 'left'}}])
     elif op == 'drag':
         # drag <x1> <y1> <x2> <y2> [w h]: presses the left button at the first point, moves in steps and releases at the second
         x1, y1, x2, y2 = (float(a) for a in args[:4])

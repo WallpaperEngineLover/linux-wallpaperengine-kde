@@ -15,6 +15,7 @@
 namespace WallpaperEngine::Editor::VideoWallpaper {
 struct Info {
     bool ok = false;
+    // as a player shows it: turned upright, its pixels square
     int width = 0;
     int height = 0;
     double duration = 0.0;
@@ -39,6 +40,9 @@ struct Settings {
     std::string description;
     // "Everyone", "Questionable" or "Mature", as Wallpaper Engine writes it
     std::string contentRating = "Everyone";
+    // "none" or "included", and "none", "mild", "full" or "adult"; empty when it was never chosen
+    std::string violence;
+    std::string sexualContent;
     std::string file;
     std::string preview;
     std::vector<std::string> tags;

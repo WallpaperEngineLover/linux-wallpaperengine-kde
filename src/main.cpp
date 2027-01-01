@@ -9,6 +9,7 @@
 #include "WallpaperEngine/Application/ApplicationContext.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
 #include "WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.h"
+#include "WallpaperEngine/Audio/Drivers/SDLAudioDriver.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Scripting/JS.h"
 #include "WallpaperEngine/WebBrowser/WebBrowserContext.h"
@@ -95,6 +96,14 @@ int main (int argc, char* argv[]) {
 	// we_manager reads our output through pipes and the engine outlives it: after the app quits, the next log line
 	// (a hotswap logs right away) would end the engine with SIGPIPE
 	std::signal (SIGPIPE, SIG_IGN);
+	// ignored by whoever started the engine it would stay that way here, and no child could be waited for
+	std::signal (SIGCHLD, SIG_DFL);
+
+	// a request signal must not take the default action and end the engine while it reads its options (asking the
+	// desktop for its theme takes seconds) or loads. The web host has the engine's name, it is not meant
+	for (const int request : { SIGUSR1, SIGUSR2 }) {
+	    std::signal (request, isWebChild (argc, argv) ? SIG_IGN : signalhandler);
+	}
 
 	WallpaperEngine::Application::ApplicationContext appContext (argc, argv);
 
@@ -130,12 +139,6 @@ int main (int argc, char* argv[]) {
 	    }
 	} appReleaser;
 
-	// a request signal during the load must not take the default action and end the engine
-	if (!appContext.settings.general.webHost) {
-	    std::signal (SIGUSR1, signalhandler);
-	    std::signal (SIGUSR2, signalhandler);
-	}
-
 	app = new WallpaperEngine::Application::WallpaperApplication (appContext);
 
 	// one sent while it loaded found no app to take it
@@ -158,18 +161,32 @@ int main (int argc, char* argv[]) {
 	std::signal (SIGTERM, signalhandler);
 	std::signal (SIGKILL, signalhandler);
 
+	// a closed terminal ends the engine like the others do, nohup keeps it
+	if (std::signal (SIGHUP, signalhandler) == SIG_IGN) {
+	    std::signal (SIGHUP, SIG_IGN);
+	}
+
 	app->show ();
 
 	std::signal (SIGINT, SIG_DFL);
 	std::signal (SIGTERM, SIG_DFL);
 	std::signal (SIGKILL, SIG_DFL);
-	std::signal (SIGUSR1, SIG_DFL);
-	std::signal (SIGUSR2, SIG_DFL);
+	// one that comes too late must not cut the way out short, a closing terminal sends more than one
+	std::signal (SIGHUP, SIG_IGN);
+	std::signal (SIGUSR1, SIG_IGN);
+	std::signal (SIGUSR2, SIG_IGN);
 
 	delete app;
 	app = nullptr;
 
 	// after the app: the audio threads are joined by then, sdl2-compat's SDL_Quit breaks what they still use
+	if (WallpaperEngine::Audio::Drivers::SDLAudioDriver::stuck ()) {
+	    // a thread is still in SDL and the sound libraries, which neither SDL_Quit nor their exit handlers stand
+	    std::cout.flush ();
+	    std::cerr.flush ();
+	    std::_Exit (0);
+	}
+
 	SDL_Quit ();
 
 	return 0;

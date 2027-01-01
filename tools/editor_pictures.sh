@@ -19,8 +19,10 @@ trap 'rm -rf "$work"' EXIT
 
 run () {
     offscreen_qt XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
-        XDG_CACHE_HOME="$work/cache" "$editor" --size 1600x900 "$@" > /dev/null 2>&1 || echo "failed: $*"
+        XDG_CACHE_HOME="$work/cache" "$editor" --size 1600x900 "$@" > /dev/null 2>&1 || { echo "failed: $*"; failed=1; }
 }
+
+failed=0
 
 python3 - "$work/picture.png" <<'PY'
 import sys
@@ -80,3 +82,4 @@ run "$work/project" --add-asset-picture "$out/add_asset.png"
 run "$work/project" --add-asset-picture "$out/add_asset_gallery.png" --gallery
 run "$work/project" --add-asset-picture "$out/add_effect.png" --effects
 ls "$out"/*.png | wc -l
+exit $failed

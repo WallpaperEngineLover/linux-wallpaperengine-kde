@@ -46,6 +46,7 @@ private:
     uint32_t m_lastMediaSeq = 0;
     uint32_t m_lastPropertiesSeq = 0;
     uint32_t m_lastCoverVersion = 0;
+    std::string m_loggedMedia;
     bool m_lastPaused = false;
     std::optional<uint32_t> m_lastFps;
     std::chrono::steady_clock::time_point m_lastDirectoryScan;

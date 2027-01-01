@@ -40,6 +40,10 @@ namespace Output {
 	virtual void* getImageBuffer () const = 0;
 	virtual uint32_t getImageBufferSize () const = 0;
 	virtual void updateRender () const = 0;
+	/** what has to go on while nothing is drawn */
+	virtual void dispatchWhilePaused () const { }
+	/** the next updateRender sets the screens up again */
+	virtual bool changePending () const { return false; }
 
 	void readImageBuffer () const;
 

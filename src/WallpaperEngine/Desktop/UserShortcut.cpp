@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -278,6 +279,8 @@ bool spawnDetached (std::vector<std::string> arguments, const std::string& worki
 
 	if (fork () == 0) {
 	    setsid ();
+	    // exec keeps what is ignored, and a shell cannot undo it: its pipelines would never end on a closed pipe
+	    signal (SIGPIPE, SIG_DFL);
 
 	    // a missing Path= folder isn't worth failing over, the program starts where the engine runs
 	    if (directory != nullptr && chdir (directory) != 0) {
@@ -400,14 +403,16 @@ std::optional<UserShortcut> UserShortcut::parse (const std::string& raw) {
     if (value.starts_with ('{')) {
 	const auto json = nlohmann::json::parse (value, nullptr, false);
 
-	if (json.is_discarded () || !json.is_object () || !json.value ("isbound", true)) {
+	if (!json.is_object () || json.value ("isbound", nlohmann::json (true)) != true) {
 	    return std::nullopt;
 	}
 
-	const std::string type = json.value ("commandtype", "");
-	UserShortcut result { .type = Type::File,
-			      .target = trim (json.value ("file", "")),
-			      .arguments = json.value ("arguments", "") };
+	const auto text = [&json] (const char* key) {
+	    const auto it = json.find (key);
+	    return it != json.end () && it->is_string () ? it->get<std::string> () : std::string ();
+	};
+	const std::string type = text ("commandtype");
+	UserShortcut result { .type = Type::File, .target = trim (text ("file")), .arguments = text ("arguments") };
 
 	if (type == "application") {
 	    result.type = Type::Application;

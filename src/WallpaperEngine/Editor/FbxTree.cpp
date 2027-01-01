@@ -3,7 +3,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -14,96 +16,98 @@
 #include "WallpaperEngine/Data/Utils/WordChar.h"
 
 namespace WallpaperEngine::Editor::Fbx {
-namespace {
-    // Assimp 5.3.0's fast_atoreal_move<float>: the integer part, then up to 15 digits of the fraction as a double times
-    // a table power of ten, both added in float, an exponent by powf; not the correctly rounded value strtod gives, so
-    // an ASCII FBX file has its numbers as the importer reads them
-    float fastAtof (const char* c) {
-	float f = 0.0f;
-	const bool inv = *c == '-';
+float fastAtof (const char* c) {
+    float f = 0.0f;
+    const bool inv = *c == '-';
 
-	if (inv || *c == '+') {
-	    ++c;
-	}
-
-	const auto digits = [] (const char*& at, unsigned limit, unsigned& count) {
-	    uint64_t value = 0;
-	    const char* start = at;
-
-	    count = 0;
-
-	    while (*at >= '0' && *at <= '9') {
-		const uint64_t next = value * 10 + static_cast<uint64_t> (*at - '0');
-
-		// an overflow gives 0 and leaves the position where it was, like Assimp's strtoul10_64
-		if (next < value) {
-		    at = start;
-
-		    return static_cast<uint64_t> (0);
-		}
-
-		value = next;
-		++at;
-		++count;
-
-		if (limit != 0 && count == limit) {
-		    while (*at >= '0' && *at <= '9') {
-			++at;
-		    }
-
-		    break;
-		}
-	    }
-
-	    return value;
-	};
-	unsigned count = 0;
-
-	if (*c != '.') {
-	    f = static_cast<float> (digits (c, 0, count));
-	}
-
-	if (*c == '.' && c[1] >= '0' && c[1] <= '9') {
-	    ++c;
-
-	    unsigned diff = 15;
-	    const uint64_t fraction = digits (c, 15, count);
-
-	    // the count is only reported when the digits ended before the limit
-	    if (count < 15) {
-		diff = count;
-	    }
-
-	    static const double table[16] = { 0.0,  0.1,  0.01,  0.001, 0.0001, 0.00001, 0.000001, 0.0000001,
-					      1e-8, 1e-9, 1e-10, 1e-11, 1e-12,  1e-13,   1e-14,    1e-15 };
-	    auto pl = static_cast<double> (fraction);
-
-	    pl *= table[diff];
-	    f += static_cast<float> (pl);
-	} else if (*c == '.') {
-	    ++c;
-	}
-
-	if (*c == 'e' || *c == 'E') {
-	    ++c;
-
-	    const bool negative = *c == '-';
-
-	    if (negative || *c == '+') {
-		++c;
-	    }
-
-	    auto exponent = static_cast<float> (digits (c, 0, count));
-
-	    if (negative) {
-		exponent = -exponent;
-	    }
-
-	    f *= std::pow (10.0f, exponent);
-	}
-
-	return inv ? -f : f;
+    if (inv || *c == '+') {
+	++c;
     }
+
+    const auto digits = [] (const char*& at, unsigned limit, unsigned& count) {
+	uint64_t value = 0;
+	const char* start = at;
+
+	count = 0;
+
+	while (*at >= '0' && *at <= '9') {
+	    const uint64_t next = value * 10 + static_cast<uint64_t> (*at - '0');
+
+	    // an overflow gives 0 and leaves the position where it was, like Assimp's strtoul10_64
+	    if (next < value) {
+		at = start;
+
+		return static_cast<uint64_t> (0);
+	    }
+
+	    value = next;
+	    ++at;
+	    ++count;
+
+	    if (limit != 0 && count == limit) {
+		while (*at >= '0' && *at <= '9') {
+		    ++at;
+		}
+
+		break;
+	    }
+	}
+
+	return value;
+    };
+    unsigned count = 0;
+
+    if (*c != '.') {
+	f = static_cast<float> (digits (c, 0, count));
+    }
+
+    if (*c == '.' && c[1] >= '0' && c[1] <= '9') {
+	++c;
+
+	unsigned diff = 15;
+	const uint64_t fraction = digits (c, 15, count);
+
+	// the count is only reported when the digits ended before the limit
+	if (count < 15) {
+	    diff = count;
+	}
+
+	static const double table[16] = { 0.0,  0.1,  0.01,  0.001, 0.0001, 0.00001, 0.000001, 0.0000001,
+					  1e-8, 1e-9, 1e-10, 1e-11, 1e-12,  1e-13,   1e-14,    1e-15 };
+	auto pl = static_cast<double> (fraction);
+
+	pl *= table[diff];
+	f += static_cast<float> (pl);
+    } else if (*c == '.') {
+	++c;
+    }
+
+    if (*c == 'e' || *c == 'E') {
+	++c;
+
+	const bool negative = *c == '-';
+
+	if (negative || *c == '+') {
+	    ++c;
+	}
+
+	auto exponent = static_cast<float> (digits (c, 0, count));
+
+	if (negative) {
+	    exponent = -exponent;
+	}
+
+	f *= std::pow (10.0f, exponent);
+    }
+
+    return inv ? -f : f;
+}
+
+namespace {
+    int64_t integerOf (double number) {
+	return std::fabs (number) < 0x1p63 ? static_cast<int64_t> (number) : std::numeric_limits<int64_t>::min ();
+    }
+
     struct Reader {
 	const std::string& data;
 	size_t at = 0;
@@ -195,16 +199,16 @@ namespace {
 		    break;
 		case 'F':
 		    property.number = take<float> ();
-		    property.integer = static_cast<int64_t> (property.number);
+		    property.integer = integerOf (property.number);
 		    break;
 		case 'D':
 		    property.number = take<double> ();
-		    property.integer = static_cast<int64_t> (property.number);
+		    property.integer = integerOf (property.number);
 		    break;
 		case 'S':
 		case 'R':
 		    {
-			property.kind = 'S';
+			property.kind = type;
 			property.text = bytes (take<uint32_t> ());
 			break;
 		    }
@@ -213,6 +217,7 @@ namespace {
 		case 'l':
 		case 'i':
 		case 'b':
+		case 'c':
 		    {
 			const auto length = take<uint32_t> ();
 			const auto encoding = take<uint32_t> ();
@@ -259,21 +264,28 @@ namespace {
 		return false;
 	    }
 
-	    if (endOffset > data.size () || endOffset < at) {
+	    // a record that reaches past the one around it would be read again behind that one, twice as often a level
+	    if (endOffset > end || endOffset < at) {
 		throw std::runtime_error ("a record of the FBX file points outside it");
 	    }
 
 	    out.name = bytes (nameLength);
 
+	    if (at > endOffset || listLength > endOffset - at) {
+		throw std::runtime_error ("a record of the FBX file points outside it");
+	    }
+
 	    const size_t listEnd = at + static_cast<size_t> (listLength);
 
 	    for (uint64_t i = 0; i < count; i++) {
 		out.properties.push_back (property ());
+
+		if (at > listEnd) {
+		    throw std::runtime_error ("a record of the FBX file is longer than it says");
+		}
 	    }
 
-	    if (at != listEnd) {
-		at = listEnd;
-	    }
+	    at = listEnd;
 
 	    while (at < endOffset) {
 		Node child;
@@ -286,7 +298,6 @@ namespace {
 	    }
 
 	    at = static_cast<size_t> (endOffset);
-	    (void)end;
 
 	    return true;
 	}
@@ -431,7 +442,6 @@ namespace {
 
 	Property numberValue () {
 	    Property property;
-	    size_t used = 0;
 	    size_t end = at;
 
 	    while (end < text.size ()
@@ -439,13 +449,18 @@ namespace {
 		end++;
 	    }
 
-	    try {
-		property.number = std::stod (text.substr (at, end - at), &used);
-	    } catch (const std::logic_error&) {
+	    // std::stod throws for a number too small for a double
+	    const std::string written = text.substr (at, end - at);
+	    char* rest = nullptr;
+
+	    property.number = std::strtod (written.c_str (), &rest);
+	    property.integer = integerOf (property.number);
+
+	    const auto used = static_cast<size_t> (rest - written.c_str ());
+
+	    if (used == 0) {
 		throw std::runtime_error ("an ASCII FBX value is not understood");
 	    }
-
-	    property.integer = static_cast<int64_t> (property.number);
 
 	    // a number with a fraction or an exponent is a float of the importer's own reading
 	    if (std::string_view (text).substr (at, used).find_first_of (".eE") != std::string_view::npos) {
@@ -578,6 +593,7 @@ ObjectIndex indexObjects (const std::vector<Node>& roots) {
 		    { link.properties[1].integer, link.properties[2].integer,
 		      link.properties.size () > 3 ? link.properties[3].text : std::string () }
 		);
+		index.linksInto[index.links.back ().destination].push_back (index.links.back ());
 	    }
 	}
     }

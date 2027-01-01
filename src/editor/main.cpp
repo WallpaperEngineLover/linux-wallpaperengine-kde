@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <charconv>
 #include <clocale>
 #include <cstdlib>
@@ -12,17 +13,23 @@
 #include "UiTranslation.h"
 #include <functional>
 
+#include <QAbstractScrollArea>
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QSettings>
+#include <QSlider>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
@@ -47,6 +54,7 @@ using WallpaperEngine::Editor::hasInteger;
 namespace {
 struct Arguments {
     bool smoke = false;
+    bool smokeMenus = false;
     int stress = 0;
     unsigned stressSeed = 1;
     QString grab;
@@ -54,6 +62,10 @@ struct Arguments {
     QString welcomePicture;
     QString particlePicture;
     QString maskPicture;
+    QString sheetCase;
+    QString puppetCase;
+    QString psdCase;
+    QString pathCase;
     QString warpPicture;
     QStringList overlays;
     QString separationPicture;
@@ -164,6 +176,10 @@ const std::map<std::string, ValueSetter>& valueOptions () {
 	{ "--select", setNumber (&Arguments::select) },
 	{ "--grab", setText (&Arguments::grab) },
 	{ "--assets", setText (&Arguments::assets) },
+	{ "--sheet-case", setText (&Arguments::sheetCase) },
+	{ "--puppet-case", setText (&Arguments::puppetCase) },
+	{ "--psd-case", setText (&Arguments::psdCase) },
+	{ "--path-case", setText (&Arguments::pathCase) },
 	{ "--language", setText (&Arguments::language) },
 	{ "--engine",
 	  [] (Arguments& args, const char* value) {
@@ -178,6 +194,7 @@ const std::map<std::string, ValueSetter>& valueOptions () {
 const std::map<std::string, FlagSetter>& flagOptions () {
     static const std::map<std::string, FlagSetter> options = {
 	{ "--smoke", setFlag (&Arguments::smoke) },
+	{ "--smoke-menus", setFlag (&Arguments::smokeMenus) },
 	{ "--save", setFlag (&Arguments::saveAtEnd) },
 	{ "--select-all", setFlag (&Arguments::selectAll) },
 	{ "--effects", setFlag (&Arguments::addEffectsWindow) },
@@ -210,14 +227,17 @@ Arguments parseArguments (const int argc, char** argv) {
     return args;
 }
 
+// a run without the user in front of it: it must not see or change their settings
 bool isScripted (const Arguments& args) {
-    return args.selectAll || !args.texturePicture.isEmpty () || !args.projectSettingsPicture.isEmpty ()
-	|| !args.newMaterial.isEmpty () || args.stress > 0 || !args.welcomePicture.isEmpty ()
-	|| !args.particlePicture.isEmpty () || !args.maskPicture.isEmpty () || !args.separationPicture.isEmpty ()
-	|| !args.warpPicture.isEmpty () || !args.newPicture.isEmpty () || !args.userPropertyPicture.isEmpty ()
-	|| !args.importImagePicture.isEmpty () || args.smoke || !args.grab.isEmpty () || args.saveAtEnd
+    return args.smoke || args.smokeMenus || !args.sheetCase.isEmpty () || !args.puppetCase.isEmpty ()
+	|| !args.psdCase.isEmpty () || !args.pathCase.isEmpty () || !args.grab.isEmpty () || args.saveAtEnd
 	|| !args.exportTo.isEmpty () || args.listLibrary || !args.newVideo.isEmpty () || !args.newWeb.isEmpty ()
-	|| args.exportPublish || !args.layerMenuPicture.isEmpty () || !args.addAssetPicture.isEmpty ();
+	|| args.exportPublish || args.selectAll || !args.texturePicture.isEmpty ()
+	|| !args.projectSettingsPicture.isEmpty () || !args.newMaterial.isEmpty () || args.stress > 0
+	|| !args.welcomePicture.isEmpty () || !args.particlePicture.isEmpty () || !args.maskPicture.isEmpty ()
+	|| !args.separationPicture.isEmpty () || !args.warpPicture.isEmpty () || !args.newPicture.isEmpty ()
+	|| !args.userPropertyPicture.isEmpty () || !args.importImagePicture.isEmpty ()
+	|| !args.layerMenuPicture.isEmpty () || !args.addAssetPicture.isEmpty ();
 }
 
 // an interactive run takes what Editor Settings saved, and looks for Wallpaper Engine's assets in the Steam libraries
@@ -321,11 +341,7 @@ int pictureWarp (const Arguments& args) {
 	}
     }
 
-    WallpaperEngine::Editor::TextureImage image;
-
-    image.width = picture.width ();
-    image.height = picture.height ();
-    image.rgba.assign (picture.constBits (), picture.constBits () + picture.sizeInBytes ());
+    const auto image = Editor::textureFromImage (picture);
 
     Editor::PuppetWarpDialog dialog (image, Editor::PuppetWarpDialog::defaultSettings (image.width, image.height));
 
@@ -361,14 +377,17 @@ int pictureSeparation (const Arguments& args) {
 	}
     }
 
-    WallpaperEngine::Editor::TextureImage image;
+    const auto image = Editor::textureFromImage (picture);
 
-    image.width = picture.width ();
-    image.height = picture.height ();
-    image.rgba.assign (picture.constBits (), picture.constBits () + picture.sizeInBytes ());
-
-    Editor::ForegroundSeparationDialog dialog (image);
+    Editor::ForegroundSeparationDialog dialog (image, nullptr, args.assets);
     const QPointF middle (picture.width () / 2.0, picture.height () / 2.0);
+
+    if (dialog.usesModels ()) {
+	dialog.setBox (
+	    QRectF (picture.width () * 0.25, picture.height () * 0.2, picture.width () * 0.5, picture.height () * 0.6)
+	);
+	dialog.addPoint (middle, true);
+    }
 
     dialog.markDisc (middle, picture.height () / 12.0, WallpaperEngine::Editor::SeparationMark::Foreground);
 
@@ -421,7 +440,7 @@ int pictureUserProperty (const Arguments& args) {
 	    { "text", "Mode" },
 	    { "value", "b" },
 	    { "options", { { { "label", "A" }, { "value", "a" } }, { { "label", "B" }, { "value", "b" } } } } };
-    Editor::UserPropertyDialog dialog ("mode", existing, {});
+    Editor::UserPropertyDialog dialog ("mode", existing, {}, {});
 
     dialog.show ();
 
@@ -462,13 +481,6 @@ std::optional<int> showPicture (const Arguments& args) {
     }
 
     return std::nullopt;
-}
-
-void keepSettingsApart (const Arguments& args, QTemporaryDir& settingsFolder) {
-    if (args.smoke || !args.grab.isEmpty () || args.saveAtEnd || !args.exportTo.isEmpty () || args.listLibrary
-	|| !args.newVideo.isEmpty () || !args.newWeb.isEmpty () || args.exportPublish) {
-	QSettings::setPath (QSettings::NativeFormat, QSettings::UserScope, settingsFolder.path ());
-    }
 }
 
 std::optional<int> openRequested (Editor::EditorWindow& window, const Arguments& args) {
@@ -574,7 +586,7 @@ void readWarpJoints (const QString& chain, Editor::PuppetWarpDialog::Settings& s
 
 std::optional<Editor::PuppetWarpDialog::Settings::Channel> readWarpChannel (const QString& entry, int id) {
     const QStringList parts = entry.split (',');
-    QImage picture (parts[0]);
+    const QImage picture (parts[0]);
 
     if (picture.isNull ()) {
 	std::cerr << "warp channel: cannot read " << parts[0].toStdString () << std::endl;
@@ -582,22 +594,11 @@ std::optional<Editor::PuppetWarpDialog::Settings::Channel> readWarpChannel (cons
 	return std::nullopt;
     }
 
-    picture = picture.convertToFormat (QImage::Format_RGBA8888);
-
     Editor::PuppetWarpDialog::Settings::Channel channel;
 
     channel.id = id;
     channel.weight = parts.size () >= 2 ? parts[1].toDouble () : 1.0;
-    channel.picture.width = picture.width ();
-    channel.picture.height = picture.height ();
-    channel.picture.rgba.resize (static_cast<size_t> (picture.width ()) * picture.height () * 4);
-
-    for (int y = 0; y < picture.height (); y++) {
-	std::copy_n (
-	    picture.constScanLine (y), static_cast<size_t> (picture.width ()) * 4,
-	    channel.picture.rgba.begin () + static_cast<std::ptrdiff_t> (y) * picture.width () * 4
-	);
-    }
+    channel.picture = Editor::textureFromImage (picture);
 
     return channel;
 }
@@ -703,12 +704,33 @@ std::optional<int> applyScriptedEdits (Editor::EditorWindow& window, const Argum
 std::optional<int> runScriptedJob (Editor::EditorWindow& window, const Arguments& args) {
     if ((args.saveAtEnd || !args.exportTo.isEmpty () || !args.newVideo.isEmpty () || !args.newWeb.isEmpty ()
 	 || args.exportPublish)
-	&& args.grab.isEmpty () && !args.smoke) {
+	&& args.grab.isEmpty () && !args.smoke && !args.smokeMenus && args.sheetCase.isEmpty ()
+	&& args.puppetCase.isEmpty () && args.psdCase.isEmpty () && args.pathCase.isEmpty ()) {
 	return 0;
+    }
+
+    if (args.smokeMenus) {
+	return Editor::runMenuCheck (window) ? 0 : 2;
     }
 
     if (args.smoke) {
 	return Editor::runSmokeCheck (window) ? 0 : 2;
+    }
+
+    if (!args.sheetCase.isEmpty ()) {
+	return Editor::runSheetCase (window, args.sheetCase.toStdString ()) ? 0 : 2;
+    }
+
+    if (!args.puppetCase.isEmpty ()) {
+	return Editor::runPuppetCase (window, args.puppetCase.toStdString ()) ? 0 : 2;
+    }
+
+    if (!args.psdCase.isEmpty ()) {
+	return Editor::runPsdCase (window, args.psdCase.toStdString ()) ? 0 : 2;
+    }
+
+    if (!args.pathCase.isEmpty ()) {
+	return Editor::runPathCase (window, args.pathCase.toStdString ()) ? 0 : 2;
     }
 
     if (args.stress > 0) {
@@ -752,11 +774,39 @@ int buildAllPanels (Editor::EditorWindow& window, QApplication& app) {
 	if (hasInteger (object, "id")) {
 	    window.selectObject (object["id"].get<int> ());
 	    QApplication::processEvents ();
+	    // processEvents leaves deleteLater alone outside of exec
+	    QApplication::sendPostedEvents (nullptr, QEvent::DeferredDelete);
 	    count++;
 	}
     }
 
-    std::cout << "panels built: " << count << std::endl;
+    QElapsedTimer watch;
+
+    watch.start ();
+
+    const size_t rows = window.timelineRows ().size ();
+    const qint64 first = watch.restart ();
+    size_t animated = 0;
+
+    for (const auto& row : window.timelineRows ()) {
+	animated += WallpaperEngine::Editor::TimelineEdit::channelsOf (row.track.animation) > 0 ? 1 : 0;
+    }
+
+    const qint64 again = watch.elapsed ();
+
+    // some scenes have animations without a key
+    const auto tracks = std::ranges::count_if (window.allTracks (), [] (const auto& track) {
+	return WallpaperEngine::Editor::TimelineEdit::channelsOf (track.animation) > 0;
+    });
+
+    if (static_cast<size_t> (tracks) != animated) {
+	std::cerr << "timeline: " << tracks << " animated values, " << animated << " rows for them" << std::endl;
+
+	return 2;
+    }
+
+    std::cout << "panels built: " << count << ", timeline rows " << rows << " (" << animated << " animated) in "
+	      << first << " ms, then " << again << " ms" << std::endl;
 
     return 0;
 }
@@ -841,6 +891,59 @@ public:
 
     std::function<void (const QString&)> onFailure;
 };
+
+// the wheel scrolls a panel, it does not change the slider, list or number the pointer happens to be over
+class WheelGuard : public QObject {
+protected:
+    bool eventFilter (QObject* watched, QEvent* event) override {
+	const auto* field = event->type () == QEvent::Wheel ? qobject_cast<QWidget*> (watched) : nullptr;
+
+	if (field == nullptr
+	    || !(
+		qobject_cast<const QSlider*> (field) || qobject_cast<const QComboBox*> (field)
+		|| qobject_cast<const QAbstractSpinBox*> (field)
+	    )) {
+	    return false;
+	}
+
+	for (const QWidget* up = field; up != nullptr && !up->isWindow ();) {
+	    up = up->parentWidget ();
+
+	    if (qobject_cast<const QAbstractScrollArea*> (up)) {
+		event->ignore ();
+
+		return true;
+	    }
+	}
+
+	return false;
+    }
+};
+
+// where a point groups thousands a number box leaves it out: 2.5 would be 25
+class PointGuard : public QObject {
+protected:
+    bool eventFilter (QObject* watched, QEvent* event) override {
+	auto* box = event->type () == QEvent::KeyPress ? qobject_cast<QDoubleSpinBox*> (watched) : nullptr;
+
+	if (box == nullptr) {
+	    return false;
+	}
+
+	const auto* key = static_cast<const QKeyEvent*> (event);
+	const QString point = box->locale ().decimalPoint ();
+
+	if (key->text () == point || (key->text () != "." && key->text () != ",")) {
+	    return false;
+	}
+
+	QKeyEvent typed (QEvent::KeyPress, key->key (), key->modifiers (), point);
+
+	QCoreApplication::sendEvent (box, &typed);
+
+	return true;
+    }
+};
 }
 
 namespace {
@@ -865,8 +968,11 @@ int main (int argc, char** argv) {
 
     Arguments args = parseArguments (argc, argv);
     const bool scripted = isScripted (args);
+    const QTemporaryDir settingsFolder;
 
-    if (!scripted) {
+    if (scripted) {
+	QSettings::setPath (QSettings::NativeFormat, QSettings::UserScope, settingsFolder.path ());
+    } else {
 	useStoredSettings (args);
     }
 
@@ -884,11 +990,12 @@ int main (int argc, char** argv) {
     }
 
     Editor::EditorWindow window;
-    QTemporaryDir settingsFolder;
+    WheelGuard wheelGuard;
+    PointGuard pointGuard;
 
+    app.installEventFilter (&wheelGuard);
+    app.installEventFilter (&pointGuard);
     app.onFailure = [&window] (const QString& what) { window.reportFailure (what); };
-
-    keepSettingsApart (args, settingsFolder);
 
     // before anything is opened: opening schedules the preview, which needs both
     window.setEngine (args.engine);

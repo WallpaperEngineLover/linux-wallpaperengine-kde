@@ -9,7 +9,7 @@ sshv() { "$HERE/linuxvm.sh" ssh "$vm" "$@" </dev/null; }
 status=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; status=1; }
-cdp() { sshv ". ~/sessenv; cd ~/wem; timeout ${2:-900} timeout ${CDP_TIMEOUT:-90} python3 cdp.py \"$1\" 2>&1 | cut -c1-600"; }
+cdp() { sshv ". ~/sessenv; cd ~/wem; timeout ${2:-${CDP_TIMEOUT:-90}} python3 cdp.py \"$1\" 2>&1 | cut -c1-600"; }
 
 sshv 'mkdir -p ~/wem; pkill -f "[w]e-manager" 2>/dev/null
 sudo mkdir -p /etc/polkit-1/rules.d
@@ -17,7 +17,7 @@ printf "polkit.addRule(function(action, subject) { if (subject.user == \"lab\") 
 "$HERE/linuxvm.sh" scp "$vm" "$HERE/cdp.py" wem/cdp.py
 if [ -d "$app" ]; then
     rm_old=$(basename "$app"); sshv "rm -rf ~/wem/$rm_old ~/wem/.$rm_old.stamp"
-    tar -C "$(dirname "$app")" -cf - "$rm_old" | ssh -i "$HOME/.local/share/linuxvm/id_ed25519" -p "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" \
+    tar -C "$(dirname "$app")" -cf - "$rm_old" | ssh -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" -p "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR lab@127.0.0.1 'mkdir -p ~/wem && tar -C ~/wem -xf -'
 fi
 if [[ $app == installed ]]; then start="${WEM_LAUNCH:-} we-manager ${WEM_FLAGS:-}"; else start="${WEM_LAUNCH:-} ~/wem/$(basename "$app")/we-manager --no-sandbox ${WEM_FLAGS:-}"; fi

@@ -91,6 +91,11 @@ namespace {
 	const glm::mat4& inverse, std::vector<PuppetRopeJoint>& joints, bool forward
     ) {
 	const auto& bones = entry.bones;
+
+	if (bones.empty ()) {
+	    return;
+	}
+
 	const glm::vec3 span = joints[entry.endBone].current - joints[bones[0]].current;
 	const float distance = std::sqrt ((span.x * span.x + span.y * span.y) + span.z * span.z);
 	float scale = 1.0f;

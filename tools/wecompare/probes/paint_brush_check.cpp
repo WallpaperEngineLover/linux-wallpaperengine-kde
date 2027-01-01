@@ -3,7 +3,7 @@
 // A stroke of 13 dabs (the press and 12 mouse moves of winvm.sh drag 413 433 433 413) with size 40, hardness 100, opacity 51 on the
 // layer's preview (1.3829 px per unit, centre at 615 350, the stroke shifted by -0.25 / +0.75 px, found by fitting the Add case).
 // Build: g++ -std=c++20 -ffp-contract=off -Isrc -Isrc/External/json/include paint_brush_check.cpp src/WallpaperEngine/Editor/AutoWeights.cpp
-// The oracle files (ringb_pose, ringb_padd, ringb_psub, ringb_psub2, ringb_psm) are in ~/.claude/lwe_skinweights_oracle/paint
+// The oracle files (ringb_pose, ringb_padd, ringb_psub, ringb_psub2, ringb_psm) are the paint/ folder of the skin weight cases (SKIN_CASES)
 #include <fstream>
 #include <iostream>
 #include <cmath>

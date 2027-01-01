@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <vector>
 
 #include "TextureCache.h"
@@ -47,8 +48,12 @@ namespace Render {
 	    bool animate = false
 	);
 	void overrideTransition (const std::string& display, const std::string& transition, int milliseconds);
-	void setPause (bool newState) const;
+	void setPause (bool newState);
+	/** Nothing draws the wallpaper of an unplugged monitor, it would play its sound and decode its video on */
+	void holdUnplugged ();
+	[[nodiscard]] bool isUnplugged (const std::shared_ptr<CWallpaper>& wallpaper) const;
 	[[nodiscard]] bool settled () const;
+	[[nodiscard]] bool inTransition () const;
 	// a newly set wallpaper plays for a few seconds of settled frames before a user pause holds it: a transition
 	// or a page still loading would otherwise stay on screen half done
 	[[nodiscard]] bool playingIn () const { return this->m_playInLeft > 0.0f; }
@@ -157,6 +162,8 @@ namespace Render {
 
 	Drivers::VideoDriver& m_driver;
 	std::map<std::string, std::shared_ptr<CWallpaper>> m_wallpapers = {};
+	// weak: a wallpaper refers to its project, which goes right after it
+	std::set<std::weak_ptr<CWallpaper>, std::owner_less<>> m_unplugged = {};
 	WallpaperApplication& m_app;
 	Media::MediaSource& m_mediaSource;
 	std::unique_ptr<TextureCache> m_textureCache = nullptr;

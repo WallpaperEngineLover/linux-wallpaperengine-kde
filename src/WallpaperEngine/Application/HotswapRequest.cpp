@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <unordered_map>
 
 #include "WallpaperEngine/Data/Utils/FiniteFloat.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Scripting/AnimationSystem.h"
 
 using WallpaperEngine::Data::Utils::parseFiniteFloat;
 using namespace WallpaperEngine::Application;
@@ -72,6 +75,7 @@ bool HotswapRequest::empty () const {
 	audioInputThreshold.has_value (),
 	transition.has_value (),
 	windowSize.has_value (),
+	timeline.has_value (),
 	transitionDuration.has_value (),
 	pause.has_value (),
 	mute.has_value (),
@@ -261,6 +265,7 @@ void addMediaHandlers (Table& result) {
     result["audio-input-threshold"] = text (&HotswapRequest::audioInputThreshold);
     result["transition"] = text (&HotswapRequest::transition);
     result["window-size"] = text (&HotswapRequest::windowSize);
+    result["timeline"] = text (&HotswapRequest::timeline);
     result["transition-duration"] = text (&HotswapRequest::transitionDuration);
     result["audio-screen"] = text (&HotswapRequest::audioScreen);
     result["ambient-volume"] = text (&HotswapRequest::ambientVolume);
@@ -288,6 +293,29 @@ const Table& handlers () {
 
     return table;
 }
+}
+
+bool WallpaperEngine::Application::applyTimelinePreview (const std::string& value) {
+    using WallpaperEngine::Scripting::AnimationSystem;
+
+    if (value == "off") {
+	AnimationSystem::setPreview (std::nullopt);
+
+	return true;
+    }
+
+    const bool playing = value.starts_with ("play:");
+    const std::string number = playing ? value.substr (5) : value;
+    char* end = nullptr;
+    const float seconds = std::strtof (number.c_str (), &end);
+
+    if (number.empty () || *end != '\0' || !std::isfinite (seconds) || seconds < 0.0f) {
+	return false;
+    }
+
+    AnimationSystem::setPreview (AnimationSystem::Preview { .seconds = seconds, .playing = playing });
+
+    return true;
 }
 
 HotswapRequest WallpaperEngine::Application::parseHotswapRequest (std::istream& file) {

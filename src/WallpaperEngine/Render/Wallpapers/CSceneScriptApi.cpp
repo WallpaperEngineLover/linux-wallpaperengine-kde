@@ -1,4 +1,5 @@
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
+#include "WallpaperEngine/Render/Objects/CImage.h"
 #include "WallpaperEngine/Render/Objects/CMesh.h"
 #include "WallpaperEngine/Render/Objects/CSound.h"
 #include "WallpaperEngine/Render/Objects/CText.h"
@@ -16,14 +17,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <regex>
 #include <set>
 #include <string_view>
 
-extern float g_Time;
-extern float g_TimeLast;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_TimeLast;
+extern double g_RealTime;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
@@ -33,21 +37,139 @@ using namespace WallpaperEngine::Render::Wallpapers;
 
 std::vector<CObject*> CScene::getLayers () const { return this->m_objectsByRenderOrder; }
 
+// scripts count without the layers they destroyed earlier in the frame, those are still in the render order (WE 2.9.72
+// `sub_14017ED10`, `sub_14017CAB0`)
 int CScene::getObjectIndex (const CObject* object) const {
-    const auto layers = this->getLayers ();
-    const auto it = std::ranges::find (layers, object);
+    int index = 0;
 
-    if (it == layers.end ()) {
-	return -1;
+    for (const auto* layer : this->m_objectsByRenderOrder) {
+	const bool gone = this->isPendingDestroy (*layer);
+
+	if (layer == object) {
+	    return gone ? -1 : index;
+	}
+
+	index += gone ? 0 : 1;
     }
 
-    return static_cast<int> (std::distance (layers.begin (), it));
+    return -1;
+}
+
+size_t CScene::layerSlot (uint32_t index) const {
+    if (this->m_pendingDestroy.empty ()) {
+	return std::min<size_t> (index, this->m_objectsByRenderOrder.size ());
+    }
+
+    size_t slot = 0;
+
+    for (; slot < this->m_objectsByRenderOrder.size (); slot++) {
+	if (!this->isPendingDestroy (*this->m_objectsByRenderOrder[slot]) && index-- == 0) {
+	    break;
+	}
+    }
+
+    return slot;
+}
+
+CObject* CScene::getLayerAt (uint32_t index) const {
+    const size_t slot = this->layerSlot (index);
+
+    return slot < this->m_objectsByRenderOrder.size () ? this->m_objectsByRenderOrder[slot] : nullptr;
+}
+
+CObject* CScene::getLayerById (const long id) const {
+    const auto layer = std::ranges::find_if (this->m_objectsByRenderOrder, [this, id] (const CObject* object) {
+	return object->getScriptId () == id && !this->isPendingDestroy (*object);
+    });
+
+    return layer != this->m_objectsByRenderOrder.end () ? *layer : nullptr;
 }
 
 void CScene::appendLayer (CObject* object) { this->m_objectsByRenderOrder.push_back (object); }
 
-Render::CObject* CScene::buildLayer (JSON layerJson) {
-    const int id = this->m_nextDynamicLayerId++;
+namespace {
+// the other layers a layer's json names: its parent, the paths it follows, what a particle reads
+template <typename Replacement> void replaceLayerIds (JSON& config, const Replacement& replacement) {
+    const auto replace = [&replacement] (JSON& owner, const char* key) {
+	const auto found = owner.find (key);
+
+	if (found == owner.end () || !found->is_number_integer ()) {
+	    return;
+	}
+
+	if (const std::optional<int> id = replacement (found->template get<int> ())) {
+	    *found = *id;
+	}
+    };
+
+    for (const char* key : { "parent", "pathsource", "pathdeformsource" }) {
+	replace (config, key);
+    }
+
+    if (const auto records = config.find ("dependencies"); records != config.end () && records->is_array ()) {
+	for (auto& record : *records) {
+	    if (record.is_object ()) {
+		replace (record, "id");
+	    }
+	}
+    }
+}
+}
+
+// WE 2.9 (wallpaper64 object id reader): a numeric, non-zero "id" of the object a script hands to createLayer is the
+// layer's id; anything else gets the next free one
+int CScene::scriptLayerId (const JSON& layerJson) const {
+    const auto found = layerJson.find ("id");
+
+    if (found == layerJson.end () || !found->is_number ()) {
+	return 0;
+    }
+
+    const double value = std::trunc (found->get<double> ());
+
+    if (value < 1.0 || value > static_cast<double> (std::numeric_limits<int>::max ())) {
+	return 0;
+    }
+
+    return static_cast<int> (value);
+}
+
+// WE refuses createLayer while the scene has 2048 layers (not counting those waiting to be destroyed)
+bool CScene::layerLimitReached () const {
+    return this->m_objectsByRenderOrder.size () - this->m_pendingDestroy.size () >= 2048;
+}
+
+int CScene::allocateLayerId () {
+    int id = 0;
+
+    do {
+	id = this->m_ids.allocate ();
+    } while (this->m_objects.contains (id) || this->m_dynamicObjectData.contains (id));
+
+    return id;
+}
+
+Render::CObject* CScene::buildLayer (JSON layerJson, bool keepScriptId) {
+    const int asked = keepScriptId ? this->scriptLayerId (layerJson) : 0;
+    int id = asked;
+
+    if (keepScriptId) {
+	replaceLayerIds (layerJson, [this] (const int other) -> std::optional<int> {
+	    const auto* layer = this->getLayerById (other);
+	    return layer != nullptr ? std::optional (layer->getId ()) : std::nullopt;
+	});
+    }
+
+    if (id != 0) {
+	this->m_ids.take (id);
+	// WE keeps a taken id too, getLayerByID finds the first layer that has it. Ours lives on for some frames after
+	// its end, so this one goes by an id of its own inside
+	if (this->m_objects.contains (id) || this->m_dynamicObjectData.contains (id)) {
+	    id = this->m_unreachableLayerId++;
+	}
+    } else {
+	id = this->allocateLayerId ();
+    }
 
     layerJson["id"] = id;
     if (!layerJson.contains ("name") || !layerJson["name"].is_string ()) {
@@ -59,14 +181,29 @@ Render::CObject* CScene::buildLayer (JSON layerJson) {
     }
 
     auto objectData = ObjectParser::parse (layerJson, this->getScene ().project);
+    this->m_ids.loadsOf (*objectData, this->getScene ().project.assetLocator.get ());
     Render::CObject* renderObject = this->createObject (*objectData);
 
     if (renderObject == nullptr) {
 	return nullptr;
     }
 
-    this->m_dynamicObjectData.emplace (id, std::move (objectData));
+    if (asked != 0) {
+	renderObject->setScriptId (asked);
+    }
+
+    const Object& object = *this->m_dynamicObjectData.emplace (id, std::move (objectData)).first->second;
+
     this->appendLayer (renderObject);
+
+    // a group is set up before it gets its children, also the copy of one
+    if (const auto parent = object.parent; parent.has_value ()) {
+	if (auto* owner = this->getObject (*parent); owner != nullptr && owner->is<Objects::CImage> ()) {
+	    owner->as<Objects::CImage> ()->takePassthroughChild ();
+	}
+    }
+
+    this->markEmitterSources (object);
 
     return renderObject;
 }
@@ -75,7 +212,7 @@ Render::CObject* CScene::buildLayer (JSON layerJson) {
 // placeholder
 Render::CObject* CScene::createPlaceholderLayer () {
     try {
-	const int id = this->m_nextDynamicLayerId++;
+	const int id = this->allocateLayerId ();
 	const JSON placeholderJson = { { "id", id }, { "name", "" }, { "visible", true } };
 	auto objectData = ObjectParser::parse (placeholderJson, this->getScene ().project);
 	auto* renderObject = new Scripting::ScriptableObject (*this, *objectData);
@@ -126,7 +263,7 @@ std::optional<std::pair<std::string, std::string>> CScene::createLayerKey (const
 Render::CObject* CScene::createLayer (const std::string& scriptPath) {
     const auto layerKey = createLayerKey (scriptPath);
 
-    if (!layerKey.has_value ()) {
+    if (!layerKey.has_value () || this->layerLimitReached ()) {
 	return nullptr;
     }
 
@@ -147,7 +284,7 @@ Render::CObject* CScene::createLayer (const std::string& scriptPath) {
 		try {
 		    auto* layer = this->buildLayer (*aliased);
 		    this->m_createLayerAliases.emplace (imagePath, (*aliased)[key].get<std::string> ());
-		    return layer;
+		    return layer != nullptr ? layer : this->createPlaceholderLayer ();
 		} catch (const std::exception& aliasError) {
 		    sLog.error ("createLayer: workshop-dependency copy also failed: ", aliasError.what ());
 		    return this->createPlaceholderLayer ();
@@ -197,19 +334,27 @@ Render::CObject* CScene::createLayerFromConfig (JSON config) {
     static constexpr std::array layerTypes
 	= { "model", "particle", "sprite", "image", "text", "light", "sound", "camera" };
 
-    if (config.contains ("color")
+    if ((config.contains ("color") || config.empty ())
 	&& std::ranges::none_of (layerTypes, [&config] (const char* key) { return config.contains (key); })) {
 	// ortho scenes get the depth tested material
 	config["image"] = this->getCamera ().isOrthogonal () ? "models/util/solidlayer_depthtest.json"
 							     : "models/util/solidlayer.json";
     }
 
+    if (this->layerLimitReached ()) {
+	return nullptr;
+    }
+
     try {
-	return this->buildLayer (config);
+	auto* layer = this->buildLayer (config, true);
+
+	return layer != nullptr ? layer : this->createPlaceholderLayer ();
     } catch (const std::exception& e) {
 	if (const auto aliased = this->workshopAliased (config, { "particle", "sprite", "image", "font", "path" })) {
 	    try {
-		return this->buildLayer (*aliased);
+		auto* layer = this->buildLayer (*aliased, true);
+
+		return layer != nullptr ? layer : this->createPlaceholderLayer ();
 	    } catch (const std::exception& aliasError) {
 		sLog.error ("createLayer: workshop-dependency copy also failed: ", aliasError.what ());
 		return this->createPlaceholderLayer ();
@@ -223,24 +368,173 @@ Render::CObject* CScene::createLayerFromConfig (JSON config) {
     }
 }
 
+namespace {
+JSON jsonOfValue (const DynamicValue& value) {
+    switch (value.getType ()) {
+	case DynamicValue::Boolean:
+	    return value.getBool ();
+	case DynamicValue::Int:
+	    return value.getInt ();
+	case DynamicValue::Float:
+	    return value.getFloat ();
+	case DynamicValue::String:
+	    return value.getString ();
+	case DynamicValue::Vec2:
+	    {
+		const auto& v = value.getVec2 ();
+		return std::to_string (v.x) + " " + std::to_string (v.y);
+	    }
+	case DynamicValue::Vec3:
+	    {
+		const auto& v = value.getVec3 ();
+		return std::to_string (v.x) + " " + std::to_string (v.y) + " " + std::to_string (v.z);
+	    }
+	case DynamicValue::Vec4:
+	    {
+		const auto& v = value.getVec4 ();
+		return std::to_string (v.x) + " " + std::to_string (v.y) + " " + std::to_string (v.z) + " "
+		    + std::to_string (v.w);
+	    }
+	default:
+	    return nullptr;
+    }
+}
+}
+
+// WE 2.9: the layer and its descendants, each from its scene json with the script visible
+// properties as they are now; new ids, parents and path references inside the copy point at the copies. Layers
+// destroyed earlier in the frame are neither copied nor counted
+Render::CObject* CScene::duplicateLayer (const CObject& layer) {
+    std::vector<const CObject*> subtree { &layer };
+
+    for (size_t index = 0; index < subtree.size (); index++) {
+	const int parentId = subtree[index]->getId ();
+
+	for (const auto* object : this->m_objectsByRenderOrder) {
+	    if (object->getObject ().parent == parentId && !this->isPendingDestroy (*object)
+		&& std::ranges::find (subtree, object) == subtree.end ()) {
+		subtree.push_back (object);
+	    }
+	}
+    }
+
+    if (this->m_objectsByRenderOrder.size () - this->getPendingDestroyCount () + subtree.size () > 0x800) {
+	return nullptr;
+    }
+
+    // WE puts the copies, the root first, right behind the last of the originals
+    int place = 0;
+    for (const auto* object : subtree) {
+	place = std::max (place, this->getObjectIndex (object) + 1);
+    }
+
+    std::map<int, int> copies;
+    CObject* root = nullptr;
+
+    for (const auto* object : subtree) {
+	JSON config
+	    = JSON::parse (object->getObject ().initialConfig.empty () ? "{}" : object->getObject ().initialConfig);
+
+	if (const auto* scriptable = dynamic_cast<const Scripting::ScriptableObject*> (object)) {
+	    for (const auto& [name, entry] : scriptable->getProperties ()) {
+		// WE writes every member it lists, set in the file or not; ours also keeps internal entries (effect and
+		// animation layer constants) whose names are no scene.json keys
+		if (!entry.sceneKey) {
+		    continue;
+		}
+
+		JSON value = jsonOfValue (entry.value);
+
+		if (value.is_null ()) {
+		    continue;
+		}
+
+		auto& slot = config[name];
+
+		if (slot.is_object () && slot.contains ("value")) {
+		    slot["value"] = std::move (value);
+		} else if (!slot.is_object ()) {
+		    slot = std::move (value);
+		}
+	    }
+	}
+
+	// the parent of now, a script may have set another one than the file; one outside of the copy (the root's, or
+	// where a copied script just moved the original to) stays
+	if (const auto& parent = object->getObject ().parent; parent.has_value ()) {
+	    const auto copied = copies.find (*parent);
+
+	    config["parent"] = copied != copies.end () ? copied->second : *parent;
+	} else {
+	    config.erase ("parent");
+	}
+
+	CObject* copy = nullptr;
+
+	try {
+	    copy = this->buildLayer (config);
+	} catch (const std::exception& e) {
+	    sLog.error ("duplicateLayer: ", e.what ());
+	}
+
+	if (copy == nullptr) {
+	    break;
+	}
+
+	copies[object->getId ()] = copy->getId ();
+	this->sortLayer (copy, static_cast<uint32_t> (place++));
+	root = root == nullptr ? copy : root;
+    }
+
+    this->pointAtCopies (copies);
+    return root;
+}
+
+// WE goes over the finished copies once more: the path or the image a layer names may be copied after it
+void CScene::pointAtCopies (const std::map<int, int>& copies) {
+    for (const int id : copies | std::views::values) {
+	auto& data = *this->m_dynamicObjectData.at (id);
+	JSON config = JSON::parse (data.initialConfig);
+
+	replaceLayerIds (config, [&copies] (const int other) -> std::optional<int> {
+	    const auto copied = copies.find (other);
+	    return copied != copies.end () ? std::optional (copied->second) : std::nullopt;
+	});
+
+	data.initialConfig = config.dump ();
+	ObjectParser::readLayerReferences (config, data);
+	this->markEmitterSources (data);
+    }
+}
+
+// a hidden layer a particle system emits from has to fill its buffer
+void CScene::markEmitterSources (const Object& object) {
+    for (const auto& record : object.componentDependencies) {
+	auto* source = record.type == "emitterimage" ? this->getObject (record.id) : nullptr;
+
+	if (source != nullptr && source->is<Objects::CImage> ()) {
+	    source->as<Objects::CImage> ()->markAsEmitterSource ();
+	} else if (source != nullptr && source->is<Objects::CText> ()) {
+	    source->as<Objects::CText> ()->markAsDependency ();
+	}
+    }
+}
+
 bool CScene::sortLayer (CObject* object, uint32_t index) {
     const auto current = std::ranges::find (this->m_objectsByRenderOrder, object);
 
-    if (current == this->m_objectsByRenderOrder.end ()) {
+    if (current == this->m_objectsByRenderOrder.end () || this->isPendingDestroy (*object)) {
 	return false;
     }
 
+    // the original reads the index as unsigned and puts anything past the end last
+    const auto count = this->m_objectsByRenderOrder.size () - this->getPendingDestroyCount ();
+    const size_t slot = this->layerSlot (std::min (index, static_cast<uint32_t> (count - 1)));
+
     this->m_objectsByRenderOrder.erase (current);
-
-    // index counts script-visible layers, so place it before whichever layer currently holds that slot; the original
-    // reads it as unsigned and puts anything past the end last
-    const auto layers = this->getLayers ();
-    const auto clampedIndex = std::min<size_t> (index, layers.size ());
-    const auto before = clampedIndex < layers.size ()
-	? std::ranges::find (this->m_objectsByRenderOrder, layers[clampedIndex])
-	: this->m_objectsByRenderOrder.end ();
-
-    this->m_objectsByRenderOrder.insert (before, object);
+    this->m_objectsByRenderOrder.insert (
+	this->m_objectsByRenderOrder.begin () + static_cast<std::ptrdiff_t> (slot), object
+    );
 
     return true;
 }
@@ -408,7 +702,6 @@ ModelData::Error checkMaterialShader (
     ComboMap combos = pass.combos;
     const ComboMap overrideCombos;
     const TextureMap overrideTextures;
-    static const ShaderConstantMap noConstants;
 
     if (ortho) {
 	combos.insert_or_assign ("SCENE_ORTHO", 1);
@@ -420,7 +713,7 @@ ModelData::Error checkMaterialShader (
 
     try {
 	Shaders::Shader shader (
-	    *project.assetLocator, pass.shader, combos, overrideCombos, pass.textures, overrideTextures, noConstants
+	    *project.assetLocator, pass.shader, combos, overrideCombos, pass.textures, overrideTextures
 	);
 	const auto sources
 	    = WallpaperEngine::Render::Shaders::GLSLContext::toGlsl (shader.vertex (), shader.fragment (), pass.shader);

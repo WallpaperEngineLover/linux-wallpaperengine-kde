@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -19,12 +20,17 @@ public:
 
     [[nodiscard]] static std::string systemLocale ();
 
-    /** one of WE's 36 language codes (webwallpaper64 table at) from the system's locale: exact code, else
-     * first of the language, else en-us */
+    /** one of WE's 36 language codes from the system's locale: exact code, else first of the language, else en-us */
     [[nodiscard]] static std::string interfaceLanguage ();
+
+    /** where WE's own interface strings are (the install's locale folder, ui_<language>.json): a "ui_..." key no
+     * project table has resolves to WE's text, read on first use */
+    static void setInterfaceStrings (std::filesystem::path localeDirectory);
 
 private:
     using Table = std::map<std::string, std::string>;
+
+    [[nodiscard]] static const std::string* interfaceString (const std::string& key);
 
     std::map<std::string, Table> m_tables;
     const Table* m_preferred = nullptr;

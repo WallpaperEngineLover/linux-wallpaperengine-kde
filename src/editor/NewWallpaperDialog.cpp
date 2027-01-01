@@ -21,6 +21,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "WallpaperEngine/Editor/AssetJson.h"
+
+using WallpaperEngine::Editor::stringField;
+
 namespace Editor {
 namespace {
     const QSize USUAL[]
@@ -113,7 +117,7 @@ NewWallpaperDialog::NewWallpaperDialog (
     m_name = new QLineEdit (defaultName);
 
     if (fromPicture) {
-	m_picture = QImage (file);
+	m_picture = importedPicture (file);
 	m_scheme = dominantColour (m_picture);
 
 	auto* source = new QLabel (QFileInfo (file).fileName ());
@@ -221,8 +225,19 @@ NewWallpaperDialog::NewWallpaperDialog (
     }
 
     auto* buttons = okCancelBox (this);
+    // a picture nobody can read would leave an empty wallpaper in place of the open one
+    const bool readable = !fromPicture || !m_picture.isNull ();
+    const auto named = [buttons, readable] (const QString& name) {
+	buttons->button (QDialogButtonBox::Ok)->setEnabled (readable && !name.trimmed ().isEmpty ());
+    };
+
+    if (!readable) {
+	form->addRow ("", new QLabel ("This picture could not be read."));
+    }
 
     layout->addWidget (buttons);
+    connect (m_name, &QLineEdit::textChanged, this, named);
+    named (m_name->text ());
 }
 
 void NewWallpaperDialog::paintColour () {
@@ -272,9 +287,10 @@ QList<NewWallpaperDialog::Template> NewWallpaperDialog::listTemplates (const QSt
 
 	const auto json = nlohmann::json::parse (description.readAll ().toStdString (), nullptr, false, true);
 
-	if (json.is_object () && json.value ("type", std::string ()) == "scene2d") {
+	if (stringField (json, "type") == "scene2d") {
 	    found.push_back (
-		{ QString::fromStdString (json.value ("name", entry.fileName ().toStdString ())), entry.filePath () }
+		{ QString::fromStdString (stringField (json, "name", entry.fileName ().toStdString ())),
+		  entry.filePath () }
 	    );
 	}
     }

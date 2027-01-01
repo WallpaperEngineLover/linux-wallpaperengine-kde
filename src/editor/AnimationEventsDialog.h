@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <QDialog>
 
@@ -21,5 +22,7 @@ public:
 
 private:
     QTableWidget* m_table = nullptr;
+    std::vector<nlohmann::json> m_events;
+    std::vector<nlohmann::json> m_unknown;
 };
 }

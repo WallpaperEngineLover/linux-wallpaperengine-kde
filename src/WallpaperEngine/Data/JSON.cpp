@@ -1,6 +1,7 @@
 #include "JSON.h"
 
 #include "WallpaperEngine/Data/Parsers/UserSettingParser.h"
+#include "WallpaperEngine/Data/Utils/JsonDepth.h"
 
 #include <cctype>
 
@@ -86,6 +87,10 @@ JSON JsonExtensions::parseAsset (const std::string& content) {
 
 	cleaned.push_back (c);
 	i++;
+    }
+
+    if (Utils::nestsTooDeep (cleaned)) {
+	throw JSON::parse_error::create (101, cleaned.size (), "the values are nested too deep", nullptr);
     }
 
     return JSON::parse (cleaned, nullptr, true, true);

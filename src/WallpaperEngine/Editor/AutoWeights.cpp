@@ -302,12 +302,17 @@ namespace {
     public:
 	Seeding (
 	    const std::vector<std::array<float, 2>>& points, const std::vector<std::array<uint32_t, 3>>& triangles,
-	    const std::vector<AutoWeightBone>& bones
+	    const std::vector<AutoWeightBone>& bones, const std::vector<AutoWeightHint>& hints = {},
+	    const std::vector<AutoWeightJoint>& joints = {}, const std::vector<AutoWeightCarry>& carried = {}
 	) :
-	    m_mesh (points, triangles), m_triangles (triangles), m_bones (bones),
-	    m_boneCount (static_cast<int> (bones.size ())), m_vertexCount (points.size ()), m_children (bones.size ()),
-	    m_group (points.size ()), m_bone (points.size (), 0), m_weighted (points.size (), 0),
-	    m_nearest (points.size (), 0.0), m_seeds (bones.size (), 0) {
+	    m_mesh (points, triangles), m_triangles (triangles), m_bones (bones), m_hints (hints), m_joints (joints),
+	    m_carried (carried), m_boneCount (static_cast<int> (bones.size ())), m_vertexCount (points.size ()),
+	    m_children (bones.size ()), m_group (points.size ()), m_bone (points.size (), 0),
+	    m_weighted (points.size (), 0), m_nearest (points.size (), 0.0), m_seeds (bones.size (), 0) {
+	    for (const auto& carry : carried) {
+		m_carriedBones.insert (static_cast<int> (carry.bone));
+	    }
+
 	    for (int b = 0; b < m_boneCount; b++) {
 		m_joint.push_back ({ bones[b].x, bones[b].y });
 
@@ -322,6 +327,7 @@ namespace {
 	std::vector<AutoWeight> run () {
 	    seedAlongSegments ();
 	    seedLooseJoints ();
+	    applyHints ();
 
 	    for (const Checks checks : { Checks { true, true }, Checks { false, true }, Checks { false, false } }) {
 		spread (checks);
@@ -334,7 +340,12 @@ namespace {
 		start[v].weights[0] = m_weighted[v] ? 1.0f : 0.0f;
 	    }
 
-	    return blend (m_mesh, m_joint, start);
+	    auto blended = blend (m_mesh, m_joint, start);
+
+	    blendJoints (blended);
+	    carryOver (blended);
+
+	    return blended;
 	}
 
     private:
@@ -367,6 +378,10 @@ namespace {
 	    }
 
 	    for (int b = 0; b < m_boneCount; b++) {
+		if (m_carriedBones.contains (b)) {
+		    continue;
+		}
+
 		for (const auto& t : m_triangles) {
 		    if (jointInTriangle (b, t)) {
 			m_jointsOfGroup[root (t[0])].insert (b);
@@ -385,9 +400,232 @@ namespace {
 	    return found != m_jointsOfGroup.end () && found->second.count (bone) > 0;
 	}
 
+	// the face under the hint, else the first one whose middle is nearest
+	[[nodiscard]] size_t faceOf (const AutoWeightHint& hint) const {
+	    const Vec at = { hint.x, hint.y };
+	    float nearest = std::numeric_limits<float>::max ();
+	    size_t chosen = m_triangles.size ();
+
+	    for (size_t i = 0; i < m_triangles.size (); i++) {
+		const auto& t = m_triangles[i];
+		const Vec& a = m_mesh.points[t[0]];
+		const Vec& b = m_mesh.points[t[1]];
+		const Vec& c = m_mesh.points[t[2]];
+
+		if (insideTriangle (at, a, b, c)) {
+		    return i;
+		}
+
+		const float dx
+		    = ((static_cast<float> (a.x) + static_cast<float> (b.x)) + static_cast<float> (c.x)) / 3.0f
+		    - hint.x;
+		const float dy
+		    = ((static_cast<float> (a.y) + static_cast<float> (b.y)) + static_cast<float> (c.y)) / 3.0f
+		    - hint.y;
+		const float d = std::sqrt (dx * dx + dy * dy);
+
+		if (nearest > d) {
+		    nearest = d;
+		    chosen = i;
+		}
+	    }
+
+	    return chosen;
+	}
+
+	void applyHints () {
+	    for (const auto& hint : m_hints) {
+		const auto bone = static_cast<int> (hint.bone);
+		const size_t face = faceOf (hint);
+
+		if (bone >= m_boneCount || face >= m_triangles.size ()) {
+		    continue;
+		}
+
+		const size_t island = root (m_triangles[face][0]);
+		bool inside = false;
+
+		for (const auto& t : m_triangles) {
+		    if (root (t[0]) == island && jointInTriangle (bone, t)) {
+			inside = true;
+			break;
+		    }
+		}
+
+		m_hintIsland[hint.bone] = island;
+		m_outside[hint.bone] = !inside;
+
+		if (inside) {
+		    continue;
+		}
+
+		m_jointsOfGroup[island].insert (bone);
+
+		for (size_t v = 0; v < m_vertexCount; v++) {
+		    if (!m_weighted[v] && root (v) == island) {
+			m_bone[v] = bone;
+			m_weighted[v] = 1;
+		    }
+		}
+	    }
+	}
+
+	void blendJoints (std::vector<AutoWeight>& weights) {
+	    for (size_t v = 0; v < m_vertexCount; v++) {
+		for (const auto& joint : m_joints) {
+		    const auto island = m_hintIsland.find (joint.child);
+
+		    if ((island != m_hintIsland.end () && island->second != root (v)) || joint.parent >= m_bones.size ()
+			|| joint.child >= m_bones.size ()) {
+			continue;
+		    }
+
+		    const auto outside = m_outside.find (joint.child);
+
+		    blendJoint (
+			joint, outside != m_outside.end () ? outside->second : joint.outside,
+			static_cast<float> (m_mesh.points[v].x), static_cast<float> (m_mesh.points[v].y),
+			weights[v].bones, weights[v].weights
+		    );
+		}
+	    }
+	}
+
+	void carryOver (std::vector<AutoWeight>& weights) {
+	    constexpr float Tiny = 1.1920929e-07f;
+
+	    if (m_carried.empty ()) {
+		return;
+	    }
+
+	    // heaviest first, the lower bone on a tie
+	    const auto order = [] (const std::pair<int, float>& a, const std::pair<int, float>& b) {
+		return a.second == b.second ? a.first < b.first : a.second > b.second;
+	    };
+
+	    for (size_t v = 0; v < m_vertexCount; v++) {
+		auto& vertex = weights[v];
+		std::vector<std::pair<int, float>> others, kept;
+
+		for (int k = 0; k < 4; k++) {
+		    if (!(vertex.weights[k] > Tiny) || m_carriedBones.contains (vertex.bones[k])) {
+			continue;
+		    }
+
+		    const auto known = std::ranges::find (others, vertex.bones[k], &std::pair<int, float>::first);
+
+		    if (known != others.end ()) {
+			known->second += vertex.weights[k];
+		    } else {
+			others.emplace_back (vertex.bones[k], vertex.weights[k]);
+		    }
+		}
+
+		const auto px = static_cast<float> (m_mesh.points[v].x), py = static_cast<float> (m_mesh.points[v].y);
+		int fallback = 0;
+
+		for (const auto& carry : m_carried) {
+		    if (carry.bone >= m_bones.size () || carry.points.empty ()) {
+			continue;
+		    }
+
+		    const auto island = m_hintIsland.find (carry.owner);
+
+		    if (island != m_hintIsland.end () && island->second != root (v)) {
+			continue;
+		    }
+
+		    fallback = static_cast<int> (carry.owner);
+
+		    float nearest = std::numeric_limits<float>::max ();
+		    const std::array<float, 3>* chosen = nullptr;
+
+		    for (const auto& point : carry.points) {
+			const float d = (point[1] - py) * (point[1] - py) + (point[0] - px) * (point[0] - px);
+
+			if (nearest > d) {
+			    chosen = &point;
+			    nearest = d;
+
+			    if (d <= Tiny) {
+				break;
+			    }
+			}
+		    }
+
+		    if (chosen != nullptr && (*chosen)[2] > Tiny) {
+			kept.emplace_back (static_cast<int> (carry.bone), (*chosen)[2]);
+		    }
+		}
+
+		std::ranges::sort (kept, order);
+
+		if (kept.size () > 4) {
+		    kept.resize (4);
+		}
+
+		float carriedSum = 0.0f;
+
+		for (const auto& entry : kept) {
+		    carriedSum += entry.second;
+		}
+
+		if (carriedSum > 1.0f) {
+		    for (auto& entry : kept) {
+			entry.second /= carriedSum;
+		    }
+
+		    carriedSum = 1.0f;
+		}
+
+		if (others.empty () && kept.size () < 4 && carriedSum < 1.0f) {
+		    others.emplace_back (fallback, 1.0f);
+		}
+
+		std::ranges::sort (others, order);
+
+		const auto taken = std::min (others.size (), 4 - kept.size ());
+		float otherSum = 0.0f;
+
+		for (size_t i = 0; i < taken; i++) {
+		    otherSum += others[i].second;
+		}
+
+		vertex = AutoWeight {};
+
+		size_t slot = 0;
+
+		for (const auto& entry : kept) {
+		    vertex.bones[slot] = entry.first;
+		    vertex.weights[slot++] = entry.second;
+		}
+
+		const float scale = otherSum <= Tiny ? 0.0f : (1.0f - carriedSum) / otherSum;
+
+		for (size_t i = 0; i < taken; i++) {
+		    vertex.bones[slot] = others[i].first;
+		    vertex.weights[slot++] = scale * others[i].second;
+		}
+
+		const float total = ((vertex.weights[1] + vertex.weights[0]) + vertex.weights[2]) + vertex.weights[3];
+
+		if (total <= Tiny) {
+		    vertex.weights[0] = 1.0f;
+		} else {
+		    for (auto& w : vertex.weights) {
+			w /= total;
+		    }
+		}
+	    }
+	}
+
 	void seedAlongSegments () {
 	    for (size_t v = 0; v < m_vertexCount; v++) {
 		for (int b = 0; b < m_boneCount; b++) {
+		    if (m_carriedBones.contains (b)) {
+			continue;
+		    }
+
 		    for (const int child : m_children[b]) {
 			const Vec delta = m_joint[child] - m_joint[b];
 			const double len = length (delta);
@@ -424,7 +662,7 @@ namespace {
 	// bones without a child or without seeds: the triangle that holds the joint, and the vertices around it
 	void seedLooseJoints () {
 	    for (int b = 0; b < m_boneCount; b++) {
-		if (!m_children[b].empty () && m_seeds[b] > 0) {
+		if ((!m_children[b].empty () && m_seeds[b] > 0) || m_carriedBones.contains (b)) {
 		    continue;
 		}
 
@@ -534,6 +772,12 @@ namespace {
 	Mesh m_mesh;
 	const std::vector<std::array<uint32_t, 3>>& m_triangles;
 	const std::vector<AutoWeightBone>& m_bones;
+	const std::vector<AutoWeightHint>& m_hints;
+	const std::vector<AutoWeightJoint>& m_joints;
+	const std::vector<AutoWeightCarry>& m_carried;
+	std::set<int> m_carriedBones;
+	std::map<size_t, size_t> m_hintIsland;
+	std::map<size_t, bool> m_outside;
 	int m_boneCount;
 	size_t m_vertexCount;
 	std::vector<Vec> m_joint;
@@ -552,6 +796,158 @@ std::vector<AutoWeight> automaticWeights (
     const std::vector<AutoWeightBone>& bones
 ) {
     return Seeding (points, triangles, bones).run ();
+}
+
+std::vector<AutoWeight> automaticWeights (
+    const std::vector<std::array<float, 2>>& points, const std::vector<std::array<uint32_t, 3>>& triangles,
+    const std::vector<AutoWeightBone>& bones, const std::vector<AutoWeightHint>& hints,
+    const std::vector<AutoWeightJoint>& joints, const std::vector<AutoWeightCarry>& carried
+) {
+    return Seeding (points, triangles, bones, hints, joints, carried).run ();
+}
+
+namespace {
+    float smoothstep01 (float t) { return (3.0f - (t + t)) * (t * t); }
+}
+
+void blendJoint (
+    const AutoWeightJoint& joint, bool outside, float x, float y, std::array<int, 4>& bones,
+    std::array<float, 4>& weights
+) {
+    constexpr float Tiny = 1.1920929e-07f;
+    const float ox = x - joint.x, oy = y - joint.y;
+    bool touched = false;
+    float best = 0.0f;
+
+    for (const auto& s : joint.segments) {
+	if (!(s.mid > Tiny) || !(s.start <= s.mid) || !(s.mid <= s.end) || !(s.width >= 0.0f) || !(s.spread > Tiny)) {
+	    continue;
+	}
+
+	const float along = s.dy * oy + s.dx * ox;
+
+	if (s.start > along || along > s.end) {
+	    continue;
+	}
+
+	float scale = along / s.mid;
+
+	scale = outside ? std::max (scale, 1.0f) : std::max (scale, 0.25f);
+
+	const float inner = s.width * scale;
+	const float outer = s.spread * scale + inner;
+	const float across = std::fabs (s.dy * ox - s.dx * oy);
+
+	if (across > outer) {
+	    continue;
+	}
+
+	touched = true;
+
+	float profile;
+
+	if (outside) {
+	    if (s.mid <= along) {
+		const float t = std::max (std::min ((along - s.mid) / std::max (s.end - s.mid, Tiny), 1.0f), 0.0f);
+
+		profile = (1.0f - smoothstep01 (t)) * s.midWeight;
+	    } else {
+		const float t = std::max (std::min ((along - s.start) / std::max (s.mid - s.start, Tiny), 1.0f), 0.0f);
+
+		profile = 1.0f - smoothstep01 (t) * (1.0f - s.midWeight);
+	    }
+	} else if (along <= s.low) {
+	    profile = 0.0f;
+	} else if (s.mid <= along) {
+	    if (s.high <= along) {
+		profile = 1.0f;
+	    } else {
+		const float t = std::max (std::min ((along - s.mid) / std::max (s.high - s.mid, Tiny), 1.0f), 0.0f);
+
+		profile = smoothstep01 (t) * (1.0f - s.midWeight) + s.midWeight;
+	    }
+	} else {
+	    const float t = std::max (std::min ((along - s.low) / std::max (s.mid - s.low, Tiny), 1.0f), 0.0f);
+
+	    profile = smoothstep01 (t) * s.midWeight;
+	}
+
+	float side = 1.0f;
+
+	if (across > inner) {
+	    const float t = std::max (std::min (1.0f - (across - inner) / std::max (outer - inner, Tiny), 1.0f), 0.0f);
+
+	    side = smoothstep01 (t);
+	}
+
+	best = std::max (best, side * profile);
+    }
+
+    if (!touched) {
+	return;
+    }
+
+    const auto parent = static_cast<int> (joint.parent);
+    const float share = std::clamp (best, 0.0f, 1.0f);
+    std::array<int, 4> others {};
+    std::array<float, 4> amounts {};
+    int count = 0;
+
+    for (int i = 0; i < 4; i++) {
+	// WE also skips an empty bone id; ours are places in the list, where 0 is the root
+	if (!(weights[i] > Tiny) || bones[i] == parent) {
+	    continue;
+	}
+
+	const auto known = std::find (others.begin (), others.begin () + count, bones[i]);
+
+	if (known != others.begin () + count) {
+	    amounts[known - others.begin ()] += weights[i];
+	} else if (count < 4) {
+	    others[count] = bones[i];
+	    amounts[count++] = weights[i];
+	}
+    }
+
+    if (count == 0) {
+	others[0] = static_cast<int> (joint.child);
+	amounts[0] = 1.0f;
+	count = 1;
+    }
+
+    for (int i = 0; i < count; i++) {
+	for (int j = i + 1; j < count; j++) {
+	    if (amounts[j] > amounts[i]) {
+		std::swap (amounts[i], amounts[j]);
+		std::swap (others[i], others[j]);
+	    }
+	}
+    }
+
+    bones = { 0, 0, 0, 0 };
+    weights = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+    int slot = 0;
+
+    if (share > Tiny) {
+	bones[0] = parent;
+	weights[0] = share;
+	slot = 1;
+    }
+
+    const int taken = std::min (count, 4 - slot);
+    float sum = 0.0f;
+
+    for (int i = 0; i < taken; i++) {
+	sum += amounts[i];
+    }
+
+    if (1.0f - share > Tiny && sum > Tiny) {
+	for (int i = 0; i < taken; i++) {
+	    bones[slot] = others[i];
+	    weights[slot++] = (1.0f - share) * amounts[i] / sum;
+	}
+    }
 }
 
 std::vector<AutoWeight> smoothWeights (

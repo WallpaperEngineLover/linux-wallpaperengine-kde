@@ -30,6 +30,7 @@ public:
     );
 
     [[nodiscard]] bool replaced () const { return m_replaced; }
+    void reject () override;
 
     [[nodiscard]] QJsonObject options () const;
     [[nodiscard]] QJsonObject settings () const;

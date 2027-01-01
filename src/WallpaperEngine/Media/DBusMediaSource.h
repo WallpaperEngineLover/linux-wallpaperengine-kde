@@ -7,7 +7,9 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace WallpaperEngine::Media {
@@ -74,6 +76,7 @@ protected:
     static void cancelCall (DBusPendingCall* call);
     void expireCalls ();
     void markUnresponsive (const std::string& busName);
+    void noteNoPlayer (const Names& players);
     void finishDetection (const std::shared_ptr<DetectRound>& round);
     void claimPlayer (const std::shared_ptr<DetectRound>& round, size_t next);
     void cancelCalls ();
@@ -81,6 +84,7 @@ protected:
 
     std::optional<std::string> m_currentPlayer = std::nullopt;
     std::map<std::string, std::chrono::steady_clock::time_point> m_unresponsive;
+    std::set<std::pair<std::string, std::string>> m_reportedErrors;
     std::list<InFlight> m_inFlight;
     bool m_detecting = false;
     bool m_positionPending = false;

@@ -1,4 +1,5 @@
 #include "ApplicationContext.h"
+#include "HotswapRequest.h"
 
 #include "WallpaperEngine/Data/Utils/DecimalNumber.h"
 #include "WallpaperEngine/Data/Utils/FiniteFloat.h"
@@ -87,6 +88,15 @@ void ApplicationContext::addDefaultBackgroundArguments (argparse::ArgumentParser
 
     backgroundGroup.add_argument ("--web-host").flag ().hidden ().store_into (this->settings.general.webHost);
 
+    backgroundGroup.add_argument ("--editor-draw").flag ().hidden ().store_into (this->settings.render.editorDraw);
+    backgroundGroup.add_argument ("--editor-floor").flag ().hidden ().store_into (this->settings.render.editorFloor);
+
+    backgroundGroup.add_argument ("--timeline").hidden ().action ([] (const std::string& value) -> void {
+	if (!applyTimelinePreview (value)) {
+	    sLog.exception ("Invalid --timeline value: ", value);
+	}
+    });
+
     backgroundGroup.add_argument ("--web-host-shm")
 	.default_value ("")
 	.hidden ()
@@ -131,6 +141,17 @@ void ApplicationContext::addDefaultBackgroundArguments (argparse::ArgumentParser
 		sLog.exception ("Invalid --web-host-height value: ", value);
 	    }
 	});
+
+    backgroundGroup.add_argument ("--web-host-preset")
+	.hidden ()
+	.action ([this] (const std::string& value) -> void {
+	    const auto equals = value.find ('=');
+
+	    if (equals != std::string::npos) {
+		this->settings.general.webHostPreset[value.substr (0, equals)] = value.substr (equals + 1);
+	    }
+	})
+	.append ();
 }
 
 void ApplicationContext::addScreenModeArguments (argparse::ArgumentParser& backgroundGroup, std::string& lastScreen) {
@@ -318,7 +339,10 @@ void ApplicationContext::addBackgroundSelectionArguments (
 	.action ([this, &lastScreen] (const std::string& value) -> void {
 	    const auto background = translateBackground (value);
 
-	    this->settings.general.screenBackgrounds[lastScreen] = background;
+	    if (!lastScreen.empty ()) {
+		this->settings.general.screenBackgrounds[lastScreen] = background;
+	    }
+
 	    this->settings.general.defaultBackground = background;
 	    if (auto* span = activeSpan (this->settings, lastScreen)) {
 		span->background = background;
@@ -332,6 +356,19 @@ void ApplicationContext::addBackgroundSelectionArguments (
 	)
 	.action ([this, &lastScreen] (const std::string& value) -> void {
 	    auto playlist = this->getPlaylistFromConfig (value);
+
+	    // WE shows nothing while the list for the time is empty, here the other list fills in
+	    if (playlist.settings.dayNight.has_value ()) {
+		const auto& settings = *playlist.settings.dayNight;
+		const bool dark
+		    = settings.source == DayNightSettings::Source::Theme && desktopPrefersDark ().value_or (false);
+		const bool night = isNightNow (settings, playlist.settings.place, dark);
+
+		if (!playlist.selectDayNight (night)) {
+		    [[maybe_unused]] const bool other = playlist.selectDayNight (!night);
+		}
+	    }
+
 	    const auto first = playlist.items.empty () ? 0 : playlist.initialIndex ();
 
 	    playlist.startIndex = first;
@@ -837,8 +874,8 @@ void ApplicationContext::addPlaybackArguments (argparse::ArgumentParser& perform
 	.help (
 	    "How web wallpapers hand their frames to the engine: auto (default), shm (the browser reads every frame "
 	    "back "
-	    "to shared memory) or dmabuf (the browser's GPU buffers are shared and copied on the GPU, needs a Wayland "
-	    "session and EGL). auto picks dmabuf where it works and falls back to shm"
+	    "to shared memory) or dmabuf (the browser's GPU buffers are shared and copied on the GPU, on Wayland and "
+	    "X11). auto picks dmabuf where it works and falls back to shm"
 	)
 	.action ([this] (const std::string& value) -> void {
 	    if (value != "auto" && value != "shm" && value != "dmabuf") {
@@ -866,7 +903,7 @@ void ApplicationContext::addPlaybackArguments (argparse::ArgumentParser& perform
 
     performanceGroup.add_argument ("--jpeg-decoder")
 	.help (
-	    "Which decoder reads JPEG pictures: original (default, IJG libjpeg 9c like Wallpaper Engine, the same "
+	    "Which decoder reads JPEG pictures: original (default, IJG libjpeg like Wallpaper Engine, the same "
 	    "pixels as on Windows) or fast (stb_image, about twice as fast; most pixels come out the same or a few "
 	    "levels off, thin colored edges can differ more). Pictures the chosen one cannot read go to the other"
 	)
@@ -959,7 +996,7 @@ void ApplicationContext::addPauseArguments (
     performanceGroup.add_argument ("--pause-on-focus")
 	.help (
 	    "Also pause while another application has the focus (Wallpaper Engine's \"Other application focused\" "
-	    "set to pause; on GNOME only the outputs it is on pause)"
+	    "set to pause; on Wayland only the outputs it is on pause)"
 	)
 	.flag ()
 	.action ([this] (const std::string& value) -> void { this->settings.render.pauseOnFocus = true; });
@@ -1107,7 +1144,15 @@ void ApplicationContext::addLedArguments (argparse::ArgumentParser& program) {
     ledGroup.add_argument ("--leds-server")
 	.help ("Address of the OpenRGB server, host or host:port (default 127.0.0.1:6742). Implies --leds")
 	.action ([this] (const std::string& value) -> void {
-	    const auto colon = value.rfind (':');
+	    const auto unbracketed = [] (const std::string& host) {
+		return host.size () > 2 && host.starts_with ('[') && host.ends_with (']')
+		    ? host.substr (1, host.size () - 2)
+		    : host;
+	    };
+	    // "::1" has colons of its own, with a port an IPv6 address is written "[::1]:6742"
+	    const bool plainAddress
+		= value.starts_with ('[') ? value.ends_with (']') : std::ranges::count (value, ':') > 1;
+	    const auto colon = plainAddress ? std::string::npos : value.rfind (':');
 
 	    if (value.empty ()) {
 		sLog.exception ("Invalid --leds-server value: ", value);
@@ -1116,7 +1161,7 @@ void ApplicationContext::addLedArguments (argparse::ArgumentParser& program) {
 	    this->settings.leds.enabled = true;
 
 	    if (colon == std::string::npos) {
-		this->settings.leds.host = value;
+		this->settings.leds.host = unbracketed (value);
 		return;
 	    }
 
@@ -1132,7 +1177,7 @@ void ApplicationContext::addLedArguments (argparse::ArgumentParser& program) {
 		sLog.exception ("Invalid --leds-server value: ", value);
 	    }
 
-	    this->settings.leds.host = value.substr (0, colon);
+	    this->settings.leds.host = unbracketed (value.substr (0, colon));
 	    this->settings.leds.port = static_cast<uint16_t> (port);
 	});
 
@@ -1184,6 +1229,16 @@ void ApplicationContext::addLedArguments (argparse::ArgumentParser& program) {
 	.action ([this] (const std::string& value) -> void {
 	    this->settings.leds.sourceMonitor = value == "auto" ? "" : value;
 	});
+
+    ledGroup.add_argument ("--leds-skip-device")
+	.help ("Leaves the OpenRGB device of this name alone, it keeps its own lighting. Can be given several times")
+	.append ()
+	.action ([this] (const std::string& value) -> void { this->settings.leds.skipDevices.push_back (value); });
+
+    ledGroup.add_argument ("--leds-off-device")
+	.help ("Turns the leds of the OpenRGB device of this name off. Can be given several times")
+	.append ()
+	.action ([this] (const std::string& value) -> void { this->settings.leds.offDevices.push_back (value); });
 }
 
 void ApplicationContext::addScreenshotArguments (argparse::ArgumentParser& program) {
@@ -1440,6 +1495,24 @@ void ApplicationContext::addQualityArguments (argparse::ArgumentParser& configur
 	.choices ("disabled", "low", "medium", "high", "ultra")
 	.action ([this, qualityLevel] (const std::string& value) -> void {
 	    this->settings.general.shadowQuality = qualityLevel (value);
+	});
+
+    configurationGroup.add_argument ("--pcss")
+	.help (
+	    "Wallpaper Engine 2.9's soft shadows (PCSS): shadow edges widen with the distance to what casts them, "
+	    "with --shadows high or ultra and Wallpaper Engine 2.9's assets"
+	)
+	.flag ()
+	.store_into (this->settings.general.pcss);
+
+    configurationGroup.add_argument ("--ssao")
+	.help (
+	    "Wallpaper Engine 2.9's ambient occlusion: disabled (default), low, medium, high or ultra. Darkens the "
+	    "ambient light of 3D models in creases, from medium up and with Wallpaper Engine 2.9's assets"
+	)
+	.choices ("disabled", "low", "medium", "high", "ultra")
+	.action ([this, qualityLevel] (const std::string& value) -> void {
+	    this->settings.general.ssaoQuality = qualityLevel (value);
 	});
 
     configurationGroup.add_argument ("--msaa")

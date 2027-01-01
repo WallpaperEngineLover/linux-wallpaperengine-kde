@@ -6,6 +6,17 @@
 #include "WallpaperEngine/Logging/Log.h"
 
 namespace WallpaperEngine::Render::Helpers {
+// one triangle over the whole target, drawn without buffers
+inline constexpr const char* kScreenVertex = R"(#version 330
+out vec2 v_TexCoord;
+
+void main () {
+    vec2 corner = vec2 ((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    v_TexCoord = corner;
+    gl_Position = vec4 (corner * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
 inline GLuint compileLogged (const GLenum type, const char* source, const std::string_view name) {
     const GLuint shader = glCreateShader (type);
     glShaderSource (shader, 1, &source, nullptr);

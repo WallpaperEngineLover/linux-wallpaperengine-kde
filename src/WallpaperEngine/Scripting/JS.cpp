@@ -175,6 +175,15 @@ v8::FunctionCallback guard (v8::FunctionCallback callback) {
     return guards[used++];
 }
 
+bool rejectInEditorDraw (const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name) {
+    if (ScriptEngine::from (info.GetIsolate ()).editorDrawing () == nullptr) {
+	return false;
+    }
+
+    throwSyntaxError (info.GetIsolate (), std::string (name) + " cannot be called from editorDraw.");
+    return true;
+}
+
 bool rejectInModuleBody (
     const v8::FunctionCallbackInfo<v8::Value>& info, std::string_view name, std::string_view verb
 ) {

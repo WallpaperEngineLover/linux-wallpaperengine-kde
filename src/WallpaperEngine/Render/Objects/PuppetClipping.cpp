@@ -54,8 +54,8 @@ bool contains (const std::vector<uint32_t>& list, uint32_t value) {
     return std::find (list.begin (), list.end (), value) != list.end ();
 }
 
-// WE after the records: a record whose sources are all targets of another one is nested in it, a loop
-// in that chain drops the link
+// WE's step after reading the records: a record whose sources are all targets of another one is nested in it, a loop in
+// that chain drops the link
 void linkParents (std::vector<PuppetClipping::Record>& records) {
     if (records.size () <= 1) {
 	return;
@@ -342,7 +342,12 @@ private:
 	PuppetClipping::Draw draw { .offset = static_cast<uint32_t> (clipping.indices.size ()), .count = 0 };
 
 	for (const auto part : list) {
-	    const auto& range = clipping.parts[clipping.order[part]];
+	    const auto index = clipping.order[part];
+	    if (index < clipping.hidden.size () && clipping.hidden[index]) {
+		continue;
+	    }
+
+	    const auto& range = clipping.parts[index];
 	    clipping.indices.insert (
 		clipping.indices.end (), this->m_meshIndices.begin () + range.firstIndex,
 		this->m_meshIndices.begin () + range.firstIndex + range.indexCount

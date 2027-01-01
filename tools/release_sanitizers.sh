@@ -5,7 +5,8 @@
 #
 # usage: tools/release_sanitizers.sh [out dir]      (default build/release-sanitizers)
 # LWE_WORKSHOP_DIR / LWE_ASSETS_DIR point at the library, LWE_RA_ITEMS=scenario=item,... replaces scenario items the library lacks
-# (see runtime_analysis.py). Exit status is the number of failed steps.
+# (see runtime_analysis.py). Exit status is the number of failed steps, a run with sanitizer reports or a scenario that was skipped or
+# ended badly counts as one.
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=${1:-$root/build/release-sanitizers}
@@ -49,8 +50,13 @@ TSAN_OPTIONS="suppressions=$supp/tsan.supp:allocator_may_return_null=1:second_de
 step tsan-run nice -n 19 python3 tools/runtime_analysis.py run tsan -o "$out/tsan-run"
 step tsan-swap nice -n 19 python3 tools/runtime_analysis.py swap tsan -o "$out/tsan-swap"
 
-echo "sanitizer reports: asan run $(reports "$out/asan-run" asan), asan swap $(reports "$out/asan-swap" asan)," \
-    "tsan run $(reports "$out/tsan-run" tsan), tsan swap $(reports "$out/tsan-swap" tsan)"
-grep -h -E "SKIP|exit=[1-9]" "$out"/*-run/summary.txt "$out"/*-swap/summary.txt 2> /dev/null
+for run in asan-run asan-swap tsan-run tsan-swap; do
+    count=$(reports "$out/$run" "${run%-*}")
+    echo "sanitizer reports of $run: $count"
+    bad=$(grep -E "SKIP|exit=-?[1-9]|failed-swaps=[1-9]|WATCHDOG|ENDED-EARLY" "$out/$run/summary.txt" 2> /dev/null)
+    [ -s "$out/$run/summary.txt" ] || bad="$run wrote no summary"
+    [ -z "$bad" ] || echo "$bad"
+    [ "$count" = 0 ] && [ -z "$bad" ] || failed=$((failed + 1))
+done
 echo "release sanitizers: $failed failed steps"
 exit $failed

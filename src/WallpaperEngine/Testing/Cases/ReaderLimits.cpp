@@ -135,6 +135,22 @@ TEST_CASE ("A texture that claims more mipmap data than the file holds is refuse
     CHECK_THROWS_AS (TextureParser::parse (reader), std::runtime_error);
 }
 
+TEST_CASE ("A packed mipmap shorter than it says is filled up with zeros") {
+    Bytes bytes;
+
+    bytes.tag ("TEXV0005").tag ("TEXI0001");
+    bytes.u32 (0).u32 (0).u32 (4).u32 (4).u32 (4).u32 (4).u32 (0);
+    // an LZ4 block of four letters
+    bytes.tag ("TEXB0002").u32 (1).u32 (1).u32 (4).u32 (4).u32 (1).u32 (64).u32 (5).text ("@abcd");
+
+    auto reader = bytes.reader ();
+    const auto texture = TextureParser::parse (reader);
+    const auto& mipmap = *texture->images.at (0).front ();
+
+    REQUIRE (mipmap.uncompressedSize == 64);
+    CHECK (std::string (mipmap.uncompressedData.get (), 64) == "abcd" + std::string (60, '\0'));
+}
+
 TEST_CASE ("A texture without any mipmap is refused") {
     auto bytes = textureStart ();
 
@@ -217,6 +233,21 @@ TEST_CASE ("Render scale 2 loads a texture one level down and halves its sprite 
     CHECK_THAT (frame.width2, Catch::Matchers::WithinULP (4.0f, 0));
     CHECK_THAT (frame.height2, Catch::Matchers::WithinULP (5.0f, 0));
     CHECK_THAT (frame.height1, Catch::Matchers::WithinULP (6.0f, 0));
+}
+
+TEST_CASE ("A version 1 sprite frame packed on its side keeps its negative extent") {
+    Bytes bytes;
+
+    bytes.tag ("TEXV0005").tag ("TEXS0001").u32 (1);
+    bytes.u32 (0).f32 (0.125f).u32 (512).u32 (0).u32 (0).u32 (static_cast<uint32_t> (-320)).u32 (180).u32 (0);
+
+    auto reader = bytes.reader ();
+    const auto texture = TextureParser::parse (reader);
+
+    REQUIRE (texture->frames.size () == 1);
+    CHECK_THAT (texture->frames.front ()->x, Catch::Matchers::WithinULP (512.0f, 0));
+    CHECK_THAT (texture->frames.front ()->width2, Catch::Matchers::WithinULP (-320.0f, 0));
+    CHECK_THAT (texture->frames.front ()->height2, Catch::Matchers::WithinULP (180.0f, 0));
 }
 
 TEST_CASE ("Render scale 2 keeps a texture with one level as it is") {

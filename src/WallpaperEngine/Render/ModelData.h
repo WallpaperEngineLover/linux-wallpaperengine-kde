@@ -10,14 +10,14 @@
 
 #include <glm/vec3.hpp>
 
-// script geometry (thisScene.createModelData, 2.8.42 engine slots 10-12:),
-// shapes become .mdl-like meshes drawn by model layers with the token
+// script geometry (thisScene.createModelData, WE 2.8.42), shapes become .mdl-like meshes drawn by model layers with the
+// token
 namespace WallpaperEngine::Render::ModelData {
-/** Vertex format bits a script can use */
 constexpr uint32_t FORMAT_POSITION = 0x1;
 constexpr uint32_t FORMAT_NORMAL = 0x2;
 constexpr uint32_t FORMAT_TANGENT_SIGNED = 0x4;
 constexpr uint32_t FORMAT_UV = 0x8;
+constexpr uint32_t FORMAT_UV_VEC4 = 0x20;
 constexpr uint32_t FORMAT_COLOR = 0x8000;
 
 enum class Error : int {
@@ -35,6 +35,8 @@ enum class Error : int {
     CannotDeleteShapes = 11,
     CannotChangeMaterial = 12,
     CannotChangeVertexFormat = 13,
+    VertexFormatRequired = 14,
+    TooManyShapes = 15,
 };
 
 [[nodiscard]] const char* errorMessage (Error error);
@@ -64,6 +66,10 @@ struct Config {
     std::vector<ShapeConfig> shapes;
     std::optional<glm::vec3> boundsMin;
     std::optional<glm::vec3> boundsMax;
+    /** WE 2.9, createModelData only: the model keeps its triangles (model +896), which makes it a particle
+     * `collisionmodelstatic` target; without it a script model is none (WE builds that store lazily only for models
+     * that are no model data) */
+    bool retainTriangleData = false;
 };
 
 /** A mesh with its GPU buffer record: the 200 byte mesh and the 32 byte buffer entry of WE's model
@@ -96,6 +102,9 @@ struct Model {
     glm::vec3 boundsMax = glm::vec3 (0.0f);
     /** bumped when replaceData changes meshes, the layers using it rebuild (the listeners WE calls) */
     uint64_t structure = 0;
+    bool retainTriangles = false;
+    /** bumped by every applyData / replaceData: the retained triangles follow the buffers */
+    uint64_t contents = 0;
 };
 
 using MaterialCheck = std::function<Error (const std::string& material, uint32_t format)>;
@@ -106,7 +115,6 @@ public:
     uint32_t create (const Config& config, const MaterialCheck& check, Error& error);
     /** applyData (replace false) or replaceData */
     void apply (uint32_t token, const Config& config, bool replace, const MaterialCheck& check, Error& error);
-    /** drops one reference */
     void release (uint32_t token);
     /** A layer takes a reference, nullptr for an unknown token */
     std::shared_ptr<Model> acquire (int token);

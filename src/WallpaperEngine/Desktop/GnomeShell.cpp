@@ -5,7 +5,6 @@
 
 #include <cstring>
 #include <optional>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -16,7 +15,7 @@ bool WallpaperEngine::Desktop::isGnomeSession () { return desktopListHas ("GNOME
 bool WallpaperEngine::Desktop::isCosmicSession () { return desktopListHas ("COSMIC"); }
 
 namespace {
-constexpr int HELPER_TIMEOUT_MS = 6000;
+constexpr std::chrono::milliseconds HELPER_TIMEOUT (6000);
 
 bool readVariant (DBusMessageIter* iter, int type, void* value) {
     if (dbus_message_iter_get_arg_type (iter) != DBUS_TYPE_VARIANT) {
@@ -145,12 +144,7 @@ int GnomeShell::openWaylandSocket () {
 	this->m_reason = "the GNOME Shell extension could not start the helper: " + error;
     } else {
 	dbus_message_unref (reply);
-	pollfd waiting = { .fd = listener, .events = POLLIN, .revents = 0 };
-
-	if (poll (&waiting, 1, HELPER_TIMEOUT_MS) == 1) {
-	    this->m_helperConnection = accept4 (listener, nullptr, nullptr, SOCK_CLOEXEC);
-	}
-
+	this->m_helperConnection = acceptWithin (listener, HELPER_TIMEOUT);
 	fd = this->m_helperConnection >= 0 ? receiveDescriptor (this->m_helperConnection) : -1;
 
 	if (fd < 0) {

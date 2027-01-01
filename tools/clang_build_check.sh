@@ -20,7 +20,7 @@ CI_ROOTFS=$ROOTFS_DIR/ubuntu-24.04-ci
 export PROOT=${PROOT:-$(command -v proot || echo "$HOME/.local/share/arch-proot/proot")}
 
 if [ "${1:-}" = --setup ]; then
-    [ -d "$ROOTFS_DIR/ubuntu-24.04" ] || { echo "no $ROOTFS_DIR/ubuntu-24.04, tools/distro_rootfs.sh fetch ubuntu:24.04 it first"; exit 1; }
+    { [ -d "$ROOTFS_DIR/ubuntu-24.04" ] && [ ! -e "$ROOTFS_DIR/ubuntu-24.04/.fetching" ]; } || { echo "no $ROOTFS_DIR/ubuntu-24.04, tools/distro_rootfs.sh fetch ubuntu:24.04 it first"; exit 1; }
     [ -d "$CI_ROOTFS" ] || cp -a "$ROOTFS_DIR/ubuntu-24.04" "$CI_ROOTFS"
     packages=$(awk '/^  clang-build:/ { in_job = 1 } in_job && /apt-get -y install/ { sub(/.*apt-get -y install /, ""); print; exit }' \
         "$ROOT/.github/workflows/cmake.yml")

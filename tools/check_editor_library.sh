@@ -61,4 +61,4 @@ for id in $ids; do
 done
 
 echo "wallpaper pipeline: $same of $checked identical"
-[ "$same" -eq "$checked" ]
+[ "$checked" -gt 0 ] && [ "$same" -eq "$checked" ]

@@ -1,9 +1,11 @@
 #!/bin/bash
 # runs the engine on a scene with the dma-buf export and writes one received picture: tools/dmabuf/run_probe.sh <out.ppm> <engine dir> <assets dir> <scene dir> [size WxH]
 set -e
-out=$1; engine=$(cd "$2" && pwd); assets=$3; scene=$4; size=${5:-1280x720}
+out=$(realpath -m "$1"); engine=$(cd "$2" && pwd); assets=$(realpath "$3"); scene=$(realpath "$4"); size=${5:-1280x720}
 here=$(cd "$(dirname "$0")" && pwd)
-[ -x "$here/dmabuf_probe" ] || "$here/build.sh" > /dev/null
+"$here/build.sh" > /dev/null
+. "$here/../lib/env.sh"
+preload_library /tmp/dbus_noop_shim.so "$here/../dbus_noop_shim.c"
 ulimit -c 0
 run=$(mktemp -d /tmp/lwe-probe.XXXXXX); chmod 700 "$run"
 bus=$(dbus-daemon --session --fork --print-pid --address=unix:path=$run/bus)

@@ -21,83 +21,111 @@ glm::mat3 yawFrame (const glm::mat3& rotation) {
 	glm::vec3 (0.0f, 1.0f, 0.0f), forward
     };
 }
-}
 
-PuppetRootMotionStep WallpaperEngine::Render::Objects::stepPuppetRootMotion (
-    const uint32_t flags, const PuppetRootMotionFrames& frames, const glm::mat4& current, const glm::mat4& start,
-    const float time, const float weight, const float rest, const glm::mat3& world, PuppetRootMotionState& state,
-    glm::vec3& rootPosition, glm::quat& rootOrientation
+PuppetRootMotionSum between (
+    const uint32_t flags, const PuppetRootMotionFrames& frames, const glm::mat4& from, const glm::mat4& to,
+    const float weight
 ) {
-    PuppetRootMotionStep step;
-    const glm::vec3 translation (current[3]);
-    const glm::vec3 firstTranslation (frames.first[3]);
-
-    // the root's turn since the first frame, and what undoes it. WE multiplies the first frame by its own inverse here
-    // (r8 still holds it from the call before), which leaves about the identity
-    const glm::mat3 currentYaw = yawFrame (glm::mat3 (current) * frames.inverseFirst);
-    const glm::mat3 firstYaw = yawFrame (glm::mat3 (frames.first) * frames.inverseFirst);
-    const glm::mat3 correction = firstYaw * glm::inverse (currentYaw);
-
-    // the blended root bone goes back to the first frame on the moving axes
-    if ((flags & 0x800) != 0) {
-	rootPosition.x += (firstTranslation.x - translation.x) * weight;
+    if (weight == 0.0f) {
+	return {};
     }
 
-    if ((flags & 0x1000) != 0) {
-	rootPosition.y += (firstTranslation.y - translation.y) * weight;
-    }
-
-    if ((flags & 0x2000) != 0) {
-	rootPosition.z += (firstTranslation.z - translation.z) * weight;
-    }
-
-    if ((flags & 0x8000) != 0) {
-	rootOrientation = glm::quat_cast (correction) * rootOrientation;
-    }
-
-    if ((flags & 0xA800) == 0x8000) {
-	rootPosition = correction * rootPosition;
-    }
-
-    if (!state.started) {
-	state.previous = start;
-    }
-
-    // the clock went past the end since the last frame: count the way from the last frame back to the first one in
-    glm::mat3 previous (state.previous);
-    glm::vec3 wrap (0.0f);
-
-    if (state.time > time) {
-	wrap = glm::vec3 (frames.last[3]) - firstTranslation;
-	previous = previous * (glm::inverse (glm::mat3 (frames.last)) * glm::mat3 (frames.first));
-    }
-
-    const glm::mat3 previousYaw = yawFrame (previous * frames.inverseFirst);
+    PuppetRootMotionSum way { .flags = flags };
+    const glm::mat3 fromYaw = yawFrame (glm::mat3 (from) * frames.inverseFirst);
+    const glm::mat3 toYaw = yawFrame (glm::mat3 (to) * frames.inverseFirst);
 
     if ((flags & 0x3800) != 0) {
-	const glm::vec3 delta = wrap + (translation - glm::vec3 (state.previous[3]))
-	    + (currentYaw * -firstTranslation - previousYaw * -firstTranslation);
-	const glm::vec3 moved = correction * delta;
-	const glm::vec3 offset (
-	    (flags & 0x800) != 0 ? moved.x : 0.0f, (flags & 0x1000) != 0 ? moved.y : 0.0f,
-	    (flags & 0x2000) != 0 ? moved.z : 0.0f
-	);
+	const glm::vec3 back = -glm::vec3 (frames.first[3]);
+	const glm::vec3 delta = glm::vec3 (to[3]) - glm::vec3 (from[3]) + (toYaw * back - fromYaw * back);
+	const glm::vec3 moved = glm::transpose (toYaw) * delta;
 
-	step.moves = true;
-	step.offset = world * offset * rest * weight;
+	way.offset = glm::vec3 (
+			 (flags & 0x800) != 0 ? moved.x : 0.0f, (flags & 0x1000) != 0 ? moved.y : 0.0f,
+			 (flags & 0x2000) != 0 ? moved.z : 0.0f
+		     )
+	    * weight;
     }
 
-    // the turn between last frame's root and this one's, as the y angle of glm::extractEulerAngleZYX
     if ((flags & 0x8000) != 0) {
-	const glm::mat3 turn = glm::inverse (previousYaw) * currentYaw;
+	const glm::vec3& a = fromYaw[2];
+	const glm::vec3& b = toYaw[2];
 
-	step.turns = true;
-	step.yaw
-	    = std::atan2 (-turn[0][2], std::sqrt (turn[1][2] * turn[1][2] + turn[2][2] * turn[2][2])) * rest * weight;
+	way.yaw = std::atan2 (b.x * a.z - b.z * a.x, a.x * b.x + b.z * a.z) * weight;
     }
 
-    state.previous = current;
-    return step;
+    return way;
+}
+}
+
+void PuppetRootMotionSum::add (const PuppetRootMotionSum& other, const float weight) {
+    this->flags |= other.flags;
+    this->offset += other.offset * weight;
+    this->yaw += other.yaw * weight;
+}
+
+PuppetRootMotionSum WallpaperEngine::Render::Objects::measurePuppetRootMotion (
+    const uint32_t flags, const PuppetRootMotionFrames& frames, const glm::mat4& from, const glm::mat4& to,
+    const float laps, const float weight
+) {
+    if (laps == 0.0f) {
+	return between (flags, frames, from, to, weight);
+    }
+
+    const glm::mat4& start = laps < 0.0f ? frames.last : frames.first;
+    const glm::mat4& end = laps < 0.0f ? frames.first : frames.last;
+    PuppetRootMotionSum way = between (flags, frames, from, end, weight);
+
+    way.add (between (flags, frames, start, to, weight));
+
+    if (const float whole = std::fabs (laps); whole > 1.0f) {
+	way.add (between (flags, frames, start, end, (whole - 1.0f) * weight));
+    }
+
+    return way;
+}
+
+PuppetRootPull WallpaperEngine::Render::Objects::pullPuppetRoot (
+    const uint32_t flags, const PuppetRootMotionFrames& frames, const glm::mat4& current, const float weight
+) {
+    const glm::vec3 offset = (glm::vec3 (frames.first[3]) - glm::vec3 (current[3])) * weight;
+    PuppetRootPull pull { .flags = flags,
+			  .offset = { (flags & 0x800) != 0 ? offset.x : 0.0f, (flags & 0x1000) != 0 ? offset.y : 0.0f,
+				      (flags & 0x2000) != 0 ? offset.z : 0.0f },
+			  .turn = glm::transpose (yawFrame (glm::mat3 (current) * frames.inverseFirst)) };
+
+    if (weight != 1.0f) {
+	const glm::quat turn = glm::quat_cast (pull.turn);
+	const float share = turn.w < 0.0f ? -weight : weight;
+	const glm::quat part (turn.w * share + (1.0f - weight), turn.x * share, turn.y * share, turn.z * share);
+
+	pull.turn = glm::length (part) > 0.0f ? glm::mat3_cast (glm::normalize (part)) : glm::mat3 (1.0f);
+    }
+
+    return pull;
+}
+
+void PuppetRootPull::apply (
+    const glm::mat4& parent, const float parentScale, glm::vec3& position, glm::quat& orientation
+) const {
+    if (parentScale == 0.0f) {
+	return;
+    }
+
+    const glm::mat3 axes (parent);
+    const glm::mat3 inverse = glm::transpose (axes);
+    const glm::vec3 place (parent[3]);
+
+    // a root that turns without moving on the ground is turned about the model's origin
+    if ((this->flags & 0xA800) == 0x8000) {
+	const glm::vec3 model = this->turn * (axes * position * parentScale + place + this->offset);
+	position = inverse * (model - place) / parentScale;
+    } else {
+	position += inverse * this->offset / parentScale;
+    }
+
+    if ((this->flags & 0x8000) != 0) {
+	orientation = glm::quat_cast (inverse * this->turn * axes) * orientation;
+    }
 }
 
 glm::vec3 WallpaperEngine::Render::Objects::turnPuppetRootMotion (const glm::vec3& angles, const float yaw) {

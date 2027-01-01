@@ -27,6 +27,8 @@ public:
     CSound (Wallpapers::CScene& scene, const Sound& sound);
     ~CSound () override;
 
+    // a script's volume write reaches the voices at once in WE 2.9, a position change waits for the next update
+    void refreshVolume ();
     /** Timers, volume changes and the spatial position, every frame for visible and hidden sounds */
     void update (float dt);
 
@@ -57,6 +59,7 @@ private:
 	int streamId = -1;
 	const Audio::Hrtf::Store* hrtf = nullptr;
 	SourceParams source {};
+	glm::vec3 gains {};
     };
 
     struct Voice {
@@ -65,6 +68,9 @@ private:
 	int streamId = -1;
 	float duration = 0.0f;
 	bool mono = false;
+	int channels = 0;
+	/** two channels labelled side left / right (SFML's mp3 reader) */
+	bool sideStereo = false;
 	VoiceState state = VoiceState::Stopped;
 	mutable AppliedOutput applied;
     };
@@ -84,7 +90,7 @@ private:
     /** Where WE puts the sound in OpenAL's listener space */
     [[nodiscard]] glm::vec3 spatialPosition () const;
     [[nodiscard]] SourceParams sourceParams (const Voice& voice) const;
-    [[nodiscard]] glm::vec2 outputGains (const Voice& voice) const;
+    [[nodiscard]] glm::vec3 outputGains (const Voice& voice) const;
     [[nodiscard]] Audio::Drivers::StreamHrtf hrtfOutput (const Voice& voice, const Audio::Hrtf::Store& hrtf) const;
     void applyOutput (const Voice& voice) const;
     void applyOutput () const;

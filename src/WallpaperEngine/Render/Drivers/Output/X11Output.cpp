@@ -48,6 +48,8 @@ X11Output::X11Output (ApplicationContext& context, VideoDriver& driver) :
     XSetIOErrorHandler (CustomXIOErrorHandler);
 
     this->loadScreenInfo ();
+    // only at the start is a missing screen a wrong name, later it can be asleep or in the middle of a change
+    this->validateOutputs ();
 }
 
 X11Output::~X11Output () { this->free (); }
@@ -55,6 +57,10 @@ X11Output::~X11Output () { this->free (); }
 void X11Output::reset () {
     this->free ();
     this->loadScreenInfo ();
+
+    if (this->m_screens.empty ()) {
+	sLog.out ("None of the requested screens is connected now, waiting for one");
+    }
 }
 
 void X11Output::free () {
@@ -117,6 +123,11 @@ uint32_t X11Output::getImageBufferSize () const { return this->m_imageSize; }
 void X11Output::loadScreenInfo () {
     this->m_resetPending = false;
     this->m_display = XOpenDisplay (nullptr);
+
+    if (this->m_display == nullptr) {
+	sLog.exception ("Cannot open the X display to draw the wallpaper on");
+    }
+
 #ifdef HAVE_XSETIOERROREXITHANDLER
     XSetIOErrorExitHandler (this->m_display, CustomXIOErrorExitHandler, this);
 #endif
@@ -124,44 +135,89 @@ void X11Output::loadScreenInfo () {
     int xrandr_result, xrandr_error;
 
     if (!XRRQueryExtension (this->m_display, &xrandr_result, &xrandr_error)) {
-	sLog.error ("XRandr is not present, cannot detect specified screens, running in window mode");
-	return;
+	sLog.exception ("XRandr is not present, cannot detect the requested screens");
     }
 
+    this->m_screenChangeEvent = watchScreenChanges (this->m_display, xrandr_result);
+    this->m_layoutCheckAt.reset ();
     this->m_root = DefaultRootWindow (this->m_display);
     this->m_fullWidth = DisplayWidth (this->m_display, DefaultScreen (this->m_display));
     this->m_fullHeight = DisplayHeight (this->m_display, DefaultScreen (this->m_display));
     XRRScreenResources* screenResources = XRRGetScreenResources (this->m_display, DefaultRootWindow (this->m_display));
 
     if (screenResources == nullptr) {
-	sLog.error ("Cannot detect screen sizes using xrandr, running in window mode");
-	return;
+	sLog.exception ("Cannot detect screen sizes using xrandr");
     }
 
     discoverOutputs (screenResources);
     XRRFreeScreenResources (screenResources);
-    validateOutputs ();
     initX11Background ();
 }
 
-void X11Output::discoverOutputs (XRRScreenResources* screenResources) {
+std::map<std::string, glm::ivec4> X11Output::requestedOutputs (XRRScreenResources* screenResources) const {
+    std::map<std::string, glm::ivec4> outputs;
+
     forEachConnectedOutput (
-	this->m_display, screenResources, [this] (const XRROutputInfo& info, const XRRCrtcInfo& crtc) {
-	    if (!this->m_context.isScreenRequested (info.name)) {
-		return;
+	this->m_display, screenResources, [this, &outputs] (const XRROutputInfo& info, const XRRCrtcInfo& crtc) {
+	    if (this->m_context.isScreenRequested (info.name)) {
+		outputs.insert_or_assign (info.name, glm::ivec4 (crtc.x, crtc.y, crtc.width, crtc.height));
 	    }
-
-	    sLog.out (
-		"Found requested screen: ", info.name, " -> ", crtc.x, "x", crtc.y, ":", crtc.width, "x", crtc.height
-	    );
-
-	    auto* vp = new GLFWOutputViewport { { crtc.x, crtc.y, crtc.width, crtc.height }, info.name };
-	    vp->globalPosition = { crtc.x, crtc.y };
-	    vp->logicalSize = { crtc.width, crtc.height };
-	    this->m_screens.push_back (vp);
-	    this->m_viewports[info.name] = vp;
 	}
     );
+
+    return outputs;
+}
+
+void X11Output::discoverOutputs (XRRScreenResources* screenResources) {
+    for (const auto& [name, area] : this->requestedOutputs (screenResources)) {
+	sLog.out ("Found requested screen: ", name, " -> ", area.x, "x", area.y, ":", area.z, "x", area.w);
+
+	auto* vp = new GLFWOutputViewport { area, name };
+	vp->globalPosition = { area.x, area.y };
+	vp->logicalSize = { area.z, area.w };
+	this->m_screens.push_back (vp);
+	this->m_viewports[name] = vp;
+    }
+}
+
+// one change of the layout is a burst of events, it is looked at once they stopped
+void X11Output::expectLayoutChange () const {
+    this->m_layoutCheckAt = std::chrono::steady_clock::now () + std::chrono::milliseconds (500);
+}
+
+// a monitor plugged in or out, moved or in another mode: everything here is made for the layout at the start
+bool X11Output::layoutChanged () const {
+    if (takeScreenChanges (this->m_display, this->m_screenChangeEvent)) {
+	this->expectLayoutChange ();
+    }
+
+    if (!this->m_layoutCheckAt.has_value () || std::chrono::steady_clock::now () < *this->m_layoutCheckAt) {
+	return false;
+    }
+
+    this->m_layoutCheckAt.reset ();
+
+    XRRScreenResources* screenResources = XRRGetScreenResourcesCurrent (this->m_display, this->m_root);
+
+    if (screenResources == nullptr) {
+	return false;
+    }
+
+    const auto outputs = this->requestedOutputs (screenResources);
+    XRRFreeScreenResources (screenResources);
+
+    if (outputs.empty ()) {
+	sLog.out ("None of the requested screens is connected now, waiting for one");
+	return false;
+    }
+
+    const int screen = DefaultScreen (this->m_display);
+
+    return DisplayWidth (this->m_display, screen) != this->m_fullWidth
+	|| DisplayHeight (this->m_display, screen) != this->m_fullHeight
+	|| !std::ranges::equal (outputs, this->m_viewports, [] (const auto& output, const auto& known) {
+	       return output.first == known.first && output.second == known.second->viewport;
+	   });
 }
 
 void X11Output::validateOutputs () const {
@@ -232,8 +288,25 @@ void X11Output::initX11Background () {
 
 void X11Output::requestReset () const { this->m_resetPending = true; }
 
+bool X11Output::changePending () const {
+    if (!this->m_resetPending && this->layoutChanged ()) {
+	sLog.out ("The screens changed, setting them up again");
+	this->m_resetPending = true;
+    }
+
+    return this->m_resetPending;
+}
+
+// the events of every window that moves would pile up for the length of the pause, and a file manager that starts again
+// meanwhile puts its desktop over ours
+void X11Output::dispatchWhilePaused () const {
+    if (!this->m_resetPending && this->m_background == nullptr) {
+	this->updateDesktopWindow ();
+    }
+}
+
 void X11Output::updateRender () const {
-    if (this->m_resetPending) {
+    if (this->changePending ()) {
 	const_cast<X11Output*> (this)->reset ();
 	return;
     }
@@ -465,6 +538,13 @@ void X11Output::updateDesktopWindow () const {
     while (XPending (this->m_display)) {
 	XEvent event;
 	XNextEvent (this->m_display, &event);
+
+	if (event.type == this->m_screenChangeEvent) {
+	    XRRUpdateConfiguration (&event);
+	    this->expectLayoutChange ();
+	    continue;
+	}
+
 #ifdef HAVE_X11_DESKTOP_ICONS
 	if (this->m_icons != nullptr && this->m_icons->handleEvent (event)) {
 	    continue;

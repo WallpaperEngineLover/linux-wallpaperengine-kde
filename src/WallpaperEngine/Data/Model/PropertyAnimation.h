@@ -41,5 +41,11 @@ struct PropertyAnimation {
     std::vector<AnimationEvent> events;
     std::vector<std::string> children;
     std::optional<std::string> parent;
+    /** WE 2.9 "scope": "global": the timeline is the scene's global animation of this id, own options are ignored */
+    std::optional<int> globalAnimation;
+    /** "rate" (WE 2.9, a global animation's too): a number that is not finite counts as 1 */
+    float rate = 1.0f;
+    /** WE 2.9 "mode": "timeofday": the timeline spans the day, scripts cannot play, pause or move it */
+    bool timeOfDay = false;
 };
 }

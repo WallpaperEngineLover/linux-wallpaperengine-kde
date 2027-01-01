@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'regression'))
 import regress  # noqa: E402
 
-REFS = os.environ.get('REFS', os.path.expanduser('~/.local/share/we_live/refs'))
+REFS = os.environ.get('REFS', os.environ.get('WE_LIVE_DIR', os.path.expanduser('~/.local/share/we_live')) + '/refs')
 WORKSHOP = Path(os.environ.get('LWE_WORKSHOP_DIR', '/workspace/SteamLibrary/steamapps/workshop/content/431960'))
 ASSETS = Path(os.environ.get('LWE_ASSETS_DIR', '/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets'))
 
@@ -99,7 +99,7 @@ def main():
     parser.add_argument('--binary', type = Path, default = HERE.parent.parent / 'build/output/linux-wallpaperengine')
     parser.add_argument('--frames', type = lambda s: [int(x) for x in s.split(',')],
                         default = list(range(15, 601, 15)), help = 'comma separated frame counts (default 15..600 step 15)')
-    parser.add_argument('--jobs', type = int, default = 8)
+    parser.add_argument('--jobs', type = int, default = 3)
     parser.add_argument('--msaa', default = 'x2', help = "anti-aliasing of the render, the rig's WE config has x2 (alpha to coverage sprites go black without it)")
     parser.add_argument('--swap-rb-video', action = 'store_true',
                         help = 'also try the WE frames of video texture items with red and blue exchanged (Wine draws some that way)')

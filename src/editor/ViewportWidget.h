@@ -8,6 +8,7 @@
 #include <QColor>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QPixmap>
 #include <QPointF>
 #include <QRectF>
 #include <QSize>
@@ -91,6 +92,26 @@ public:
     void panByHeldKeys (double seconds = 1.0 / 60.0);
 
     void setFlyMode (bool on) { m_fly = on; }
+    [[nodiscard]] double flySpeed () const { return m_flySpeed; }
+    void resetFlySpeed () { m_flySpeed = 1.0; }
+    // whether the press that was just reported took hold of something: if not, dragging looks around in a 3D scene
+    void setGrabbed (bool on) { m_grabbed = on; }
+
+    // the gizmo of a layer in a 3D scene as it appears in the picture (scene coordinates)
+    enum class SpacePart { Move, Turn, Scale };
+    struct SpaceGizmo {
+	struct Part {
+	    SpacePart kind = SpacePart::Move;
+	    int axis {};
+	    QPolygonF line;
+	};
+	std::vector<std::pair<QPointF, QPointF>> box;
+	std::vector<Part> parts;
+    };
+    void setSpaceGizmo (std::optional<SpaceGizmo> gizmo);
+    [[nodiscard]] const std::optional<SpaceGizmo>& shownSpaceGizmo () const { return m_space; }
+    // the part of it under a place of the widget, -1 without one
+    [[nodiscard]] int spacePartAt (QPointF widgetPoint) const;
     // how far the 2D view keys moved the view, in scene units with y up: where the original puts a new light or camera
     [[nodiscard]] QPointF eye () const { return m_eye; }
 
@@ -114,9 +135,23 @@ public:
 	bool coloured = false;
 	QRectF box;
 	double angle = 0.0;
+	// a layer with a negative scale shows its picture mirrored
+	bool flippedX = false;
+	bool flippedY = false;
 	int opacity = 60;
 	bool showMask = true;
     };
+    // a path object's curve over the picture (scene coordinates); `handles` are lines from a point to its handles
+    struct PathView {
+	std::vector<QPointF> curve;
+	std::vector<QPointF> points;
+	std::vector<std::pair<QPointF, QPointF>> handles;
+	int selected = -1;
+	bool editing = false;
+    };
+    void setPathViews (std::vector<PathView> views);
+    [[nodiscard]] const std::vector<PathView>& pathViews () const { return m_paths; }
+
     void setPaintView (const std::optional<PaintView>& view);
     [[nodiscard]] bool painting () const { return m_paint.has_value (); }
     void setPaintBrushSource (std::function<double ()> maskPixels) { m_paintBrushOf = std::move (maskPixels); }
@@ -128,6 +163,13 @@ public:
     [[nodiscard]] std::optional<QPointF> maskFraction (QPointF widgetPoint) const;
     [[nodiscard]] double maskScale () const;
 
+    struct Ghost {
+	QPointF at;
+	QSizeF size;
+	QPixmap picture;
+    };
+
+    void setGhost (std::optional<Ghost> ghost);
     [[nodiscard]] QRectF sceneRect () const;
     [[nodiscard]] QPointF toScene (QPointF widgetPoint) const;
     [[nodiscard]] QPointF toWidget (QPointF scenePoint) const;
@@ -136,12 +178,14 @@ signals:
     void paintPressed (QPointF fraction, Qt::KeyboardModifiers modifiers, QPointF widgetPoint);
     void paintMoved (QPointF fraction, Qt::KeyboardModifiers modifiers, QPointF widgetPoint);
     void paintReleased ();
-    void pressed (QPointF scenePoint);
+    void pressed (QPointF scenePoint, Qt::KeyboardModifiers modifiers);
     void moved (QPointF scenePoint);
     void released (QPointF scenePoint);
     void pointer (QPointF fraction, bool leftDown);
     void pointOfViewDragged (QPointF pixels, bool finished);
     void flyMoved (QVector3D distance);
+    void viewTurned (QPointF pixels, bool roll);
+    void flySpeedChanged (double speed);
     void viewReset ();
     void shownSizeChanged ();
 
@@ -161,11 +205,13 @@ protected:
 
 private:
     bool m_glBacked = false;
-    void drawGrid (QPainter& painter, const QRectF& area);
+    void drawGhost (QPainter& painter) const;
+    void drawGrid (QPainter& painter);
     void drawAxis (QPainter& painter);
     void drawGuides (QPainter& painter);
     void drawScreenFrames (QPainter& painter);
     void drawSelection (QPainter& painter);
+    void drawPaths (QPainter& painter);
     void drawStats (QPainter& painter, const QRectF& area);
     QImage m_image;
     QString m_emptyText = "no preview";
@@ -174,7 +220,8 @@ private:
     QPointF m_dragOffset;
     double m_angle = 0.0;
     Gizmo m_gizmo = Gizmo::Multi;
-    bool m_grid = false;
+    std::optional<Ghost> m_ghost;
+    bool m_grid = true;
     bool m_axis = false;
     bool m_selectionBox = true;
     std::vector<CollisionShape> m_collisionShapes;
@@ -183,6 +230,7 @@ private:
     QStringList m_statsDanger;
     bool m_statsAutoOnly = false;
     std::vector<QRectF> m_hitboxes;
+    std::vector<PathView> m_paths;
     std::vector<std::pair<QPointF, int>> m_controlPoints;
     bool m_desktopFrame = false;
     double m_desktopAspect = 16.0 / 9.0;
@@ -193,7 +241,17 @@ private:
     double m_zoom = 1.0;
     QPointF m_pan;
     std::optional<QPointF> m_panFrom;
+    // the pointer's last place with a button down
+    QPointF m_heldAt;
     std::set<int> m_heldKeys;
+    enum class Turning { None, Look, Roll };
+    void drawSpaceGizmo (QPainter& painter);
+    std::optional<SpaceGizmo> m_space;
+    int m_hoverPart = -1;
+    bool m_grabbed = false;
+    Turning m_turning = Turning::None;
+    QPointF m_turnedFrom;
+    double m_flySpeed = 1.0;
     bool m_fly = false;
     QPointF m_eye;
     QElapsedTimer m_keyClock;

@@ -4,6 +4,8 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <fstream>
+#include <mutex>
 #include <regex>
 #include <string_view>
 
@@ -12,6 +14,8 @@
 using namespace WallpaperEngine::Data::Parsers;
 
 namespace {
+std::filesystem::path g_interfaceDirectory;
+
 void replaceAll (std::string& text, const std::string& from, const std::string& to) {
     for (std::size_t at = text.find (from); at != std::string::npos; at = text.find (from, at + to.size ())) {
 	text.replace (at, from.size (), to);
@@ -89,6 +93,14 @@ std::string Localization::resolve (const std::string& text) const {
 
 	if (const auto found = table->find (text); found != table->end ()) {
 	    if (const auto cleaned = clean (found->second); !cleaned.empty ()) {
+		return cleaned;
+	    }
+	}
+    }
+
+    if (text.starts_with ("ui_")) {
+	if (const std::string* interface = interfaceString (text); interface != nullptr) {
+	    if (const auto cleaned = clean (*interface); !cleaned.empty ()) {
 		return cleaned;
 	    }
 	}
@@ -204,4 +216,59 @@ std::string Localization::interfaceLanguage () {
     }
 
     return "en-us";
+}
+
+void Localization::setInterfaceStrings (std::filesystem::path localeDirectory) {
+    g_interfaceDirectory = std::move (localeDirectory);
+}
+
+const std::string* Localization::interfaceString (const std::string& key) {
+    static std::mutex mutex;
+    static std::optional<std::filesystem::path> loadedFrom;
+    static Table preferred;
+    static Table english;
+
+    const std::scoped_lock lock (mutex);
+
+    if (loadedFrom != g_interfaceDirectory) {
+	loadedFrom = g_interfaceDirectory;
+	preferred.clear ();
+	english.clear ();
+
+	const auto read = [] (const std::string& language, Table& table) {
+	    std::ifstream file (g_interfaceDirectory / ("ui_" + language + ".json"));
+
+	    if (!file) {
+		return;
+	    }
+
+	    try {
+		const auto json = nlohmann::json::parse (file);
+
+		for (const auto& [name, value] : json.items ()) {
+		    if (value.is_string ()) {
+			table.emplace (name, value.get<std::string> ());
+		    }
+		}
+	    } catch (const std::exception&) {
+		table.clear ();
+	    }
+	};
+
+	if (!g_interfaceDirectory.empty ()) {
+	    read ("en-us", english);
+
+	    if (const std::string language = interfaceLanguage (); language != "en-us") {
+		read (language, preferred);
+	    }
+	}
+    }
+
+    for (const Table* table : { &preferred, &english }) {
+	if (const auto found = table->find (key); found != table->end ()) {
+	    return &found->second;
+	}
+    }
+
+    return nullptr;
 }

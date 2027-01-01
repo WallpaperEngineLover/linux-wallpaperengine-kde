@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <optional>
+#include <vector>
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QMap>
@@ -22,6 +25,8 @@
 #include "WallpaperEngine/Render/FrameMailbox.h"
 #include "WallpaperEngine/WebBrowser/IPC/DmabufChannel.h"
 
+#include "ViewShift.h"
+
 namespace Editor {
 class PreviewRenderer : public QObject {
     Q_OBJECT
@@ -39,10 +44,16 @@ public:
     [[nodiscard]] bool live () const { return m_live; }
     // stops a running engine (live mode) without a result
     void stop ();
+    // the next pictures are of another project: the running engine ends and its numbers go
+    void forget ();
     // a live scene preview drawn at another size: the running engine is asked to resize its window (`window-size` in
     // its control file, then SIGUSR1) and keeps its state; false when there is no such engine and the caller renders
     // again instead
     bool resizeLive (QSize size);
+    // the engine's `--timeline`: "1.5" holds every timeline at that second, "play:1.5" plays from there, empty lets
+    // them run. False when no live engine took it and the caller renders again
+    bool setTimeline (const QString& value);
+    [[nodiscard]] QString timeline () const { return m_timeline; }
     [[nodiscard]] qint64 processId () const { return m_process != nullptr ? m_process->processId () : 0; }
     void setCursor (QPointF fraction, bool leftDown);
     // values of the wallpaper's user properties for the next pictures (`--set-property name=value`), what the
@@ -54,7 +65,13 @@ public:
     void setFpsLimit (int fps) { m_fpsLimit = fps; }
     [[nodiscard]] int fpsLimit () const { return m_fpsLimit; }
     void setCameraPreview (bool on) { m_cameraPreview = on; }
-    void setViewOffset (const QVector3D& offset) { m_viewOffset = offset; }
+    // what only the editor shows: what scripts draw with editorDraw and the floor of a 3D scene
+    void setMarks (bool scripts, bool floor) {
+	m_scriptMarks = scripts;
+	m_floor = floor;
+    }
+    void setViewShift (const ViewShift& shift) { m_viewShift = shift; }
+    [[nodiscard]] const ViewShift& viewShift () const { return m_viewShift; }
     void setLocalStorage (const QString& folder, const QString& identity) {
 	m_storageFolder = folder;
 	m_storageIdentity = identity;
@@ -91,6 +108,12 @@ public:
 	double particleMilliseconds = 0.0;
 	double scriptMilliseconds = 0.0;
 	quint64 clippingPasses = 0;
+	struct ParticleBox {
+	    int layer = -1;
+	    std::array<double, 3> low {};
+	    std::array<double, 3> high {};
+	};
+	std::vector<ParticleBox> particleBoxes;
     };
 
     [[nodiscard]] EngineStats engineStats () const;
@@ -106,6 +129,8 @@ public:
     void holding (quint64 sequence) const;
 signals:
     void rendered (const QImage& image);
+    // the first picture of an engine that keeps running, it takes changes from now on
+    void started ();
     // a live picture as a dma-buf: the receiver owns the descriptors and closes them
     void dmabufFrame (const WallpaperEngine::WebBrowser::IPC::DmabufFrame& frame);
     void failed (const QString& reason);
@@ -121,12 +146,20 @@ private:
 	int done = 0;
     } m_sequence;
     bool m_cameraPreview = false;
-    QVector3D m_viewOffset;
+    bool m_scriptMarks = true;
+    bool m_floor = false;
+    ViewShift m_viewShift;
     QString m_storageFolder;
     QString m_storageIdentity;
     void pollSequence ();
     void endSequence (bool ok, const QString& message);
 
+    // the engine reads its control file at the next frame, so a message that replaces one not read yet repeats it
+    bool tellLive ();
+    void noteFrame ();
+    QString m_timeline;
+    QElapsedTimer m_timelineTold;
+    QSize m_askedSize;
     QMap<QString, QString> m_properties;
     int m_fpsLimit = 0;
     struct Request {
@@ -152,6 +185,9 @@ private:
     QTemporaryDir m_stage;
     QProcess* m_bus = nullptr;
     QProcess* m_process = nullptr;
+    QByteArray m_said;
+    void hear ();
+    [[nodiscard]] QString lastWords ();
     QTimer m_poll;
     int m_waited = 0;
     int m_delayFrames = 5;

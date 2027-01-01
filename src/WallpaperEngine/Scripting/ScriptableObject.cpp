@@ -15,12 +15,26 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
     this->registerProperty ("origin", *object.origin->value);
     this->registerProperty ("scale", *object.groupScale->value);
     this->registerProperty ("angles", *object.groupAngles->value);
-    this->registerProperty ("visible", *object.groupVisible->value);
+    this->registerProperty ("visible", *object.visible->value);
     this->registerProperty ("solid", *object.solid->value);
     this->registerProperty ("disablepropagation", *object.disablePropagation->value);
     // typed objects register their own parallaxDepth
     this->registerProperty ("parallaxDepth", *object.groupParallaxDepth->value);
     this->registerProperty ("sortorder", *object.sortOrderValue->value);
+    if (object.pathProgress != nullptr && object.pathAlign != nullptr && object.pathFollow != nullptr) {
+	this->registerProperty ("pathfollow", *object.pathFollow->value);
+	this->registerProperty ("pathprogress", *object.pathProgress->value);
+	this->registerProperty ("pathalign", *object.pathAlign->value);
+    }
+
+    if (object.path != nullptr) {
+	this->registerProperty ("pathquality", *object.pathQuality->value);
+    }
+
+    // a copy of the layer starts from the points of the file again (live WE 2.9.74), so these are no keys to write
+    for (const auto& value : object.pathValues) {
+	this->registerProperty (value.key, *value.value->value, "obj" + std::to_string (this->getId ()), value.key);
+    }
 }
 
 void ScriptableObject::registerRenderableProperties (
@@ -32,7 +46,21 @@ void ScriptableObject::registerRenderableProperties (
     this->registerProperty ("ledsource", *renderable.ledSource->value);
     this->registerProperty ("nointerpolation", *renderable.noInterpolation->value);
     this->registerProperty ("clampuvs", *renderable.clampUVs->value);
+    this->registerProperty ("clampu", *renderable.clampU->value);
+    this->registerProperty ("clampv", *renderable.clampV->value);
     this->registerProperty ("castshadow", *renderable.castShadow->value);
+}
+
+void ScriptableObject::registerPathDeformProperties (const Data::Model::PathDeformData& deform) {
+    this->registerProperty ("pathdeform", *deform.enabled->value);
+    this->registerProperty ("pathdeformmode", *deform.mode->value);
+    this->registerProperty ("pathdeformorientation", *deform.orientation->value);
+    this->registerProperty ("pathdeformprogress", *deform.progress->value);
+    this->registerProperty ("pathdeformalignstart", *deform.alignStart->value);
+    this->registerProperty ("pathdeformalignend", *deform.alignEnd->value);
+    this->registerProperty ("pathdeformwidth", *deform.width->value);
+    this->registerProperty ("pathdeformlength", *deform.length->value);
+    this->registerProperty ("pathdeformfeather", *deform.feather->value);
 }
 
 DynamicValue* ScriptableObject::tryGetProperty (const std::string& name) {
@@ -138,7 +166,9 @@ void ScriptableObject::registerProperty (
 	if (this->getScene ().getScriptEngine ().rebindScript (existing->second.key, value)) {
 	    const std::string key = existing->second.key;
 	    this->m_properties.erase (existing);
-	    this->m_properties.emplace (name, PropertyEntry { .key = key, .value = value });
+	    this->m_properties.emplace (
+		name, PropertyEntry { .key = key, .value = value, .sceneKey = animationGroup.empty () }
+	    );
 	    addAnimation ();
 	    return;
 	}
@@ -152,7 +182,9 @@ void ScriptableObject::registerProperty (
     const std::string key
 	= name + "_" + std::to_string (this->getId ()) + "_" + std::to_string (reinterpret_cast<uintptr_t> (&value));
 
-    const auto inserted = this->m_properties.emplace (name, PropertyEntry { .key = key, .value = value });
+    const auto inserted = this->m_properties.emplace (
+	name, PropertyEntry { .key = key, .value = value, .sceneKey = animationGroup.empty () }
+    );
 
     this->getScene ().getScriptEngine ().queueScript (
 	inserted.first->second.key, inserted.first->second.value, *this, animationKey.empty () ? name : animationKey

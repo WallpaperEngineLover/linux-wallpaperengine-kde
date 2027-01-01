@@ -46,7 +46,7 @@ TEST_CASE ("The tiles of a mask that have a non-zero texel") {
     SECTION ("a box covers every tile it touches") {
 	for (int y = 20; y < 40; y++) {
 	    for (int x = 30; x < 100; x++) {
-		mask[static_cast<size_t> (y * 128 + x)] = 255;
+		mask[static_cast<size_t> (y) * 128 + x] = 255;
 	    }
 	}
 

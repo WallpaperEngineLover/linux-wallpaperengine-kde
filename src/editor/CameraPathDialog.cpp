@@ -111,6 +111,26 @@ namespace {
     }
 
     const double DEFAULTS[VALUES] = { 960, 540, 500, 960, 540, 0, 0, 1, 0, 1, 50 };
+
+    // the text a cell had when the path was shown, and the frame its row's keys have in the file
+    constexpr int SHOWN = Qt::UserRole;
+    constexpr int KEY_FRAME = Qt::UserRole + 1;
+
+    const json* keyAt (const json& curve, int frame) {
+	for (const json& key : curve) {
+	    if (hasNumber (key, "frame") && static_cast<int> (key["frame"].get<double> ()) == frame) {
+		return &key;
+	    }
+	}
+
+	return nullptr;
+    }
+
+    json optionsOf (const json& path) {
+	return path.contains ("options") && path["options"].is_object () ? path["options"] : json::object ();
+    }
+
+    bool visibleOf (const json& path) { return !hasBoolean (path, "visible") || path["visible"].get<bool> (); }
 }
 
 size_t CameraPathDialog::keyCount (const json& path) { return framesOf (path).size (); }
@@ -224,7 +244,8 @@ void CameraPathDialog::addKeyAfterLast () {
 	frame = m_keys->item (rows - 1, 0)->text ().toInt () + 30;
 
 	for (int i = 0; i < VALUES; i++) {
-	    values[static_cast<size_t> (i)] = m_keys->item (rows - 1, 1 + i)->text ().toDouble ();
+	    values[static_cast<size_t> (i)]
+		= m_keys->item (rows - 1, 1 + i)->text ().trimmed ().replace (',', '.').toDouble ();
 	}
     }
 
@@ -240,6 +261,7 @@ void CameraPathDialog::removeCurrentKey () {
 CameraPathDialog::CameraPathDialog (const json& file, QWidget* parent) :
     QDialog (parent), m_file (file.is_object () ? file : json::object ()) {
     setWindowTitle ("Camera Paths");
+    stayOnReturn (this);
     setMinimumSize (980, 500);
 
     if (!m_file.contains ("paths") || !m_file["paths"].is_array ()) {
@@ -357,10 +379,10 @@ void CameraPathDialog::showPath (int index) {
     }
 
     const json& path = m_file["paths"][static_cast<size_t> (index)];
-    const json options = path.contains ("options") && path["options"].is_object () ? path["options"] : json::object ();
+    const json options = optionsOf (path);
 
     m_name->setText (QString::fromStdString (stringField (path, "name")));
-    m_visible->setChecked (!(hasBoolean (path, "visible") && !path["visible"].get<bool> ()));
+    m_visible->setChecked (visibleOf (path));
     m_fps->setValue (numberField<double> (options, "fps", 30.0));
     m_length->setValue (numberField<int> (options, "length", 300));
     m_wrap->setChecked (boolField (options, "wraploop"));
@@ -368,17 +390,12 @@ void CameraPathDialog::showPath (int index) {
     m_events = options.contains ("events") && options["events"].is_array () ? options["events"] : json::array ();
     m_eventsButton->setText (QString ("Events... (%1)").arg (m_events.size ()));
 
-    const std::string mode = stringField (options, "mode", std::string ("loop"));
-
-    for (int i = 0; i < m_mode->count (); i++) {
-	if (m_mode->itemData (i).toString ().toStdString () == mode) {
-	    m_mode->setCurrentIndex (i);
-	}
-    }
+    m_mode->setCurrentIndex (m_mode->findData (QString::fromStdString (stringField (options, "mode", "loop"))));
 
     std::set<int> frames = framesOf (path);
+    const bool keyed = !frames.empty ();
 
-    if (frames.empty ()) {
+    if (!keyed) {
 	frames.insert (0);
     }
 
@@ -392,9 +409,102 @@ void CameraPathDialog::showPath (int index) {
 	}
 
 	addKey (frame, values);
+
+	for (int column = 0; column < COLUMNS; column++) {
+	    QTableWidgetItem* cell = m_keys->item (m_keys->rowCount () - 1, column);
+
+	    cell->setData (SHOWN, cell->text ());
+	}
+
+	if (keyed) {
+	    m_keys->item (m_keys->rowCount () - 1, 0)->setData (KEY_FRAME, frame);
+	}
     }
 
+    m_shownKeys = m_keys->rowCount ();
     m_current = index;
+}
+
+bool CameraPathDialog::keysEdited () const {
+    bool edited = m_keys->rowCount () != m_shownKeys;
+
+    for (int row = 0; row < m_keys->rowCount () && !edited; row++) {
+	for (int column = 0; column < COLUMNS && !edited; column++) {
+	    edited = m_keys->item (row, column)->text () != m_keys->item (row, column)->data (SHOWN).toString ();
+	}
+    }
+
+    return edited;
+}
+
+// by frame, wherever a row was typed; of two at one frame the first counts
+std::vector<CameraPathDialog::Row> CameraPathDialog::rows () const {
+    std::vector<Row> out;
+
+    for (int row = 0; row < m_keys->rowCount (); row++) {
+	const QVariant from = m_keys->item (row, 0)->data (KEY_FRAME);
+	bool ok = false;
+	const int typed = m_keys->item (row, 0)->text ().trimmed ().toInt (&ok);
+
+	if (ok && typed >= 0) {
+	    out.push_back ({ row, typed, from.isValid () ? from.toInt () : -1 });
+	} else if (from.isValid ()) {
+	    out.push_back ({ row, from.toInt (), from.toInt () });
+	}
+    }
+
+    std::ranges::stable_sort (out, {}, &Row::frame);
+    out.erase (std::ranges::unique (out, {}, &Row::frame).begin (), out.end ());
+
+    return out;
+}
+
+// a curve keeps its own keys with their handles: the rows are the frames of all curves together, and only what was
+// typed changes a key or makes one
+json CameraPathDialog::typedCurve (const json* curve, int value, const std::vector<Row>& rows) const {
+    json keys = json::array ();
+    const auto numberIn = [this, value] (const Row& row, bool& ok) {
+	return m_keys->item (row.at, 1 + value)->text ().trimmed ().replace (',', '.').toDouble (&ok);
+    };
+    const bool made = curve == nullptr && std::ranges::any_of (rows, [&] (const Row& row) {
+			  bool ok = false;
+			  const double number = numberIn (row, ok);
+
+			  return ok && number != DEFAULTS[value];
+		      });
+
+    for (const Row& row : rows) {
+	const QTableWidgetItem* cell = m_keys->item (row.at, 1 + value);
+	const json* stored = curve != nullptr && row.from >= 0 ? keyAt (*curve, row.from) : nullptr;
+	bool ok = false;
+	const double number = numberIn (row, ok);
+	const bool typed = ok && (made || (curve != nullptr && cell->text () != cell->data (SHOWN).toString ()));
+
+	if (stored == nullptr && !typed) {
+	    continue;
+	}
+
+	json key = stored != nullptr ? *stored : json::object ();
+
+	if (typed) {
+	    key["value"] = number;
+	}
+
+	if (stored == nullptr || row.frame != row.from) {
+	    key["frame"] = row.frame;
+	}
+
+	keys.push_back (std::move (key));
+    }
+
+    // all of its keys are gone with their rows: it stays where the first row left shows it
+    if (bool ok = false; keys.empty () && curve != nullptr && !curve->empty () && !rows.empty ()) {
+	if (const double number = numberIn (rows.front (), ok); ok) {
+	    keys.push_back ({ { "frame", rows.front ().frame }, { "value", number } });
+	}
+    }
+
+    return keys;
 }
 
 void CameraPathDialog::commit () {
@@ -404,41 +514,55 @@ void CameraPathDialog::commit () {
 
     json& path = m_file["paths"][static_cast<size_t> (m_current)];
 
-    path["name"] = m_name->text ().toStdString ();
-    path["visible"] = m_visible->isChecked ();
+    // only what is not what the path says already, a value of another kind (bound to a user property) stays
+    const auto put = [] (json& into, const char* key, const json& now, const json& before) {
+	if (now != before) {
+	    into[key] = now;
+	}
+    };
 
-    json options = path.contains ("options") && path["options"].is_object () ? path["options"] : json::object ();
+    put (path, "name", m_name->text ().toStdString (), stringField (path, "name"));
+    put (path, "visible", m_visible->isChecked (), visibleOf (path));
 
-    options["fps"] = m_fps->value ();
-    options["length"] = m_length->value ();
-    options["mode"] = m_mode->currentData ().toString ().toStdString ();
-    options["wraploop"] = m_wrap->isChecked ();
-    options["startpaused"] = m_paused->isChecked ();
+    const json before = optionsOf (path);
+    json options = before;
+    const auto fps = numberField<double> (before, "fps", 30.0);
 
-    if (m_events.empty ()) {
-	options.erase ("events");
-    } else {
-	options["events"] = m_events;
+    put (options, "fps", enteredNumber (m_fps, fps), fps);
+
+    if (m_length->value () != std::clamp (numberField<int> (before, "length", 300), 1, m_length->maximum ())) {
+	options["length"] = m_length->value ();
     }
 
-    path["options"] = options;
+    if (m_mode->currentIndex () >= 0) {
+	put (options, "mode", m_mode->currentData ().toString ().toStdString (), stringField (before, "mode", "loop"));
+    }
+
+    put (options, "wraploop", m_wrap->isChecked (), boolField (before, "wraploop"));
+    put (options, "startpaused", m_paused->isChecked (), boolField (before, "startpaused"));
+
+    if (!m_events.empty ()) {
+	options["events"] = m_events;
+    } else if (!WallpaperEngine::Editor::listField (before, "events").empty ()) {
+	options.erase ("events");
+    }
+
+    if (options != before) {
+	path["options"] = options;
+    }
+
+    if (!keysEdited ()) {
+	return;
+    }
+
+    const std::vector<Row> rows = this->rows ();
 
     for (int value = 0; value < VALUES; value++) {
-	json keys = json::array ();
-	int last = -1;
+	const json* curve = curveOf (path, value);
+	const json keys = typedCurve (curve, value, rows);
 
-	for (int row = 0; row < m_keys->rowCount (); row++) {
-	    const int frame = m_keys->item (row, 0)->text ().toInt ();
-
-	    if (frame <= last) {
-		continue;
-	    }
-
-	    last = frame;
-	    keys.push_back (
-		{ { "frame", frame },
-		  { "value", m_keys->item (row, 1 + value)->text ().trimmed ().replace (',', '.').toDouble () } }
-	    );
+	if (keys.empty () && curve == nullptr) {
+	    continue;
 	}
 
 	const std::string group = CURVE_NAMES[value][0];
@@ -460,6 +584,15 @@ json CameraPathDialog::file () const { return m_file; }
 
 std::optional<json> CameraPathDialog::ask (QWidget* parent, const json& file) {
     CameraPathDialog dialog (file, parent);
+
+    // what is typed goes into the file once, the key table names the keys as they were before
+    askBeforeLosing (&dialog, [&dialog] {
+	const json before = dialog.m_file;
+
+	dialog.commit ();
+
+	return std::exchange (dialog.m_file, before);
+    });
 
     if (dialog.exec () != QDialog::Accepted) {
 	return std::nullopt;

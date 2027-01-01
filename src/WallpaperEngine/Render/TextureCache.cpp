@@ -464,7 +464,7 @@ void TextureCache::endPrefetch () {
     this->m_prefetchQueue.clear ();
     this->m_prefetchJobs.clear ();
     this->m_prefetchScanned.wait (lock, [this] () LWE_REQUIRES (this->m_prefetchMutex) {
-	return !this->m_prefetchScanning && this->m_prefetchTracked == 0;
+	return !this->m_prefetchScanning && this->m_prefetchTracked == 0 && this->m_prefetchReading == 0;
     });
     this->m_prefetched.clear ();
     this->m_prefetchRequested.clear ();
@@ -510,6 +510,21 @@ void TextureCache::prefetchWorker (const std::stop_token& stop) {
     }
 }
 
+WallpaperEngine::Data::Utils::ReadStreamSharedPtr TextureCache::readPrefetched (const Prefetched& job) {
+    struct Reading {
+	TextureCache& cache;
+
+	~Reading () {
+	    const Debugging::LockGuard lock (this->cache.m_prefetchMutex);
+
+	    this->cache.m_prefetchReading--;
+	    this->cache.m_prefetchScanned.notify_all ();
+	}
+    } const reading { *this };
+
+    return job.project->assetLocator->texture (job.name);
+}
+
 void TextureCache::runPrefetch (const std::shared_ptr<Prefetched>& job) {
     LWE_ZONE_TEXT ("texture prefetch", job->name);
 
@@ -524,13 +539,15 @@ void TextureCache::runPrefetch (const std::shared_ptr<Prefetched>& job) {
 	    job->result.set_value ({});
 	    return;
 	}
+
+	this->m_prefetchReading++;
     }
 
     try {
 	TextureUniquePtr texture;
 
 	{
-	    const auto contents = job->project->assetLocator->texture (job->name);
+	    const auto contents = this->readPrefetched (*job);
 	    auto stream = BinaryReader (contents);
 
 	    texture = TextureParser::parse (stream, job->skipTopMip);

@@ -24,8 +24,8 @@ inline void putFloat (std::vector<uint8_t>& out, const float value) {
     put32 (out, bits);
 }
 
+// up to the first zero: whoever reads it goes on behind that one
 inline void putText (std::vector<uint8_t>& out, const std::string& text) {
-    out.insert (out.end (), text.begin (), text.end ());
-    out.push_back (0);
+    out.insert (out.end (), text.c_str (), text.c_str () + std::strlen (text.c_str ()) + 1);
 }
 }

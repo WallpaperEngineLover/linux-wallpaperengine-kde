@@ -1,8 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
+#include "TestSupport.h"
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Parsers/Localization.h"
 #include "WallpaperEngine/Data/Parsers/PropertyParser.h"
@@ -162,4 +165,21 @@ TEST_CASE ("The system locale comes from the first variable that is set") {
     restore ("LC_ALL", all != nullptr ? savedAll.c_str () : nullptr);
     restore ("LC_MESSAGES", messages != nullptr ? savedMessages.c_str () : nullptr);
     restore ("LANG", lang != nullptr ? savedLang.c_str () : nullptr);
+}
+
+TEST_CASE ("A ui_ key the project does not translate takes Wallpaper Engine's own interface string") {
+    const WallpaperEngine::Testing::TempDir scratch ("lwe-interface-strings-test");
+    const auto& folder = scratch.root;
+    std::ofstream (folder / "ui_en-us.json")
+	<< R"({"ui_browse_properties_scheme_color": "Scheme color", "ui_only_english": "From WE"})";
+
+    Localization::setInterfaceStrings (folder);
+    const Localization localization (project (), "en-us");
+
+    CHECK (localization.resolve ("ui_browse_properties_scheme_color") == "Scheme color");
+    CHECK (localization.resolve ("ui_only_english") == "Only in English");
+    CHECK (localization.resolve ("ui_not_anywhere_at_all") == "Not anywhere at all");
+
+    Localization::setInterfaceStrings ({});
+    CHECK (localization.resolve ("ui_browse_properties_scheme_color") == "Browse properties scheme color");
 }

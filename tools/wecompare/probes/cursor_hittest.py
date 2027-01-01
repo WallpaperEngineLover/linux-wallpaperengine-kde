@@ -59,7 +59,7 @@ def plan(kind):
     parts = []
     for n, (x, y) in enumerate(CLICKS):
         t = 1.0 + n
-        parts.append('%.1f:%.5f,%.5f,d;%.1f:%.5f,%.5f' % (t, x / 1920, 1 - y / 1080, t + 0.3, x / 1920, 1 - y / 1080))
+        parts.append('%.1f:%.5f,%.5f,d;%.1f:%.5f,%.5f' % (t, x / 1920, y / 1080, t + 0.3, x / 1920, y / 1080))
     return ';'.join(parts)
 
 

@@ -1,15 +1,20 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "WallpaperEngine/Audio/AudioStream.h"
 #include "WallpaperEngine/Audio/Drivers/AudioDriver.h"
 #include "WallpaperEngine/Audio/Drivers/Detectors/HeadphonesDetector.h"
 #include "WallpaperEngine/Audio/Hrtf.h"
+#include "WallpaperEngine/Audio/Spatializer.h"
 
 #include "WallpaperEngine/Debugging/ThreadSafety.h"
 #include <SDL.h>
@@ -19,6 +24,7 @@ struct SDLAudioBuffer {
     AudioStream* stream = nullptr;
     /** Per-stream volume override (0-128), -1 = use the driver's global volume */
     std::atomic<int> volume { -1 };
+    std::atomic<float> level { 1.0f };
     std::atomic<float> gainLeft { 1.0f };
     std::atomic<float> gainRight { 1.0f };
     std::atomic<bool> paused { false };
@@ -29,10 +35,11 @@ struct SDLAudioBuffer {
     /** audio callback only: the file ran out and its stopping update was mixed, the voice stays silent from here */
     bool over = false;
 
-    /** audio callback only: OpenAL's voice state for the gain path, set after a voice's first update */
+    /** audio callback only: set after a voice's first update */
     bool mixed = false;
-    float currentLeft = 1.0f;
-    float currentRight = 1.0f;
+    /** audio callback only: WE 2.9's speaker gain smoothing and the frames left of its chunk */
+    SpatialGainer gainer;
+    int gainerLeft = 0;
     /** the update a pause faded out, played again on resume (a stopping OpenAL voice keeps its position) */
     bool pauseFaded = false;
     std::vector<float> replay;
@@ -50,6 +57,27 @@ struct SDLAudioBuffer {
     std::array<std::vector<float>, 2> hrtfSamples {};
 };
 
+class SDLAudioDriver;
+
+/** Shared with the thread that talks to the sound server: one of its calls may never return, so it can outlive the
+ * driver */
+struct SDLDevice {
+    std::mutex callbackMutex;
+    /** the driver the callback mixes for, nullptr once it is gone */
+    SDLAudioDriver* driver = nullptr;
+
+    std::mutex mutex;
+    std::condition_variable finished;
+    bool busy = false;
+    /** the driver went on with the format it asked for, a device that comes now has to take it */
+    bool late = false;
+    bool abandoned = false;
+    SDL_AudioDeviceID id = 0;
+    SDL_AudioSpec spec {};
+    std::string driverName;
+    std::string error;
+};
+
 class SDLAudioDriver final : public AudioDriver {
 public:
     SDLAudioDriver (
@@ -58,10 +86,10 @@ public:
     );
     ~SDLAudioDriver () override;
 
-    int addStream (AudioStream* stream, int volume, float left, float right) override;
+    int addStream (AudioStream* stream, int volume, float level, float left, float right, bool paused) override;
     void removeStream (int streamId) override;
     void setStreamVolume (int streamId, int volume) override;
-    void setStreamGains (int streamId, float left, float right) override;
+    void setStreamGains (int streamId, float level, float left, float right) override;
     void setStreamPaused (int streamId, bool paused) override;
     void stopStream (int streamId, std::unique_ptr<AudioStream> stream) override;
     void setStreamHrtf (int streamId, const StreamHrtf* hrtf) override;
@@ -70,6 +98,9 @@ public:
     void update (float dt) override;
 
     void render (float* out, int frames);
+
+    /** A call into the sound server of a driver that is gone still has not returned: SDL must not be shut down then */
+    [[nodiscard]] static bool stuck ();
 
     [[nodiscard]] AVSampleFormat getFormat () const override;
     [[nodiscard]] int getSampleRate () const override;
@@ -80,6 +111,13 @@ private:
     int m_lastStreamID = 0;
     SDL_AudioDeviceID m_deviceID = 0;
     bool m_initialized = false;
+    bool m_deviceLost = false;
+    bool m_opening = false;
+    std::shared_ptr<SDLDevice> m_device;
+    std::thread m_deviceThread;
+    std::string m_driverName;
+    std::chrono::steady_clock::time_point m_nextDeviceCheck {};
+    std::chrono::seconds m_deviceRetry { 2 };
     SDL_AudioSpec m_audioSpec {};
     std::map<int, SDLAudioBuffer*> m_streams {};
 
@@ -98,12 +136,18 @@ private:
     // at the device rate
     int m_updateFrames = 960;
     std::vector<float> m_pending;
+    uint64_t m_mixedFrames = 0;
     /** audio callback only */
     std::vector<float> m_update;
     std::vector<SDLAudioBuffer*> m_hrtfVoices;
     std::array<std::vector<float>, 2> m_hrtfOutput;
     unsigned m_hrtfMixerGeneration = 0;
 
+    /** Closes what is open and, unless it is for good, opens the device again, on a thread of its own */
+    void startDevice (const SDL_AudioSpec& wanted, int allowedChanges, bool open);
+    /** Takes over what startDevice () came to, false when it is not done within the time */
+    bool finishDevice (std::chrono::milliseconds wait);
+    void reviveDevice ();
     void releaseFinishedStreams ();
     void updateHrtf ();
 

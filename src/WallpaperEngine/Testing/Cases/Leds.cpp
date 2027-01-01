@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
@@ -113,7 +114,7 @@ std::vector<uint8_t> controllerData (const std::string& name, const std::vector<
 
 class FakeServer {
 public:
-    FakeServer () {
+    explicit FakeServer (bool changesWhileListed = false) : m_changes (changesWhileListed) {
 	this->m_listener = socket (AF_INET, SOCK_STREAM, 0);
 
 	if (this->m_listener < 0) {
@@ -164,6 +165,11 @@ public:
     std::vector<uint32_t> idsSeen () {
 	const std::lock_guard lock (this->m_mutex);
 	return this->m_ids;
+    }
+
+    std::vector<uint32_t> writesTo (const uint32_t device) {
+	const std::lock_guard lock (this->m_mutex);
+	return this->m_writes[device];
     }
 
 private:
@@ -226,6 +232,10 @@ private:
 	    {
 		const std::lock_guard lock (this->m_mutex);
 		this->m_ids.push_back (header->id);
+
+		if (header->id == OpenRgb::UpdateLeds || header->id == OpenRgb::SetCustomMode) {
+		    this->m_writes[header->device].push_back (header->id);
+		}
 	    }
 
 	    if (header->id == OpenRgb::RequestProtocolVersion) {
@@ -237,6 +247,10 @@ private:
 		put32 (count, 2);
 		reply (fd, 0, header->id, count);
 	    } else if (header->id == OpenRgb::RequestControllerData) {
+		if (std::exchange (this->m_changes, false)) {
+		    reply (fd, 0, OpenRgb::DeviceListUpdated, {});
+		}
+
 		reply (
 		    fd, header->device, header->id,
 		    header->device == 0 ? controllerData ("Keys", { { "Keys", 6, 2, 3 } })
@@ -258,6 +272,7 @@ private:
 	close (fd);
     }
 
+    bool m_changes;
     int m_listener = -1;
     uint16_t m_port = 0;
     std::atomic<bool> m_done = false;
@@ -265,6 +280,7 @@ private:
     std::mutex m_mutex;
     std::map<uint32_t, std::vector<uint8_t>> m_colors;
     std::vector<uint32_t> m_ids;
+    std::map<uint32_t, std::vector<uint32_t>> m_writes;
 };
 }
 
@@ -451,6 +467,43 @@ TEST_CASE ("The output sends each device its leds' colors") {
     const auto ids = server.idsSeen ();
     CHECK (std::ranges::find (ids, uint32_t (OpenRgb::SetClientName)) != ids.end ());
     CHECK (std::ranges::find (ids, uint32_t (OpenRgb::SetCustomMode)) != ids.end ());
+}
+
+TEST_CASE ("A skipped device is never written to and one that is off gets black once") {
+    FakeServer server;
+    LedOutput output;
+
+    output.start (
+	{ .host = "127.0.0.1", .port = server.port (), .skipDevices = { "Keys" }, .offDevices = { "Strips" } }
+    );
+
+    CHECK (server.lastColors (1) == std::vector<uint8_t> (18, 0));
+
+    for (int i = 0; i < 5; i++) {
+	output.submit (std::vector<uint8_t> (kFrameBytes, 200));
+	std::this_thread::sleep_for (40ms);
+    }
+
+    CHECK (output.deviceCount () == 0);
+    output.stop ();
+    CHECK (server.writesTo (0).empty ());
+    CHECK (server.writesTo (1) == std::vector<uint32_t> { OpenRgb::SetCustomMode, OpenRgb::UpdateLeds });
+}
+
+TEST_CASE ("A device list that changes while it is read is read again") {
+    FakeServer server (true);
+    LedOutput output;
+
+    output.start ({ .host = "127.0.0.1", .port = server.port () });
+
+    const auto listed = [&server] { return std::ranges::count (server.idsSeen (), OpenRgb::RequestControllerCount); };
+
+    for (int i = 0; i < 100 && listed () < 2; i++) {
+	std::this_thread::sleep_for (20ms);
+    }
+
+    CHECK (listed () == 2);
+    output.stop ();
 }
 
 TEST_CASE ("The output keeps trying while no server is there") {

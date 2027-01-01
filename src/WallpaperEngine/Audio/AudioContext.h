@@ -30,14 +30,17 @@ namespace Audio {
     public:
 	explicit AudioContext (Drivers::AudioDriver& driver);
 
-	int addStream (AudioStream* stream, int volume = -1, float left = 1.0f, float right = 1.0f) const;
+	int addStream (
+	    AudioStream* stream, int volume = -1, float level = 1.0f, float left = 1.0f, float right = 1.0f,
+	    bool paused = false
+	) const;
 
 	void removeStream (int streamId) const;
 
 	// 0-128, negative goes back to the global volume
 	void setStreamVolume (int streamId, int volume) const;
 
-	void setStreamGains (int streamId, float left, float right) const;
+	void setStreamGains (int streamId, float level, float left, float right) const;
 
 	void setStreamPaused (int streamId, bool paused) const;
 	/** Stops the stream like OpenAL's alSourceStop (one more silent update, see AudioDriver) and frees it */

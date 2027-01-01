@@ -1,6 +1,11 @@
 #include "PuppetWarpDialog.h"
+
+#include "AppearancesDialog.h"
+#include "ClipsDialog.h"
 #include "EditorTheme.h"
 #include "MaskPaintDialog.h"
+#include "ShapesDialog.h"
+#include "TopologyDialog.h"
 
 #include "EditorHelpers.h"
 #include "IkConstraintBox.h"
@@ -41,6 +46,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <optional>
 
 using WallpaperEngine::Editor::hasInteger;
@@ -79,9 +85,16 @@ public:
     std::vector<int> presets;
     std::vector<int> responses;
     std::vector<json> extras;
+    std::vector<int> boneIds;
     std::vector<std::string> names;
     std::vector<std::array<double, 3>> angles;
+    // empty for a picture that is the puppet as it stands
+    std::vector<Editor::PuppetWarpDialog::Settings::Placed> placed;
     std::function<void ()> jointMoved;
+    // a drag is over: the joint and where it was before
+    std::function<void (size_t joint, QPointF from)> jointDropped;
+    // the new number of every joint, -1 for a removed one
+    std::function<void (const std::vector<int>&)> renumbered;
     std::vector<std::vector<std::pair<int, std::string>>> rules;
     const WallpaperEngine::Editor::PuppetWeightEditor* weights = nullptr;
     const std::vector<float>* depth = nullptr;
@@ -90,9 +103,12 @@ public:
     const std::vector<std::array<float, 2>>* depthPositions = nullptr;
     bool shading = false;
     int wireframeOpacity = 10;
+    std::set<int> hiddenIslands;
     std::function<void (QPointF pixel)> dab;
     std::function<void ()> strokeStarted;
     std::function<void ()> selectionChanged;
+    std::function<void (QPointF pixel)> jointWanted;
+    std::function<void (int joint)> jointUnwanted;
     int brushSize = 40;
 
     void addJoint (QPointF pixel) {
@@ -101,9 +117,17 @@ public:
 	presets.push_back (0);
 	responses.push_back (67);
 	extras.push_back (json::object ());
+	boneIds.push_back (0);
 	names.emplace_back ();
 	angles.push_back ({ 0.0, 0.0, 0.0 });
 	rules.emplace_back ();
+
+	if (!placed.empty ()) {
+	    const auto& above = placed[static_cast<size_t> (std::max (0, parents.back ()))];
+
+	    placed.push_back ({ .shift = above.shift, .priority = above.priority });
+	}
+
 	selected = static_cast<int> (joints.size ()) - 1;
 
 	if (selectionChanged) {
@@ -132,8 +156,10 @@ public:
 	std::vector<int> keptPresets;
 	std::vector<int> keptResponses;
 	std::vector<json> keptExtras;
+	std::vector<int> keptIds;
 	std::vector<std::string> keptNames;
 	std::vector<std::array<double, 3>> keptAngles;
+	std::vector<Editor::PuppetWarpDialog::Settings::Placed> keptPlaced;
 	std::vector<std::vector<std::pair<int, std::string>>> keptRules;
 
 	for (size_t i = 0; i < joints.size (); i++) {
@@ -146,8 +172,14 @@ public:
 	    keptPresets.push_back (presets[i]);
 	    keptResponses.push_back (responses[i]);
 	    keptExtras.push_back (extras[i]);
+	    keptIds.push_back (boneIds[i]);
 	    keptNames.push_back (names[i]);
 	    keptAngles.push_back (angles[i]);
+
+	    if (!placed.empty ()) {
+		keptPlaced.push_back (placed[i]);
+	    }
+
 	    keptRules.push_back (rules[i]);
 	    keptParents.push_back (parents[i] < 0 ? -1 : newPosition[static_cast<size_t> (parents[i])]);
 	}
@@ -161,8 +193,10 @@ public:
 	presets = keptPresets;
 	responses = keptResponses;
 	extras = keptExtras;
+	boneIds = keptIds;
 	names = keptNames;
 	angles = keptAngles;
+	placed = keptPlaced;
 
 	for (auto& list : keptRules) {
 	    std::vector<std::pair<int, std::string>> kept;
@@ -179,6 +213,15 @@ public:
 
 	rules = keptRules;
 	selected = -1;
+
+	if (renumbered) {
+	    renumbered (newPosition);
+	}
+
+	if (selectionChanged) {
+	    selectionChanged ();
+	}
+
 	update ();
     }
 
@@ -284,23 +327,53 @@ public:
 	pixel.setY (std::clamp (pixel.y (), 0.0, static_cast<double> (m_picture.height ())));
     }
 
+    [[nodiscard]] std::vector<std::array<uint32_t, 3>> shownFaces () const {
+	std::vector<std::array<uint32_t, 3>> shown = weights->faces ();
+
+	if (hiddenIslands.empty ()) {
+	    return shown;
+	}
+
+	PuppetMesh::Mesh mesh { .points = weights->points () };
+
+	for (const auto& face : shown) {
+	    mesh.faces.emplace_back (face.begin (), face.end ());
+	}
+
+	const std::vector<int> piece = PuppetMesh::pieces (mesh).first;
+
+	std::erase_if (shown, [&] (const auto& face) { return hiddenIslands.contains (piece[face[0]]); });
+
+	return shown;
+    }
+
     void drawTurnedMesh (QPainter& painter) {
+	const auto faces = shownFaces ();
 	const auto& points = depthPositions != nullptr && depthPositions->size () == depth->size ()
 	    ? *depthPositions
 	    : weights->points ();
-	const auto world = WallpaperEngine::Editor::worldPositions (view->view, points, *depth);
+	auto world = WallpaperEngine::Editor::worldPositions (view->view, points, *depth);
+	std::vector<bool> behind (world.size (), false);
+
+	for (size_t i = 0; i < world.size (); i++) {
+	    const auto seen = view->seen (world[i]);
+
+	    behind[i] = !seen;
+	    world[i] = seen.value_or (world[i]);
+	}
+
 	using WallpaperEngine::Editor::Vec3;
 	const std::vector<Vec3> normals = shading
 	    ? WallpaperEngine::Editor::vertexNormals (points, *depth, weights->faces ())
 	    : std::vector<Vec3> {};
-	std::vector<size_t> order (weights->faces ().size ());
+	std::vector<size_t> order (faces.size ());
 
 	for (size_t i = 0; i < order.size (); i++) {
 	    order[i] = i;
 	}
 
 	const auto zOf = [&] (size_t face) {
-	    const auto& f = weights->faces ()[face];
+	    const auto& f = faces[face];
 
 	    return world[f[0]][2] + world[f[1]][2] + world[f[2]][2];
 	};
@@ -316,7 +389,11 @@ public:
 	painter.setPen (QPen (QColor (255, 255, 255, shading ? wireframeOpacity * 255 / 100 : 40), 1));
 
 	for (const size_t index : order) {
-	    const auto& face = weights->faces ()[index];
+	    const auto& face = faces[index];
+
+	    if (behind[face[0]] || behind[face[1]] || behind[face[2]]) {
+		continue;
+	    }
 
 	    if (shading) {
 		Vec3 sum { 0, 0, 0 };
@@ -405,7 +482,7 @@ protected:
 
 	painter.setPen (QPen (QColor (255, 255, 255, 40), 1));
 
-	for (const auto& face : weights->faces ()) {
+	for (const auto& face : shownFaces ()) {
 	    const float average = (weights->weightOf (face[0], static_cast<size_t> (selected))
 				   + weights->weightOf (face[1], static_cast<size_t> (selected))
 				   + weights->weightOf (face[2], static_cast<size_t> (selected)))
@@ -452,6 +529,10 @@ protected:
 	const QColor chainGrey (77, 77, 77);
 
 	for (size_t i = 1; i < joints.size (); i++) {
+	    if (parents[i] < 0) {
+		continue;
+	    }
+
 	    painter.setPen (QPen (
 		weights == nullptr ? QColor (120, 255, 120)
 		    : inChain[i]   ? chainGrey
@@ -487,7 +568,10 @@ protected:
 	const int near = jointNear (event->position ());
 
 	if (event->button () == Qt::RightButton) {
-	    removeBranch (near);
+	    // the brush is out: a joint that goes would take what was painted along
+	    if (weights == nullptr && near > 0) {
+		jointUnwanted (near);
+	    }
 
 	    return;
 	}
@@ -498,6 +582,8 @@ protected:
 
 	if (near >= 0) {
 	    m_dragging = weights != nullptr ? -1 : near;
+	    m_pressed = event->position ();
+	    m_dragFrom = joints[static_cast<size_t> (near)];
 	    selected = near;
 
 	    if (selectionChanged) {
@@ -531,7 +617,7 @@ protected:
 	    return;
 	}
 
-	addJoint (pixel);
+	jointWanted (pixel);
     }
 
     void mouseMoveEvent (QMouseEvent* event) override {
@@ -578,6 +664,12 @@ protected:
 	}
 
 	if (m_dragging >= 0 && static_cast<size_t> (m_dragging) < joints.size ()) {
+	    // a click selects the joint and leaves it where it is, however still the hand was
+	    if (joints[static_cast<size_t> (m_dragging)] == m_dragFrom
+		&& (event->position () - m_pressed).manhattanLength () < 4.0) {
+		return;
+	    }
+
 	    QPointF pixel = toPicture (event->position ());
 
 	    clampToPicture (pixel);
@@ -591,9 +683,15 @@ protected:
     }
 
     void mouseReleaseEvent (QMouseEvent*) override {
-	m_dragging = -1;
+	const int dropped = std::exchange (m_dragging, -1);
+
 	m_painting = false;
 	m_camera = Qt::NoButton;
+
+	if (dropped >= 0 && static_cast<size_t> (dropped) < joints.size ()
+	    && joints[static_cast<size_t> (dropped)] != m_dragFrom && jointDropped) {
+	    jointDropped (static_cast<size_t> (dropped), m_dragFrom);
+	}
     }
 
     void leaveEvent (QEvent*) override {
@@ -604,6 +702,8 @@ protected:
 private:
     QImage m_picture;
     int m_dragging = -1;
+    QPointF m_pressed;
+    QPointF m_dragFrom;
     bool m_painting = false;
     Qt::MouseButton m_camera = Qt::NoButton;
     QPointF m_cameraLast;
@@ -629,21 +729,16 @@ PuppetWarpDialog::Settings PuppetWarpDialog::defaultSettings (int, int height) {
 
 PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& start, QWidget* parent) :
     QDialog (parent), m_image (image), m_width (image.width), m_height (image.height) {
-    m_alpha.resize (static_cast<size_t> (image.width) * image.height);
-
-    for (size_t i = 0; i < m_alpha.size (); i++) {
-	m_alpha[i] = image.rgba[i * 4 + 3];
-    }
-
     setWindowTitle ("Edit Puppet Warp");
+    stayOnReturn (this);
 
-    const QImage picture
-	= QImage (image.rgba.data (), image.width, image.height, image.width * 4, QImage::Format_RGBA8888).copy ();
+    const QImage picture = imageFromTexture (image);
 
     m_canvas = new JointCanvas (picture);
 
     const Settings initial = start.joints.size () >= 2 ? start : defaultSettings (image.width, image.height);
 
+    m_alpha = alphaOf (image, initial);
     loadJoints (initial);
 
     auto* layout = new QHBoxLayout (this);
@@ -651,7 +746,15 @@ PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& s
     auto* buttons = okCancelBox (this);
 
     m_startWeights = start.weights;
+    m_appearances = initial.appearances;
+    m_appearanceKeys = initial.appearanceKeys;
+    m_appearanceFrames = initial.appearanceFrames;
+    m_psd = initial.psd;
+    m_islandHints = initial.islandHints;
+    m_mesh = initial.mesh;
+    m_motion = initial.motion;
     addSkeletonControls (side, initial);
+    addGeometryControls (side);
     buildBonePanel ();
     side->addWidget (formHeading ("Selected joint"));
     side->addWidget (m_boneBox);
@@ -663,6 +766,7 @@ PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& s
     addWeightControls (side);
     addExtrusionControls (side, initial);
     addChannelControls (side, initial);
+    addAppearanceControls (side);
     addMaskControls (side, initial);
     connectCanvas ();
     m_canvas->selectionChanged ();
@@ -671,31 +775,45 @@ PuppetWarpDialog::PuppetWarpDialog (const TextureImage& image, const Settings& s
     side->addStretch (1);
 
     // the controls are taller than most screens: they scroll, OK and Cancel stay in view
-    auto* controls = new QWidget;
-    auto* scroll = new QScrollArea;
+    auto* scroll = sidePanel (side);
     auto* column = new QVBoxLayout;
 
-    controls->setLayout (side);
-    scroll->setWidget (controls);
-    scroll->setWidgetResizable (true);
-    scroll->setFrameShape (QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-    scroll->setMinimumWidth (controls->sizeHint ().width () + 16);
+    scroll->setMinimumWidth (scroll->widget ()->sizeHint ().width () + 16);
     column->addWidget (scroll, 1);
     column->addWidget (buttons);
     layout->addWidget (m_canvas, 1);
     layout->addLayout (column);
     resize (900, 640);
+    followSheet ();
+}
+
+namespace {
+    // every joint leads up to a root: a damaged file can name one that is not there, or lead around in a circle
+    bool isTree (const std::vector<int>& parents, size_t joints) {
+	return parents.size () == joints && std::ranges::all_of (parents, [&parents] (int at) {
+		   size_t steps = 0;
+
+		   for (; at >= 0 && static_cast<size_t> (at) < parents.size () && steps <= parents.size (); steps++) {
+		       at = parents[static_cast<size_t> (at)];
+		   }
+
+		   return at < 0;
+	       });
+    }
 }
 
 void PuppetWarpDialog::loadJoints (const Settings& initial) {
+    if (initial.placed.size () == initial.joints.size ()) {
+	m_canvas->placed = initial.placed;
+    }
+
+    const bool tree = isTree (initial.parents, initial.joints.size ());
+
     for (size_t i = 0; i < initial.joints.size (); i++) {
 	m_canvas->joints.emplace_back (
 	    initial.joints[i].first + m_width / 2.0, m_height / 2.0 - initial.joints[i].second
 	);
-	m_canvas->parents.push_back (
-	    initial.parents.size () == initial.joints.size () ? initial.parents[i] : static_cast<int> (i) - 1
-	);
+	m_canvas->parents.push_back (tree ? initial.parents[i] : static_cast<int> (i) - 1);
 
 	const std::string preset = i < initial.physics.size () ? initial.physics[i] : std::string ();
 	const auto known = std::find (PHYSICS_PRESETS.begin (), PHYSICS_PRESETS.end (), preset);
@@ -704,6 +822,7 @@ void PuppetWarpDialog::loadJoints (const Settings& initial) {
 	    known == PHYSICS_PRESETS.end () ? 0 : static_cast<int> (known - PHYSICS_PRESETS.begin ())
 	);
 	m_canvas->responses.push_back (i < initial.responsiveness.size () ? initial.responsiveness[i] : 67);
+	m_canvas->boneIds.push_back (i < initial.boneIds.size () ? initial.boneIds[i] : 0);
 	m_canvas->names.push_back (i < initial.names.size () ? initial.names[i] : std::string ());
 	m_canvas->angles.push_back (
 	    i < initial.angles.size () ? initial.angles[i] : std::array<double, 3> { 0.0, 0.0, 0.0 }
@@ -737,19 +856,41 @@ void PuppetWarpDialog::addSkeletonControls (QVBoxLayout* side, const Settings& i
     auto* reset = new QPushButton ("Reset the skeleton");
 
     hint->setWordWrap (true);
-    m_subdivision = intSpin (0, 4, initial.subdivision);
+    m_subdivision = intSpin (0, std::max (4, initial.subdivision), initial.subdivision);
+    m_padding = intSpin (0, std::max (40, initial.padding), initial.padding);
+    m_holes = new QCheckBox ("Holes");
+    m_holes->setChecked (initial.holes);
     m_sway = new QCheckBox ("Sway animation");
     m_sway->setChecked (initial.sway);
     m_amplitude = doubleSpin (0.5, 45.0);
     m_amplitude->setSuffix (" degrees");
     m_amplitude->setValue (initial.swayDegrees);
-    m_delay = intSpin (0, 12);
+    m_startAmplitude = initial.swayDegrees;
+    m_delay = intSpin (0, std::max (12, initial.delayFrames));
     m_delay->setSuffix (" frames");
     m_delay->setValue (initial.delayFrames);
     form->addRow ("Mesh subdivision", m_subdivision);
+    form->addRow ("Padding", m_padding);
+    form->addRow (m_holes);
     form->addRow (m_sway);
     form->addRow ("Sway amplitude", m_amplitude);
     form->addRow ("Delay per bone", m_delay);
+
+    for (QSpinBox* spin : { m_subdivision, m_padding }) {
+	connect (spin, &QSpinBox::valueChanged, this, [this, spin, shown = spin->value ()] (int value) mutable {
+	    const QSignalBlocker quiet (spin);
+
+	    spin->setValue (std::exchange (shown, value));
+	    changeLayout ([&] { spin->setValue (value); });
+	});
+    }
+
+    connect (m_holes, &QCheckBox::toggled, this, [this] (bool on) {
+	const QSignalBlocker quiet (m_holes);
+
+	m_holes->setChecked (!on);
+	changeLayout ([&] { m_holes->setChecked (on); });
+    });
     connect (m_sway, &QCheckBox::toggled, m_amplitude, &QWidget::setEnabled);
     connect (m_sway, &QCheckBox::toggled, m_delay, &QWidget::setEnabled);
     m_amplitude->setEnabled (initial.sway);
@@ -757,13 +898,21 @@ void PuppetWarpDialog::addSkeletonControls (QVBoxLayout* side, const Settings& i
     connect (reset, &QPushButton::clicked, this, [this] {
 	const Settings fresh = defaultSettings (m_width, m_height);
 
+	m_paint->setChecked (false);
+	m_depthPaint->setChecked (false);
+	WallpaperEngine::Editor::PuppetMotion::renumberJoints (
+	    m_motion, std::vector<int> (m_canvas->joints.size (), -1)
+	);
+	m_islandHints = json::array ();
 	m_canvas->joints.clear ();
 	m_canvas->parents.clear ();
 	m_canvas->presets.clear ();
 	m_canvas->responses.clear ();
 	m_canvas->extras.clear ();
+	m_canvas->boneIds.clear ();
 	m_canvas->names.clear ();
 	m_canvas->angles.clear ();
+	m_canvas->placed.clear ();
 	m_canvas->rules.clear ();
 	m_canvas->selected = -1;
 
@@ -775,11 +924,13 @@ void PuppetWarpDialog::addSkeletonControls (QVBoxLayout* side, const Settings& i
 	    m_canvas->presets.push_back (0);
 	    m_canvas->responses.push_back (67);
 	    m_canvas->extras.push_back (json::object ());
+	    m_canvas->boneIds.push_back (0);
 	    m_canvas->names.emplace_back ();
 	    m_canvas->angles.push_back ({ 0.0, 0.0, 0.0 });
 	    m_canvas->rules.emplace_back ();
 	}
 
+	m_canvas->selectionChanged ();
 	m_canvas->update ();
     });
     m_startLayout = skeletonLayout ();
@@ -827,16 +978,17 @@ void PuppetWarpDialog::addWeightControls (QVBoxLayout* side) {
     connect (m_paint, &QCheckBox::toggled, this, &PuppetWarpDialog::enterWeights);
     connect (m_size, &QSlider::valueChanged, this, [this] (int size) { m_canvas->brushSize = size; });
     connect (smoothAll, &QPushButton::clicked, this, [this] {
-	if (m_weights != nullptr) {
-	    m_weights->smoothAll ();
-	    m_canvas->update ();
-	}
+	ensureEditor ();
+	m_weights->smoothAll ();
+	m_weightsPainted = true;
+	m_canvas->update ();
     });
     connect (resetWeights, &QPushButton::clicked, this, [this] {
-	if (m_weights != nullptr) {
-	    m_weights->reset ();
-	    m_canvas->update ();
-	}
+	ensureEditor ();
+	m_weights->reset ();
+	m_weightsPainted = false;
+	m_startWeights = json ();
+	m_canvas->update ();
     });
 
     side->addWidget (formHeading ("Weights"));
@@ -861,7 +1013,8 @@ void PuppetWarpDialog::addPhysicsControls (QVBoxLayout* side) {
     m_response->setRange (0, 100);
     m_response->setValue (67);
     connect (m_physics, &QComboBox::activated, this, [this] (int index) {
-	if (m_canvas->selected > 0) {
+	// the same one again keeps what was set for the bone
+	if (m_canvas->selected > 0 && m_canvas->presets[static_cast<size_t> (m_canvas->selected)] != index) {
 	    m_canvas->presets[static_cast<size_t> (m_canvas->selected)] = index;
 	    m_canvas->extras[static_cast<size_t> (m_canvas->selected)] = json::object ();
 	    refreshIk ();
@@ -982,6 +1135,7 @@ void PuppetWarpDialog::addExtrusionControls (QVBoxLayout* side, const Settings& 
 	m_extrusionScale = doubleSpin (0.0, 2.0);
 	m_extrusionScale->setSingleStep (0.1);
 	m_extrusionScale->setValue (initial.extrusionScale);
+	m_startExtrusionScale = initial.extrusionScale;
 	m_depthPaint = new QCheckBox ("Paint depth");
 	m_depthPaint->setToolTip ("Shows the depth of the mesh and lets the brush raise, lower, flatten or smooth it");
 	m_depth = initial.depth;
@@ -1045,14 +1199,14 @@ void PuppetWarpDialog::addExtrusionControls (QVBoxLayout* side, const Settings& 
 	    const QString file
 		= QFileDialog::getOpenFileName (this, "Import depth", {}, "Pictures (*.png *.jpg *.jpeg *.bmp *.tga)");
 
-	    if (!file.isEmpty () && !this->importDepth (QImage (file))) {
+	    if (!file.isEmpty () && !this->importDepth (importedPicture (file))) {
 		QMessageBox::warning (this, "Import depth", "That picture could not be read.");
 	    }
 	});
 	connect (exportDepth, &QPushButton::clicked, this, [this] {
 	    const QString file = QFileDialog::getSaveFileName (this, "Export depth", "depth.png", "PNG (*.png)");
 
-	    if (!file.isEmpty () && !this->exportDepth ().save (file)) {
+	    if (!file.isEmpty () && !this->exportDepth ().save (file, "PNG")) {
 		QMessageBox::warning (this, "Export depth", "The picture could not be written.");
 	    }
 	});
@@ -1083,6 +1237,7 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 	m_channelWeight->setEnabled (false);
 	m_alphaWriting = new QCheckBox ("Alpha writing");
 	m_alphaWriting->setChecked (initial.alphaWriting);
+	connect (m_alphaWriting, &QCheckBox::toggled, this, &PuppetWarpDialog::followSheet);
 	m_alphaWriting->setToolTip (
 	    "Allows you to add new elements in translucent spaces. If you have overlapping texture channels, "
 	    "disabling alpha writing improves how they blend together."
@@ -1111,7 +1266,7 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 	    }
 
 	    QString error;
-	    QImage picture (file);
+	    const QImage picture = importedPicture (file);
 
 	    if (picture.isNull ()) {
 		QMessageBox::warning (this, "Add Channel", "The picture could not be read.");
@@ -1119,20 +1274,7 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 		return;
 	    }
 
-	    picture = picture.convertToFormat (QImage::Format_RGBA8888);
-
-	    TextureImage texture { picture.width (), picture.height (), {} };
-
-	    texture.rgba.resize (static_cast<size_t> (picture.width ()) * picture.height () * 4);
-
-	    for (int y = 0; y < picture.height (); y++) {
-		std::copy_n (
-		    picture.constScanLine (y), static_cast<size_t> (picture.width ()) * 4,
-		    texture.rgba.begin () + static_cast<std::ptrdiff_t> (y) * picture.width () * 4
-		);
-	    }
-
-	    if (!addChannel (texture, &error)) {
+	    if (!addChannel (textureFromImage (picture), &error)) {
 		QMessageBox::warning (this, "Image Resolution Mismatch", error);
 	    }
 	});
@@ -1142,6 +1284,7 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 	    if (row >= 0 && static_cast<size_t> (row) < m_channels.size ()) {
 		m_channels.erase (m_channels.begin () + row);
 		fillChannelList ();
+		followSheet ();
 	    }
 	});
 	connect (m_channelList, &QListWidget::currentRowChanged, this, [this] (int row) {
@@ -1161,6 +1304,130 @@ void PuppetWarpDialog::addChannelControls (QVBoxLayout* side, const Settings& in
 	    }
 	});
     }
+}
+
+void PuppetWarpDialog::addAppearanceControls (QVBoxLayout* side) {
+    auto* edit = new QPushButton ("Appearances...");
+
+    edit->setToolTip (
+	"Drawings a part of the puppet switches between (blinking eyes, hands, mouths): put them next to each other on "
+	"the "
+	"picture, the clip shows one at a time"
+    );
+    m_appearanceSummary = new QLabel;
+    side->addWidget (formHeading ("Appearances"));
+    side->addWidget (m_appearanceSummary);
+    side->addWidget (edit);
+    fillAppearances ();
+    connect (edit, &QPushButton::clicked, this, [this] {
+	int clipFrames = m_sway->isChecked () ? 120 : !m_channels.empty () ? 30 : 0;
+
+	for (const auto& clip : m_motion.clips) {
+	    clipFrames = std::max (clipFrames, clip.length);
+	}
+
+	AppearancesDialog window (
+	    sheetPicture (), { m_appearances, m_appearanceKeys, m_appearanceFrames, m_mesh }, clipFrames, this
+	);
+
+	askBeforeLosing (&window, [&window] { return window.setup (); });
+
+	if (window.exec () == QDialog::Accepted) {
+	    const auto chosen = window.setup ();
+
+	    setAppearances (chosen.groups, chosen.selections, chosen.frames);
+	}
+    });
+}
+
+std::vector<uint8_t> PuppetWarpDialog::alphaOf (const TextureImage& image, const Settings& settings) {
+    std::vector<TextureImage> pictures;
+
+    if (settings.alphaWriting) {
+	for (const auto& channel : settings.channels) {
+	    pictures.push_back (channel.picture);
+	}
+    }
+
+    return sheetAlpha (image, pictures);
+}
+
+// the layer's picture with what the texture channels add where it is more transparent
+TextureImage PuppetWarpDialog::sheetPicture () const {
+    TextureImage sheet = m_image;
+
+    for (const auto& channel : m_channels) {
+	const auto& rgba = channel.picture.rgba;
+
+	if (!m_alphaWriting->isChecked () || rgba.size () != sheet.rgba.size ()) {
+	    continue;
+	}
+
+	for (size_t i = 0; i + 3 < rgba.size (); i += 4) {
+	    if (rgba[i + 3] > sheet.rgba[i + 3]) {
+		std::copy_n (&rgba[i], 4, &sheet.rgba[i]);
+	    }
+	}
+    }
+
+    return sheet;
+}
+
+void PuppetWarpDialog::followSheet () {
+    Settings now;
+
+    now.alphaWriting = m_alphaWriting->isChecked ();
+    now.channels = m_channels;
+
+    std::vector<uint8_t> alpha = alphaOf (m_image, now);
+
+    if (alpha != m_alpha) {
+	const bool painting = m_paint->isChecked ();
+	const bool depth = m_depthPaint->isChecked ();
+
+	keepPainted ([&] { m_alpha = std::move (alpha); });
+	m_paint->setChecked (painting);
+	m_depthPaint->setChecked (depth);
+    }
+}
+
+void PuppetWarpDialog::fillAppearances () {
+    size_t drawings = 0;
+
+    for (const auto& group : m_appearances) {
+	drawings += group["appearances"].size ();
+    }
+
+    m_appearanceSummary->setText (
+	m_appearances.empty () ? QString ("None")
+			       : QString ("%1 groups, %2 appearances").arg (m_appearances.size ()).arg (drawings)
+    );
+}
+
+void PuppetWarpDialog::setAppearances (const json& groups, const json& keys, int frames) {
+    const bool painting = m_paint->isChecked ();
+    const bool depth = m_depthPaint->isChecked ();
+
+    // the mesh follows the drawings: what is shown of it has to be made again
+    if (groups != m_appearances) {
+	keepPainted ([&] { m_appearances = groups.is_array () ? groups : json::array (); });
+    }
+
+    m_appearanceKeys = keys.is_array () ? keys : json::array ();
+    m_appearanceFrames = std::max (1, frames);
+
+    for (auto& clip : m_motion.clips) {
+	if (clip.other.contains ("appearanceselections")) {
+	    json& own = clip.other["appearanceselections"];
+
+	    own = AppearanceEdit::selectionsFor (own, m_appearances);
+	}
+    }
+
+    fillAppearances ();
+    followSheet ();
+    m_paint->setChecked (painting);
+    m_depthPaint->setChecked (depth);
 }
 
 void PuppetWarpDialog::addMaskControls (QVBoxLayout* side, const Settings& initial) {
@@ -1213,14 +1480,13 @@ void PuppetWarpDialog::addMaskControls (QVBoxLayout* side, const Settings& initi
 	    }
 
 	    auto& mask = m_clipMasks[static_cast<size_t> (row)];
-	    const QImage picture
-		= QImage (
-		      m_image.rgba.data (), m_image.width, m_image.height, m_image.width * 4, QImage::Format_RGBA8888
-		)
-		      .copy ();
-	    MaskPaintDialog dialog (picture, mask.picture, MaskPaintDialog::Kind::Grey, 512, this);
+	    const QImage picture = imageFromTexture (m_image);
+	    const QSize size = mask.picture.isNull () ? QSize (512, 512) : mask.picture.size ();
+	    MaskPaintDialog dialog (picture, mask.picture, MaskPaintDialog::Kind::Grey, size, this);
 
-	    if (dialog.exec () == QDialog::Accepted) {
+	    askBeforeLeaving (&dialog, [&dialog] { return dialog.painted (); });
+
+	    if (dialog.exec () == QDialog::Accepted && dialog.painted ()) {
 		mask.picture = dialog.mask ();
 	    }
 	};
@@ -1285,6 +1551,9 @@ void PuppetWarpDialog::addMaskControls (QVBoxLayout* side, const Settings& initi
 		m_clipMasks[static_cast<size_t> (row)].hideGeometry = on;
 	    }
 	});
+	connect (m_islandList, &QListWidget::itemChanged, this, [this] (const QListWidgetItem* item) {
+	    showIsland (m_islandList->row (item), item->checkState () == Qt::Checked);
+	});
 	connect (m_islandList, &QListWidget::currentRowChanged, this, [this] (int row) {
 	    const bool valid = row >= 0 && static_cast<size_t> (row) < m_islands.size ();
 	    const QSignalBlocker mask (m_islandMask);
@@ -1315,7 +1584,31 @@ void PuppetWarpDialog::addMaskControls (QVBoxLayout* side, const Settings& initi
 }
 
 void PuppetWarpDialog::connectCanvas () {
+    m_canvas->renumbered = [this] (const std::vector<int>& place) {
+	m_jointPlaces = place;
+	WallpaperEngine::Editor::PuppetMotion::renumberJoints (m_motion, place);
+
+	json hints = json::array ();
+
+	for (json hint : m_islandHints) {
+	    const auto joint = static_cast<size_t> (intField (hint, "bone", -1));
+
+	    if (joint < place.size () && place[joint] >= 0) {
+		hint["bone"] = place[joint];
+		hints.push_back (std::move (hint));
+	    }
+	}
+
+	m_islandHints = std::move (hints);
+    };
+    m_canvas->jointWanted = [this] (QPointF pixel) { changeLayout ([&] { m_canvas->addJoint (pixel); }); };
+    m_canvas->jointUnwanted = [this] (int joint) { changeLayout ([&] { m_canvas->removeBranch (joint); }); };
     m_canvas->jointMoved = [this] { refreshBone (); };
+    m_canvas->jointDropped = [this] (size_t joint, QPointF from) {
+	const QPointF to = std::exchange (m_canvas->joints[joint], from);
+
+	changeLayout ([&] { m_canvas->joints[joint] = to; });
+    };
     m_canvas->selectionChanged = [this] {
 	refreshBone ();
 	refreshIk ();
@@ -1335,16 +1628,29 @@ void PuppetWarpDialog::connectCanvas () {
     m_view.layerHeight = static_cast<float> (m_height);
 }
 
-PuppetWarpDialog::Settings PuppetWarpDialog::settings () const {
-    Settings out;
+std::vector<std::pair<float, float>> PuppetWarpDialog::centredJoints () const {
+    std::vector<std::pair<float, float>> joints;
 
+    joints.reserve (m_canvas->joints.size ());
     for (const QPointF& joint : m_canvas->joints) {
-	out.joints.emplace_back (
+	joints.emplace_back (
 	    static_cast<float> (joint.x () - m_width / 2.0), static_cast<float> (m_height / 2.0 - joint.y ())
 	);
     }
 
+    return joints;
+}
+
+PuppetWarpDialog::Settings PuppetWarpDialog::settings () const {
+    Settings out;
+
+    out.joints = centredJoints ();
+
     out.parents = m_canvas->parents;
+    out.placed = m_canvas->placed;
+    out.psd = m_psd;
+    out.islandHints = m_islandHints;
+    out.boneIds = m_canvas->boneIds;
 
     for (size_t i = 0; i < m_canvas->presets.size (); i++) {
 	out.physics.push_back (PHYSICS_PRESETS[static_cast<size_t> (m_canvas->presets[i])]);
@@ -1362,20 +1668,25 @@ PuppetWarpDialog::Settings PuppetWarpDialog::settings () const {
 	out.blendRules.push_back (list);
     }
 
-    if (m_weights != nullptr && m_weightsFor == skeletonLayout ()) {
-	out.weights = m_weights->samples ();
-    }
+    out.weights = paintedWeights ();
+    out.mesh = m_mesh;
+    out.motion = m_motion;
 
     out.subdivision = m_subdivision->value ();
+    out.padding = m_padding->value ();
+    out.holes = m_holes->isChecked ();
     out.sway = m_sway->isChecked ();
-    out.swayDegrees = m_amplitude->value ();
+    out.swayDegrees = enteredNumber (m_amplitude, m_startAmplitude);
     out.delayFrames = m_delay->value ();
     out.channels = m_channels;
     out.alphaWriting = m_alphaWriting->isChecked ();
     out.clipMasks = m_clipMasks;
+    out.appearances = m_appearances;
+    out.appearanceKeys = m_appearanceKeys;
+    out.appearanceFrames = m_appearanceFrames;
     out.islands = m_islands;
     out.extrusion = m_extrusion->isChecked ();
-    out.extrusionScale = m_extrusionScale->value ();
+    out.extrusionScale = enteredNumber (m_extrusionScale, m_startExtrusionScale);
 
     if (!m_depth.empty () && m_depthFor == m_subdivision->value ()) {
 	out.depth = m_depth;
@@ -1401,6 +1712,9 @@ void PuppetWarpDialog::fillClipLists () {
     }
 
     m_islandMask->blockSignals (false);
+
+    const QSignalBlocker blocker (m_islandList);
+
     m_islandList->clear ();
 
     for (size_t i = 0; i < m_islands.size (); i++) {
@@ -1413,28 +1727,38 @@ void PuppetWarpDialog::fillClipLists () {
 					   ? QString::fromStdString (m_clipMasks[static_cast<size_t> (mask)].name)
 					   : QString ("no mask")
 				   ));
+
+	QListWidgetItem* item = m_islandList->item (static_cast<int> (i));
+
+	item->setToolTip ("Unticked: its part of the mesh is not drawn here");
+	item->setCheckState (m_canvas->hiddenIslands.contains (static_cast<int> (i)) ? Qt::Unchecked : Qt::Checked);
     }
 }
 
-nlohmann::json PuppetWarpDialog::lockedSource () const {
-    using namespace WallpaperEngine::Editor;
-
-    const Settings now = settings ();
-    std::vector<int> parents = now.parents;
-
-    if (parents.size () != now.joints.size ()) {
-	parents.assign (now.joints.size (), -1);
-
-	for (size_t i = 1; i < parents.size (); i++) {
-	    parents[i] = static_cast<int> (i) - 1;
-	}
+void PuppetWarpDialog::showIsland (int island, bool on) {
+    if (on) {
+	m_canvas->hiddenIslands.erase (island);
+    } else {
+	m_canvas->hiddenIslands.insert (island);
     }
 
-    nlohmann::json source = ObjectTemplates::skeletonPuppet (now.joints, parents, now.subdivision, 0.0, 0, {});
-    const PuppetPicture picture { m_width, m_height, m_alpha.data () };
+    m_canvas->update ();
+}
 
-    source["puppet"]["weights"]
-	= now.weights.is_array () && !now.weights.empty () ? now.weights : automaticPuppetWeights (source, picture);
+size_t PuppetWarpDialog::shownFaceCount () const { return m_weights ? m_canvas->shownFaces ().size () : 0; }
+
+json PuppetWarpDialog::lockedSource () const {
+    const auto picture = pictureNow ();
+    json source = plainSource ();
+
+    if (!m_mesh.empty ()) {
+	return source;
+    }
+
+    if (!source["puppet"].contains ("weights")) {
+	source["puppet"]["weights"] = automaticPuppetWeights (source, picture);
+    }
+
     source["puppet"]["material"] = "material";
     source["materialbasedirectory"] = "materials/";
 
@@ -1445,6 +1769,8 @@ size_t PuppetWarpDialog::findIslands () {
     const size_t count = WallpaperEngine::Editor::vertexIslandCount (lockedSource ());
 
     m_islands.resize (count);
+    m_canvas->hiddenIslands.clear ();
+    m_canvas->update ();
     fillClipLists ();
 
     return count;
@@ -1507,11 +1833,12 @@ bool PuppetWarpDialog::addChannel (const TextureImage& picture, QString* error) 
 
     m_channels.push_back ({ next, 1.0, picture });
     fillChannelList ();
+    followSheet ();
 
     return true;
 }
 
-void PuppetWarpDialog::addJointAt (QPointF pixel) { m_canvas->addJoint (pixel); }
+void PuppetWarpDialog::addJointAt (QPointF pixel) { m_canvas->jointWanted (pixel); }
 
 void PuppetWarpDialog::selectJoint (int index) {
     m_canvas->selected = index;
@@ -1523,25 +1850,400 @@ void PuppetWarpDialog::selectJoint (int index) {
     m_canvas->update ();
 }
 
-void PuppetWarpDialog::removeJoint (size_t index) { m_canvas->removeBranch (static_cast<int> (index)); }
+void PuppetWarpDialog::removeJoint (size_t index) { m_canvas->jointUnwanted (static_cast<int> (index)); }
 
 int PuppetWarpDialog::jointRole (int index) const { return m_canvas->chainRole (index); }
+
+void PuppetWarpDialog::setSubdivision (int value) { m_subdivision->setValue (value); }
+
+void PuppetWarpDialog::placeJoint (double x, double y) {
+    m_originX->setValue (x);
+    m_originY->setValue (y);
+}
 
 size_t PuppetWarpDialog::jointCount () const { return m_canvas->joints.size (); }
 
 PuppetWarpDialog::Layout PuppetWarpDialog::skeletonLayout () const {
     Layout out;
 
-    for (const QPointF& joint : m_canvas->joints) {
-	out.joints.emplace_back (
-	    static_cast<float> (joint.x () - m_width / 2.0), static_cast<float> (m_height / 2.0 - joint.y ())
-	);
-    }
+    out.joints = centredJoints ();
 
     out.parents = m_canvas->parents;
     out.subdivision = m_subdivision->value ();
+    out.padding = m_padding->value ();
+    out.holes = m_holes->isChecked ();
+    out.appearances = m_appearances;
+    out.mesh = m_mesh;
 
     return out;
+}
+
+json PuppetWarpDialog::paintedWeights () const {
+    const Layout now = skeletonLayout ();
+
+    if (m_weights != nullptr && m_weightsFor == now) {
+	return m_weights->samples ();
+    }
+
+    return m_startWeights.is_array () && !m_startWeights.empty () && m_startLayout == now ? m_startWeights : json ();
+}
+
+json PuppetWarpDialog::plainSource () const {
+    const Layout now = skeletonLayout ();
+    const auto picture = pictureNow ();
+    json source
+	= WallpaperEngine::Editor::ObjectTemplates::skeletonPuppet (now.joints, now.parents, now.subdivision, 0.0, 0);
+
+    source["puppet"]["padding"] = now.padding;
+    source["puppet"]["holes"] = now.holes;
+
+    if (!m_appearances.empty ()) {
+	source["puppet"]["appearancegroups"] = m_appearances;
+    }
+
+    if (const json painted = paintedWeights (); !painted.is_null ()) {
+	source["puppet"]["weights"] = painted;
+    }
+
+    return m_mesh.empty () ? source : PuppetMesh::applied (std::move (source), m_mesh, picture);
+}
+
+const PuppetMesh::Mesh& PuppetWarpDialog::lockGeometry () {
+    if (m_mesh.empty ()) {
+	setMesh (PuppetMesh::lock (plainSource (), pictureNow ()));
+    }
+
+    return m_mesh;
+}
+
+namespace {
+    std::map<int, float> sharesOf (const json& sample) {
+	const auto bones = numbersField<int> (sample, "indices");
+	const auto weights = numbersField<float> (sample, "weights");
+	std::map<int, float> shares;
+
+	for (size_t i = 0; i < std::min (bones.size (), weights.size ()); i++) {
+	    shares[bones[i]] += weights[i];
+	}
+
+	return shares;
+    }
+
+    bool sameWeights (const json& first, const json& second) {
+	return first.size () == second.size ()
+	    && std::equal (first.begin (), first.end (), second.begin (), [] (const json& one, const json& other) {
+		   auto apart = sharesOf (one);
+
+		   for (const auto& [bone, share] : sharesOf (other)) {
+		       apart[bone] -= share;
+		   }
+
+		   return std::ranges::all_of (apart, [] (const auto& left) {
+		       return std::abs (left.second) < 0.001f;
+		   });
+	       });
+    }
+}
+
+// a puppet is saved with its automatic weights once they were looked at, and always by the original's editor: only what
+// differs from them was painted
+void PuppetWarpDialog::dropAutomaticWeights () {
+    const json start = paintedWeights ();
+
+    if (start.is_null ()) {
+	return;
+    }
+
+    m_startWeights = json ();
+
+    if (!sameWeights (start, WallpaperEngine::Editor::PuppetWeightEditor (plainSource (), pictureNow ()).samples ())) {
+	m_startWeights = start;
+    }
+}
+
+namespace {
+    // a sample names its bones by the numbers of the joints; the share of one that is gone falls to the first bone,
+    // where the original's compiler puts a bone it does not find
+    json withJoints (json samples, const std::vector<int>& places) {
+	for (json& sample : samples) {
+	    std::map<int, float> shares;
+	    std::string indices, weights;
+
+	    for (const auto& [bone, share] : sharesOf (sample)) {
+		const bool known = bone >= 0 && static_cast<size_t> (bone) < places.size ();
+
+		shares[known ? std::max (0, places[static_cast<size_t> (bone)]) : 0] += share;
+	    }
+
+	    std::vector<std::pair<int, float>> ordered (shares.begin (), shares.end ());
+
+	    std::ranges::stable_sort (ordered, std::greater {}, &std::pair<int, float>::second);
+	    ordered.resize (4, { 0, 0.0f });
+
+	    for (const auto& [bone, share] : ordered) {
+		QString amount = QString::number (share, 'f', 6);
+
+		while (amount.contains ('.') && (amount.endsWith ('0') || amount.endsWith ('.'))) {
+		    amount.chop (1);
+		}
+
+		indices += (indices.empty () ? "" : " ") + std::to_string (bone);
+		weights += (weights.empty () ? "" : " ") + amount.toStdString ();
+	    }
+
+	    sample["indices"] = indices;
+	    sample["weights"] = weights;
+	}
+
+	return samples;
+    }
+}
+
+// the same for a joint and the settings the mesh is made with, but weights nobody painted are worked out again. The
+// original leaves the weights of a skinned puppet alone when its skeleton is changed (2.9.74 wallpaperui
+// `sub_1804B0740`)
+void PuppetWarpDialog::changeLayout (const std::function<void ()>& change) {
+    const bool painting = m_paint->isChecked ();
+    const bool paintingDepth = m_depthPaint->isChecked ();
+
+    m_paint->setChecked (false);
+
+    if (!m_weightsPainted) {
+	m_depthPaint->setChecked (false);
+	m_weights.reset ();
+	dropAutomaticWeights ();
+    }
+
+    keepPainted (change);
+    m_paint->setChecked (painting);
+    m_depthPaint->setChecked (paintingDepth);
+}
+
+// after a change of the mesh the painted weights and depth go to the points next to where they were
+void PuppetWarpDialog::keepPainted (const std::function<void ()>& change) {
+    // what is shown of the mesh has to be made again
+    m_paint->setChecked (false);
+    m_depthPaint->setChecked (false);
+
+    json painted = paintedWeights ();
+    const bool hasDepth = !m_depth.empty () && m_depthFor == m_subdivision->value ();
+    std::vector<std::array<float, 2>> before;
+
+    if (!painted.is_null () || hasDepth) {
+	const auto picture = pictureNow ();
+
+	before = WallpaperEngine::Editor::puppetGeometry (plainSource (), picture).points;
+    }
+
+    m_jointPlaces.clear ();
+    change ();
+    m_weights.reset ();
+    m_weightsPainted = false;
+    m_startWeights = json ();
+
+    if (painted.is_array () && !m_jointPlaces.empty ()) {
+	painted = withJoints (std::move (painted), m_jointPlaces);
+    }
+
+    if (before.empty ()) {
+	return;
+    }
+
+    const auto picture = pictureNow ();
+    const auto after = m_mesh.empty () ? PuppetMesh::lock (plainSource (), picture).points : m_mesh.points;
+    const bool same = before == after;
+    const std::vector<size_t> nearest = same ? std::vector<size_t> {} : PuppetMesh::nearestPoints (before, after);
+
+    if (painted.is_array () && painted.size () == before.size ()) {
+	json samples = same ? painted : json::array ();
+
+	for (size_t i = 0; i < nearest.size (); i++) {
+	    samples.push_back (painted[nearest[i]]);
+	    samples.back ()["localpos"] = ObjectTemplates::compactVector3 (after[i][0], after[i][1], 0.0f);
+	}
+
+	m_startWeights = std::move (samples);
+	m_startLayout = skeletonLayout ();
+    }
+
+    if (!hasDepth || m_depth.size () != before.size ()) {
+	return;
+    }
+
+    m_depthFor = m_subdivision->value ();
+
+    if (!same) {
+	std::vector<float> depth;
+
+	depth.reserve (nearest.size ());
+	for (const size_t from : nearest) {
+	    depth.push_back (m_depth[from]);
+	}
+
+	m_depth = std::move (depth);
+	m_depthPositions.clear ();
+    }
+}
+
+void PuppetWarpDialog::setMesh (const PuppetMesh::Mesh& mesh) {
+    if (mesh == m_mesh) {
+	return;
+    }
+
+    const bool wasLocked = !m_mesh.empty ();
+
+    keepPainted ([&] { m_mesh = mesh; });
+
+    if (mesh.empty ()) {
+	PuppetMotion::dropShapes (m_motion);
+    } else {
+	PuppetMotion::keepPointsOf (m_motion, mesh);
+    }
+
+    m_subdivision->setEnabled (mesh.empty ());
+    m_padding->setEnabled (mesh.empty ());
+    m_holes->setEnabled (mesh.empty ());
+
+    // the masks belong to the pieces of a mesh, with other pieces nobody knows to which
+    if (!m_islands.empty () && (wasLocked || !mesh.empty ())) {
+	const size_t count = WallpaperEngine::Editor::vertexIslandCount (lockedSource ());
+
+	if (count != m_islands.size ()) {
+	    m_islands.assign (count, {});
+	    fillClipLists ();
+	}
+    }
+
+    fillGeometry ();
+}
+
+void PuppetWarpDialog::setMotion (const PuppetMotion::Motion& motion) {
+    m_motion = motion;
+    fillGeometry ();
+}
+
+QStringList PuppetWarpDialog::jointNames () const {
+    QStringList names;
+
+    for (size_t i = 0; i < m_canvas->joints.size (); i++) {
+	names
+	    << (!m_canvas->names[i].empty () ? QString::fromStdString (m_canvas->names[i])
+		    : i == 0                 ? QString ("base")
+					     : QString ("bone %1").arg (i));
+    }
+
+    return names;
+}
+
+void PuppetWarpDialog::addGeometryControls (QVBoxLayout* side) {
+    auto* topology = new QPushButton ("Edit Topology...");
+    auto* shapes = new QPushButton ("Blend Shapes and Expressions...");
+    auto* clips = new QPushButton ("Clips and Poses...");
+
+    m_unlock = new QPushButton ("Unlock Geometry");
+    m_geometry = new QLabel;
+    m_geometry->setWordWrap (true);
+    m_motionSummary = new QLabel;
+    m_motionSummary->setWordWrap (true);
+    topology->setToolTip (
+	"Locks the geometry: the mesh no longer follows the picture and the subdivision, its vertices, edges and faces "
+	"can be changed by hand"
+    );
+    side->addWidget (formHeading ("Geometry"));
+    side->addWidget (m_geometry);
+    side->addWidget (topology);
+    side->addWidget (m_unlock);
+    side->addWidget (formHeading ("Animation"));
+    side->addWidget (m_motionSummary);
+    side->addWidget (shapes);
+    side->addWidget (clips);
+    connect (topology, &QPushButton::clicked, this, &PuppetWarpDialog::editTopology);
+    connect (shapes, &QPushButton::clicked, this, &PuppetWarpDialog::editShapes);
+    connect (clips, &QPushButton::clicked, this, &PuppetWarpDialog::editClips);
+    connect (m_unlock, &QPushButton::clicked, this, [this] {
+	if (QMessageBox::question (
+		this, "Unlock Geometry",
+		"The mesh is made from the picture again. Changes to its topology and all blend shapes are lost."
+	    )
+	    == QMessageBox::Yes) {
+	    setMesh ({});
+	}
+    });
+    m_subdivision->setEnabled (m_mesh.empty ());
+    m_padding->setEnabled (m_mesh.empty ());
+    m_holes->setEnabled (m_mesh.empty ());
+    fillGeometry ();
+}
+
+void PuppetWarpDialog::fillGeometry () {
+    m_unlock->setEnabled (!m_mesh.empty ());
+    m_geometry->setText (
+	m_mesh.empty () ? QString ("The mesh comes from the picture.")
+			: QString ("Locked: %1 vertices, %2 faces")
+			      .arg (m_mesh.points.size ())
+			      .arg (PuppetMesh::triangles (m_mesh).size ())
+    );
+    m_motionSummary->setText (QString ("%1 blend shapes, %2 expressions, %3 clips, %4 poses")
+				  .arg (m_motion.shapes.size ())
+				  .arg (m_motion.expressions.size ())
+				  .arg (m_motion.clips.size ())
+				  .arg (m_motion.poses.size ()));
+}
+
+void PuppetWarpDialog::editTopology () {
+    const bool locked = !m_mesh.empty ();
+    TopologyDialog window (sheetPicture (), lockGeometry (), m_appearances, this);
+
+    askBeforeLosing (&window, [&window] { return window.mesh (); });
+
+    if (window.exec () == QDialog::Accepted) {
+	setMesh (window.mesh ());
+    } else if (!locked) {
+	setMesh ({});
+    }
+}
+
+void PuppetWarpDialog::editShapes () {
+    const bool locked = !m_mesh.empty ();
+    ShapesDialog window (m_image, lockGeometry (), m_motion, jointNames (), this);
+
+    askBeforeLosing (&window, [&window] { return window.motion (); });
+
+    if (window.exec () == QDialog::Accepted) {
+	setMotion (window.motion ());
+    } else if (!locked) {
+	setMesh ({});
+    }
+}
+
+void PuppetWarpDialog::editClips () {
+    const Layout now = skeletonLayout ();
+    json source = plainSource ();
+    const auto picture = pictureNow ();
+    ClipsDialog::Puppet puppet;
+
+    puppet.mesh = m_mesh.empty () ? PuppetMesh::lock (source, picture) : m_mesh;
+    puppet.samples = PuppetWeightEditor (source, picture).samples ();
+    puppet.skeleton = { now.joints, now.parents, {} };
+    puppet.names = jointNames ();
+
+    for (const auto& angles : m_canvas->angles) {
+	puppet.skeleton.turns.push_back (angles[2]);
+    }
+
+    for (size_t i = 0; i < m_canvas->rules.size (); i++) {
+	for (const auto& [target, mode] : m_canvas->rules[i]) {
+	    puppet.rules.emplace_back (static_cast<int> (i), target);
+	}
+    }
+
+    ClipsDialog window (m_image, std::move (puppet), m_motion, this);
+
+    askBeforeLosing (&window, [&window] { return window.motion (); });
+
+    if (window.exec () == QDialog::Accepted) {
+	setMotion (window.motion ());
+    }
 }
 
 void PuppetWarpDialog::ensureEditor () {
@@ -1551,17 +2253,14 @@ void PuppetWarpDialog::ensureEditor () {
 	return;
     }
 
-    json source
-	= WallpaperEngine::Editor::ObjectTemplates::skeletonPuppet (now.joints, now.parents, now.subdivision, 0.0, 0);
+    const auto picture = pictureNow ();
 
-    if (m_startWeights.is_array () && !m_startWeights.empty () && m_startLayout == now) {
-	source["puppet"]["weights"] = m_startWeights;
-    }
-
-    const WallpaperEngine::Editor::PuppetPicture picture { m_width, m_height, m_alpha.data () };
-
-    m_weights = std::make_unique<WallpaperEngine::Editor::PuppetWeightEditor> (source, picture);
+    m_weights = std::make_unique<WallpaperEngine::Editor::PuppetWeightEditor> (plainSource (), picture);
     m_weightsFor = now;
+
+    if (m_canvas->weights != nullptr) {
+	m_canvas->weights = m_weights.get ();
+    }
 }
 
 void PuppetWarpDialog::enterWeights (bool on) {
@@ -1652,6 +2351,7 @@ void PuppetWarpDialog::paintAt (QPointF pixel, int kind) {
 			: WallpaperEngine::Editor::PuppetWeightEditor::Brush::Smooth,
 	m_canvas->selected, brush
     );
+    m_weightsPainted = true;
 }
 
 void PuppetWarpDialog::setWeightsMode (bool on) { m_paint->setChecked (on); }
@@ -1702,7 +2402,11 @@ void PuppetWarpDialog::buildPhysicsFields () {
     }
 
     connect (m_simMode, &QComboBox::activated, this, [this] (int index) {
-	setSimulationMode (m_simMode->itemData (index).toString ().toStdString ());
+	// the same one again keeps the mass and friction that were set
+	if (const std::string mode = m_simMode->itemData (index).toString ().toStdString ();
+	    mode != simulationMode ()) {
+	    setSimulationMode (mode);
+	}
     });
     m_physBox = new QWidget;
 
@@ -1847,9 +2551,14 @@ void PuppetWarpDialog::buildBonePanel () {
 	    return;
 	}
 
-	QPointF pixel (m_width / 2.0 + m_originX->value (), m_height / 2.0 - m_originY->value ());
+	// a joint can lie outside the picture, where the boxes do not reach
+	const QPointF before = m_canvas->joints[static_cast<size_t> (at)];
+	const QPointF pixel (
+	    m_width / 2.0 + enteredNumber (m_originX, before.x () - m_width / 2.0),
+	    m_height / 2.0 - enteredNumber (m_originY, m_height / 2.0 - before.y ())
+	);
 
-	m_canvas->joints[static_cast<size_t> (at)] = pixel;
+	changeLayout ([&] { m_canvas->joints[static_cast<size_t> (at)] = pixel; });
 	m_canvas->update ();
     };
 
@@ -2377,11 +3086,18 @@ void PuppetWarpDialog::paintDepthAt (QPointF pixel, int kind) {
     brush.extent = static_cast<float> (m_width + m_height);
 
     const auto world = WallpaperEngine::Editor::worldPositions (m_view.view, m_depthPositions, m_depth);
+    std::vector<WallpaperEngine::Editor::Vec3> shown (world.size ());
+
+    // what the camera has behind it lies out of every brush's reach
+    for (size_t i = 0; i < world.size (); i++) {
+	shown[i] = m_view.seen (world[i]).value_or (WallpaperEngine::Editor::Vec3 { 1e9f, 1e9f, 0.0f });
+    }
 
     if (kind == 4) {
-	const auto hit = WallpaperEngine::Editor::pickMesh (world, m_weights->faces (), brush.x, brush.y);
+	const auto hit = WallpaperEngine::Editor::pickMesh (shown, m_weights->faces (), brush.x, brush.y);
 	const WallpaperEngine::Editor::Vec3 point
-	    = hit ? *hit : WallpaperEngine::Editor::Vec3 { brush.x, brush.y, 0.0f };
+	    = hit ? m_view.unseen (*hit) : WallpaperEngine::Editor::Vec3 { brush.x, brush.y, 0.0f };
+	const float nearer = hit && m_view.eye ? 1.0f / (*hit)[2] : 1.0f;
 	const auto before = m_smudgeFrom;
 
 	m_smudgeFrom = std::array<float, 2> { brush.x, brush.y };
@@ -2398,7 +3114,7 @@ void PuppetWarpDialog::paintDepthAt (QPointF pixel, int kind) {
 	}
 
 	WallpaperEngine::Editor::smudgeDepthDab (
-	    m_depthPositions, m_depth, world, m_view.view, point, { dx, dy, 0.0f }, brush
+	    m_depthPositions, m_depth, world, m_view.view, point, { dx * nearer, dy * nearer, 0.0f }, brush
 	);
 
 	return;
@@ -2407,7 +3123,7 @@ void PuppetWarpDialog::paintDepthAt (QPointF pixel, int kind) {
     std::vector<std::array<float, 2>> seen (world.size ());
 
     for (size_t i = 0; i < world.size (); i++) {
-	seen[i] = { world[i][0], world[i][1] };
+	seen[i] = { shown[i][0], shown[i][1] };
     }
 
     WallpaperEngine::Editor::paintDepthDab (
@@ -2420,11 +3136,7 @@ void PuppetWarpDialog::paintDepthAt (QPointF pixel, int kind) {
     );
 }
 
-float PuppetWarpDialog::depthNear (QPointF pixel) const {
-    if (m_weights == nullptr || m_depth.size () != m_weights->points ().size ()) {
-	return 0.0f;
-    }
-
+size_t PuppetWarpDialog::nearestPoint (QPointF pixel) const {
     size_t best = 0;
     double bestDistance = 1e30;
 
@@ -2441,7 +3153,15 @@ float PuppetWarpDialog::depthNear (QPointF pixel) const {
 	}
     }
 
-    return m_depth[best];
+    return best;
+}
+
+float PuppetWarpDialog::depthNear (QPointF pixel) const {
+    if (m_weights == nullptr || m_depth.size () != m_weights->points ().size ()) {
+	return 0.0f;
+    }
+
+    return m_depth[nearestPoint (pixel)];
 }
 
 float PuppetWarpDialog::weightNear (QPointF pixel, int bone) const {
@@ -2449,22 +3169,6 @@ float PuppetWarpDialog::weightNear (QPointF pixel, int bone) const {
 	return 0.0f;
     }
 
-    size_t best = 0;
-    double bestDistance = 1e30;
-
-    const auto& points = m_weights->points ();
-
-    for (size_t i = 0; i < points.size (); i++) {
-	const auto& point = points[i];
-	const double distance
-	    = std::hypot (point[0] + m_width / 2.0 - pixel.x (), m_height / 2.0 - point[1] - pixel.y ());
-
-	if (distance < bestDistance) {
-	    bestDistance = distance;
-	    best = i;
-	}
-    }
-
-    return m_weights->weightOf (best, static_cast<size_t> (bone));
+    return m_weights->weightOf (nearestPoint (pixel), static_cast<size_t> (bone));
 }
 }

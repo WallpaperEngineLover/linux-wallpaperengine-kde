@@ -2,8 +2,8 @@
 # usage: SP=<dir holding the scenes> cmp_scene.sh <scene dir name under $SP> : renders it in live WE and in this engine and prints
 # the whole picture difference (mean, share of pixels off by more than 30, max); writes $SP/cmp_<name>.png (WE | ours)
 # FORCE=1 re-renders an existing WE frame set; ours renders at FPS=${FPS:-15} like the rig's WE (config fps 15), jiggle physics depends on the frame time
-cd "$(dirname "$0")/.."
-SP=${SP:?set SP to the folder with the scene directories}
+SP=$(realpath "${SP:?set SP to the folder with the scene directories}") || exit 1
+cd "$(dirname "$0")/.." || exit 1
 n=$1
 python3 render_we.py $SP/$n 2>&1 | tail -1 > /dev/null
 FPS=${FPS:-15} LWE_WORKSHOP_DIR=$SP JOBS=1 ./render_ours.sh $SP/cmp_ours $n > /dev/null 2>&1

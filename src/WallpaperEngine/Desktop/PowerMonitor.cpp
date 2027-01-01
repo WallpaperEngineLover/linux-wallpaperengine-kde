@@ -184,6 +184,7 @@ struct PowerMonitor::Sources {
     DBusConnection* sessionBus = nullptr;
     bool upowerWorks = true;
     bool mutterWorks = true;
+    bool mutterAnswered = false;
     std::unique_ptr<X11Idle> x11;
     bool x11Tried = false;
     bool loggedUnavailable = false;
@@ -384,7 +385,9 @@ void PowerMonitor::pollIdleTime (Sources& sources, int minutes, std::chrono::mil
 	}
 
 	idleMs = sources.sessionBus != nullptr ? mutterIdleMilliseconds (sources.sessionBus) : std::nullopt;
-	sources.mutterWorks = idleMs.has_value ();
+	sources.mutterAnswered = sources.mutterAnswered || idleMs.has_value ();
+	// a shell that is slow once (it takes seconds after a resume) is asked again
+	sources.mutterWorks = sources.mutterAnswered;
     }
 
     if (idleMs.has_value ()) {
@@ -392,7 +395,13 @@ void PowerMonitor::pollIdleTime (Sources& sources, int minutes, std::chrono::mil
 	this->m_idle = *idleMs >= timeout;
 	const auto untilIdle = std::chrono::milliseconds (*idleMs >= timeout ? 0 : timeout - *idleMs);
 	wait = std::min (wait, this->m_idle ? IDLE_POLL_ACTIVE : std::min (untilIdle, IDLE_POLL_MAX));
-    } else if (!sources.loggedUnavailable) {
+	return;
+    }
+
+    // no answer must not hold the pause for ever
+    this->m_idle = false;
+
+    if (!sources.mutterWorks && !sources.loggedUnavailable) {
 	sources.loggedUnavailable = true;
 	sLog.error ("Power: --idle-pause has no idle source here (ext-idle-notify-v1, X11 screen saver or Mutter)");
     }

@@ -88,12 +88,19 @@ enum TextureFlags {
     TextureFlags_Video = 32,
     /** Volume texture (image filter LUTs), every mipmap carries a depth after its width and height */
     TextureFlags_Volume = 64,
+    /** WE 2.9 per axis address modes (texture json clampu / clampv / mirroru / mirrorv, image layers' clampu / clampv)
+     */
+    TextureFlags_ClampU = 0x80,
+    TextureFlags_ClampV = 0x100,
+    TextureFlags_MirrorU = 0x200,
+    TextureFlags_MirrorV = 0x400,
     TextureFlags_AlphaChannelPriority = 524288, // Indicates RG88/R8 format where alpha is in G/R channel
     /** PBR masks: bit 0x100000 << i marks the sampler's i-th "components" entry as painted (metallic, roughness,
      *  reflection, emissive for generic shaders), which turns its combo on */
     TextureFlags_MaskComponents = 0xF00000,
     TextureFlags_All = TextureFlags_NoInterpolation | TextureFlags_ClampUVs | TextureFlags_IsGif
-	| TextureFlags_ClampUVsBorder | TextureFlags_Video | TextureFlags_Volume | TextureFlags_AlphaChannelPriority
+	| TextureFlags_ClampUVsBorder | TextureFlags_Video | TextureFlags_Volume | TextureFlags_ClampU
+	| TextureFlags_ClampV | TextureFlags_MirrorU | TextureFlags_MirrorV | TextureFlags_AlphaChannelPriority
 	| TextureFlags_MaskComponents,
 };
 

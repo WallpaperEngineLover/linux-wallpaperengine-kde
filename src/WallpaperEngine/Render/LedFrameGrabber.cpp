@@ -9,16 +9,6 @@
 
 namespace WallpaperEngine::Render {
 namespace {
-    const char* kVertex = R"(#version 330
-out vec2 v_TexCoord;
-
-void main () {
-    vec2 corner = vec2 ((gl_VertexID << 1) & 2, gl_VertexID & 2);
-    v_TexCoord = corner;
-    gl_Position = vec4 (corner * 2.0 - 1.0, 0.0, 1.0);
-}
-)";
-
     const char* kFragment = R"(#version 330
 uniform sampler2D g_Texture0;
 uniform vec2 u_Texel;
@@ -108,7 +98,7 @@ LedFrameGrabber::~LedFrameGrabber () {
 void LedFrameGrabber::create () {
     this->m_created = true;
 
-    this->m_program = Helpers::linkLogged (kVertex, kFragment, "LED frame shader");
+    this->m_program = Helpers::linkLogged (Helpers::kScreenVertex, kFragment, "LED frame shader");
     DrawStats::useProgram (this->m_program);
     glUniform1i (glGetUniformLocation (this->m_program, "g_Texture0"), 0);
     this->m_texelLocation = glGetUniformLocation (this->m_program, "u_Texel");

@@ -42,7 +42,7 @@ signals:
     void downloadFinished (bool ok, const QString& message);
 
 private:
-    QJsonObject runQuick (const QStringList& arguments, int timeoutMs) const;
+    [[nodiscard]] QJsonObject runQuick (const QStringList& arguments, int timeoutMs) const;
     [[nodiscard]] static QProcessEnvironment environment ();
     void readEncode ();
     void endEncode (const QString& error);

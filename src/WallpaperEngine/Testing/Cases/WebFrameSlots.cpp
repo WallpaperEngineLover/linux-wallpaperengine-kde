@@ -85,6 +85,21 @@ TEST_CASE ("Web frames hand over through three slots that are never shared") {
     CHECK (between != *taken);
 }
 
+TEST_CASE ("Pixels from a browser that should make GPU buffers say there are none") {
+    Segment segment;
+    CefRefPtr<CEF::SharedMemoryRenderHandler> handler = new CEF::SharedMemoryRenderHandler (segment.host, 3);
+    const std::vector<uint8_t> pixels (WIDTH * HEIGHT * 4, 1);
+
+    handler->OnPaint (nullptr, PET_POPUP, {}, pixels.data (), WIDTH, HEIGHT);
+    CHECK_FALSE (segment.main->dmabufMissing.load ());
+
+    const uint32_t before = segment.main->frameSlot.load ();
+    paint (*handler, 10);
+
+    CHECK (segment.main->dmabufMissing.load ());
+    CHECK (segment.main->frameSlot.load () == before);
+}
+
 TEST_CASE ("Web paints that don't fit the segment are dropped") {
     Segment segment;
     CefRefPtr<CEF::SharedMemoryRenderHandler> handler = new CEF::SharedMemoryRenderHandler (segment.host);

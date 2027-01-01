@@ -32,10 +32,13 @@ KEY=$LINUXVM/id_ed25519
 ulimit -c 0
 
 vmdir () { echo "$LINUXVM/vms/$1"; }
-# a dead qemu stays a zombie where nothing reaps it (containers), kill -0 still succeeds on that
-# a zombie or a reused pid of a qemu that is gone does not count
-qemu_alive () { [ -f "$1/qemu.pid" ] && ps -o stat=,comm= -p "$(cat "$1/qemu.pid")" 2>/dev/null | grep -v '^Z' | grep -q qemu; }
+# the saved pid only counts while its command line is this VM's: a dead qemu stays a zombie where nothing reaps it (containers)
+# and has none, a reused pid has another one
+qemu_alive () { [ -f "$1/qemu.pid" ] && tr '\0' ' ' 2>/dev/null < "/proc/$(cat "$1/qemu.pid")/cmdline" | grep -qF "/$(basename "$1")/qemu.pid "; } 2>/dev/null
 port () { cat "$(vmdir "$1")/port"; }
+
+# a broken off download must not pass for the image the next time
+get () { [ -f "$1" ] || { curl -fLo "$1.part" "$2" && mv "$1.part" "$1"; }; }
 
 ssh_vm () {
     local vm=$1
@@ -48,29 +51,30 @@ case $1 in
 fetch)
     mkdir -p "$LINUXVM/images" "$LINUXVM/rpms" "$LINUXVM/root"
     cd "$LINUXVM/images" || exit 1
-    [ -f fedora-44.qcow2 ] || curl -fLo fedora-44.qcow2 \
+    get fedora-44.qcow2 \
         https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2
-    [ -f arch.qcow2 ] || curl -fLo arch.qcow2 https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2
-    [ -f ubuntu-24.04.qcow2 ] || curl -fLo ubuntu-24.04.qcow2 \
+    get arch.qcow2 https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2
+    get ubuntu-24.04.qcow2 \
         https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
-    [ -f ubuntu-26.04.qcow2 ] || curl -fLo ubuntu-26.04.qcow2 \
+    get ubuntu-26.04.qcow2 \
         https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img
-    [ -f debian-13.qcow2 ] || curl -fLo debian-13.qcow2 \
+    get debian-13.qcow2 \
         https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
-    [ -f opensuse-tumbleweed.qcow2 ] || curl -fLo opensuse-tumbleweed.qcow2 \
+    get opensuse-tumbleweed.qcow2 \
         https://download.opensuse.org/tumbleweed/appliances/openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2
-    [ -f opensuse-leap-16.qcow2 ] || curl -fLo opensuse-leap-16.qcow2 \
+    get opensuse-leap-16.qcow2 \
         https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2
-    [ -f linuxmint-22.3-cinnamon.iso ] || curl -fLo linuxmint-22.3-cinnamon.iso \
+    get linuxmint-22.3-cinnamon.iso \
         https://mirrors.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
-    [ -f manjaro-kde.iso ] || curl -fLo manjaro-kde.iso \
+    get manjaro-kde.iso \
         https://download.manjaro.org/kde/26.1.0/manjaro-kde-26.1.0-260812-linux71.iso
     if [ ! -f pop-os.iso ]; then
         pop=$(curl -fsSL https://api.pop-os.org/builds/24.04/generic)
-        curl -fLo pop-os.iso "$(echo "$pop" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
-        [ "$(sha256sum pop-os.iso | cut -d' ' -f1)" = "$(echo "$pop" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha_sum"])')" ] || echo "pop-os.iso: sha256 mismatch"
+        get pop-os.iso "$(echo "$pop" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
+        [ "$(sha256sum pop-os.iso | cut -d' ' -f1)" = "$(echo "$pop" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha_sum"])')" ] \
+            || { echo "pop-os.iso: sha256 mismatch, deleted"; rm -f pop-os.iso; }
     fi
-    [ -f bazzite.iso ] || curl -fLo bazzite.iso https://download.bazzite.gg/bazzite-stable-amd64.iso
+    get bazzite.iso https://download.bazzite.gg/bazzite-stable-amd64.iso
     cd "$LINUXVM/rpms" && dnf download --arch x86_64 qemu-device-display-virtio-gpu qemu-device-display-virtio-gpu-gl \
         qemu-device-display-virtio-gpu-pci qemu-device-display-virtio-gpu-pci-gl qemu-device-display-virtio-vga \
         qemu-device-display-virtio-vga-gl qemu-ui-egl-headless qemu-ui-opengl virglrenderer qemu-ui-gtk qemu-audio-pipewire
@@ -153,7 +157,7 @@ start)
         -device qemu-xhci -device usb-tablet \
         $([ -f "$dir/qemu-extra" ] && cat "$dir/qemu-extra") \
         -qmp unix:"$dir/qmp.sock",server=on,wait=off -serial file:"$dir/serial.log" \
-        -daemonize -pidfile "$dir/qemu.pid"
+        -daemonize -pidfile "$dir/qemu.pid" || { echo "$vm: QEMU did not start"; exit 1; }
     [ -f "$dir/seed.iso" ] || { echo "$vm started (no cloud-init, no ssh wait)"; exit 0; }
     for _ in $(seq 120); do ssh_vm "$vm" true 2>/dev/null && { echo "$vm is up"; exit 0; }; sleep 2; done
     echo "$vm: no ssh after 4 minutes, see $dir/serial.log"
@@ -191,7 +195,7 @@ stop)
     ;;
 kill)
     dir=$(vmdir "$2")
-    [ -f "$dir/qemu.pid" ] && kill "$(cat "$dir/qemu.pid")"
+    qemu_alive "$dir" && kill "$(cat "$dir/qemu.pid")"
     ;;
 wait-off)
     dir=$(vmdir "$2")
@@ -199,7 +203,7 @@ wait-off)
         qemu_alive "$dir" || exit 0
         sleep 2
     done
-    kill "$(cat "$dir/qemu.pid")"
+    qemu_alive "$dir" && kill "$(cat "$dir/qemu.pid")"
     sleep 2
     ;;
 shot)
@@ -211,7 +215,7 @@ pointer | click | keys | hold | type | raw)
     $QMP "$(vmdir "$vm")/qmp.sock" "$op" "$@"
     ;;
 *)
-    sed -n '2,24p' "$0"
+    sed -n '2,27p' "$0"
     exit 1
     ;;
 esac

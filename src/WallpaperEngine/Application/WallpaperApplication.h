@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <random>
 
 #include "WallpaperEngine/Application/ApplicationContext.h"
@@ -15,6 +16,7 @@
 #include "WallpaperEngine/Render/FrameDmabufExporter.h"
 #include "WallpaperEngine/Render/FrameMailbox.h"
 #include "WallpaperEngine/Render/RenderContext.h"
+#include "WallpaperEngine/Render/SoundStart.h"
 
 #include "WallpaperEngine/Audio/AudioInput.h"
 #include "WallpaperEngine/Audio/Drivers/SDLAudioDriver.h"
@@ -64,6 +66,7 @@ public:
 
 private:
     using HotswapTarget = std::optional<std::string>;
+    static constexpr float SHOW_WHILE_PAUSED_SECONDS = 10.0f;
 
     struct ProjectSource {
 	AssetLocatorUniquePtr container;
@@ -85,8 +88,7 @@ private:
     void armScreenshot ();
     [[nodiscard]] const WallpaperEngine::Data::JSON::JSON*
     playlistItemPreset (const std::string& screen, const std::filesystem::path& path) const;
-    void setupProperties ();
-    void setupPropertiesForProject (const Project& project);
+    void setupPropertiesForProject (const Project& project) const;
 
     void listObjects () const;
     static void listObjectsForProject (const std::string& background, const Project& project);
@@ -96,20 +98,18 @@ private:
     static void listFontsForProject (const std::string& background, const Project& project);
     static void listEffectsForProject (const std::string& background, const Project& project);
 
-    void setupAudioSensitivity ();
-    void setupAudioSensitivityForProject (const Project& project) const;
+    static void setupAudioSensitivityForProject (const Project& project);
 
     void listAudioObjects () const;
     static void listAudioObjectsForProject (const std::string& background, const Project& project);
 
-    void setupSoundVolume ();
-    void setupSoundVolumeForProject (const Project& project) const;
+    static void setupSoundVolumeForProject (const Project& project);
 
     void setupBrowser ();
     void setupOutput ();
     void setupAudio ();
     void ensureAudioCapture (const Project& project);
-    void applyProjectSettings (const Project& project);
+    void applyOverrides (const std::string& background, Project& project);
     void prepareOutputs ();
     static void setupOpenGLDebugging ();
     void takeScreenshot (const std::filesystem::path& filename) const;
@@ -126,6 +126,7 @@ private:
     void logFramePace (std::chrono::steady_clock::time_point windowStart);
     void recordDemoFrame ();
     [[nodiscard]] bool enterPauseIfNeeded ();
+    void stopWithDriver ();
     void takeScheduledScreenshot ();
     void writeScreenshotStats (const std::string& target);
 
@@ -142,23 +143,35 @@ private:
 	std::optional<std::size_t> scheduleFailed;
 	std::chrono::steady_clock::time_point scheduleRetry;
 	std::chrono::steady_clock::time_point nextScheduleCheck;
+	/** items that failed in a row since a video ended, and when to try again once that was all of them */
+	std::size_t failedInARow = 0;
+	std::chrono::steady_clock::time_point retryAfter;
+	long dayNightMinute = -1;
+	std::shared_future<std::optional<bool>> darkTheme;
     };
 
     void initializePlaylists ();
     void updatePlaylists ();
+    void updateDayNightPlaylist (
+	const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
+    );
     void checkHotswapRequest ();
     void checkPauseFile ();
     void setUserPause (bool paused, bool cutPlayIn);
-    struct OverrideSnapshot;
+    using Overrides = std::map<std::string, Data::Model::WallpaperOverrides>;
     [[nodiscard]] std::optional<std::filesystem::path> hotswapControlFile () const;
-    [[nodiscard]] OverrideSnapshot takeOverrides (const HotswapTarget& target);
-    void restoreOverrides (const OverrideSnapshot& previous);
+    [[nodiscard]] Data::Model::WallpaperOverrides& overridesOf (const std::string& background);
+    [[nodiscard]] std::vector<std::string> reachedBackgrounds (const HotswapTarget& target) const;
+    void restoreOverrides (const std::string& background, const Overrides& previous);
     void applyTransitionHotswap (const HotswapRequest& request);
     void applyPlaybackHotswap (const HotswapRequest& request);
     void applyLiveHotswapSettings (const HotswapRequest& request, const HotswapTarget& target);
-    bool applySceneHotswapSettings (const HotswapRequest& request, std::vector<std::string>& changedProperties);
-    bool swapBackgrounds (const HotswapRequest& request, const HotswapTarget& target);
-    void advancePlaylist (
+    bool applySceneHotswapSettings (
+	const HotswapRequest& request, const HotswapTarget& target, std::vector<std::string>& changedProperties
+    );
+    /** the backgrounds that could not be loaded and keep the wallpaper they had */
+    std::vector<std::string> swapBackgrounds (const HotswapRequest& request, const HotswapTarget& target);
+    bool advancePlaylist (
 	const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
     );
     static bool selectNextCandidate (ActivePlaylist& playlist, std::size_t& outOrderIndex);
@@ -168,7 +181,12 @@ private:
     );
     bool preflightWallpaper (const std::string& path);
     std::vector<std::size_t> buildPlaylistOrder (const ApplicationContext::PlaylistDefinition& definition);
+    /** no monitor at all (every one unplugged, or switched off where that takes the output away): nothing can load */
+    [[nodiscard]] bool hasViewport () const;
+    /** whether the monitor of a screen, a split slot or one of a span group is there */
+    [[nodiscard]] bool hasViewport (const std::string& screen) const;
     bool makeAnyViewportCurrent () const;
+    [[nodiscard]] WallpaperEngine::Render::CWallpaper* shownWallpaper (const std::string& screen) const;
 
     [[nodiscard]] WallpaperEngine::Audio::AudioInput audioInput () const;
     void applyAudioInputHotswap (
@@ -192,15 +210,16 @@ private:
 
     void applyScalingHotswap (const HotswapTarget& target, const std::string& value);
 
-    void applyZoomHotswap (const HotswapTarget& target, const std::string& value);
+    // `running`: the values are for the wallpaper on screen too, not only for the next one
+    void applyZoomHotswap (const HotswapTarget& target, const std::string& value, bool running);
 
-    void applyOffsetHotswap (const HotswapTarget& target, const std::string& value);
+    void applyOffsetHotswap (const HotswapTarget& target, const std::string& value, bool running);
     void applyAlignmentHotswap (const HotswapTarget& target, const std::string& value);
 
     void applyParallaxHotswap (bool newState);
 
-    void applyCornerColorHotswap (const HotswapTarget& target, const std::string& value);
-    void applyImageAdjustmentsHotswap (const HotswapTarget& target, const ImageAdjustments& request);
+    void applyCornerColorHotswap (const HotswapTarget& target, const std::string& value, bool running);
+    void applyImageAdjustmentsHotswap (const HotswapTarget& target, const ImageAdjustments& request, bool running);
     template <typename T, typename Update>
     void updateScreenSetting (
 	const HotswapTarget& target, std::map<std::string, T>& screens, T& window,
@@ -212,11 +231,8 @@ private:
 
     void applyVideoSegmentsHotswap (
 	const HotswapTarget& target, const std::optional<std::string>& start, const std::optional<std::string>& end,
-	const std::optional<std::string>& segments
+	const std::optional<std::string>& segments, bool running
     );
-    [[nodiscard]] WallpaperEngine::VideoPlayback::VideoSegments
-    resolveScreenVideoSegments (const std::string& screen) const;
-
     void applyVideoSeekHotswap (const HotswapTarget& target, const std::string& value);
     void applyHwdecHotswap (const std::string& value);
 
@@ -224,10 +240,15 @@ private:
 
     void applyAmbientVolumeHotswap (const std::string& value);
 
-    void applySoundVolumeHotswap (const std::map<std::string, std::string>& targets);
-    bool applyPropertiesLive (const std::vector<std::string>& names);
+    void applySoundVolumeHotswap (
+	const HotswapTarget& target, const std::map<std::string, std::string>& volumes, bool running
+    );
+    bool applyPropertiesLive (const HotswapTarget& target, const std::vector<std::string>& names);
+    Overrides m_overrides;
 
     void applyAudioPolicy ();
+    [[nodiscard]] bool screenMuted (const std::string& screen) const;
+    [[nodiscard]] std::optional<int> ambientVolume () const;
 
     [[nodiscard]] std::string resolveScreenBackgroundPath (const std::string& screen) const;
     [[nodiscard]] std::string storageScreen (const std::string& screen) const;
@@ -238,8 +259,6 @@ private:
     [[nodiscard]] std::optional<glm::vec4> resolveScreenCornerColor (const std::string& screen) const;
     [[nodiscard]] WallpaperEngine::Render::WallpaperState::TextureUVsScaling
     resolveScreenScaling (const std::string& screen) const;
-    [[nodiscard]] ImageAdjustments
-    resolveScreenImageAdjustments (const std::string& screen, const Project& project) const;
     [[nodiscard]] glm::ivec2 resolveScreenRenderSize (const std::string& screen) const;
     [[nodiscard]] const ApplicationContext::SpanGroup* findSpanGroup (const std::string& screen) const;
     [[nodiscard]] ApplicationContext::SpanGroup* findSpanGroup (const std::string& screen);
@@ -248,7 +267,8 @@ private:
 	bool animate = false, std::shared_ptr<::WallpaperEngine::Render::CWallpaper> prebuilt = nullptr
     );
     [[nodiscard]] std::shared_ptr<::WallpaperEngine::Render::CWallpaper> buildScreenWallpaper (
-	const std::string& screen, const Project& project, const std::filesystem::path& path, bool muted = false
+	const std::string& screen, const Project& project, const std::filesystem::path& path,
+	const ::WallpaperEngine::Render::SoundStart& sounds
     );
     void prepareBackgrounds (const HotswapTarget& target, const std::string& path);
     void runPendingPrepare ();
@@ -309,7 +329,10 @@ private:
     };
     uint32_t m_pauseReasons = 0;
     std::string m_pauseCauseLogged;
-    bool m_showFrameWhilePaused = false;
+    // a paused engine draws on until what it just loaded is on screen: a held frame or a transition, a video or a page
+    // without a picture yet would otherwise stay there for the whole pause
+    bool m_showFrameWhilePaused = true;
+    float m_showTimeLeft = SHOW_WHILE_PAUSED_SECONDS;
     std::unique_ptr<WallpaperEngine::Desktop::PowerMonitor> m_powerMonitor = nullptr;
     std::unique_ptr<WallpaperEngine::Desktop::SessionMonitor> m_sessionMonitor = nullptr;
     bool m_screenShotTaken = false;

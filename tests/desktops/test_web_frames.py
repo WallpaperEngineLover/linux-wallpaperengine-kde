@@ -1,4 +1,5 @@
 import os
+import re
 import signal
 import time
 from pathlib import Path
@@ -97,8 +98,11 @@ def test_a_browser_without_gpu_buffers_falls_back_to_shared_memory(desktop, engi
         until="restarting the web host", timeout=90,
     )
     try:
-        assert "restarting the web host with shared memory frames" in log.read_text(errors="replace")
+        text = log.read_text(errors="replace")
+        assert "restarting the web host with shared memory frames" in text
         assert drawn, "the page did not show after the fallback"
+        shown = int(text.split("first page content after ")[1].split("ms")[0])
+        assert shown < 4000, f"the page was black for {shown} ms, the host did not notice the missing buffers"
     finally:
         process.terminate()
         process.wait(10)
@@ -148,6 +152,37 @@ def test_dmabuf_frames_survive_a_hotswap_between_web_wallpapers(desktop, engine,
         text = log.read_text(errors="replace")
         assert text.count("frames arrive as dmabufs") == 2, "the new host did not send GPU buffers"
         assert "restarting the web host" not in text
+    finally:
+        process.terminate()
+        process.wait(10)
+
+
+def _web_host(process):
+    children = Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
+    # Chromium can rewrite the command line with spaces between the arguments (the portable build)
+    hosts = [int(pid) for pid in children
+             if b"--web-host" in re.split(rb"[\0 ]", Path(f"/proc/{pid}/cmdline").read_bytes())]
+    return hosts[0] if hosts else None
+
+
+@pytest.mark.parametrize("frames", ["dmabuf", "shm"])
+@pytest.mark.parametrize("desktop", ["sway"], indirect=True)
+def test_a_web_host_that_dies_is_started_again(desktop, engine, tmp_path, frames):
+    process, log, shot, drawn = _run(desktop, engine, tmp_path, frames, until="first page content after")
+    try:
+        assert drawn
+        first = _web_host(process)
+        os.kill(first, signal.SIGKILL)
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and log.read_text(errors="replace").count("first page content after") < 2:
+            time.sleep(1)
+        text = log.read_text(errors="replace")
+        assert process.poll() is None, f"the engine exited with {process.returncode}:\n{text[-1500:]}"
+        assert text.count("first page content after") == 2, f"no page from a second host:\n{text[-1500:]}"
+        assert _web_host(process) not in (None, first)
+        assert "restarting the web host" not in text
+        desktop.shot(shot)
+        assert _page_drawn(shot), "the page is not on the screen"
     finally:
         process.terminate()
         process.wait(10)

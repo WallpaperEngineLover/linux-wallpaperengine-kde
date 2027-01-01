@@ -12,6 +12,10 @@ ReadStreamSharedPtr VirtualAdapter::open (const std::filesystem::path& path) con
 	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
     }
 
+    // the one stream is handed out every time, the reader before left it at the end
+    file->second->clear ();
+    file->second->seekg (0, std::ios::beg);
+
     return file->second;
 }
 

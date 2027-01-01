@@ -22,10 +22,11 @@ public:
 
     void update ();
 
+    [[nodiscard]] static bool descendsFrom (pid_t pid, pid_t root);
+
 private:
     void connect ();
     void disconnect ();
-    [[nodiscard]] bool descendsFromRoot (pid_t pid) const;
     void adjust (const pa_sink_input_info& info);
 
     static void onState (pa_context* context, void* userdata);

@@ -54,12 +54,28 @@ static void handlePointerEnter (
     viewport->pointerEntered = true;
     viewport->mousePos = { wl_fixed_to_double (surface_x) * viewport->renderScale (),
 			   (viewport->size.y - wl_fixed_to_double (surface_y)) * viewport->renderScale () };
-    wl_surface_set_buffer_scale (viewport->cursorSurface, viewport->scale);
-    wl_surface_attach (viewport->cursorSurface, wl_cursor_image_get_buffer (viewport->pointer->images[0]), 0, 0);
+
+    viewport->loadCursor ();
+
+    if (viewport->pointer == nullptr || viewport->pointer->image_count == 0) {
+	return;
+    }
+
+    const auto* image = viewport->pointer->images[0];
+    const auto width = static_cast<int32_t> (image->width);
+    const auto height = static_cast<int32_t> (image->height);
+    // a theme without the size gives the nearest one, and a buffer that is no multiple of its scale is a protocol error
+    const int32_t scale
+	= width % viewport->cursorScale == 0 && height % viewport->cursorScale == 0 ? viewport->cursorScale : 1;
+
     wl_pointer_set_cursor (
-	wl_pointer, serial, viewport->cursorSurface, static_cast<int32_t> (viewport->pointer->images[0]->hotspot_x),
-	static_cast<int32_t> (viewport->pointer->images[0]->hotspot_y)
+	wl_pointer, serial, viewport->cursorSurface, static_cast<int32_t> (image->hotspot_x) / scale,
+	static_cast<int32_t> (image->hotspot_y) / scale
     );
+    wl_surface_set_buffer_scale (viewport->cursorSurface, scale);
+    wl_surface_attach (viewport->cursorSurface, wl_cursor_image_get_buffer (viewport->pointer->images[0]), 0, 0);
+    // Muffin and Mutter only upload the damaged part of a shm buffer, without it a cursor they draw themselves is empty
+    wl_surface_damage_buffer (viewport->cursorSurface, 0, 0, width, height);
     wl_surface_commit (viewport->cursorSurface);
 }
 
@@ -68,6 +84,7 @@ handlePointerLeave (void* data, struct wl_pointer* wl_pointer, uint32_t serial, 
     const auto driver = static_cast<WaylandOpenGLDriver*> (data);
 
     if (driver->viewportInFocus && driver->viewportInFocus->surface == surface) {
+	driver->viewportInFocus->releaseButtons ();
 	driver->viewportInFocus = nullptr;
     }
 }
@@ -133,11 +150,17 @@ static void handleCapabilities (void* data, wl_seat* wl_seat, uint32_t capabilit
     // the capability comes and goes with the last pointer device (virtual pointers, unplugged mice)
     if (hasPointer && !context->pointer) {
 	context->pointer = wl_seat_get_pointer (wl_seat);
+	context->pointerSeat = wl_seat;
 	wl_pointer_add_listener (context->pointer, &pointerListener, data);
-    } else if (!hasPointer && context->pointer) {
+    } else if (!hasPointer && context->pointer && context->pointerSeat == wl_seat) {
 	wl_pointer_destroy (context->pointer);
 	context->pointer = nullptr;
-	driver->viewportInFocus = nullptr;
+	context->pointerSeat = nullptr;
+
+	if (driver->viewportInFocus) {
+	    driver->viewportInFocus->releaseButtons ();
+	    driver->viewportInFocus = nullptr;
+	}
     }
 }
 
@@ -495,6 +518,8 @@ void WaylandOpenGLDriver::removeOutput (Output::WaylandOutputViewport* viewport)
     sLog.out ("Output ", viewport->name, " was removed");
 
     this->releaseSurface (viewport);
+    viewport->releaseCursorCapture ();
+    viewport->dropOutputDescription ();
 
     if (viewport->xdgOutput) {
 	zxdg_output_v1_destroy (viewport->xdgOutput);
@@ -712,7 +737,8 @@ wp_image_description_v1* WaylandOpenGLDriver::getHDRDescription () const { retur
 void WaylandOpenGLDriver::setupOutputLayerSurfaces () {
     bool any = false;
 
-    for (const auto& o : this->m_screens) {
+    // a copy: making a surface takes roundtrips, and a monitor announced in one joins the list
+    for (auto* o : std::vector (this->m_screens)) {
 	if (!m_context.isScreenRequested (o->name)) {
 	    continue;
 	}
@@ -745,12 +771,21 @@ void WaylandOpenGLDriver::setupOutputLayerSurfaces () {
     this->m_layerSurfacesReady = true;
 }
 
+bool WaylandOpenGLDriver::canAttach (const Output::WaylandOutputViewport& output) const {
+    return !output.hasShellSurface () && !output.closed && output.initialized
+	&& m_context.isScreenRequested (output.name) && std::chrono::steady_clock::now () >= output.reopenAt;
+}
+
+bool WaylandOpenGLDriver::outputWaiting () const {
+    return std::ranges::any_of (this->m_screens, [this] (const auto* output) { return this->canAttach (*output); });
+}
+
 void WaylandOpenGLDriver::setupLateOutputs () {
     // KDE often drops and re-adds outputs while it applies the screen layout at login, and monitors can
-    // wake up after we started; the wallpapers stay registered by screen name, only the surface is missing
-    for (const auto& o : this->m_screens) {
-	if (o->hasShellSurface () || o->closed || !o->initialized || !m_context.isScreenRequested (o->name)
-	    || std::chrono::steady_clock::now () < o->reopenAt) {
+    // wake up after we started; the wallpapers stay registered by screen name, only the surface is missing (a copy of
+    // the list, see setupOutputLayerSurfaces)
+    for (auto* o : std::vector (this->m_screens)) {
+	if (!this->canAttach (*o)) {
 	    continue;
 	}
 
@@ -981,12 +1016,8 @@ void WaylandOpenGLDriver::dispatchWhilePaused () {
 
 Output::Output& WaylandOpenGLDriver::getOutput () { return this->m_output; }
 
-float WaylandOpenGLDriver::getRenderTime () const {
-    return static_cast<float> (std::chrono::duration_cast<std::chrono::microseconds> (
-				   std::chrono::high_resolution_clock::now () - renderStart
-	   )
-				   .count ())
-	/ 1000000.0;
+double WaylandOpenGLDriver::getRenderTime () const {
+    return std::chrono::duration<double> (std::chrono::high_resolution_clock::now () - renderStart).count ();
 }
 
 bool WaylandOpenGLDriver::closeRequested () { return this->m_requestedExit; }

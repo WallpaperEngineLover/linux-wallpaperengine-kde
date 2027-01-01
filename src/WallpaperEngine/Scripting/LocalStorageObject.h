@@ -23,6 +23,7 @@ public:
 	std::function<std::string ()> identity;
 	std::function<std::string ()> screen;
 	std::function<bool ()> evaluatingModuleBody;
+	std::function<bool ()> drawingInEditor;
     };
 
     LocalStorageObject (v8::Isolate* isolate, v8::Local<v8::Context> context, Host host);
@@ -30,6 +31,7 @@ public:
     [[nodiscard]] v8::Local<v8::Object> getInstance () const;
     LocalStorage::Store& getStore (bool global);
     [[nodiscard]] bool evaluatingModuleBody () const { return this->m_host.evaluatingModuleBody (); }
+    [[nodiscard]] bool drawingInEditor () const { return this->m_host.drawingInEditor (); }
 
 protected:
     v8::Isolate* m_isolate;

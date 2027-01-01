@@ -2,6 +2,7 @@
 
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Parsers/PropertyParser.h"
+#include "WallpaperEngine/Data/Utils/LeavesFolder.h"
 
 using WallpaperEngine::Data::JSON::JSON;
 using WallpaperEngine::Data::Model::DynamicValue;
@@ -98,4 +99,67 @@ TEST_CASE ("Combo properties can be given a value the wallpaper did not list") {
     combo->allowValue ("0.5");
     combo->update (std::string ("0.5"), DynamicValue::UpdateSource::User);
     CHECK (combo->getString () == "0.5");
+}
+
+TEST_CASE ("The 2.9 layout entries are no properties of the scene") {
+    for (const char* type : { "divider", "image", "button", "quickeffect" }) {
+	const auto layout = JSON::parse (std::string (R"({"type": ")") + type + R"(", "text": "x", "order": 3})");
+
+	CHECK (PropertyParser::parse (layout, "entry") == nullptr);
+    }
+}
+
+TEST_CASE ("A color property without a value is no property, bindings keep their own value") {
+    const auto bare = JSON::parse (R"({"order": 0, "text": "ui_browse_properties_scheme_color", "type": "color"})");
+    const auto empty = JSON::parse (R"({"type": "color", "value": null})");
+    const auto set = JSON::parse (R"({"type": "color", "value": "1 0 0"})");
+
+    CHECK (PropertyParser::parse (bare, "schemecolor") == nullptr);
+    CHECK (PropertyParser::parse (empty, "schemecolor") == nullptr);
+    REQUIRE (PropertyParser::parse (set, "schemecolor") != nullptr);
+}
+
+TEST_CASE ("A preset's picture setting may not leave the preset's folder") {
+    using WallpaperEngine::Data::Utils::leavesFolder;
+
+    for (const char* path : { "/etc/passwd", "\\\\server\\share", "C:\\a.png", "file:///a.png", "..", "../a.png",
+			      "a/../../b.png", "a\\..\\b.png" }) {
+	CAPTURE (path);
+	CHECK (leavesFolder (path));
+    }
+
+    for (const char* path : { "", "files/a.png", "util/white", "files/a..b.png", "..a/b.png",
+			      "files/.."
+			      "x" }) {
+	CAPTURE (path);
+	CHECK_FALSE (leavesFolder (path));
+    }
+}
+
+TEST_CASE ("Combo options with a fraction or a bool keep their value") {
+    const auto property = PropertyParser::parse (
+	JSON::parse (R"({ "type": "combo", "value": 0.5, "options": [
+	    { "label": "10 s", "value": 0.16 }, { "label": "30 s", "value": 0.5 }, { "label": "1 min", "value": 1.0 },
+	    { "label": "5 min", "value": 5 }, { "label": "never", "value": false } ] })"),
+	"imageswitchtimes"
+    );
+
+    REQUIRE (property != nullptr);
+    CHECK (property->getString () == "0.5");
+
+    for (const std::string value : { "0.16", "1", "5", "false" }) {
+	property->update (value, DynamicValue::UpdateSource::User);
+	CHECK (property->getString () == value);
+    }
+}
+
+TEST_CASE ("The values of file and text properties are listed") {
+    const auto file = PropertyParser::parse (
+	JSON { { "type", "file" }, { "text", "Image" }, { "value", "images/a.png" } }, "image"
+    );
+    const auto text
+	= PropertyParser::parse (JSON { { "type", "textinput" }, { "text", "Name" }, { "value", "hello" } }, "name");
+
+    CHECK (file->dump ().find ("Value: images/a.png") != std::string::npos);
+    CHECK (text->dump ().find ("Value: hello") != std::string::npos);
 }

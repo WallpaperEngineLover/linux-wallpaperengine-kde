@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -42,6 +45,7 @@ public:
     void render (const std::vector<EffectBounds::Rect>* scissors = nullptr);
     void clearDestination () const;
     void updatePlaybackTextures () const;
+    void idlePlaybackTextures () const;
 
     void copyBindings (const CPass& other);
     void setDestination (std::shared_ptr<const CFBO> drawTo);
@@ -74,14 +78,19 @@ public:
     [[nodiscard]] BlendingMode getBlendingMode () const;
     void setDepthState (std::optional<std::pair<DepthtestMode, DepthwriteMode>> state);
 
-    struct ScriptState {
+    /** what scripts wrote to the pass's IMaterial, each member on its own */
+    struct ScriptMaterial {
 	std::optional<BlendingMode> blending;
-	std::optional<std::pair<DepthtestMode, DepthwriteMode>> depth;
+	std::optional<DepthtestMode> depthtest;
+	std::optional<DepthwriteMode> depthwrite;
 	std::optional<CullingMode> culling;
+	std::optional<bool> colorWrite;
+    };
+    struct ScriptState {
+	ScriptMaterial material;
 	std::map<std::string, DynamicValue> constants;
     };
-    void
-    setScriptMaterialState (BlendingMode blending, std::pair<DepthtestMode, DepthwriteMode> depth, CullingMode culling);
+    [[nodiscard]] ScriptMaterial& getScriptMaterial () { return this->m_scriptMaterial; }
     [[nodiscard]] ScriptState getScriptState () const;
     void restoreScriptState (const ScriptState& state);
 
@@ -92,6 +101,13 @@ public:
     /** rad2deg: scripts use degrees */
     [[nodiscard]] bool isMaterialConstantInDegrees (const std::string& name) const;
     [[nodiscard]] int getInstanceCount () const;
+    [[nodiscard]] std::optional<int> findComboValue (const std::string& name) const;
+    [[nodiscard]] CullingMode getCulling () const {
+	return this->m_scriptMaterial.culling.value_or (this->m_pass.cullmode);
+    }
+    [[nodiscard]] bool writesColor () const {
+	return this->m_scriptMaterial.colorWrite.value_or (this->m_pass.colorWrite);
+    }
     [[nodiscard]] int getComboValue (const std::string& name) const;
     /** genericimage, and genericimage2 without the version combo, keep the material's own g_UserAlpha and g_Brightness
      * in WE (live probe, tools/wecompare/probes/version_combo.py); with the combo the object's color and alpha arrive
@@ -123,6 +139,7 @@ public:
 
     void addUniform (const std::string& name, const float* value, int count = 1);
     void addUniform (const std::string& name, const glm::vec3* value);
+    void addUniform (const std::string& name, const glm::vec2* value);
     void addUniform (const std::string& name, const glm::vec4* value);
     void addUniform (const std::string& name, const glm::mat3* value);
     void addUniform (const std::string& name, const glm::mat4* value);
@@ -131,6 +148,8 @@ private:
     struct TextureChainEntry {
 	std::shared_ptr<const TextureProvider> texture;
 	std::shared_ptr<TextureChainEntry> next;
+	/** the scene's light cookie, which follows the lights: `texture` is the one from when the pass was built */
+	bool lightCookie = false;
     };
 
     enum UniformType {
@@ -158,6 +177,8 @@ private:
 	int count;
 	// value is a heap copy from the by-value addUniform overload, only those are freed
 	bool owned;
+	/** points into the scene's LightingV1 arrays */
+	bool sceneLights = false;
     };
 
     class ReferenceUniformEntry {
@@ -196,8 +217,10 @@ private:
     );
 
     struct SharedProgram {
-	GLuint program;
-	int users;
+	GLuint program = GL_NONE;
+	int users = 0;
+	/** CScene::getLightingSerial () of the light uniforms it holds */
+	uint64_t lights = UINT64_MAX;
     };
     static std::unordered_map<std::string, SharedProgram>& sharedPrograms ();
     bool releaseSharedProgram ();
@@ -243,7 +266,7 @@ private:
     [[nodiscard]] bool addLightingCombos ();
     [[nodiscard]] bool addFogCombos ();
     void acquireProgram (const std::string& shaderName);
-    void bindTextureUnits () const;
+    void bindTextureUnits ();
     bool applyFormatCombos (const TextureMap& passTextures, const TextureMap& overrideTextures);
     void refreshRenderableUniforms ();
     void setupShaderVariables ();
@@ -265,7 +288,6 @@ private:
     void addUniform (const std::string& name, glm::vec4 value);
     void addUniform (const std::string& name, const glm::mat3& value);
     void addUniform (const std::string& name, const int* value, int count = 1);
-    void addUniform (const std::string& name, const glm::vec2* value);
     void addUniform (const std::string& name, const glm::mat3** value);
     void addUniform (const std::string& name, const glm::mat4** value);
     template <typename T> void addUniform (const std::string& name, UniformType type, T value);
@@ -312,9 +334,7 @@ private:
     std::set<std::string> m_constantUniforms;
     std::map<std::string, const DynamicValue*> m_materialConstants;
     std::map<std::string, std::unique_ptr<DynamicValue>> m_scriptConstants;
-    std::optional<BlendingMode> m_scriptBlending = std::nullopt;
-    std::optional<std::pair<DepthtestMode, DepthwriteMode>> m_scriptDepth = std::nullopt;
-    std::optional<CullingMode> m_scriptCulling = std::nullopt;
+    ScriptMaterial m_scriptMaterial = {};
     std::deque<glm::vec4> m_paddedConstants;
     std::map<std::string, ReferenceUniformEntry*> m_referenceUniforms = {};
     BlendingMode m_blendingmode = BlendingMode_Normal;
@@ -375,6 +395,8 @@ private:
     std::shared_ptr<const TextureProvider> m_input = nullptr;
     std::shared_ptr<const TextureProvider> m_previousInput = nullptr;
     glm::vec4 m_texture0Resolution = {};
+    /** of the picture a "previous" bind reads, which is only known when the pass draws */
+    glm::vec4 m_previousResolution = {};
     std::map<int, glm::vec4> m_texels = {};
     std::map<int, const glm::vec4*> m_texelSources = {};
 
@@ -383,6 +405,18 @@ private:
 
     GLint g_Texture0Rotation {};
     GLint g_Texture0Translation {};
+    /** WE 2.9's PCSS reads the shadow atlas a second time without the depth compare (RawShadowAtlas) */
+    enum class SceneSampler { RawShadowAtlas, Ssao, ShadowAtlas, LightCookie };
+    [[nodiscard]] bool samples (SceneSampler sampler) const {
+	return this->m_sceneSamplers[static_cast<size_t> (sampler)];
+    }
+    [[nodiscard]] GLuint sceneTexture (SceneSampler sampler) const;
+    void bindSceneSamplers () const;
+    void unbindSceneSamplers () const;
+    std::array<bool, 4> m_sceneSamplers {};
+    SharedProgram* m_shared = nullptr;
+    GLint m_shadowAtlasTexel = -1;
+    GLint m_coverageDither = -1;
     GLuint a_TexCoord = 0;
     GLuint a_Position = 0;
     GLuint m_vao;

@@ -39,7 +39,6 @@ template <typename T> std::vector<char> bytesOf (const std::vector<T>& values) {
     return result;
 }
 
-/** the mesh and its buffers from a shape, false (error set) when the data doesn't fit the format */
 bool buildMesh (Mesh& mesh, const ShapeConfig& shape, Error& error) {
     mesh.format = shape.format;
     mesh.stride = vertexStride (shape.format);
@@ -79,13 +78,15 @@ void writeInPlace (std::vector<char>& target, const std::vector<char>& source) {
 }
 }
 
+// WE 2.9.72 scenescript64 `sub_1813583E0`
 const char* WallpaperEngine::Render::ModelData::errorMessage (Error error) {
     // index 0 is an empty string
     switch (error) {
 	case Error::InvalidMaterial:
 	    return "Invalid material";
 	case Error::ShaderExpectingMoreVertexData:
-	    return "Shader expecting more vertex data.";
+	    return "Could not match vertexFormat to the material shader's inputs. Check that all required vertex "
+		   "components are present.";
 	case Error::InconsistentVertexBufferSize:
 	    return "Inconsistent vertex buffer size";
 	case Error::InvalidToken:
@@ -101,13 +102,17 @@ const char* WallpaperEngine::Render::ModelData::errorMessage (Error error) {
 	case Error::IncorrectIndexBufferType:
 	    return "Incorrect index buffer type";
 	case Error::CannotAddShapes:
-	    return "Cannot add shapes in IModelData.update";
+	    return "Cannot add shapes in IModelData.applyData";
 	case Error::CannotDeleteShapes:
-	    return "Cannot delete shape or buffers in IModelData.update";
+	    return "Cannot delete shape or buffers in IModelData.applyData";
 	case Error::CannotChangeMaterial:
-	    return "Material cannot be changed in IModelData.update";
+	    return "Material cannot be changed in IModelData.applyData";
 	case Error::CannotChangeVertexFormat:
-	    return "Vertex format cannot be changed in IModelData.update";
+	    return "Vertex format cannot be changed in IModelData.applyData";
+	case Error::VertexFormatRequired:
+	    return "vertexFormat is required when IModelData.replaceData creates or rebuilds a buffer.";
+	case Error::TooManyShapes:
+	    return "Too many shapes for the model material buffer.";
 	case Error::None:
 	    break;
     }
@@ -161,6 +166,7 @@ uint32_t Store::create (const Config& config, const MaterialCheck& check, Error&
 
     model->boundsMin = boundsMin;
     model->boundsMax = boundsMax;
+    model->retainTriangles = config.retainTriangleData;
     model->token = ++this->m_counter;
     this->m_models.emplace (model->token, model);
 
@@ -244,8 +250,9 @@ ShapeResult applyShape (
 	return *decided;
     }
 
+    // a shape before this one that was new and deleted at once has left its place out
     if (replace && index >= meshes.size ()) {
-	meshes.emplace_back ();
+	meshes.resize (index + 1);
     }
 
     Mesh& mesh = meshes[index];
@@ -289,6 +296,33 @@ ShapeResult applyShape (
 
     return ShapeResult::Next;
 }
+
+// WE 2.9 (wallpaper64 2.9.72 `sub_1401EC030`): before replaceData changes anything, every shape it would create or
+// rebuild needs a vertex buffer and a format whose stride divides it; 14 without a format, 3 otherwise
+bool replaceable (const std::vector<Mesh>& meshes, const Config& config, Error& error) {
+    for (size_t index = 0; index < config.shapes.size (); index++) {
+	const ShapeConfig& shape = config.shapes[index];
+
+	if (index < meshes.size ()) {
+	    const Mesh& mesh = meshes[index];
+	    const bool formatChanged = shape.format != 0 && shape.format != mesh.format;
+
+	    if (shape.deleteShape || !buffersNeedRebuild (shape, mesh, formatChanged)) {
+		continue;
+	    }
+	}
+
+	const uint32_t stride = vertexStride (shape.format);
+	const uint64_t bytes = uint64_t { shape.vertices.size () } * sizeof (float);
+
+	if (!shape.hasVertices || stride == 0 || bytes > std::numeric_limits<int32_t>::max () || bytes % stride != 0) {
+	    error = shape.format == 0 ? Error::VertexFormatRequired : Error::InconsistentVertexBufferSize;
+	    return false;
+	}
+    }
+
+    return true;
+}
 }
 
 void Store::apply (uint32_t token, const Config& config, bool replace, const MaterialCheck& check, Error& error) {
@@ -306,10 +340,22 @@ void Store::apply (uint32_t token, const Config& config, bool replace, const Mat
     bool changed = false;
     bool completed = true;
 
+    model.contents++;
+
     const auto notify = [&model] () { model.structure++; };
 
     if (!replace && config.shapes.size () > meshes.size ()) {
 	error = Error::CannotAddShapes;
+	return;
+    }
+
+    // the material buffer holds 256 bytes a shape and 9 more in a 32 bit size
+    if ((uint64_t { config.shapes.size () } << 8 | 9) > std::numeric_limits<uint32_t>::max ()) {
+	error = Error::TooManyShapes;
+	return;
+    }
+
+    if (replace && !replaceable (meshes, config, error)) {
 	return;
     }
 

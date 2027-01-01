@@ -1,5 +1,6 @@
 #include "SDLAudioDriver.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Logging/ThreadGuard.h"
 
 #include <algorithm>
 #include <cstring>
@@ -14,43 +15,58 @@ namespace {
 constexpr unsigned StopFadeSamples = 64;
 
 /**
- * Per channel gain ramp of one update, OpenAL's MixSamples: from the current gains to the target over counter frames,
- * the target from there on. A step no bigger than FLT_EPSILON goes straight to the target
+ * WE 2.9 sets the speaker gains of a moving sound every 64 frames (the steps of its gain in captures under Wine and on
+ * Windows 11 alike)
  */
-struct GainRamp {
-    float left, right;
-    float targetLeft, targetRight;
-    int counter;
+constexpr int GainerChunkFrames = 64;
 
-    [[nodiscard]] float at (int channel, int frame) const {
-	if (channel > 1) {
-	    return (this->at (0, frame) + this->at (1, frame)) * 0.5f;
-	}
+constexpr auto DEVICE_CHECK_INTERVAL = std::chrono::seconds (2);
+constexpr auto LONGEST_DEVICE_RETRY = std::chrono::seconds (30);
 
-	const float gain = channel == 0 ? this->left : this->right;
-	const float target = channel == 0 ? this->targetLeft : this->targetRight;
-	const float step = (target - gain) * (this->counter > 0 ? 1.0f / static_cast<float> (this->counter) : 0.0f);
+/** a sound server that works answers within this, one that hangs must not keep the wallpaper waiting */
+constexpr auto DEVICE_START_WAIT = std::chrono::seconds (2);
+constexpr auto DEVICE_CLOSE_WAIT = std::chrono::seconds (2);
 
-	if (!(std::abs (step) > FLT_EPSILON) || frame >= this->counter) {
-	    return target;
-	}
-
-	return gain + step * static_cast<float> (frame);
-    }
-};
+/** calls into the sound server that were left behind */
+std::atomic<int> s_leftBehind { 0 };
 
 void audio_callback (void* userdata, uint8_t* streamData, int length) {
-    auto* driver = static_cast<SDLAudioDriver*> (userdata);
+    auto* device = static_cast<SDLDevice*> (userdata);
 
     memset (streamData, 0, length);
 
-    if (driver->getAudioDetector ().anythingPlaying ()) {
+    const std::lock_guard lock (device->callbackMutex);
+    auto* driver = device->driver;
+
+    if (driver == nullptr || driver->getAudioDetector ().anythingPlaying ()) {
 	return;
     }
 
     driver->render (
 	reinterpret_cast<float*> (streamData), length / static_cast<int> (sizeof (float)) / driver->getChannels ()
     );
+}
+
+void closeDevice (const SDL_AudioDeviceID id) {
+    if (id != 0) {
+	SDL_CloseAudioDevice (id);
+    }
+
+    // without it this would only take the events away
+    if (SDL_WasInit (SDL_INIT_AUDIO) != 0) {
+	SDL_QuitSubSystem (SDL_INIT_AUDIO);
+    }
+}
+
+/** SDL keeps its error per thread */
+SDL_AudioDeviceID openDevice (const SDL_AudioSpec& wanted, SDL_AudioSpec& got, const int changes, std::string& error) {
+    const SDL_AudioDeviceID id = SDL_OpenAudioDevice (nullptr, 0, &wanted, &got, changes);
+
+    if (id == 0) {
+	error = std::string ("SDL_OpenAudioDevice: ") + SDL_GetError ();
+    }
+
+    return id;
 }
 }
 
@@ -162,25 +178,27 @@ void SDLAudioDriver::deliverVoice (
 	buffer->hrtfCounter = counter;
 	this->m_hrtfVoices.push_back (buffer);
     } else {
-	const float targetLeft = ending ? 0.0f : buffer->gainLeft.load (std::memory_order_relaxed);
-	const float targetRight = ending ? 0.0f : buffer->gainRight.load (std::memory_order_relaxed);
-
-	// a voice's first update starts at its target gains, the later ones ramp over the update
-	if (!buffer->mixed) {
-	    buffer->currentLeft = targetLeft;
-	    buffer->currentRight = targetRight;
-	}
-
-	const GainRamp ramp { buffer->currentLeft, buffer->currentRight, targetLeft, targetRight, counter };
-
-	buffer->currentLeft = targetLeft;
-	buffer->currentRight = targetRight;
+	const float level = buffer->level.load (std::memory_order_relaxed);
+	const glm::vec2 target (
+	    buffer->gainLeft.load (std::memory_order_relaxed), buffer->gainRight.load (std::memory_order_relaxed)
+	);
 
 	for (int i = 0; i < frames; i++) {
+	    if (buffer->gainerLeft == 0) {
+		buffer->gainerLeft
+		    = GainerChunkFrames - static_cast<int> ((this->m_mixedFrames + i) % GainerChunkFrames);
+		buffer->gainer.begin (target, level, buffer->gainerLeft);
+	    }
+
+	    const glm::vec2 gain = buffer->gainer.next ();
+
+	    buffer->gainerLeft--;
+
 	    for (int channel = 0; channel < channels; channel++) {
 		const size_t index = static_cast<size_t> (i) * channels + channel;
+		const float share = channel > 1 ? (gain.x + gain.y) * 0.5f : gain[channel];
 
-		out[index] += update[index] * ramp.at (channel, i) * scale;
+		out[index] += update[index] * share * scale;
 	    }
 	}
     }
@@ -224,9 +242,6 @@ void SDLAudioDriver::mixVoice (SDLAudioBuffer* buffer, float* out, const int fra
 	return;
     }
 
-    const bool ending = stopping || pausing || runOut;
-    // without a buffer the fade is cut short, a paused voice keeps its buffer and fades over the whole update
-    const bool detached = stopping || runOut;
     bool viaHrtf = false;
 
     if (hrtf != nullptr) {
@@ -237,6 +252,24 @@ void SDLAudioDriver::mixVoice (SDLAudioBuffer* buffer, float* out, const int fra
 	    viaHrtf = true;
 	}
     }
+
+    // WE 2.9 (miniaudio's ma_sound_stop) pauses and stops on the spot, so a resumed voice also starts at full gain,
+    // and a sound whose file ran out has nothing left to play
+    if (!viaHrtf && (stopping || pausing || runOut)) {
+	if (pausing) {
+	    buffer->pauseFaded = true;
+	} else if (stopping) {
+	    buffer->finished.store (true, std::memory_order_release);
+	} else {
+	    buffer->over = true;
+	}
+
+	return;
+    }
+
+    const bool ending = stopping || pausing || runOut;
+    // without a buffer the fade is cut short, a paused voice keeps its buffer and fades over the whole update
+    const bool detached = stopping || runOut;
 
     this->fillVoiceUpdate (buffer, frames, channels, detached, pausing, viaHrtf);
     this->deliverVoice (buffer, out, frames, channels, ending, detached, viaHrtf);
@@ -266,6 +299,8 @@ void SDLAudioDriver::mixUpdate (float* out, int frames) {
     if (hrtf != nullptr) {
 	this->mixHrtf (this->m_hrtfVoices, out, frames);
     }
+
+    this->m_mixedFrames += static_cast<uint64_t> (frames);
 }
 
 void SDLAudioDriver::mixHrtf (const std::vector<SDLAudioBuffer*>& voices, float* out, int frames) {
@@ -329,28 +364,33 @@ SDLAudioDriver::SDLAudioDriver (
 	return;
     }
 
-    if (SDL_InitSubSystem (SDL_INIT_AUDIO) < 0) {
-	sLog.error ("Cannot initialize SDL audio system, SDL_GetError: ", SDL_GetError ());
-	sLog.error ("Continuing without audio support");
+    const SDL_AudioSpec requestedSpec
+	= { .freq = 48000, .format = AUDIO_F32, .channels = 2, .samples = SDL_AUDIO_BUFFER_SIZE };
 
-	return;
-    }
+    // on this thread, the one that reads the events: SDL takes the first that starts it for the main thread
+    SDL_InitSubSystem (SDL_INIT_EVENTS);
 
-    const SDL_AudioSpec requestedSpec = { .freq = 48000,
-					  .format = AUDIO_F32,
-					  .channels = 2,
-					  .samples = SDL_AUDIO_BUFFER_SIZE,
-					  .callback = audio_callback,
-					  .userdata = this };
-
-    this->m_deviceID = SDL_OpenAudioDevice (
-	nullptr, 0, &requestedSpec, &this->m_audioSpec,
-	SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE
+    this->m_initialized = true;
+    this->m_audioSpec = requestedSpec;
+    this->m_device = std::make_shared<SDLDevice> ();
+    this->m_device->driver = this;
+    this->startDevice (
+	requestedSpec,
+	SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE, true
     );
 
+    if (!this->finishDevice (DEVICE_START_WAIT)) {
+	sLog.error ("The sound server does not answer");
+    } else if (this->m_deviceID != 0) {
+	this->m_audioSpec = this->m_device->spec;
+    } else {
+	sLog.error (this->m_device->error);
+    }
+
+    // at login the engine can be there before the sound server or its outputs: the sounds load for this format and
+    // play once a device opens
     if (this->m_deviceID == 0) {
-	sLog.error ("SDL_OpenAudioDevice: ", SDL_GetError ());
-	return;
+	sLog.error ("Continuing without sound until there is an audio device");
     }
 
     // WasapiPlayback::resetProxy: OpenAL's 20 ms default update in 100 ns units, rounded to a multiple of the
@@ -361,16 +401,34 @@ SDLAudioDriver::SDLAudioDriver (
 
     this->m_updateFrames = static_cast<int> ((periodTime * periods * this->m_audioSpec.freq + 5000000) / 10000000);
 
-    this->m_initialized = true;
     this->updateHrtf ();
 
-    SDL_PauseAudioDevice (this->m_deviceID, 0);
+    if (this->m_deviceID != 0) {
+	SDL_PauseAudioDevice (this->m_deviceID, 0);
+    }
 }
 
 SDLAudioDriver::~SDLAudioDriver () {
     if (this->m_initialized) {
-	if (this->m_deviceID != 0) {
-	    SDL_CloseAudioDevice (this->m_deviceID);
+	{
+	    const std::lock_guard lock (this->m_device->callbackMutex);
+
+	    this->m_device->driver = nullptr;
+	}
+
+	bool closed = !this->m_opening || this->finishDevice (DEVICE_CLOSE_WAIT);
+
+	if (closed) {
+	    this->startDevice (this->m_audioSpec, 0, false);
+	    closed = this->finishDevice (DEVICE_CLOSE_WAIT);
+	}
+
+	if (!closed) {
+	    const std::lock_guard lock (this->m_device->mutex);
+
+	    this->m_device->abandoned = true;
+	    s_leftBehind++;
+	    this->m_deviceThread.detach ();
 	}
 
 	for (const auto* buffer : this->m_streams | std::views::values) {
@@ -379,22 +437,136 @@ SDLAudioDriver::~SDLAudioDriver () {
 
 	this->m_streams.clear ();
 
-	SDL_QuitSubSystem (SDL_INIT_AUDIO);
+	if (closed) {
+	    SDL_QuitSubSystem (SDL_INIT_EVENTS);
+	}
     }
 
     // made before the audio system starts, so it is there on every path out of the constructor
     SDL_DestroyMutex (this->m_streamListMutex);
 }
 
-int SDLAudioDriver::addStream (AudioStream* stream, int volume, float left, float right) {
+bool SDLAudioDriver::stuck () { return s_leftBehind > 0; }
+
+void SDLAudioDriver::startDevice (const SDL_AudioSpec& wanted, const int allowedChanges, const bool open) {
+    auto device = this->m_device;
+    const SDL_AudioDeviceID old = std::exchange (this->m_deviceID, 0);
+
+    device->busy = true;
+    device->id = 0;
+    device->error.clear ();
+    this->m_opening = true;
+
+    auto spec = wanted;
+    spec.callback = audio_callback;
+    spec.userdata = device.get ();
+
+    this->m_deviceThread = std::thread ([device, old, spec, allowedChanges, open, name = this->m_driverName] {
+	// what SDL keeps per thread, it only frees that for threads of its own
+	const std::unique_ptr<void, void (*) (void*)> cleanup (device.get (), [] (void*) {
+#if SDL_VERSION_ATLEAST(2, 0, 16)
+	    SDL_TLSCleanup ();
+#endif
+	});
+	SDL_AudioDeviceID id = 0;
+	SDL_AudioSpec got {};
+	std::string error;
+
+	WallpaperEngine::Logging::guardThread ("Sound device", [&] {
+	    closeDevice (old);
+
+	    if (!open) {
+		return;
+	    }
+
+#ifdef SDL_HINT_AUDIODRIVER
+	    // the same driver again: while the server is away SDL would take the sound card itself
+	    if (!name.empty ()) {
+		SDL_SetHint (SDL_HINT_AUDIODRIVER, name.c_str ());
+	    }
+#endif
+
+	    if (SDL_InitSubSystem (SDL_INIT_AUDIO) < 0) {
+		error = std::string ("Cannot initialize SDL audio system, SDL_GetError: ") + SDL_GetError ();
+		return;
+	    }
+
+	    id = openDevice (spec, got, allowedChanges, error);
+	});
+
+	std::unique_lock lock (device->mutex);
+
+	// the streams were opened for the format that was asked for
+	if (id != 0 && device->late && (got.freq != spec.freq || got.channels != spec.channels)) {
+	    lock.unlock ();
+	    SDL_CloseAudioDevice (id);
+	    id = openDevice (spec, got, 0, error);
+	    lock.lock ();
+	}
+
+	if (device->abandoned) {
+	    lock.unlock ();
+	    closeDevice (id);
+	    s_leftBehind--;
+	    return;
+	}
+
+	const char* const driver = id != 0 ? SDL_GetCurrentAudioDriver () : nullptr;
+
+	device->id = id;
+	device->spec = got;
+	device->driverName = driver != nullptr ? driver : "";
+	device->error = error;
+	device->busy = false;
+	device->finished.notify_all ();
+    });
+}
+
+bool SDLAudioDriver::finishDevice (const std::chrono::milliseconds wait) {
+    {
+	std::unique_lock lock (this->m_device->mutex);
+
+	if (!this->m_device->finished.wait_for (lock, wait, [this] { return !this->m_device->busy; })) {
+	    this->m_device->late = true;
+	    return false;
+	}
+    }
+
+    this->m_deviceThread.join ();
+    this->m_opening = false;
+    this->m_deviceID = this->m_device->id;
+    this->m_deviceLost = this->m_deviceID == 0;
+
+    if (this->m_deviceLost) {
+	// a computer without any sound device does not have to look for one all the time
+	this->m_nextDeviceCheck = std::chrono::steady_clock::now () + this->m_deviceRetry;
+	this->m_deviceRetry = std::min (this->m_deviceRetry * 2, LONGEST_DEVICE_RETRY);
+    } else {
+	this->m_deviceRetry = DEVICE_CHECK_INTERVAL;
+	this->m_driverName = this->m_device->driverName;
+    }
+
+    return true;
+}
+
+int SDLAudioDriver::addStream (
+    AudioStream* stream, int volume, float level, float left, float right, const bool paused
+) {
     const int newStreamId = this->m_lastStreamID;
     this->m_lastStreamID++;
 
     auto* buffer = new SDLAudioBuffer { stream };
 
     buffer->volume = volume;
+    buffer->level = level;
     buffer->gainLeft = left;
     buffer->gainRight = right;
+    buffer->paused = paused;
+    // WE 2.9 starts a sound with the gains of the moment, its audio thread processes at least one chunk of them before
+    // the scene changes them again: a sound started while the scene loads sits far away (no first frame yet) and
+    // fades in from there
+    buffer->gainer = SpatialGainer (this->m_audioSpec.freq);
+    buffer->gainer.begin (glm::vec2 (left, right), level, 0);
 
     SDL_LockMutex (this->m_streamListMutex);
 
@@ -430,8 +602,9 @@ void SDLAudioDriver::setStreamVolume (int streamId, int volume) {
     }
 }
 
-void SDLAudioDriver::setStreamGains (int streamId, float left, float right) {
+void SDLAudioDriver::setStreamGains (int streamId, float level, float left, float right) {
     if (const auto it = this->m_streams.find (streamId); it != this->m_streams.end ()) {
+	it->second->level.store (level, std::memory_order_relaxed);
 	it->second->gainLeft.store (left, std::memory_order_relaxed);
 	it->second->gainRight.store (right, std::memory_order_relaxed);
     }
@@ -468,8 +641,52 @@ unsigned SDLAudioDriver::getHrtfGeneration () const { return this->m_hrtfGenerat
 
 void SDLAudioDriver::update (float dt) {
     AudioDriver::update (dt);
+    this->reviveDevice ();
     this->releaseFinishedStreams ();
     this->updateHrtf ();
+}
+
+// a sound server that restarts takes the device with it and SDL does not open it again; sdl2-compat goes on calling the
+// callback of the dead device and only tells in an event
+void SDLAudioDriver::reviveDevice () {
+    if (!this->m_initialized) {
+	return;
+    }
+
+    if (this->m_opening) {
+	const bool again = !this->m_driverName.empty ();
+
+	// SDL is the other thread's until it is done
+	if (!this->finishDevice (std::chrono::milliseconds (0)) || this->m_deviceID == 0) {
+	    return;
+	}
+
+	sLog.out ("Sound objects: the audio device is ", again ? "open again" : "there now");
+	SDL_PauseAudioDevice (this->m_deviceID, 0);
+    }
+
+    const auto now = std::chrono::steady_clock::now ();
+
+    if (now < this->m_nextDeviceCheck) {
+	return;
+    }
+
+    this->m_nextDeviceCheck = now + DEVICE_CHECK_INTERVAL;
+
+    SDL_Event event;
+    SDL_PumpEvents ();
+
+    while (SDL_PeepEvents (&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0) {
+	this->m_deviceLost
+	    = this->m_deviceLost || (event.type == SDL_AUDIODEVICEREMOVED && event.adevice.iscapture == 0);
+    }
+
+    if (!this->m_deviceLost && SDL_GetAudioDeviceStatus (this->m_deviceID) != SDL_AUDIO_STOPPED) {
+	return;
+    }
+
+    // the format of before, the streams were opened for it
+    this->startDevice (this->m_audioSpec, 0, true);
 }
 
 void SDLAudioDriver::updateHrtf () {
@@ -538,7 +755,7 @@ void SDLAudioDriver::releaseFinishedStreams () {
 
     // only mixUpdate marks a stopping voice finished; while automute holds the callback back or the device is gone
     // nothing mixes, and there is no fade to hear anyway
-    const bool mixing = SDL_GetAudioDeviceStatus (this->m_deviceID) == SDL_AUDIO_PLAYING
+    const bool mixing = this->m_deviceID != 0 && SDL_GetAudioDeviceStatus (this->m_deviceID) == SDL_AUDIO_PLAYING
 	&& !this->getAudioDetector ().anythingPlaying ();
 
     SDL_LockMutex (this->m_streamListMutex);

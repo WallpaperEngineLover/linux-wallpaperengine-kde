@@ -165,6 +165,10 @@ bool X11BackgroundWindow::desktopWindowBelowUs () const {
 	    &remaining, &data
 	) != Success
 	|| data == nullptr || format != 32) {
+	if (data != nullptr) {
+	    XFree (data);
+	}
+
 	return false;
     }
 

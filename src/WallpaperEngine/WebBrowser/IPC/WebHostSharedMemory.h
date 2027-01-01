@@ -21,6 +21,8 @@ struct WebHostSharedMemory {
     std::atomic<uint64_t> dmabufSent { 0 };
     std::atomic<uint64_t> dmabufTaken { 0 };
     std::atomic<bool> dmabufRejected { false };
+    // the host saying the page draws but the browser made no GPU buffer for it
+    std::atomic<bool> dmabufMissing { false };
 
     std::atomic<uint32_t> frameRequestSeq { 0 };
 

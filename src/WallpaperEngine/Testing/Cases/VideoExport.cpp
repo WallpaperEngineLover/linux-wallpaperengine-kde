@@ -151,3 +151,16 @@ TEST_CASE ("the blend fades the frame after the end into the first frames", "[ed
     CHECK (out[2] == 100);
     CHECK (out[3] == 255);
 }
+
+TEST_CASE ("a picture with an odd side is cut for 4:2:0", "[editor]") {
+    Settings settings;
+    const auto cut = [&settings] {
+	const auto args = ffmpegArguments (settings, "libx264", "/t/f_%06d.bmp", 10, "/o/out.mp4");
+
+	return std::find (args.begin (), args.end (), "-vf") != args.end ();
+    };
+
+    CHECK_FALSE (cut ());
+    settings.height = 1079;
+    CHECK (cut ());
+}

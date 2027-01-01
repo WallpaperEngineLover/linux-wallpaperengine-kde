@@ -92,6 +92,19 @@ TEST_CASE ("objects get ids that no object, effect or pass uses", "[editor]") {
     CHECK (document.nextId () == 41);
 }
 
+TEST_CASE ("a new object does not get the id a layer still names", "[editor]") {
+    for (const char* key : { "parent", "pathsource", "pathdeformsource" }) {
+	auto document = SceneDocument::blank2D (1920, 1080);
+	const int layer = document.addObject (solidLayer ("one"));
+	const int gone = document.addObject ({ { "name", "Path" }, { "path", json::object () } });
+
+	document.setProperty (layer, key, gone);
+	document.removeObject (gone);
+
+	CHECK (document.nextId () != gone);
+    }
+}
+
 TEST_CASE ("edits can be undone and redone in order", "[editor]") {
     auto document = SceneDocument::blank2D (1920, 1080);
     const int first = document.addObject (solidLayer ("one"));
@@ -318,6 +331,30 @@ TEST_CASE ("file edits are undone and redone with the scene's own", "[editor]") 
     CHECK (files.count ("x.json") == 0);
 }
 
+TEST_CASE ("an undone light leaves the light counts of the scene as they were", "[editor]") {
+    const json light = { { "light", "lpoint" }, { "name", "lamp" }, { "origin", "0 0 0" } };
+
+    // a script makes the lights of the first scene
+    for (const char* general : { R"({"lightconfig": {"point": 4}})", "{}" }) {
+	SceneDocument document
+	    = SceneDocument::parse (std::string (R"({"general": )") + general + R"(, "objects": [], "version": 5})");
+	const std::string before = document.text ();
+	const int id = document.addObject (light);
+	const std::string lit = document.text ();
+
+	CHECK (lit != before);
+	document.setProperty (id, "castshadow", true);
+	document.undo ();
+	CHECK (document.text () == lit);
+	document.undo ();
+	CHECK (document.text () == before);
+	CHECK (document.withoutHistory ().text () == before);
+	document.redo ();
+	CHECK (document.text () == lit);
+	CHECK (document.withoutHistory ().text () == lit);
+    }
+}
+
 TEST_CASE ("joined edits are one step of Undo and Redo", "[editor]") {
     SceneDocument document = SceneDocument::blank2D (1920, 1080);
     std::map<std::string, std::vector<uint8_t>> files;
@@ -358,8 +395,9 @@ TEST_CASE ("a change of a project value is undone and redone through the sink", 
     SceneDocument document = SceneDocument::blank2D (1920, 1080);
     nlohmann::json held = { { "properties", { { "a", 1 } } } };
 
-    document.setProjectSink ([&held] (const std::string& key, const nlohmann::json& value) {
+    document.setProjectSink ([&held] (const std::string& key, const nlohmann::json& value, const nlohmann::json& from) {
 	CHECK (key == "general");
+	CHECK (from == held);
 	held = value;
     });
 
@@ -377,4 +415,223 @@ TEST_CASE ("a change of a project value is undone and redone through the sink", 
 
     document.redo ();
     CHECK (held == after);
+}
+
+TEST_CASE ("a plain value leaves the animation of its property alone", "[editor]") {
+    auto document = SceneDocument::blank2D (100, 100);
+    const int id = document.nextId ();
+    const nlohmann::json animation = { { "c0", nlohmann::json::array () } };
+
+    document.addObject (
+	{ { "id", id },
+	  { "name", "a" },
+	  { "alpha", { { "animation", animation }, { "value", 1.0 } } },
+	  { "angles", { { "script", "x" }, { "value", "0 0 0" } } } }
+    );
+    CHECK (document.setValue (id, "alpha", 0.5));
+    CHECK ((*document.object (id))["alpha"] == nlohmann::json { { "animation", animation }, { "value", 0.5 } });
+    CHECK_FALSE (document.setValue (id, "angles", "1 1 1"));
+    CHECK (document.setValue (id, "scale", "2 2 2"));
+    CHECK ((*document.object (id))["scale"] == "2 2 2");
+    CHECK_THROWS (document.setValue (id + 1, "scale", "2 2 2"));
+}
+
+TEST_CASE ("copies of linked layers are linked to each other", "[editor]") {
+    auto document = SceneDocument::blank2D (100, 100);
+    const auto add = [&document] (json object) { return document.addObject (std::move (object)); };
+    const int outside = add ({ { "name", "outside" } });
+    const int path = add ({ { "name", "path" } });
+    const int copiedPath = add ({ { "name", "path" } });
+    const int follower = add (
+	{ { "name", "leaf" },
+	  { "parent", path },
+	  { "pathsource", path },
+	  { "pathdeformsource", outside },
+	  { "dependencies", json::array ({ { { "id", path }, { "type", "path" } }, { { "id", outside } } }) } }
+    );
+    json copy = *document.object (follower);
+
+    copy.erase ("id");
+
+    const int copied = add (copy);
+    const size_t depth = document.undoDepth ();
+
+    document.linkCopies ({ { path, copiedPath }, { follower, copied } });
+
+    const json& linked = *document.object (copied);
+
+    CHECK (linked["parent"] == copiedPath);
+    CHECK (linked["pathsource"] == copiedPath);
+    CHECK (linked["pathdeformsource"] == outside);
+    CHECK (linked["dependencies"][0]["id"] == copiedPath);
+    CHECK (linked["dependencies"][1]["id"] == outside);
+    CHECK ((*document.object (follower))["pathsource"] == path);
+    CHECK (document.undoDepth () > depth);
+
+    document.undo ();
+    CHECK (document.object (copied) == nullptr);
+}
+
+TEST_CASE ("layers taken from another scene keep showing each other", "[editor]") {
+    auto document = SceneDocument::blank2D (100, 100);
+    const auto textures = [] (const json& list) {
+	return json::array ({ { { "passes", json::array ({ { { "textures", list } } }) } } });
+    };
+    const json shown = { nullptr, "_rt_imageLayerComposite_40_a", "_rt_imageLayerComposite_77_b", "util/white" };
+
+    for (int i = 0; i < 50; i++) {
+	document.addObject ({ { "name", "own" } });
+    }
+
+    const int source = document.addObject ({ { "name", "source" } });
+    const int reader = document.addObject (
+	{ { "name", "reader" },
+	  { "dependencies", { 40, 77 } },
+	  { "pathsource", 77 },
+	  { "effects", json::array ({ { { "passes", json::array ({ { { "textures", shown } } }) } } }) },
+	  { "instance", { { "textures", shown } } } }
+    );
+
+    SECTION ("a duplicate goes on with what it showed") {
+	document.linkCopies ({ { 40, source }, { 41, reader } });
+
+	CHECK ((*document.object (reader))["dependencies"] == json { 40, 77 });
+	CHECK ((*document.object (reader))["effects"][0]["passes"][0]["textures"] == shown);
+    }
+
+    SECTION ("an asset's layers show each other, and nothing of this scene") {
+	document.linkCopies ({ { 40, source }, { 41, reader } }, true);
+
+	const json linked = *document.object (reader);
+	const int stranger = linked["dependencies"][1].get<int> ();
+
+	CHECK (linked["dependencies"][0] == source);
+	CHECK (document.object (stranger) == nullptr);
+	CHECK (linked["pathsource"] == stranger);
+
+	const json renamed = { nullptr, "_rt_imageLayerComposite_" + std::to_string (source) + "_a",
+			       "_rt_imageLayerComposite_" + std::to_string (stranger) + "_b", "util/white" };
+
+	CHECK (linked["effects"][0]["passes"][0]["textures"] == renamed);
+	CHECK (linked["instance"]["textures"] == renamed);
+	CHECK (document.addObject ({ { "name", "next" } }) > stranger);
+    }
+}
+
+TEST_CASE ("a new layer never gets a number that is taken or still named", "[editor]") {
+    auto document = SceneDocument::blank2D (100, 100);
+
+    document.addObject ({ { "id", 5 }, { "name", "a" }, { "dependencies", { 9, { { "id", 12 } } } } });
+    CHECK (document.nextId () == 13);
+
+    document.addObject (
+	{ { "id", 6 }, { "effects", { { { "id", 7 }, { "textures", { "_rt_imageLayerComposite_40_a" } } } } } }
+    );
+    CHECK (document.nextId () == 41);
+
+    document.addObject ({ { "id", 2147483646 }, { "name", "last" } });
+
+    const int first = document.addObject ({ { "name", "b" } });
+    const int second = document.addObject ({ { "name", "c" } });
+
+    CHECK (first > 0);
+    CHECK (second > 0);
+    CHECK (first != second);
+}
+
+TEST_CASE ("undo puts a damaged section back", "[editor]") {
+    auto document = SceneDocument::parse (R"({"camera": {}, "general": null, "objects": []})");
+
+    document.setGeneral ("bloom", true);
+    CHECK (document.root ()["general"] == json { { "bloom", true } });
+    document.undo ();
+    CHECK (document.root ()["general"].is_null ());
+}
+
+TEST_CASE ("rolling back takes the edits away without a Redo", "[editor]") {
+    auto document = SceneDocument::blank2D (100, 100);
+    std::map<std::string, std::vector<uint8_t>> files;
+
+    document.setFileSink ([&files] (const std::string& path, const SceneDocument::FileBytes& bytes) {
+	if (bytes) {
+	    files[path] = *bytes;
+	} else {
+	    files.erase (path);
+	}
+    });
+
+    const int id = document.addObject ({ { "name", "layer" } });
+    const std::string before = document.text ();
+    const size_t depth = document.undoDepth ();
+
+    document.markSaved ();
+    document.recordFile ("a.json", std::nullopt, std::vector<uint8_t> { 1 });
+    document.setProperty (id, "name", "half done");
+    document.joinLast ();
+    document.rollBackTo (depth);
+
+    CHECK (document.undoDepth () == depth);
+    CHECK (document.text () == before);
+    CHECK (files.empty ());
+    CHECK_FALSE (document.canRedo ());
+    CHECK_FALSE (document.modified ());
+
+    document.rollBackTo (depth);
+    CHECK (document.undoDepth () == depth);
+
+    document.undo ();
+    CHECK (document.object (id) == nullptr);
+    CHECK (document.canRedo ());
+}
+
+TEST_CASE ("a layer is found after the list changed under the remembered places", "[editor]") {
+    SceneDocument document = SceneDocument::blank2D (100, 100);
+    const int first = document.addObject ({ { "name", "first" } });
+    const int second = document.addObject ({ { "name", "second" } });
+    const int third = document.addObject ({ { "name", "third" } });
+
+    REQUIRE (document.object (third) != nullptr);
+    document.removeObject (first);
+    CHECK (document.object (first) == nullptr);
+    REQUIRE (document.object (second) != nullptr);
+    CHECK ((*document.object (second))["name"] == "second");
+    CHECK ((*document.object (third))["name"] == "third");
+    document.undo ();
+    REQUIRE (document.object (first) != nullptr);
+    CHECK ((*document.object (first))["name"] == "first");
+    CHECK ((*document.object (third))["name"] == "third");
+}
+
+TEST_CASE ("of two layers with one id the first is meant, whatever was looked up before", "[editor]") {
+    SceneDocument document
+	= SceneDocument::parse (R"({"objects":[{"id":3},{"id":1,"name":"a"},{"id":1,"name":"b"}],"version":2})");
+
+    REQUIRE (document.object (1) != nullptr);
+    CHECK ((*document.object (1))["name"] == "a");
+    document.removeObject (3);
+    CHECK ((*document.object (1))["name"] == "a");
+    document.setProperty (1, "name", "changed");
+    CHECK (document.object (99) == nullptr);
+    document.undo ();
+    CHECK (document.root ()["objects"][0]["name"] == "a");
+    CHECK (document.root ()["objects"][1]["name"] == "b");
+}
+
+TEST_CASE ("a scene that nests without end is refused", "[editor]") {
+    CHECK_THROWS (
+	SceneDocument::parse (R"({"objects": [], "x": )" + std::string (200000, '[') + std::string (200000, ']') + "}")
+    );
+}
+
+TEST_CASE ("undoing the first key of a missing section takes the section away again", "[editor]") {
+    SceneDocument document = SceneDocument::parse (R"({"camera": {}, "objects": []})");
+
+    document.setGeneral ("hdr", true);
+    document.setCamera ("fov", 70.0);
+    document.undo ();
+    CHECK (document.root ().contains ("camera"));
+    document.undo ();
+    CHECK_FALSE (document.root ().contains ("general"));
+    document.redo ();
+    CHECK (document.root ()["general"]["hdr"] == true);
 }

@@ -20,4 +20,11 @@ inline float localDayFraction (const std::chrono::system_clock::time_point when 
 	+ local.tm_sec * (1.0 / 86400.0) + static_cast<double> (milliseconds) * (1.0 / 86400000.0);
     return static_cast<float> (fraction);
 }
+
+/** WE 2.9: a clock that follows the time of day moves the shorter way round to its new place */
+inline float shorterWayRound (const float from, const float to, const float length) {
+    const float delta = to - from;
+
+    return delta < length * -0.5f ? delta + length : delta > length * 0.5f ? delta - length : delta;
+}
 }

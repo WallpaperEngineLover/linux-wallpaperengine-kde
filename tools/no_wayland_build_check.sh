@@ -31,8 +31,9 @@ cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DLWE_DISABLE_EDITOR=ON -D
     -DPKG_CONFIG_EXECUTABLE="$dir/pkg-config-no-wayland" > "$dir/configure.log" 2>&1 \
     || { echo "FAIL no-wayland configure: see $dir/configure.log"; tail -5 "$dir/configure.log"; exit 1; }
 
-if grep -q 'WAYLAND_SUPPORT_FOUND:INTERNAL=1\|Wayland support' "$dir/configure.log" "$dir/CMakeCache.txt" 2>/dev/null; then
-    grep -m3 'WAYLAND_SUPPORT_FOUND' "$dir/CMakeCache.txt"
+if grep -q 'WAYLAND_SUPPORT_FOUND:INTERNAL=1' "$dir/CMakeCache.txt"; then
+    echo "FAIL no-wayland configure: Wayland was found all the same, see $dir/configure.log"
+    exit 1
 fi
 
 nice cmake --build "$dir" -j "$jobs" --target linux-wallpaperengine linux-wallpaperengine-web-helper tests \

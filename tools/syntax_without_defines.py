@@ -56,6 +56,9 @@ def main():
             kept.append(word)
         work.append((path, kept + ['-fsyntax-only'], entry['directory']))
 
+    if not work:
+        sys.exit(f'no file of {options.build} is built with {" or ".join(sorted(drop))}')
+
     def compile_one(item):
         path, command, directory = item
         done = subprocess.run(command, cwd=directory, capture_output=True, text=True)

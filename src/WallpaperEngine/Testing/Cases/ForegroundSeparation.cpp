@@ -145,3 +145,13 @@ TEST_CASE ("the foreground layer and the background picture come from the mask",
     CHECK (filled.rgba[corner] == image.rgba[corner]);
     CHECK_THROWS (foregroundOf (image, SeparationMask { 2, 2, { 1, 2, 3, 4 } }));
 }
+
+TEST_CASE ("The marks of a limb come back from the picture they are kept in", "[editor]") {
+    const std::vector<uint8_t> marks { 0, 1, 2, 1 };
+    const auto picture = pictureOfMarks (marks, 2, 2);
+
+    // as the original's canvas paints them: nothing, white, black
+    CHECK (picture.rgba == std::vector<uint8_t> { 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255 });
+    CHECK (marksOfPicture (picture) == marks);
+    CHECK (marksOfPicture ({ 2, 1, { 255, 255, 255, 100, 10, 200, 10, 200 } }) == std::vector<uint8_t> { 0, 1 });
+}

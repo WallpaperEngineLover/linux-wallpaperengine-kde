@@ -55,7 +55,7 @@ def main():
         {'id': 0, 'elements': [element(False, 1, 1, 2, 2, 0, 0, 1, 1)]},
         {'id': 11, 'elements': []},
         {'id': 12}]}
-    base = {'version': 'PUED0002', 'puppet': dict(texture='materials/c', material='c', bones=bones, vertices=quad,
+    base = {'version': 'PUED0003', 'puppet': dict(texture='materials/c', material='c', bones=bones, vertices=quad,
                                                   faces=[[0, 1, 2], [1, 3, 2]], facepriorities=[0, 0]),
             'texturechannels': channels}
     anim = [{'id': 1, 'name': 'a', 'mode': 'loop', 'fps': 10, 'length': 6, 'bones': [],

@@ -9,8 +9,8 @@
 using namespace WallpaperEngine::WebBrowser::CEF;
 
 namespace {
-std::filesystem::path scratch (const char* name) {
-    const auto path = std::filesystem::temp_directory_path () / name;
+std::filesystem::path scratch (const std::string& name) {
+    const auto path = std::filesystem::temp_directory_path () / (name + "-" + std::to_string (getpid ()));
 
     std::filesystem::remove_all (path);
     std::filesystem::create_directories (path);

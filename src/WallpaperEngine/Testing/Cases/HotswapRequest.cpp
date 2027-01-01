@@ -229,3 +229,21 @@ TEST_CASE ("window-size is a request of its own", "[hotswap]") {
     CHECK_FALSE (parse ("window-size=1920x1080\n").empty ());
     CHECK (parse ("window-size=\n").windowSize == "");
 }
+
+TEST_CASE ("the timeline key takes a second, a start to play from or off", "[hotswap]") {
+    using WallpaperEngine::Application::applyTimelinePreview;
+
+    CHECK (parse ("timeline=1.5\n").timeline == "1.5");
+
+    for (const char* good : { "0", "1.5", "play:0.25", "off" }) {
+	CAPTURE (good);
+	CHECK (applyTimelinePreview (good));
+    }
+
+    for (const char* bad : { "", "play:", "-1", "1s", "nan", "inf", "stop" }) {
+	CAPTURE (bad);
+	CHECK_FALSE (applyTimelinePreview (bad));
+    }
+
+    applyTimelinePreview ("off");
+}

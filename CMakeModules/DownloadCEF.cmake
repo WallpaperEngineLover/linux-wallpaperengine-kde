@@ -67,15 +67,22 @@ function(DownloadCEF platform version download_dir)
     endif()
 
     message(STATUS "Extracting ${CEF_DOWNLOAD_PATH}...")
+    # beside its place and moved there once it is whole: a folder left by a broken off extraction would pass for CEF
+    set(CEF_UNPACK_DIR "${CEF_DOWNLOAD_DIR}/unpack")
+    file(REMOVE_RECURSE "${CEF_UNPACK_DIR}")
+    file(MAKE_DIRECTORY "${CEF_UNPACK_DIR}")
     execute_process(
-      COMMAND ${CMAKE_COMMAND} -E tar xzf "${CEF_DOWNLOAD_DIR}/${CEF_DOWNLOAD_FILENAME}"
-      WORKING_DIRECTORY ${CEF_DOWNLOAD_DIR}
+      COMMAND ${CMAKE_COMMAND} -E tar xzf "${CEF_DOWNLOAD_PATH}"
+      WORKING_DIRECTORY ${CEF_UNPACK_DIR}
       RESULT_VARIABLE CEF_EXTRACT_RESULT
       )
 
-    if(NOT CEF_EXTRACT_RESULT EQUAL 0)
+    if(NOT CEF_EXTRACT_RESULT EQUAL 0 OR NOT IS_DIRECTORY "${CEF_UNPACK_DIR}/${CEF_DISTRIBUTION}")
       message(FATAL_ERROR "Could not extract ${CEF_DOWNLOAD_PATH}")
     endif()
+
+    file(RENAME "${CEF_UNPACK_DIR}/${CEF_DISTRIBUTION}" "${CEF_ROOT}")
+    file(REMOVE_RECURSE "${CEF_UNPACK_DIR}")
   endif()
 endfunction()
 

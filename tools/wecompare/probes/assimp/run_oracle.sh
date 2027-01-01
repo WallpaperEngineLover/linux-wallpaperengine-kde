@@ -13,8 +13,8 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS; export XDG_RUNTIM
 export WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=d"
 MODEL=$(realpath "$1")
 FLAGS=${2:-2629A4B}
-shift 2 2>/dev/null
+shift $(($# < 2 ? $# : 2))
 [ $# -eq 0 ] && set -- PP_SBBC_MAX_BONES=128 PP_LBW_MAX_WEIGHTS=4 IMPORT_FBX_PRESERVE_PIVOTS=0 AI_CONFIG_IMPORT_REMOVE_EMPTY_BONES=0 PP_SBP_REMOVE=3
 win() { echo "Z:$(realpath -m "$1")" | tr '/' '\\'; }
-cd "$S/we28/bin" || exit 1
+cd "$S/${WE_INSTALL:-we29}/bin" || exit 1
 timeout "${WE_COMPILE_TIMEOUT:-120}" "$WINE" "$(win "$HERE/assimp_oracle.exe")" assimp-vc143-mt64.dll "$(win "$MODEL")" "$FLAGS" "$@"

@@ -172,6 +172,11 @@ std::vector<std::string> ffmpegArguments (
 
 	if (format->extension == "mp4") {
 	    args.insert (args.end (), { "-movflags", "+faststart" });
+
+	    // h.264 and h.265 refuse 4:2:0 pictures with an odd side
+	    if (settings.width % 2 != 0 || settings.height % 2 != 0) {
+		args.insert (args.end (), { "-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2" });
+	    }
 	}
 
 	if (encoder == "libvpx" || encoder == "libvpx-vp9") {

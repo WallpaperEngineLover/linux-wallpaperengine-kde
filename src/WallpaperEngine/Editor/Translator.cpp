@@ -161,9 +161,19 @@ std::string Translator::translate (const std::string& text) const {
     std::string before;
     std::string after;
     std::string core = withoutMnemonic (strip (text, before, after));
+    // where a & is written twice to be shown, the one of the translation is too
+    const auto shown = [twice = text.find ("&&") != std::string::npos] (const std::string& found) {
+	std::string out;
+
+	for (const char c : found) {
+	    out.append (twice && c == '&' ? 2 : 1, c);
+	}
+
+	return out;
+    };
 
     if (const std::string whole = lookup (core); !whole.empty ()) {
-	return before + whole + after;
+	return before + shown (whole) + after;
     }
 
     for (const char* tail : { "...", "\xE2\x80\xA6", ":" }) {
@@ -173,7 +183,7 @@ std::string Translator::translate (const std::string& text) const {
 	    const std::string base = core.substr (0, core.size () - suffix.size ());
 
 	    if (const std::string inner = lookup (base); !inner.empty ()) {
-		return before + inner + suffix + after;
+		return before + shown (inner) + suffix + after;
 	    }
 	}
     }

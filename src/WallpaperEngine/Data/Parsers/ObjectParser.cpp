@@ -4,6 +4,7 @@
 #include "EffectParser.h"
 #include "MaterialParser.h"
 #include "ModelParser.h"
+#include "PathParser.h"
 
 #include "ShaderConstantParser.h"
 #include "TextureParser.h"
@@ -75,6 +76,7 @@ ParticleRenderer defaultParticleRenderer () {
 	.segments = 4.0f,
 	.uvScale = 1.0f,
 	.uvScrolling = false,
+	.uvSmoothing = false,
 	.fadeAlpha = false,
 	.fadeSize = false,
     };
@@ -181,6 +183,7 @@ ParticleRemap parseRemap (const JSON& it, const char* defaultInput) {
 	"rotation",
 	"angularspeed",
 	"distancetocontrolpoint",
+	"distancetocamera",
 	"positionbetweentwocontrolpoints",
 	"runtime",
 	"timeofday",
@@ -367,29 +370,36 @@ ObjectData ObjectParser::makeBaseData (const JSON& it, const Project& project, i
 	.origin = it.user ("origin", project.properties, glm::vec3 (0.0f)),
 	.groupScale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
 	.groupAngles = it.user ("angles", project.properties, glm::vec3 (0.0f)),
-	.groupVisible = it.user ("visible", project.properties, true),
+	.visible = it.user ("visible", project.properties, true),
 	.groupParallaxDepth = it.user ("parallaxDepth", project.properties, glm::vec2 (1.0f)),
 	.solid = it.user ("solid", project.properties, true),
 	.disablePropagation = it.user ("disablepropagation", project.properties, false),
 	.perspective = it.user ("perspective", project.properties, false),
 	.reflected = isReflected (it),
+	.pathSource = it.optional<int> ("pathsource"),
+	.pathFollow = it.user ("pathfollow", project.properties, false),
+	.pathProgress = it.user ("pathprogress", project.properties, 0.0f),
+	.pathAlign = it.user ("pathalign", project.properties, false),
+	.path = parsePath (it),
+	.pathValues = parsePathValues (it, project.properties),
+	.pathQuality = it.user ("pathquality", project.properties, 1),
     };
 }
 
 ObjectData ObjectParser::readBaseData (const JSON& it, const Project& project) {
+    const auto idIt = it.find ("id");
+    // WE gives an object without an id one of its own (ObjectIds::place), Quick Effects projects are saved like that
+    const int id = (idIt != it.end () && idIt->is_number ()) ? idIt->get<int> () : -1;
+
     try {
-	return makeBaseData (
-	    it, project, it.require<int> ("id", "Object must have an id"),
-	    it.require<std::string> ("name", "Object must have a name")
-	);
+	return makeBaseData (it, project, id, it.require<std::string> ("name", "Object must have a name"));
     } catch (const std::exception& e) {
 	sLog.error ("Error parsing object base data: ", e.what ());
     }
 
-    const auto idIt = it.find ("id");
-    const auto nameIt = it.find ("name");
-    const int id = (idIt != it.end () && idIt->is_number ()) ? idIt->get<int> () : -1;
     std::string name = "unknown";
+
+    const auto nameIt = it.find ("name");
 
     if (nameIt != it.end ()) {
 	if (nameIt->is_string ()) {
@@ -421,6 +431,7 @@ ObjectUniquePtr ObjectParser::parseObject (const JSON& it, const Project& projec
     const auto modelIt = it.find ("model");
     const auto shapeIt = it.find ("shape");
     const auto cameraIt = it.find ("camera");
+    const auto spriteIt = it.find ("sprite");
     ObjectData basedata = readBaseData (it, project);
 
     if (imageIt != it.end () && imageIt->is_string ()) {
@@ -439,6 +450,8 @@ ObjectUniquePtr ObjectParser::parseObject (const JSON& it, const Project& projec
 	return parseMesh (it, project, std::move (basedata));
     } else if (cameraIt != it.end () && cameraIt->is_string ()) {
 	return parseCamera (it, project, std::move (basedata));
+    } else if (spriteIt != it.end () && spriteIt->is_string ()) {
+	return parseSprite (it, project, std::move (basedata));
     } else if (shapeIt != it.end () && shapeIt->is_string ()) {
 	return parseShape (it, project, std::move (basedata));
     } else {
@@ -494,6 +507,34 @@ std::optional<CameraTimeline> cameraTimelineHeader (const JSON& entry, const JSO
 	timeline.startPaused = paused->get<bool> ();
     }
 
+    if (const auto id = entry.find ("id"); id != entry.end () && (id->is_string () || id->is_number ())) {
+	timeline.id = id->is_string () ? id->get<std::string> () : id->dump ();
+    }
+
+    // WE 2.9: "timeofday" spreads the entry over the day; a rate that is no finite number is 1
+    if (const auto mode = options.find ("mode"); mode != options.end () && mode->is_string ()) {
+	timeline.timeOfDay = mode->get<std::string> () == "timeofday";
+    }
+
+    if (const auto rate = options.find ("rate");
+	rate != options.end () && rate->is_number () && std::isfinite (rate->get<float> ())) {
+	timeline.rate = rate->get<float> ();
+    }
+
+    // a linked entry plays with the global animation's options, its events are still those of its own
+    const JSON own = entry.value ("options", JSON::object ());
+    if (const auto events = own.find ("events"); events != own.end () && events->is_array ()) {
+	for (const auto& event : *events) {
+	    const auto name = event.find ("name");
+	    const auto frame = event.find ("frame");
+
+	    if (event.is_object () && name != event.end () && name->is_string () && frame != event.end ()
+		&& frame->is_number ()) {
+		timeline.events.push_back ({ .time = frame->get<float> () / timeline.fps, .payload = event.dump () });
+	    }
+	}
+    }
+
     return timeline;
 }
 
@@ -524,25 +565,77 @@ void readCameraTrack (
     }
 }
 
-std::optional<CameraTimeline> parseCameraTimeline (const JSON& entry) {
+// WE 2.9: an entry with "scope": "global" and a "globalanimation" id plays on that global animation's clock and takes
+// its options (no time of day); it stays in the list even when nothing valid is left to read
+std::optional<int> linkedGlobalAnimation (const JSON& entry) {
+    const auto scope = entry.find ("scope");
+    const auto id = entry.find ("globalanimation");
+
+    if (scope == entry.end () || !scope->is_string () || scope->get<std::string> () != "global") {
+	return std::nullopt;
+    }
+
+    return id != entry.end () && id->is_number_integer () ? id->get<int> () : 0;
+}
+
+std::optional<CameraTimeline> linkedCameraTimeline (const JSON& entry, const int id, const Project& project) {
+    const auto global = project.globalAnimations.find (id);
+    std::optional<CameraTimeline> timeline;
+
+    if (global != project.globalAnimations.end ()) {
+	const PropertyAnimation& options = *global->second;
+	timeline = cameraTimelineHeader (entry, JSON { { "fps", options.fps }, { "length", options.length } });
+
+	if (timeline) {
+	    timeline->mode = options.mode;
+	    timeline->startPaused = options.startPaused;
+	    timeline->rate = options.rate;
+	}
+    } else if (const auto own = entry.find ("options"); own != entry.end () && own->is_object ()) {
+	timeline = cameraTimelineHeader (entry, *own);
+    }
+
+    if (!timeline) {
+	timeline = cameraTimelineHeader (entry, JSON { { "fps", 30.0f }, { "length", 1 } });
+	timeline->length = 0.0f;
+    }
+
+    timeline->timeOfDay = false;
+    timeline->globalAnimation = id;
+    return timeline;
+}
+
+std::optional<CameraTimeline> parseCameraTimeline (const JSON& entry, const Project& project) {
     if (!entry.is_object ()) {
 	return std::nullopt;
     }
 
     const auto options = entry.find ("options");
+    const auto linked = linkedGlobalAnimation (entry);
+    std::optional<CameraTimeline> timeline;
+    bool wrapLoop = false;
 
-    if (options == entry.end () || !options->is_object ()) {
-	return std::nullopt;
+    if (linked.has_value ()) {
+	timeline = linkedCameraTimeline (entry, *linked, project);
+
+	if (const auto global = project.globalAnimations.find (*linked); global != project.globalAnimations.end ()) {
+	    wrapLoop = global->second->wrapLoop;
+	}
+    } else {
+	if (options == entry.end () || !options->is_object ()) {
+	    return std::nullopt;
+	}
+
+	timeline = cameraTimelineHeader (entry, *options);
+
+	if (!timeline) {
+	    return std::nullopt;
+	}
+
+	const auto wrap = options->find ("wraploop");
+	wrapLoop = wrap != options->end () && wrap->is_boolean () && wrap->get<bool> ();
     }
 
-    auto timeline = cameraTimelineHeader (entry, *options);
-
-    if (!timeline) {
-	return std::nullopt;
-    }
-
-    const auto wrap = options->find ("wraploop");
-    const bool wrapLoop = wrap != options->end () && wrap->is_boolean () && wrap->get<bool> ();
     const int frames = static_cast<int> (timeline->length);
 
     readCameraTrack (entry, "center", wrapLoop, frames, timeline->center);
@@ -580,7 +673,7 @@ std::vector<CameraTimeline> parseCameraTimelines (const std::string& filename, c
     }
 
     for (const auto& entry : *list) {
-	if (auto timeline = parseCameraTimeline (entry)) {
+	if (auto timeline = parseCameraTimeline (entry, project)) {
 	    timelines.push_back (std::move (*timeline));
 	}
     }
@@ -590,7 +683,6 @@ std::vector<CameraTimeline> parseCameraTimelines (const std::string& filename, c
 }
 
 SceneCameraUniquePtr ObjectParser::parseCamera (const JSON& it, const Project& project, ObjectData base) {
-    // defaults from the camera object's constructor
     SceneCameraData data {
 	.fov = it.user ("fov", project.properties, 50.0f),
 	.zoom = it.user ("zoom", project.properties, 1.0f),
@@ -598,6 +690,9 @@ SceneCameraUniquePtr ObjectParser::parseCamera (const JSON& it, const Project& p
 	.queueMode = std::make_unique<DynamicValue> (
 	    std::string (it.optional ("queuemode", std::string ("random")) == "sequential" ? "sequential" : "random")
 	),
+	.repeatSequence = it.user ("repeatsequence", project.properties, true),
+	.disableAfterCompletion = it.user ("disableaftercompletion", project.properties, false),
+	.backgroundPlay = it.user ("backgroundplay", project.properties, true),
     };
 
     if (const auto path = it.optional<std::string> ("path"); path.has_value ()) {
@@ -612,35 +707,26 @@ RenderableSettings ObjectParser::parseRenderable (const JSON& it, const Project&
 	.ledSource = it.user ("ledsource", project.properties, false),
 	.noInterpolation = it.user ("nointerpolation", project.properties, false),
 	.clampUVs = it.user ("clampuvs", project.properties, true),
+	.clampU = it.user ("clampu", project.properties, false),
+	.clampV = it.user ("clampv", project.properties, false),
 	.castShadow = it.user ("castshadow", project.properties, false),
     };
 }
 
 LightUniquePtr ObjectParser::parseLight (const JSON& it, const Project& project, ObjectData base) {
     const auto name = it.require<std::string> ("light", "Light must have a type");
-    const std::map<std::string, LightType> types = {
-	{ "point", LightType::Legacy },
-	{ "lpoint", LightType::Point },
-	{ "lspot", LightType::Spot },
-	{ "ltube", LightType::Tube },
-	{ "ldirectional", LightType::Directional },
-    };
-    const auto type = types.find (name);
 
-    if (type == types.end ()) {
+    if (name != "point" && lightTypeOf (name) == LightType::Legacy) {
 	sLog.error ("Unknown light type ", name, " on object ", base.id);
     }
 
     return std::make_unique<Light> (
 	std::move (base),
 	LightData {
-	    .type = type != types.end () ? type->second : LightType::Legacy,
 	    .typeName = Builders::UserSettingBuilder::fromValue (name),
 	    .color = it.color ("color", project.properties, Builders::ColorBuilder::White),
 	    .intensity = it.user ("intensity", project.properties, 1.0f),
 	    .radius = it.user ("radius", project.properties, 1.0f),
-	    .visible = it.user ("visible", project.properties, true),
-	    // defaults from the light's constructor and property table
 	    .castVolumetrics = it.user ("castvolumetrics", project.properties, false),
 	    .castShadow = it.user ("castshadow", project.properties, false),
 	    .density = it.user ("density", project.properties, 2.0f),
@@ -657,6 +743,9 @@ LightUniquePtr ObjectParser::parseLight (const JSON& it, const Project& project,
 		it.user ("cascadedistance2", project.properties, 100.0f),
 	    },
 	    .lightSourceSize = it.user ("lightsourcesize", project.properties, 0.0f),
+	    .penumbra = it.user ("penumbra", project.properties, 1.0f),
+	    .volumetricsScattering = it.user ("volumetricsscattering", project.properties, 0.5f),
+	    .distance = it.user ("distance", project.properties, 100.0f),
 	}
     );
 }
@@ -675,6 +764,34 @@ MeshUniquePtr ObjectParser::parseMesh (const JSON& it, const Project& project, O
 								   : std::vector<ImageAnimationLayerUniquePtr> {},
 		   .castShadow = it.user ("castshadow", project.properties, true),
 		   .rootMotion = it.user ("rootmotion", project.properties, true) }
+    );
+}
+
+MeshUniquePtr ObjectParser::parseSprite (const JSON& it, const Project& project, ObjectData base) {
+    const auto& properties = project.properties;
+
+    return std::make_unique<Mesh> (
+	std::move (base),
+	MeshData {
+	    .castShadow = it.user ("castshadow", properties, false),
+	    .rootMotion = it.user ("rootmotion", properties, false),
+	    .sprite = SpriteData {
+		.material = it.at ("sprite").get<std::string> (),
+		.color = it.color ("color", properties, Builders::ColorBuilder::White),
+		.alpha = it.user ("alpha", properties, 1.0f),
+		.brightness = it.user ("brightness", properties, 1.0f),
+		.size = it.user ("size", properties, 1.0f),
+		.pivot = it.user ("pivot", properties, glm::vec2 (0.5f)),
+		.orientation = it.user ("orientation", properties, 0),
+		.axis = it.user ("axis", properties, glm::vec3 (0.0f, 1.0f, 0.0f)),
+		.rotation = it.user ("rotation", properties, 0.0f),
+		.worldSpace = it.user ("worldspace", properties, true),
+		.cameraRelative = it.user ("camerarelative", properties, false),
+		.orientTowardsScreenCenter = it.user ("orienttowardsscreencenter", properties, false),
+		.occlusion = it.user ("occlusion", properties, true),
+		.occlusionTestScale = it.user ("occlusiontestscale", properties, 2.0f),
+	    },
+	}
     );
 }
 
@@ -742,7 +859,6 @@ SoundUniquePtr ObjectParser::parseSound (const JSON& it, const Project& project,
     const std::string mode
 	= playbackmode.has_value () && playbackmode->is_string () ? playbackmode->get<std::string> () : "";
 
-    // defaults from the sound object's constructor
     return std::make_unique<Sound> (
 	std::move (base),
 	SoundData {
@@ -780,6 +896,35 @@ uint32_t ObjectParser::parseAlignment (const std::string& alignment) {
     return alignmentFlags (alignment).value_or (ImageAlignment_Center);
 }
 
+namespace {
+PathDeformData parsePathDeform (const JSON& it, const Properties& properties) {
+    return {
+	.enabled = it.user ("pathdeform", properties, false),
+	.source = it.optional<int> ("pathdeformsource"),
+	.mode = it.user ("pathdeformmode", properties, 0),
+	.orientation = it.user ("pathdeformorientation", properties, 0),
+	.progress = it.user ("pathdeformprogress", properties, 1.0f),
+	.alignStart = it.user ("pathdeformalignstart", properties, true),
+	.alignEnd = it.user ("pathdeformalignend", properties, true),
+	.width = it.user ("pathdeformwidth", properties, 0.0f),
+	.length = it.user ("pathdeformlength", properties, 0.0f),
+	.feather = it.user ("pathdeformfeather", properties, 0.0f),
+	.align = it.user ("pathdeformalign", properties, true),
+    };
+}
+}
+
+void ObjectParser::readLayerReferences (const JSON& it, Object& object) {
+    object.pathSource = it.optional<int> ("pathsource");
+    object.componentDependencies = parseComponentDependencies (it);
+
+    if (object.is<Image> ()) {
+	object.as<Image> ()->pathDeform.source = it.optional<int> ("pathdeformsource");
+    } else if (object.is<Text> ()) {
+	object.as<Text> ()->pathDeform.source = it.optional<int> ("pathdeformsource");
+    }
+}
+
 TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, ObjectData base) {
     const auto& effects = it.optional ("effects");
     const auto& properties = project.properties;
@@ -810,7 +955,6 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
 	    .scale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
 	    .color = it.color ("color", project.properties, Builders::ColorBuilder::White),
 	    .alpha = it.user ("alpha", project.properties, 1.0f),
-	    .visible = it.user ("visible", project.properties, true),
 	    .parallaxDepth = it.user ("parallaxDepth", project.properties, glm::vec2 (1.0f)),
 	    .horizontalAlign
 	    = it.user ("horizontalalign", properties, it.optional ("alignment", std::string ("center"))),
@@ -844,6 +988,7 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
 	    .depthTest = it.user ("depthtest", properties, std::string ("enabled")),
 	    .copyBackground = it.user ("copybackground", properties, true),
 	    .renderable = parseRenderable (it, project),
+	    .pathDeform = parsePathDeform (it, properties),
 	}
     );
 }
@@ -859,7 +1004,6 @@ ObjectParser::parseImage (const JSON& it, const Project& project, ObjectData bas
 	ImageData {
 	    .scale = it.user ("scale", properties, glm::vec3 (1.0f)),
 	    .angles = it.user ("angles", properties, glm::vec3 (0.0f)),
-	    .visible = it.user ("visible", properties, true),
 	    .alpha = it.user ("alpha", properties, 1.0f),
 	    .color = it.color ("color", properties, Builders::ColorBuilder::White),
 	    .alignment
@@ -874,10 +1018,12 @@ ObjectParser::parseImage (const JSON& it, const Project& project, ObjectData bas
 	    .clampUVs = it.optional ("clampuvs", false),
 	    .copyBackground = it.user ("copybackground", properties, true),
 	    .renderable = parseRenderable (it, project),
+	    .puppetShadowDepth = it.user ("puppetshadowdepth", properties, 0.02f),
 	    .model = ModelParser::load (project, image),
 	    .effects = effects.has_value () ? parseEffects (*effects, project) : std::vector<ImageEffectUniquePtr> {},
 	    .animationLayers = animationLayers.has_value () ? parseAnimationLayers (*animationLayers, project)
 							    : std::vector<ImageAnimationLayerUniquePtr> {},
+	    .pathDeform = parsePathDeform (it, properties),
 	}
     );
 
@@ -1040,8 +1186,8 @@ ImageAnimationLayerUniquePtr ObjectParser::parseAnimationLayer (const JSON& it, 
     // defaults are the layer constructor's: visible, rate and blend 1, blendtime 0.5
     const auto index = it.find ("index");
 
-    return std::make_unique<ImageAnimationLayer> (ImageAnimationLayer {
-	.id = it.require<int> ("id", "Animation layer must have an id"),
+    auto layer = std::make_unique<ImageAnimationLayer> (ImageAnimationLayer {
+	.id = it.optional ("id", 0),
 	.name = it.optional<std::string> ("name", ""),
 	.rate = it.user ("rate", properties, 1.0f),
 	.visible = it.user ("visible", properties, true),
@@ -1053,7 +1199,58 @@ ImageAnimationLayerUniquePtr ObjectParser::parseAnimationLayer (const JSON& it, 
 	.blendTime = it.optional ("blendtime", 0.5f),
 	.autosort = it.optional ("autosort", false),
 	.index = index != it.end () && index->is_number () ? std::optional (index->get<int64_t> ()) : std::nullopt,
+	.hasAnimation = it.contains ("animation") && !it["animation"].is_null (),
     });
+
+    // WE reads the ids as JSON numbers; "target" may also be null (the default target), anything else refuses the
+    // layer, like a parameter entry without a numeric id and value
+    const auto id = [] (const JSON& value) -> std::optional<uint64_t> {
+	if (value.is_number_unsigned ()) {
+	    return value.get<uint64_t> ();
+	}
+	if (value.is_number_integer ()) {
+	    return static_cast<uint64_t> (value.get<int64_t> ());
+	}
+	if (value.is_number_float ()) {
+	    return static_cast<uint64_t> (value.get<double> ());
+	}
+	return std::nullopt;
+    };
+
+    if (const auto blend = it.find ("blendanimation"); blend != it.end () && !blend->is_null ()) {
+	layer->blendAnimation = id (*blend);
+	layer->malformed |= !layer->blendAnimation.has_value ();
+    }
+
+    if (const auto machine = it.find ("statemachine"); machine != it.end () && !machine->is_null ()) {
+	layer->stateMachine = id (*machine);
+	layer->malformed |= !layer->stateMachine.has_value ();
+    }
+
+    if (const auto target = it.find ("target"); target != it.end () && !target->is_null ()) {
+	layer->target = id (*target);
+	layer->malformed |= !layer->target.has_value ();
+    }
+
+    if (const auto parameters = it.find ("parameters"); parameters != it.end () && !parameters->is_null ()) {
+	if (!parameters->is_array ()) {
+	    layer->malformed = true;
+	} else {
+	    for (const auto& entry : *parameters) {
+		const auto parameter = entry.is_object () && entry.contains ("id") ? id (entry["id"]) : std::nullopt;
+		const bool numeric = entry.is_object () && entry.contains ("value") && entry["value"].is_number ();
+
+		if (!parameter.has_value () || !numeric) {
+		    layer->malformed = true;
+		    break;
+		}
+
+		layer->parameters.emplace_back (parameter.value_or (0), entry["value"].get<float> ());
+	    }
+	}
+    }
+
+    return layer;
 }
 
 namespace {
@@ -1067,7 +1264,6 @@ ParticleUniquePtr emptyParticle (const JSON& it, const Project& project, ObjectD
 	ParticleData {
 	    .scale = it.user ("scale", properties, glm::vec3 (1.0f)),
 	    .angles = it.user ("angles", properties, glm::vec3 (0.0f)),
-	    .visible = it.user ("visible", properties, true),
 	    .parallaxDepth = it.user ("parallaxDepth", properties, glm::vec2 (1.0f)),
 	    .particleFile = "",
 	    .animationMode = "sequence",
@@ -1093,7 +1289,7 @@ JSON loadParticleJson (const Project& project, const JSON& definition, const std
 	try {
 	    particleJson
 		= WallpaperEngine::Data::JSON::JSON::parseAsset (project.assetLocator->readString (particleFile));
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 	    sLog.error ("Cannot load particle file: ", particleFile, " - ", e.what ());
 	}
     } else if (definition.is_object ()) {
@@ -1157,7 +1353,7 @@ ModelUniquePtr loadParticleMaterial (const Project& project, const JSON& particl
 		.height = std::nullopt,
 		.puppet = std::nullopt,
 	    });
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 	    sLog.error ("Cannot load particle material: ", materialIt->get<std::string> (), " - ", e.what ());
 	}
     }
@@ -1209,7 +1405,7 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
 	    renderers.push_back (parseParticleRenderer (renderer));
 	});
 
-	if (renderers.empty ()) {
+	if (!particleJson.contains ("renderer")) {
 	    renderers.push_back (defaultParticleRenderer ());
 	}
 
@@ -1251,7 +1447,6 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
 	    ParticleData {
 		.scale = it.user ("scale", properties, glm::vec3 (1.0f)),
 		.angles = it.user ("angles", properties, glm::vec3 (0.0f)),
-		.visible = it.user ("visible", properties, true),
 		.parallaxDepth = it.user ("parallaxDepth", properties, glm::vec2 (1.0f)),
 		.particleFile = particleFile,
 		.animationMode = animationMode,
@@ -1278,6 +1473,18 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
 	sLog.error ("Particle JSON: ", it.dump ());
 	throw;
     }
+}
+
+namespace {
+/** WE 2.9 path keys: 1 and above is 1, anything not at least 0 (NaN too) is 0 */
+float unitInterval (float value) { return value >= 1.0f ? 1.0f : (value >= 0.0f ? value : 0.0f); }
+
+glm::vec3 pathDirection (const glm::vec3& direction) {
+    const float length = glm::dot (direction, direction);
+
+    return std::isfinite (length) && length > 1.1920929e-7f ? direction / std::sqrt (length)
+							    : glm::vec3 (1.0f, 0.0f, 0.0f);
+}
 }
 
 ParticleEmitter ObjectParser::parseParticleEmitter (const JSON& it) {
@@ -1311,9 +1518,9 @@ ParticleEmitter ObjectParser::parseParticleEmitter (const JSON& it) {
 	return ParticleEmitter {
 	    .id = it.optional ("id", -1),
 	    .name = name,
-	    .directions = parseVec3 ("directions", glm::vec3 (1.0f, 1.0f, 0.0f)),
+	    .directions = optionalVec3 ("directions"),
 	    .distanceMin = parseVec3 ("distancemin", glm::vec3 (0.0f, 0.0f, 0.0f)),
-	    .distanceMax = parseVec3 ("distancemax", glm::vec3 (256.0f, 256.0f, 0.0f)),
+	    .distanceMax = optionalVec3 ("distancemax"),
 	    .origin = parseVec3 ("origin", glm::vec3 (0.0f)),
 	    .sign = parseVec3 ("sign", glm::vec3 (0.0f)),
 	    .instantaneous = it.optional ("instantaneous", 0u),
@@ -1337,12 +1544,29 @@ ParticleEmitter ObjectParser::parseParticleEmitter (const JSON& it) {
 	    .maxToEmitPerPeriod = it.optional ("maxtoemitperperiod", 0),
 	    .offsetMin = optionalVec3 ("offsetmin"),
 	    .offsetMax = optionalVec3 ("offsetmax"),
+	    .pathStart = unitInterval (it.optional ("start", 0.0f)),
+	    .pathEnd = unitInterval (it.optional ("end", 1.0f)),
+	    .pathExponent = std::max (it.optional ("exponent", 1.0f), 0.0001f),
+	    .sequenceCount = std::max (it.optional ("sequencecount", 32.0f), 1.0f),
+	    .sequential = it.optional ("sequential", false),
+	    .sequenceMirror = it.optional<std::string> ("limitbehavior", "repeat") == "mirror",
+	    .pathDirection = pathDirection (parseVec3 ("direction", glm::vec3 (1.0f, 0.0f, 0.0f))),
 	};
     } catch (nlohmann::json::exception& e) {
 	sLog.error ("Error parsing emitter: ", e.what ());
 	sLog.error ("Emitter JSON: ", it.dump ());
 	throw;
     }
+}
+
+namespace {
+// WE 2.9: size 1, lifetime 2, color 4, speed 8
+uint32_t disabledOverrideFlags (const JSON& it) {
+    const auto disabled = it.optional ("disabledinstanceoverrides", 0u);
+
+    return ((disabled & 1) != 0 ? 0x80u : 0u) | ((disabled & 2) != 0 ? 0x40u : 0u) | ((disabled & 4) != 0 ? 0x8u : 0u)
+	| ((disabled & 8) != 0 ? 0x10u : 0u);
+}
 }
 
 ParticleInitializerUniquePtr ObjectParser::parseParticleInitializer (const JSON& it, const Properties& properties) {
@@ -1433,7 +1657,6 @@ ParticleInitializerUniquePtr ObjectParser::parseParticleInitializer (const JSON&
 	  } },
 	{ "mapsequencearoundcontrolpoint",
 	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
-	      // WE with the defaults. "flags" is never read for this one
 	      const auto vector = [&it] (const std::string& key, glm::vec3 fallback) {
 		  const auto value = it.optional (key);
 		  return value.has_value () && value->is_string () ? parseFloats (value->get<std::string> ())
@@ -1444,12 +1667,12 @@ ParticleInitializerUniquePtr ObjectParser::parseParticleInitializer (const JSON&
 		  it.optional ("count", 32.0f), glm::vec2 (bounds),
 		  it.optional<std::string> ("limitbehavior", "repeat") == "mirror",
 		  controlPointIndex (it, "controlpoint", 0), vector ("speedmin", glm::vec3 (0.0f)),
-		  vector ("speedmax", glm::vec3 (0.0f)), vector ("axis", glm::vec3 (0.0f, 0.0f, 1.0f))
+		  vector ("speedmax", glm::vec3 (0.0f)), vector ("axis", glm::vec3 (0.0f, 0.0f, 1.0f)),
+		  it.optional ("flags", 0u)
 	      );
 	  } },
 	{ "hsvcolorrandom",
 	  [] (const JSON& it, const Properties& properties) -> ParticleInitializerUniquePtr {
-	      // defaults
 	      return std::make_unique<HsvColorRandomInitializer> (
 		  it.user ("huemin", properties, 0.0f), it.user ("huemax", properties, 1.0f),
 		  std::max (0, it.optional ("huesteps", 6)), it.user ("saturationmin", properties, 0.5f),
@@ -1499,7 +1722,13 @@ ParticleInitializerUniquePtr ObjectParser::parseParticleInitializer (const JSON&
 
     const auto found = factories.find (it.optional<std::string> ("name", ""));
 
-    return found != factories.end () ? found->second (it, properties) : nullptr;
+    auto result = found != factories.end () ? found->second (it, properties) : nullptr;
+
+    if (result != nullptr) {
+	result->overrideFlags = disabledOverrideFlags (it);
+    }
+
+    return result;
 }
 
 ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, const Properties& properties) {
@@ -1509,14 +1738,39 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<MovementOperator> (
 	    it.user ("drag", properties, 0.0f), it.user ("gravity", properties, glm::vec3 (0.0f)),
-	    it.optional ("flags", 0u)
+	    it.optional ("flags", 0u), it.user ("gravityspeedlimit", properties, 0.0f)
+	);
+    };
+
+    static const Factory make_movementpath
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
+	const auto clampInt = [&it] (const char* key, int high) { return std::clamp (it.optional (key, 0), 0, high); };
+	return std::make_unique<MovementPathOperator> (
+	    it.user ("drag", properties, 0.0f), it.user ("gravity", properties, glm::vec3 (0.0f)),
+	    it.optional ("flags", 0u), unitInterval (it.user ("start", properties, 0.0f)->value->getFloat ()),
+	    unitInterval (it.user ("end", properties, 1.0f)->value->getFloat ()),
+	    it.user ("speedmin", properties, 100.0f)->value->getFloat (),
+	    it.user ("speedmax", properties, 100.0f)->value->getFloat (),
+	    it.user ("laps", properties, 1.0f)->value->getFloat (), clampInt ("travelmode", 2), clampInt ("mode", 1),
+	    clampInt ("endbehavior", 5)
+	);
+    };
+
+    static const Factory make_forcepath
+	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
+	return std::make_unique<ForcePathOperator> (
+	    it.user ("strength", properties, 10.0f), it.user ("attraction", properties, 10.0f),
+	    std::max (it.user ("damping", properties, 0.0f)->value->getFloat (), 0.0f),
+	    std::max (it.user ("radius", properties, 0.0f)->value->getFloat (), 0.0f),
+	    unitInterval (it.user ("start", properties, 0.0f)->value->getFloat ()),
+	    unitInterval (it.user ("end", properties, 1.0f)->value->getFloat ())
 	);
     };
 
     static const Factory make_angularmovement
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<AngularMovementOperator> (
-	    it.user ("drag", properties, 0.0f), it.user ("force", properties, glm::vec3 (0.0f))
+	    it.user ("drag", properties, 0.0f), it.user ("force", properties, glm::vec3 (0.0f)), parseBlendWindow (it)
 	);
     };
 
@@ -1547,13 +1801,12 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	return std::make_unique<ColorChangeOperator> (
 	    it.user ("starttime", properties, 0.0f), it.user ("endtime", properties, 1.0f),
-	    it.user ("startvalue", properties, glm::vec3 (1.0f)), it.user ("endvalue", properties, glm::vec3 (1.0f))
+	    it.user ("startvalue", properties, glm::vec3 (1.0f)), it.user ("endvalue", properties, glm::vec3 (0.0f))
 	);
     };
 
     static const Factory make_turbulence
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults, the 2D/3D ones are picked by CParticle
 	return std::make_unique<TurbulenceOperator> (
 	    userIfSet (it, "scale", properties), userIfSet (it, "speedmin", properties),
 	    userIfSet (it, "speedmax", properties), userIfSet (it, "timescale", properties),
@@ -1562,13 +1815,12 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    it.user ("audioprocessingbounds", properties, glm::vec2 (0.8f, 1.0f)),
 	    it.user ("audioprocessingexponent", properties, 2.0f),
 	    it.user ("audioprocessingfrequencystart", properties, 0),
-	    it.user ("audioprocessingfrequencyend", properties, 1)
+	    it.user ("audioprocessingfrequencyend", properties, 1), parseBlendWindow (it)
 	);
     };
 
     static const Factory make_vortex
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults for vortex and vortex_v2
 	return std::make_unique<VortexOperator> (
 	    name == "vortex_v2", controlPointIndex (it, "controlpoint", 0), it.optional ("flags", 0),
 	    it.user ("axis", properties, glm::vec3 (0.0f, 0.0f, 1.0f)),
@@ -1601,13 +1853,13 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	// defaults. Its "offset" is loaded but never read by the operator
 	return std::make_unique<ControlPointAttractOperator> (
 	    controlPointIndex (it, "controlpoint", 0), it.optional ("flags", 2), userIfSet (it, "scale", properties),
-	    userIfSet (it, "threshold", properties), userIfSet (it, "deletethreshold", properties)
+	    userIfSet (it, "threshold", properties), userIfSet (it, "deletethreshold", properties),
+	    it.user ("maxdownwardspeed", properties, 0.0f), it.user ("lift", properties, 0.0f), parseBlendWindow (it)
 	);
     };
 
     static const Factory make_oscillatealpha
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults
 	return std::make_unique<OscillateAlphaOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 10.0f),
 	    it.user ("scalemin", properties, 0.0f), it.user ("scalemax", properties, 1.0f),
@@ -1618,7 +1870,6 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 
     static const Factory make_oscillatesize
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults
 	return std::make_unique<OscillateSizeOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 10.0f),
 	    it.user ("scalemin", properties, 0.8f), it.user ("scalemax", properties, 1.2f),
@@ -1629,12 +1880,12 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 
     static const Factory make_oscillateposition
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults
 	return std::make_unique<OscillatePositionOperator> (
 	    it.user ("frequencymin", properties, 1.0f), it.user ("frequencymax", properties, 5.0f),
 	    it.user ("scalemin", properties, 0.0f), userIfSet (it, "scalemax", properties),
 	    it.user ("phasemin", properties, 0.0f), it.user ("phasemax", properties, glm::two_pi<float> ()),
-	    it.user ("mask", properties, glm::vec3 (1.0f, 1.0f, 0.0f)), parseBlendWindow (it)
+	    it.user ("mask", properties, glm::vec3 (1.0f, 1.0f, 0.0f)), parseBlendWindow (it),
+	    it.optional ("onlywhenmoving", false)
 	);
     };
 
@@ -1645,7 +1896,6 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 
     static const Factory make_boids
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults
 	return std::make_unique<BoidsOperator> (
 	    userIfSet (it, "separationthreshold", properties), userIfSet (it, "neighborthreshold", properties),
 	    userIfSet (it, "maxspeed", properties), it.user ("separationfactor", properties, 15.0f),
@@ -1677,7 +1927,6 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 
     static const Factory make_reducemovementnearcontrolpoint
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
-	// defaults
 	return std::make_unique<ReduceMovementNearControlPointOperator> (
 	    controlPointIndex (it, "controlpoint", 0), userIfSet (it, "distanceinner", properties),
 	    userIfSet (it, "distanceouter", properties), it.user ("reductioninner", properties, 100.0f),
@@ -1689,9 +1938,12 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	= [] (const std::string& name, const JSON& it, const Properties& properties) -> ParticleOperatorUniquePtr {
 	static constexpr const char* behaviors[] = { "bounce", "slide", "stop", "delete" };
 	static const std::map<std::string, ParticleCollisionShape, std::less<>> shapes = {
-	    { "collisionsphere", ParticleCollisionShape::Sphere }, { "collisionbox", ParticleCollisionShape::Box },
-	    { "collisionbounds", ParticleCollisionShape::Bounds }, { "collisionquad", ParticleCollisionShape::Quad },
+	    { "collisionsphere", ParticleCollisionShape::Sphere },
+	    { "collisionbox", ParticleCollisionShape::Box },
+	    { "collisionbounds", ParticleCollisionShape::Bounds },
+	    { "collisionquad", ParticleCollisionShape::Quad },
 	    { "collisionmodel", ParticleCollisionShape::Model },
+	    { "collisionmodelstatic", ParticleCollisionShape::StaticModel },
 	};
 	const auto knownShape = shapes.find (name);
 	const ParticleCollisionShape shape
@@ -1706,18 +1958,27 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	    }
 	}
 
-	// defaults
-	return std::make_unique<CollisionOperator> (
+	auto result = std::make_unique<CollisionOperator> (
 	    shape, behavior, it.user ("bouncefactor", properties, 0.5f), it.optional ("flags", 0u),
 	    controlPointIndex (it, "controlpoint", 0), it.user ("plane", properties, glm::vec3 (0.0f, 1.0f, 0.0f)),
 	    userIfSet (it, "distance", properties), userIfSet (it, "origin", properties),
 	    userIfSet (it, "radius", properties), it.user ("forward", properties, glm::vec3 (0.0f, 0.0f, 1.0f)),
 	    userIfSet (it, "size", properties)
 	);
+
+	// "precise" (the default) checks every frame
+	if (shape == ParticleCollisionShape::StaticModel) {
+	    const auto precision = it.optional<std::string> ("collisionprecision", "precise");
+	    result->precision = precision == "medium" ? 0.1f : precision == "coarse" ? 0.5f : 0.0f;
+	}
+
+	return result;
     };
 
     static const std::map<std::string, Factory> table = {
 	{ "movement", make_movement },
+	{ "movementpath", make_movementpath },
+	{ "forcepath", make_forcepath },
 	{ "angularmovement", make_angularmovement },
 	{ "alphafade", make_alphafade },
 	{ "sizechange", make_sizechange },
@@ -1743,16 +2004,23 @@ ParticleOperatorUniquePtr ObjectParser::parseParticleOperator (const JSON& it, c
 	{ "collisionbounds", make_collisionplane },
 	{ "collisionquad", make_collisionplane },
 	{ "collisionmodel", make_collisionplane },
+	{ "collisionmodelstatic", make_collisionplane },
     };
 
     const auto name = it.optional<std::string> ("name", "");
     const auto factory = table.find (name);
 
-    return factory != table.end () ? factory->second (name, it, properties) : nullptr;
+    auto result = factory != table.end () ? factory->second (name, it, properties) : nullptr;
+
+    if (result != nullptr) {
+	result->overrideFlags = disabledOverrideFlags (it);
+    }
+
+    return result;
 }
 
 ParticleRenderer ObjectParser::parseParticleRenderer (const JSON& it) {
-    std::string name = "sprite";
+    std::string name;
     const auto nameIt = it.find ("name");
     if (nameIt != it.end () && nameIt->is_string ()) {
 	name = nameIt->get<std::string> ();
@@ -1784,6 +2052,7 @@ ParticleRenderer ObjectParser::parseParticleRenderer (const JSON& it) {
 	.segments = it.optional ("segments", 4.0f),
 	.uvScale = it.optional ("uvscale", 1.0f),
 	.uvScrolling = it.optional ("uvscrolling", false),
+	.uvSmoothing = it.optional ("uvsmoothing", true),
 	.fadeAlpha = it.optional ("fadealpha", false),
 	.fadeSize = it.optional ("fadesize", false),
 	.orientation = orientation == "upright" ? 1
@@ -1849,7 +2118,6 @@ ParticleControlPoint ObjectParser::parseParticleControlPoint (const JSON& it) {
 ParticleChild ObjectParser::parseParticleChild (
     const JSON& it, const JSON& owner, const Project& project, const ObjectData& ownerBase, size_t index, int depth
 ) {
-    // defaults and type names
     ParticleChildType type = ParticleChildType::Static;
     std::string typeName = "static";
     if (const auto typeIt = it.find ("type"); typeIt != it.end () && typeIt->is_string ()) {
@@ -1913,7 +2181,7 @@ ParticleChild ObjectParser::parseParticleChild (
 		    .origin = Builders::UserSettingBuilder::fromValue (glm::vec3 (0.0f)),
 		    .groupScale = Builders::UserSettingBuilder::fromValue (glm::vec3 (1.0f)),
 		    .groupAngles = Builders::UserSettingBuilder::fromValue (glm::vec3 (0.0f)),
-		    .groupVisible = Builders::UserSettingBuilder::fromValue (true),
+		    .visible = Builders::UserSettingBuilder::fromValue (true),
 		    .groupParallaxDepth = Builders::UserSettingBuilder::fromValue (glm::vec2 (1.0f)),
 		    .solid = Builders::UserSettingBuilder::fromValue (true),
 		    .disablePropagation = Builders::UserSettingBuilder::fromValue (false),
@@ -1958,7 +2226,6 @@ ParticleInstanceOverride ObjectParser::parseParticleInstanceOverride (const JSON
 	.hasColor = it.optional ("colorn").has_value () || it.optional ("color").has_value (),
     };
 
-    // property table, applied
     for (size_t i = 0; i < result.controlPoints.size (); i++) {
 	result.controlPoints[i] = userIfSet (it, "controlpoint" + std::to_string (i), properties);
 	result.controlPointAngles[i] = userIfSet (it, "controlpointangle" + std::to_string (i), properties);

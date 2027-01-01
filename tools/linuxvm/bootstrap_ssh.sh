@@ -17,7 +17,7 @@ sudo chsh -s /bin/bash lab
 sudo ufw allow 22 2>/dev/null; sudo firewall-cmd --add-service=ssh --permanent 2>/dev/null
 echo SETUP-DONE
 EOS
-(cd "$dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
+(cd "$dir" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) &
 server=$!
 sleep 1
 q() { "$HERE/qtype.sh" "$vm" "$layout" "$1"; }

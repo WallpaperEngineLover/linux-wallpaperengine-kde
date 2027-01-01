@@ -3,7 +3,7 @@
 # puppet file share/tbr_puppet_<name>.json (copied into the tbr project), the result in share/tbr_puppet_out_<name>.json
 # usage: depthvar.sh seed 269 268     (Raise 190,268  Lower 269,268  Flatten 195,300  Smudge 283,300  Smooth 197,332)
 N=$1
-V=${VM_HELPER:-$HOME/.claude/lwe_editor_clone/vm.sh}
+V=${VM_HELPER:?set VM_HELPER to the script that drives the VM}
 W=$(dirname "$0")/../winvm/winvm.sh
 $W run -c "\$p='C:\\winvm\\we28\\projects\\myprojects\\tbr\\models'; Copy-Item \\\\10.0.2.4\\qemu\\tbr_puppet_$N.json \$p\\tbr_puppet.json -Force; 'copied'" 60
 $V click 157 58 2; $V click 220 146 2; $V click 500 180 20

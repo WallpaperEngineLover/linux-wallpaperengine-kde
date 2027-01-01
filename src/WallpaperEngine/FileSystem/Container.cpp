@@ -16,6 +16,11 @@ static std::filesystem::path normalize_path (const std::filesystem::path& input_
     return input_path.lexically_normal ();
 }
 
+// what resolveAdapterForFile asked the adapter for: "/materials/x.json" is a file of the mount, not of the disk
+static std::filesystem::path adapter_path (const std::filesystem::path& input_path) {
+    return normalize_path (input_path).relative_path ();
+}
+
 Container::Container () {
     this->m_factories.push_back (std::make_unique<VirtualFactory> ());
     this->m_factories.push_back (std::make_unique<PackageFactory> ());
@@ -31,7 +36,7 @@ ReadStreamSharedPtr Container::read (const std::filesystem::path& path) const {
     ReadStreamSharedPtr result;
 
     try {
-	result = this->resolveAdapterForFile (path).open (normalized);
+	result = this->resolveAdapterForFile (path).open (adapter_path (path));
     } catch (std::filesystem::filesystem_error&) {
 	const auto alias = this->resolveShortNameAlias (normalized);
 
@@ -58,9 +63,7 @@ std::string Container::readString (const std::filesystem::path& path) const {
 }
 
 std::filesystem::path Container::physicalPath (const std::filesystem::path& path) const {
-    const auto normalized = normalize_path (path);
-
-    return this->resolveAdapterForFile (path).physicalPath (normalized);
+    return this->resolveAdapterForFile (path).physicalPath (adapter_path (path));
 }
 
 AdapterSharedPtr Container::mount (const std::filesystem::path& path, const std::filesystem::path& mountPoint) {

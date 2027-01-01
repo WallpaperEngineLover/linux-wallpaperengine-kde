@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The coverage of what only runs in a VM: Gala (PantheonShell, the XWayland fallback), the Flatpak sandbox (HostWayland),
 # real DPMS and the other compositors of the VM matrix. The VMs run a coverage build of the portable release, made in the
-# Debian 12 rootfs under proot (GCC 12, glibc 2.35 like the release) whose launcher exports GCOV_PREFIX, so the profile data
+# Debian 12 rootfs under proot (GCC 12, glibc floor 2.35 like the release) whose launcher exports GCOV_PREFIX, so the profile data
 # lands in /tmp/lwe-gcov of the guest; release_check.sh copies it out (COLLECT_GCOV). The host's gcov (newer GCC) cannot read
 # that data and gcovr drops some of those files: tools/analysis/gcov12_report.py runs the rootfs's own gcov and reads its text output. A report of the VM runs is merged with the
 # host's (tools/analysis/merge_coverage.py): only lines the host build knows count, GCC 12 splits constructors and inlined

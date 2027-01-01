@@ -7,8 +7,10 @@
 #include <sys/resource.h>
 #include <zlib.h>
 
+#include "TestSupport.h"
 #include "WallpaperEngine/Data/Parsers/TextureParser.h"
 #include "WallpaperEngine/Editor/TextureCompiler.h"
+#include "WallpaperEngine/Editor/TexturePreview.h"
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Editor;
@@ -798,4 +800,141 @@ TEST_CASE ("rg88n turns the colour into a normal vector like the real compiler",
 
     CHECK (at != bytes.end ());
     CHECK (bytes.size () == 111 + 8192 + 2048 + 0);
+}
+
+TEST_CASE ("a cropped texture keeps the levels and the native limit of the whole picture", "[editor]") {
+    TextureImage image { 1200, 1100, {} };
+
+    for (int y = 0; y < image.height; y++) {
+	for (int x = 0; x < image.width; x++) {
+	    const uint8_t alpha = x >= 50 && x < 150 && y >= 30 && y < 90 ? 255 : 0;
+
+	    image.rgba.insert (image.rgba.end (), { static_cast<uint8_t> (x), static_cast<uint8_t> (y), 7, alpha });
+	}
+    }
+
+    const auto options = withSource (
+	textureOptionsFromJson (
+	    { { "format", "rgba8888" },
+	      { "halfmip", true },
+	      { "croptransparent", true },
+	      { "croppadding", 3 },
+	      { "cropx0", 50 },
+	      { "cropx1", 150 },
+	      { "cropy0", 30 },
+	      { "cropy1", 90 } }
+	),
+	{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' }
+    );
+    const auto info = describeTexture (compileTexture (image, options));
+
+    REQUIRE (info.has_value ());
+    CHECK (texturePictureSize (image, options) == std::pair { 106, 66 });
+    CHECK (info->width == 106);
+    CHECK (info->height == 66);
+
+    auto whole = options;
+
+    whole.crop.reset ();
+    CHECK (info->mipmaps == describeTexture (compileTexture (image, whole))->mipmaps);
+    CHECK (
+	info->mipmaps
+	> describeTexture (compileTexture ({ 106, 66, std::vector<uint8_t> (106 * 66 * 4) }, whole))->mipmaps
+    );
+
+    const auto picture = previewTexture (compileTexture (image, options));
+
+    REQUIRE (picture.has_value ());
+    CHECK (picture->encoded.empty ());
+    CHECK (picture->width == 106);
+    CHECK (textureOptionsFromJson (textureSettingsOf (options)).crop->x1 == 150);
+    CHECK_FALSE (textureOptionsFromJson ({ { "croptransparent", false }, { "cropx0", 1 } }).crop.has_value ());
+}
+
+TEST_CASE ("every frame of a GIF keeps its own delay", "[editor]") {
+    const auto frame = [] (std::vector<uint8_t> control) {
+	control.insert (control.end (), { 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0 });
+
+	return control;
+    };
+    std::vector<uint8_t> gif { 'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255 };
+
+    for (const auto& part : { frame ({}), frame ({ 0x21, 0xf9, 4, 0, 25, 0, 0, 0 }), frame ({ 0x21, 0xfe, 1, 'x', 0 }),
+			      frame ({ 0x21, 0xf9, 4, 0, 0, 1, 0, 0 }), frame ({ 0x21, 0xf9, 4, 0, 0, 0, 0, 0 }) }) {
+	gif.insert (gif.end (), part.begin (), part.end ());
+    }
+
+    gif.push_back (0x3b);
+
+    CHECK (gifDelays (gif) == std::vector<float> { 0.0f, 0.25f, 0.25f, 2.56f, 0.0f });
+
+    for (size_t cut = 0; cut < gif.size (); cut++) {
+	CHECK (gifDelays (std::span (gif).first (cut)).size () <= 5);
+    }
+}
+
+TEST_CASE ("a sprite sheet is padded to the block of its mipmaps", "[editor]") {
+    const auto sizeOf = [] (int count, int width, int height) {
+	TextureImage image { width, height, std::vector<uint8_t> (static_cast<size_t> (width) * height * 4, 255) };
+	TextureOptions options;
+
+	options.encoding = TextureEncoding::Dxt5;
+
+	const auto file = compileSpriteSheet (std::vector (static_cast<size_t> (count), image), 0.1f, options);
+	std::array<uint32_t, 2> size {};
+
+	std::memcpy (size.data (), file.data () + 26, sizeof (size));
+
+	return size;
+    };
+
+    CHECK (sizeOf (9, 64, 32) == std::array<uint32_t, 2> { 192, 128 });
+    CHECK (sizeOf (12, 64, 32) == std::array<uint32_t, 2> { 256, 128 });
+    CHECK (sizeOf (12, 30, 20) == std::array<uint32_t, 2> { 128, 128 });
+    CHECK (sizeOf (2, 30, 20) == std::array<uint32_t, 2> { 32, 48 });
+}
+
+TEST_CASE ("a puppet's sheet is cut to a mask and the texture channels lie over it as they are", "[editor]") {
+    const auto row = [] (const std::vector<uint8_t>& alpha) {
+	TextureImage image { static_cast<int> (alpha.size ()), 1, {} };
+
+	for (const uint8_t value : alpha) {
+	    image.rgba.insert (image.rgba.end (), { 0, 0, 0, value });
+	}
+
+	return image;
+    };
+
+    CHECK (sheetAlpha (row ({ 0, 7, 8, 200 })) == std::vector<uint8_t> { 0, 0, 255, 255 });
+    CHECK (sheetAlpha (row ({ 0, 7, 8, 200 }), { row ({ 5, 90, 90, 0 }) }) == std::vector<uint8_t> { 5, 90, 255, 255 });
+
+    const TextureCrop crop { 1, 0, 3, 1, 0 };
+
+    CHECK (sheetAlpha (row ({ 0, 255 }), { row ({ 9, 40, 50, 60 }) }, crop) == std::vector<uint8_t> { 40, 255 });
+    CHECK_THROWS (sheetAlpha (row ({ 0, 255 }), { row ({ 9, 40 }) }, crop));
+}
+
+TEST_CASE ("a PNG level of one column leaves out the filters libpng does", "[editor]") {
+    TextureOptions options;
+
+    options.encoding = TextureEncoding::Rgba8888;
+    options.mipmaps = false;
+    options.nativeAnySize = true;
+    options.sourceFile = TextureOptions::SourceFile::Png;
+
+    // resourcecompiler64's files of the same two pictures
+    for (const auto& [seeThrough, hash] : { std::pair { false, 0x5c2dc670f254dcd8u }, { true, 0x2693da2af30d035u } }) {
+	TextureImage image { 1, 60, {} };
+
+	for (int y = 0; y < image.height; y++) {
+	    image.rgba.insert (
+		image.rgba.end (),
+		{ static_cast<uint8_t> (y * 5 + 3), static_cast<uint8_t> (y * y), static_cast<uint8_t> (y * 11 + 5),
+		  static_cast<uint8_t> (seeThrough && y % 3 == 0 ? 128 : 255) }
+	    );
+	}
+
+	CAPTURE (seeThrough);
+	CHECK (WallpaperEngine::Testing::fnv (compileTexture (image, options)) == hash);
+    }
 }

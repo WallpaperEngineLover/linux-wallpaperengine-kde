@@ -7,21 +7,25 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "EditorTheme.h"
 #include "PropertyEditors.h"
 #include "WallpaperEngine/Editor/MaterialSchema.h"
+#include "WallpaperEngine/Editor/PropertyBinding.h"
 
 using nlohmann::json;
 namespace Schema = WallpaperEngine::Editor::MaterialSchema;
@@ -35,13 +39,6 @@ namespace {
 							    { "foliage4", "Vegetation" },
 							    { "fur4", "Fur" },
 							    { "chroma4", "Chroma" } };
-
-    const char* const BLENDING[][2] = { { "normal", "Normal" },
-					{ "translucent", "Translucent" },
-					{ "additive", "Additive" },
-					{ "alphatocoverage", "Alpha to coverage" } };
-    const char* const SWITCH[][2] = { { "enabled", "Enabled" }, { "disabled", "Disabled" } };
-    const char* const CULLING[][2] = { { "normal", "Normal" }, { "nocull", "No culling" } };
 
     QString number (double value) { return QString::number (value, 'g', 6); }
 
@@ -67,6 +64,26 @@ MaterialPanel::MaterialPanel (QWidget* parent) : QScrollArea (parent) {
 void MaterialPanel::setAssets (const QString& assets, const json& locale) {
     m_assets = assets;
     m_locale = locale.is_object () ? locale : json::object ();
+}
+
+void MaterialPanel::setEmbedded () {
+    m_embedded = true;
+    setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
+    setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
+}
+
+bool MaterialPanel::eventFilter (QObject* watched, QEvent* event) {
+    const bool handled = QScrollArea::eventFilter (watched, event);
+
+    if (m_embedded && watched == m_content
+	&& (event->type () == QEvent::LayoutRequest || event->type () == QEvent::Resize)) {
+	setFixedHeight (
+	    m_layout->hasHeightForWidth () ? m_layout->totalHeightForWidth (viewport ()->width ())
+					   : m_layout->totalSizeHint ().height ()
+	);
+    }
+
+    return handled;
 }
 
 void MaterialPanel::setMaterial (const QString& name, const json& material) {
@@ -306,6 +323,34 @@ void MaterialPanel::buildTextureRows (const Schema::Schema& schema, const std::m
 	});
 	column->addWidget (browse);
 
+	const json user
+	    = WallpaperEngine::Editor::PropertyBinding::userTexture (pass (), static_cast<size_t> (slot.slot));
+	auto* bind = new QPushButton (user.is_null () ? " Bind" : " Bound");
+	auto* menu = new QMenu (bind);
+
+	bind->setIcon (Icons::icon ("more", Colours::text, 12));
+	bind->setMenu (menu);
+	connect (menu, &QMenu::aboutToShow, this, [this, menu, user, slot] {
+	    menu->clear ();
+	    emit textureMenuRequested (menu, user, [this, slot] (const QString& name) {
+		WallpaperEngine::Editor::PropertyBinding::setUserTexture (
+		    pass (), static_cast<size_t> (slot.slot), name.toStdString ()
+		);
+		emit changed (m_material);
+		QTimer::singleShot (0, this, [this] { build (); });
+	    });
+	});
+	column->addWidget (bind);
+
+	if (!user.is_null ()) {
+	    auto* bound = new QLabel (
+		"[" + QString::fromStdString (user.is_string () ? user.get<std::string> () : user.value ("name", ""))
+		+ "]"
+	    );
+
+	    column->addWidget (bound);
+	}
+
 	if (!shown.empty ()) {
 	    auto* path = new QLabel (QString::fromStdString (shown));
 
@@ -395,6 +440,7 @@ void MaterialPanel::buildConstantRows (
 	    line->setContentsMargins (0, 0, 0, 0);
 	    field->setFixedWidth (58);
 	    field->setFixedHeight (22);
+	    field->setProperty ("shown", field->text ());
 
 	    QSlider* bar = nullptr;
 	    const double low = constant->hasRange ? constant->minimum : 0.0;
@@ -412,6 +458,7 @@ void MaterialPanel::buildConstantRows (
 		    const QSignalBlocker blocker (field);
 
 		    field->setText (number (now));
+		    field->setProperty ("shown", field->text ());
 		    pass ()["constantshadervalues"][key] = now;
 		    edit (false);
 		});
@@ -422,10 +469,12 @@ void MaterialPanel::buildConstantRows (
 		bool ok = false;
 		const double typed = field->text ().trimmed ().replace (',', '.').toDouble (&ok);
 
-		if (!ok) {
+		// the field shows a rounded number, leaving it again does not write that
+		if (!ok || field->text () == field->property ("shown").toString ()) {
 		    return;
 		}
 
+		field->setProperty ("shown", field->text ());
 		pass ()["constantshadervalues"][key] = typed;
 
 		if (bar != nullptr) {
@@ -441,42 +490,90 @@ void MaterialPanel::buildConstantRows (
     }
 }
 
-void MaterialPanel::buildRenderStates () {
-    addHeading ("Rendering");
+QComboBox*
+MaterialPanel::addStateRow (const char* key, const char* label, const char* fallback, const StateGroups& groups) {
+    auto* stateLabel = new QLabel (text (label));
+    auto* box = new QComboBox;
+    const json& stored = pass ().contains (key) ? pass ()[key] : json ();
+    const QString now = QString::fromStdString (stored.is_string () ? stored.get<std::string> () : fallback);
 
-    const auto stateRow
-	= [this] (
-	      const QString& label, const char* key, const char* const (*choices)[2], int count, const char* fallback
-	  ) {
-	      auto* stateLabel = new QLabel (label);
+    for (const auto& group : groups) {
+	if (box->count () > 0) {
+	    box->insertSeparator (box->count ());
+	}
 
-	      stateLabel->setToolTip (key);
-	      m_layout->addWidget (stateLabel);
+	for (const auto& [value, name] : group) {
+	    box->addItem (text (name), QString::fromStdString (value));
+	}
+    }
 
-	      auto* box = new QComboBox;
-	      const std::string now = pass ().value (key, std::string (fallback));
-	      int selected = 0;
+    if (box->findData (now) < 0) {
+	box->addItem (now, now);
+    }
 
-	      for (int i = 0; i < count; i++) {
-		  box->addItem (choices[i][1], QString (choices[i][0]));
+    stateLabel->setToolTip (key);
+    box->setObjectName (key);
+    box->setCurrentIndex (box->findData (now));
+    connect (box, &QComboBox::activated, this, [this, box, key] (int index) {
+	pass ()[key] = box->itemData (index).toString ().toStdString ();
+	edit (true);
+    });
+    m_layout->addWidget (stateLabel);
+    m_layout->addWidget (box);
 
-		  if (now == choices[i][0]) {
-		      selected = i;
-		  }
-	      }
+    return box;
+}
 
-	      box->setCurrentIndex (selected);
-	      connect (box, &QComboBox::activated, this, [this, box, key] (int index) {
-		  pass ()[key] = box->itemData (index).toString ().toStdString ();
-		  edit (false);
-	      });
-	      m_layout->addWidget (box);
-	  };
+void MaterialPanel::addStateCheck (const char* key, const char* label, bool fallback) {
+    auto* row = new QWidget;
+    auto* line = new QHBoxLayout (row);
+    auto* name = new QLabel (text (label));
+    auto* check = new QCheckBox;
+    const json& stored = pass ().contains (key) ? pass ()[key] : json ();
 
-    stateRow ("Blending", "blending", BLENDING, 4, "normal");
-    stateRow ("Depth test", "depthtest", SWITCH, 2, "disabled");
-    stateRow ("Depth write", "depthwrite", SWITCH, 2, "disabled");
-    stateRow ("Culling", "cullmode", CULLING, 2, "normal");
+    name->setToolTip (key);
+    name->setWordWrap (true);
+    check->setObjectName (key);
+    check->setChecked (stored.is_boolean () ? stored.get<bool> () : fallback);
+    line->setContentsMargins (0, 0, 0, 0);
+    line->addWidget (name, 1);
+    line->addWidget (check);
+    connect (check, &QCheckBox::toggled, this, [this, key] (bool on) {
+	pass ()[key] = on;
+	edit (false);
+    });
+    m_layout->addWidget (row);
+}
+
+void MaterialPanel::buildRenderStates (const std::string& shader, const std::map<std::string, int>& values) {
+    static const StateGroups SWITCH
+	= { { { "enabled", "ui_editor_properties_enabled" }, { "disabled", "ui_editor_properties_disabled" } } };
+    static const StateGroups CULLING
+	= { { { "normal", "ui_editor_properties_normal" }, { "nocull", "ui_editor_properties_no_cull" } } };
+
+    addHeading (text ("ui_editor_properties_rendering", "Rendering"));
+
+    const auto* blending
+	= addStateRow ("blending", "ui_editor_properties_blending", "normal", Schema::blendingsOf (shader));
+    const bool solid = Schema::writesDepth (blending->currentData ().toString ().toStdString ());
+
+    addStateRow ("colorwrite", "ui_editor_properties_color_write", "enabled", SWITCH);
+
+    const auto* depthTest = addStateRow ("depthtest", "ui_editor_properties_depth_test", "enabled", SWITCH);
+
+    addStateRow ("depthwrite", "ui_editor_properties_depth_write", "enabled", SWITCH)
+	->setEnabled (solid && depthTest->currentData ().toString () == "enabled");
+    addStateRow ("cullmode", "ui_editor_properties_culling", "normal", CULLING);
+
+    if (!Schema::castsShadow (shader, values)) {
+	return;
+    }
+
+    addStateCheck ("castshadow", "ui_editor_properties_cast_shadow", true);
+
+    if (!solid) {
+	addStateCheck ("castshadowalphatocoverage", "ui_editor_properties_cast_shadow_as_alpha_to_coverage", false);
+    }
 }
 
 void MaterialPanel::buildCopyPasteRow () {
@@ -511,12 +608,23 @@ void MaterialPanel::buildCopyPasteRow () {
 void MaterialPanel::build () {
     const int scroll = verticalScrollBar ()->value ();
 
-    delete m_content;
+    // one of its boxes may be what builds the panel anew, and Qt still uses it after the signal
+    if (m_content != nullptr) {
+	// a field that is hidden with a number not entered yet announces it, the material is another one by now
+	for (auto* field : m_content->findChildren<QLineEdit*> ()) {
+	    field->blockSignals (true);
+	}
+
+	takeWidget ();
+	m_content->hide ();
+	m_content->deleteLater ();
+    }
+
     m_content = new QWidget;
     m_content->setObjectName ("materialContent");
     m_content->setStyleSheet ("#materialContent { background-color: #14161a; }");
     m_layout = new QVBoxLayout (m_content);
-    m_layout->setContentsMargins (10, 12, 10, 10);
+    m_layout->setContentsMargins (m_embedded ? 0 : 10, m_embedded ? 0 : 12, m_embedded ? 0 : 10, 10);
     m_layout->setSpacing (4);
     setWidget (m_content);
 
@@ -527,6 +635,10 @@ void MaterialPanel::build () {
     name->setStyleSheet ("font-style: italic;");
     m_layout->addWidget (title);
     m_layout->addWidget (name);
+
+    if (m_embedded) {
+	title->hide ();
+    }
 
     const std::string shader = pass ().value ("shader", std::string ("generic4"));
     const std::filesystem::path assets = m_assets.toStdString ();
@@ -541,7 +653,7 @@ void MaterialPanel::build () {
 
     buildConstantRows (schema, values, assets, shader);
 
-    buildRenderStates ();
+    buildRenderStates (shader, values);
 
     buildCopyPasteRow ();
 

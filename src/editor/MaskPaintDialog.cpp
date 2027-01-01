@@ -220,14 +220,30 @@ namespace {
     }
 }
 
-MaskPaintDialog::MaskPaintDialog (const QImage& picture, const QImage& mask, QWidget* parent) :
-    MaskPaintDialog (picture, mask, Kind::Grey, MASK_SIZE, parent) { }
+namespace {
+    // what is read of a grey mask is its red
+    QImage redOf (const QImage& mask) {
+	const QImage from = mask.convertToFormat (QImage::Format_RGBA8888);
+	QImage grey (from.size (), QImage::Format_Grayscale8);
 
-MaskPaintDialog::MaskPaintDialog (const QImage& picture, const QImage& mask, Kind kind, int size, QWidget* parent) :
-    MaskPaintDialog (picture, mask, kind, size, parent, false) { }
+	for (int y = 0; y < from.height (); y++) {
+	    const uchar* pixels = from.constScanLine (y);
+	    uchar* line = grey.scanLine (y);
+
+	    for (int x = 0; x < from.width (); x++) {
+		line[x] = pixels[x * 4];
+	    }
+	}
+
+	return grey;
+    }
+}
+
+MaskPaintDialog::MaskPaintDialog (const QImage& picture, const QImage& mask, QWidget* parent) :
+    MaskPaintDialog (picture, mask, Kind::Grey, { MASK_SIZE, MASK_SIZE }, parent) { }
 
 MaskPaintDialog::MaskPaintDialog (
-    const QImage& picture, const QImage& mask, Kind kind, int size, QWidget* parent, bool embedded
+    const QImage& picture, const QImage& mask, Kind kind, QSize size, QWidget* parent, bool embedded
 ) :
     QDialog (parent), m_picture (picture.convertToFormat (QImage::Format_RGBA8888)), m_kind (kind),
     m_embedded (embedded) {
@@ -243,26 +259,29 @@ MaskPaintDialog::MaskPaintDialog (
 	m_picture.fill (QColor ("#1d2733"));
     }
 
-    size = qBound (16, size, 4096);
+    size = size.expandedTo ({ 1, 1 }).boundedTo ({ 16384, 16384 });
+    m_newMask = mask.isNull ();
+    m_size = std::max (m_size, m_size * size.width () / 512);
 
     if (kind == Kind::Grey) {
-	m_mask = mask.isNull () ? QImage (size, size, QImage::Format_Grayscale8)
-				: mask.convertToFormat (QImage::Format_Grayscale8)
-				      .scaled (size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+	m_mask = mask.isNull () ? QImage (size, QImage::Format_Grayscale8) : redOf (mask);
 
 	if (mask.isNull ()) {
 	    m_mask.fill (0);
 	}
     } else {
-	m_mask = mask.isNull () ? QImage (size, size, QImage::Format_RGBA8888)
-				: mask.convertToFormat (QImage::Format_RGBA8888)
-				      .scaled (size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+	m_mask
+	    = mask.isNull () ? QImage (size, QImage::Format_RGBA8888) : mask.convertToFormat (QImage::Format_RGBA8888);
 
 	if (mask.isNull ()) {
 	    m_mask.fill (kind == Kind::Flow ? QColor (127, 127, 0) : QColor (0, 0, 0));
 	}
 
 	m_amount = kind == Kind::Flow ? 255 : m_amount;
+    }
+
+    if (m_mask.size () != size) {
+	m_mask = m_mask.scaled (size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
 
     build ();
@@ -424,7 +443,7 @@ void MaskPaintDialog::build () {
 	return bar;
     };
 
-    m_sizeSlider = control ("Size", 1, 512, m_size, [this] (int now) { m_size = now; });
+    m_sizeSlider = control ("Size", 1, std::max (512, m_mask.width ()), m_size, [this] (int now) { m_size = now; });
     m_opacitySlider = control ("Opacity", 1, 100, m_opacity, [this] (int now) { m_opacity = now; });
     m_hardnessSlider = control ("Hardness", 0, 100, m_hardness, [this] (int now) { m_hardness = now; });
 
@@ -521,10 +540,13 @@ void MaskPaintDialog::refresh () {
 }
 
 void MaskPaintDialog::remember () {
+    constexpr qsizetype KEPT_BYTES = 256 * 1024 * 1024;
+
     m_undo.push_back (m_mask);
 
-    if (m_undo.size () > 30) {
+    if (m_undo.size () > std::clamp<size_t> (static_cast<size_t> (KEPT_BYTES / m_mask.sizeInBytes ()), 5, 30)) {
 	m_undo.erase (m_undo.begin ());
+	m_forgotten = true;
     }
 
     m_redo.clear ();

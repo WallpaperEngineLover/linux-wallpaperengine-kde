@@ -47,6 +47,9 @@ def main():
     if options.filters:
         entries = [e for e in entries if any(f in e['file'] for f in options.filters)]
 
+    if not entries:
+        sys.exit('no source of the engine matches')
+
     seen = set()
     with cf.ThreadPoolExecutor(options.jobs) as pool:
         for found in pool.map(check, entries):

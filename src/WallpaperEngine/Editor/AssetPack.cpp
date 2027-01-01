@@ -10,6 +10,7 @@
 #include "PathSafety.h"
 #include "StyledJsonWriter.h"
 #include "UnusedAssets.h"
+#include "WallpaperEngine/Data/Utils/JsonDepth.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 
 namespace WallpaperEngine::Editor::AssetPack {
@@ -54,7 +55,8 @@ namespace {
 	    text.erase (0, 3);
 	}
 
-	const json parsed = json::parse (text, nullptr, false, true);
+	const json parsed = Data::Utils::nestsTooDeep (text) ? json (json::value_t::discarded)
+							     : json::parse (text, nullptr, false, true);
 
 	if (parsed.is_discarded ()) {
 	    return std::nullopt;
@@ -133,7 +135,7 @@ std::vector<int> withDescendants (const json& scene, const std::vector<int>& cho
 }
 
 fs::path folderFor (const fs::path& workspace, const std::string& title) {
-    return workspace / ".assets" / cleaned (title);
+    return workspace / ".assets" / shortName (cleaned (title));
 }
 
 namespace {
@@ -164,21 +166,20 @@ namespace {
 	return {};
     }
 
-    void writeContent (
+    bool writeContent (
 	const json& scene, const Request& request, const std::vector<int>& ids, const fs::path& out, json& project,
 	std::vector<std::string>& texts, std::vector<std::string>& seedFiles
     ) {
 	if (!request.script.empty ()) {
 	    project["file"] = "script.json";
-	    writeText (
+
+	    return writeText (
 		out / "script.json",
 		writeStyled (
 		    json { { "script", request.script },
 			   { "type", request.scriptType.empty () ? "Vec3" : request.scriptType } }
 		)
 	    );
-
-	    return;
 	}
 
 	project["file"] = "assets.json";
@@ -186,13 +187,12 @@ namespace {
 	if (!request.effect.empty ()) {
 	    // the effect shares as a pack without layers: its entry names the file (the importer adds it to the effects
 	    // list)
-	    writeText (
+	    seedFiles.push_back (request.effect);
+
+	    return writeText (
 		out / "assets.json",
 		writeStyled (json { { "effects", json::array ({ request.effect }) }, { "objects", json::array () } })
 	    );
-	    seedFiles.push_back (request.effect);
-
-	    return;
 	}
 
 	json objects = json::array ();
@@ -200,13 +200,20 @@ namespace {
 
 	for (const json& object : scene["objects"]) {
 	    if (hasInteger (object, "id") && wanted.count (object["id"].get<int> ()) > 0) {
-		objects.push_back (object);
-		texts.push_back (object.dump ());
+		json& shared = objects.emplace_back (object);
+
+		// the layer it hangs on stays behind, no published pack names one that is not in it
+		if (wanted.count (intOf (shared, "parent", -1)) == 0) {
+		    shared.erase ("parent");
+		}
+
+		texts.push_back (shared.dump ());
 	    }
 	}
 
 	project["variantsenabled"] = request.variants && request.layers.size () > 1;
-	writeText (out / "assets.json", writeStyled (json { { "objects", objects } }));
+
+	return writeText (out / "assets.json", writeStyled (json { { "objects", objects } }));
     }
 
     std::string copyUsedFiles (
@@ -244,6 +251,58 @@ namespace {
     }
 }
 
+// the files of the item into the empty folder `out`; an error text when it fails
+static std::string buildItem (
+    const json& scene, const Request& request, const std::vector<int>& ids, const std::string& workshopId,
+    const fs::path& out, Result& result
+) {
+    std::error_code failure;
+    json project = json::object ();
+    std::vector<std::string> texts;
+    std::vector<std::string> seedFiles;
+
+    project["category"] = "Asset";
+    project["contentrating"] = request.contentRating;
+
+    if (!request.description.empty ()) {
+	project["description"] = request.description;
+    }
+
+    if (!writeContent (scene, request, ids, out, project, texts, seedFiles)) {
+	return "Cannot write " + project["file"].get<std::string> () + ".";
+    }
+
+    if (std::string error = copyUsedFiles (request, texts, seedFiles, out, result.files); !error.empty ()) {
+	return error;
+    }
+
+    if (!request.preview.empty () && fs::exists (request.preview)) {
+	const std::string previewName = "preview" + request.preview.extension ().string ();
+
+	fs::copy_file (request.preview, out / previewName, fs::copy_options::overwrite_existing, failure);
+
+	if (failure) {
+	    return "Cannot copy the preview picture: " + failure.message ();
+	}
+
+	project["preview"] = previewName;
+    }
+
+    project["tags"] = request.tags.empty () ? json::array ({ "Unspecified" }) : json (request.tags);
+    project["title"] = request.title;
+    project["visibility"] = "private";
+
+    if (!workshopId.empty ()) {
+	project["workshopid"] = workshopId;
+    }
+
+    if (!writeText (out / "project.json", writeStyled (project))) {
+	return "Cannot write project.json.";
+    }
+
+    return {};
+}
+
 Result write (const json& scene, const Request& request, const fs::path& out) {
     Result result;
     std::vector<int> ids;
@@ -262,57 +321,33 @@ Result write (const json& scene, const Request& request, const fs::path& out) {
 	workshopId = stringField (*earlier, "workshopid");
     }
 
-    fs::remove_all (out, failure);
-    fs::create_directories (out, failure);
+    // the item is put in place when it is whole: a failed share must not cost the earlier one its id
+    fs::path staged = out;
+
+    staged += ".new";
+    fs::remove_all (staged, failure);
+    fs::create_directories (staged, failure);
 
     if (failure) {
-	result.error = "Cannot make " + out.string () + ": " + failure.message ();
+	result.error = "Cannot make " + staged.string () + ": " + failure.message ();
 
 	return result;
     }
 
-    json project = json::object ();
-    std::vector<std::string> texts;
-    std::vector<std::string> seedFiles;
+    result.error = buildItem (scene, request, ids, workshopId, staged, result);
 
-    project["category"] = "Asset";
-    project["contentrating"] = request.contentRating;
-
-    if (!request.description.empty ()) {
-	project["description"] = request.description;
+    if (result.error.empty ()) {
+	try {
+	    replaceFolder (staged, out);
+	} catch (const fs::filesystem_error& problem) {
+	    result.error = "Cannot make " + out.string () + ": " + problem.code ().message ();
+	}
     }
-
-    writeContent (scene, request, ids, out, project, texts, seedFiles);
-    result.error = copyUsedFiles (request, texts, seedFiles, out, result.files);
 
     if (!result.error.empty ()) {
-	return result;
-    }
+	std::error_code ignored;
 
-    if (!request.preview.empty () && fs::exists (request.preview)) {
-	const std::string previewName = "preview" + request.preview.extension ().string ();
-
-	fs::copy_file (request.preview, out / previewName, fs::copy_options::overwrite_existing, failure);
-
-	if (failure) {
-	    result.error = "Cannot copy the preview picture: " + failure.message ();
-
-	    return result;
-	}
-
-	project["preview"] = previewName;
-    }
-
-    project["tags"] = request.tags.empty () ? json::array ({ "Unspecified" }) : json (request.tags);
-    project["title"] = request.title;
-    project["visibility"] = "private";
-
-    if (!workshopId.empty ()) {
-	project["workshopid"] = workshopId;
-    }
-
-    if (!writeText (out / "project.json", writeStyled (project))) {
-	result.error = "Cannot write project.json.";
+	fs::remove_all (staged, ignored);
 
 	return result;
     }
@@ -337,7 +372,7 @@ std::optional<Pack> read (const fs::path& folder) {
 
     const std::string file = stringField (*project, "file");
 
-    if (file.empty () || file.find ("..") != std::string::npos || file.front () == '/') {
+    if (!staysInside (file)) {
 	return std::nullopt;
     }
 
@@ -354,8 +389,7 @@ std::optional<Pack> read (const fs::path& folder) {
     pack.workshopId = stringField (*project, "workshopid");
     pack.variants = boolField (*project, "variantsenabled");
 
-    if (const std::string preview = stringField (*project, "preview");
-	!preview.empty () && preview.find ("..") == std::string::npos) {
+    if (const std::string preview = stringField (*project, "preview"); staysInside (preview)) {
 	pack.preview = folder / preview;
     }
 
@@ -404,13 +438,12 @@ std::vector<Layer> topLevel (const Pack& pack) {
 
     scene["objects"] = pack.objects;
 
+    const std::vector<Layer> all = layers (scene);
     std::vector<Layer> out;
 
-    for (const Layer& layer : layers (scene)) {
-	if (layer.parent < 0) {
-	    out.push_back (layer);
-	}
-    }
+    std::ranges::copy_if (all, std::back_inserter (out), [&all] (const Layer& layer) {
+	return layer.parent < 0 || std::ranges::find (all, layer.parent, &Layer::id) == all.end ();
+    });
 
     return out;
 }
@@ -432,77 +465,61 @@ Taken take (const Pack& pack, const std::vector<int>& roots) {
     }
 
     const std::set<int> wanted (ids.begin (), ids.end ());
-    std::vector<json> pending;
+    std::vector<const json*> chosen;
+    std::map<int, int> position;
 
     for (const json& object : pack.objects) {
-	if (hasInteger (object, "id") && wanted.count (object["id"].get<int> ()) > 0) {
-	    pending.push_back (object);
+	if (hasInteger (object, "id") && wanted.contains (object["id"].get<int> ())) {
+	    position.emplace (object["id"].get<int> (), static_cast<int> (chosen.size ()));
+	    chosen.push_back (&object);
 	}
     }
 
-    // parents first: a pass over what is left until nothing more can be placed, whatever cannot is placed without its
-    // parent
-    std::map<int, int> position;
-    std::vector<json> left = pending;
+    const auto parentOf = [&] (int at) {
+	const int parent = intOf (*chosen[static_cast<size_t> (at)], "parent", -1);
+	const auto found = parent >= 0 ? position.find (parent) : position.end ();
 
-    while (!left.empty ()) {
-	std::vector<json> next;
+	return found != position.end () ? found->second : -1;
+    };
+    // not one of layers that hang on each other in a circle, nor below them
+    const auto hangsOnRoot = [&] (int at) {
+	for (size_t steps = 0; at >= 0 && steps <= chosen.size (); steps++) {
+	    at = parentOf (at);
+	}
 
-	for (const json& object : left) {
-	    const int parent = intOf (object, "parent", -1);
+	return at < 0;
+    };
 
-	    if (parent >= 0 && wanted.count (parent) > 0 && position.count (parent) == 0) {
-		next.push_back (object);
+    // in the order of the pack, which is the one they are drawn in
+    for (int at = 0; at < static_cast<int> (chosen.size ()); at++) {
+	json copy = *chosen[static_cast<size_t> (at)];
 
-		continue;
-	    }
+	taken.parents.push_back (hangsOnRoot (at) ? parentOf (at) : -1);
+	taken.oldIds.push_back (copy["id"].get<int> ());
 
-	    position[object["id"].get<int> ()] = static_cast<int> (taken.objects.size ());
-	    taken.parents.push_back (parent >= 0 && position.count (parent) > 0 ? position[parent] : -1);
-	    taken.oldIds.push_back (object["id"].get<int> ());
+	// the ids inside the object belong to the pack's scene
+	copy.erase ("id");
+	copy.erase ("parent");
 
-	    json copy = object;
+	if (copy.contains ("effects") && copy["effects"].is_array ()) {
+	    for (json& entry : copy["effects"]) {
+		if (!entry.is_object ()) {
+		    continue;
+		}
 
-	    copy.erase ("id");
-	    copy.erase ("parent");
+		entry.erase ("id");
 
-	    // the ids inside the object belong to the pack's scene
-	    if (copy.contains ("effects") && copy["effects"].is_array ()) {
-		for (json& entry : copy["effects"]) {
-		    if (entry.is_object ()) {
-			entry.erase ("id");
-
-			if (entry.contains ("passes") && entry["passes"].is_array ()) {
-			    for (json& pass : entry["passes"]) {
-				if (pass.is_object ()) {
-				    pass.erase ("id");
-				}
-			    }
+		if (entry.contains ("passes") && entry["passes"].is_array ()) {
+		    for (json& pass : entry["passes"]) {
+			if (pass.is_object ()) {
+			    pass.erase ("id");
 			}
 		    }
 		}
 	    }
-
-	    taken.objects.push_back (std::move (copy));
 	}
 
-	if (next.size () == left.size ()) {
-	    // a cycle or a parent that is missing: they go in as they are
-	    for (const json& object : next) {
-		taken.parents.push_back (-1);
-		taken.oldIds.push_back (object["id"].get<int> ());
-
-		json copy = object;
-
-		copy.erase ("id");
-		copy.erase ("parent");
-		taken.objects.push_back (std::move (copy));
-	    }
-
-	    break;
-	}
-
-	left = std::move (next);
+	taken.objects.push_back (std::move (copy));
     }
 
     std::vector<std::string> texts;

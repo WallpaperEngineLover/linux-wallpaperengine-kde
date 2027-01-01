@@ -232,7 +232,12 @@ protected:
 private:
     /** a SIGKILLed engine would leave the desktop with the key color, so a shell waits for it and puts the settings
      * back */
-    void watch () const {
+    void watch () {
+	// the screens are set up again with every change of the monitors, a watcher that waits already is enough
+	if (this->m_watcher > 0 && waitpid (this->m_watcher, nullptr, WNOHANG) == 0) {
+	    return;
+	}
+
 	const std::string status = "/proc/" + std::to_string (this->m_owner) + "/status";
 	std::string script = "while [ -r " + status + " ] && ! grep -q '^State:.*Z' " + status + "; do sleep 1; done; ";
 	script
@@ -242,6 +247,7 @@ private:
 	const pid_t pid = fork ();
 
 	if (pid != 0) {
+	    this->m_watcher = pid;
 	    return;
 	}
 
@@ -260,6 +266,7 @@ private:
 
     std::string m_path;
     pid_t m_owner = 0;
+    pid_t m_watcher = 0;
 };
 
 class XfceBackdrop : public Backdrop {

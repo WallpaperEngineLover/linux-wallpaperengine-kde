@@ -13,7 +13,6 @@ import os
 import re
 import sys
 
-import re,sys
 src=open(sys.argv[1]).read()
 
 def split_args(s):

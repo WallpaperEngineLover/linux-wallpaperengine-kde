@@ -3,6 +3,7 @@
 # frame N always shows the same moment, and looks at the picture halfway through the transition and after it.
 #   fade:        halfway the picture is half old, half new (mean colour between the two)
 #   slide-left:  halfway the right side shows the new wallpaper and the left side the right half of the old one
+#   flip:        flip=1 in the request is for the new wallpaper, the old one goes as it was
 # Screenshots never contain a transition (they read the wallpaper's own buffer), so the engine dumps the output at the halfway
 # frame (LWE_TRANSITION_DUMP).
 # Usage: tools/check_transition.sh <engine binary> [assets dir] [workshop content dir]
@@ -34,6 +35,10 @@ for mode in fade slide-left; do
     LWE_TRANSITION_DUMP="$work/$mode-half.ppm" LWE_HOTSWAP_AT_FRAME=$SWAP_FRAME render "$work/$mode.png" "$END" $FROM \
         --control-file "$work/ctl" --transition "$mode" --transition-duration $DURATION
 done
+
+printf 'path=%s\nflip=1\n' "$CONTENT/$TO" > "$work/ctl-flip"
+LWE_TRANSITION_DUMP="$work/flip.ppm" LWE_HOTSWAP_AT_FRAME=$SWAP_FRAME render "$work/flip.png" "$END" $FROM \
+    --control-file "$work/ctl-flip" --transition fade --transition-duration $DURATION
 
 python3 -I - "$work" <<'PY'
 import sys
@@ -67,5 +72,8 @@ else:
 verdict(diff(part(slide, 0.6, 1.0), part(new, 0.6, 1.0)) < 14, "slide-left: halfway the right side shows the new wallpaper")
 best = min(diff(part(slide, 0.0, 0.4), part(old, s, s + 0.4)) for s in [0.5 + i / 100 for i in range(11)])
 verdict(best < 14, f"slide-left: halfway the left side is the right part of the old picture (difference {best:.1f})")
+held, plain = load("flip-old.ppm"), load("fade-half-old.ppm")
+verdict(diff(held, plain) < 1, f"flip: the old picture stays as it was (difference {diff(held, plain):.1f})")
+verdict(diff(load("flip.png"), ImageOps.mirror(load("fade.png"))) < 6, "flip: the new picture is mirrored")
 sys.exit(1 if bad else 0)
 PY

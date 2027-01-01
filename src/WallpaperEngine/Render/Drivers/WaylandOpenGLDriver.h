@@ -68,6 +68,8 @@ public:
 	xdg_wm_base* xdgWmBase = nullptr;
 	wl_seat* seat = nullptr;
 	wl_pointer* pointer = nullptr;
+	/** the one the pointer is from, a session can have more */
+	wl_seat* pointerSeat = nullptr;
 	zxdg_output_manager_v1* xdgOutputManager = nullptr;
 	ext_output_image_capture_source_manager_v1* captureSourceManager = nullptr;
 	ext_image_copy_capture_manager_v1* copyCaptureManager = nullptr;
@@ -89,7 +91,7 @@ public:
     ~WaylandOpenGLDriver () override;
 
     [[nodiscard]] Output::Output& getOutput () override;
-    float getRenderTime () const override;
+    double getRenderTime () const override;
     bool closeRequested () override;
     void resizeWindow (glm::ivec2 size) override;
     void resizeWindow (glm::ivec4 sizeandpos) override;
@@ -99,6 +101,7 @@ public:
     uint32_t getFrameCounter () const override;
     void dispatchEventQueue () override;
     void dispatchWhilePaused () override;
+    [[nodiscard]] bool outputWaiting () const override;
     /** frame callbacks don't draw while dispatchWhilePaused runs */
     [[nodiscard]] bool isDispatchingWhilePaused () const { return this->m_dispatchingWhilePaused; }
     [[nodiscard]] void* getProcAddress (const char* name) const override;
@@ -141,6 +144,7 @@ private:
     void initGnomeShell ();
     void setupOutputLayerSurfaces ();
     void setupLateOutputs ();
+    [[nodiscard]] bool canAttach (const Output::WaylandOutputViewport& output) const;
     void initEGL ();
     static void initGLEW ();
     void finishEGL () const;

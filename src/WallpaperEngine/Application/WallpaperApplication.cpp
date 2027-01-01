@@ -42,6 +42,7 @@
 
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
+#include "WallpaperEngine/Data/Utils/LeavesFolder.h"
 #include "WallpaperEngine/Debugging/CallStack.h"
 #include "WallpaperEngine/FileSystem/Adapters/MediaCover.h"
 #include "WallpaperEngine/Media/DBusMediaSource.h"
@@ -65,8 +66,8 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <optional>
 #include <ranges>
-#include <sstream>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -78,9 +79,9 @@ using WallpaperEngine::Data::Utils::parseFiniteFloat;
 #define SCHEDULE_RETRY_AFTER std::chrono::seconds (60)
 #define MAX_FRAME_STEP 0.25f
 
-float g_Time;
-float g_TimeLast;
-float g_RealTime;
+double g_Time;
+double g_TimeLast;
+double g_RealTime;
 float g_Daytime;
 
 using namespace WallpaperEngine::Assets;
@@ -124,9 +125,10 @@ WallpaperApplication::WallpaperApplication (ApplicationContext& context) : m_con
 
     this->loadBackgrounds ();
 
-    this->setupProperties ();
-    this->setupAudioSensitivity ();
-    this->setupSoundVolume ();
+    for (const auto& [background, project] : this->m_backgrounds) {
+	this->applyOverrides (background, *project);
+    }
+
     this->listObjects ();
     this->listEffects ();
     this->listFonts ();
@@ -227,7 +229,14 @@ void WallpaperApplication::loadBackgrounds () {
 	    path = playlist.items[playlist.startItem ()];
 	}
 
-	this->m_backgrounds["default"] = this->loadBackground (path, this->playlistItemPreset ("default", path));
+	auto handed = WallpaperEngine::Data::JSON::JSON::object ();
+
+	for (const auto& [name, value] : this->m_context.settings.general.webHostPreset) {
+	    handed[name] = value;
+	}
+
+	this->m_backgrounds["default"]
+	    = this->loadBackground (path, handed.empty () ? this->playlistItemPreset ("default", path) : &handed);
 	return;
     }
 
@@ -261,7 +270,11 @@ WallpaperApplication::ProjectSource WallpaperApplication::openProjectSource (con
     auto container = this->setupAssetLocator (path);
     auto json = WallpaperEngine::Data::JSON::JSON::parseAsset (container->readString ("project.json"));
 
-    if (json.contains ("file") || !json.contains ("dependency")) {
+    // some presets carry an empty "file", WE takes anything but a name as none
+    const auto file = json.find ("file");
+    const bool namesFile = file != json.end () && file->is_string () && !file->get_ref<const std::string&> ().empty ();
+
+    if (namesFile || !json.contains ("dependency")) {
 	return { std::move (container), std::move (json), std::nullopt, path };
     }
 
@@ -389,16 +402,24 @@ void WallpaperApplication::applyPreset (
 	    const auto inside = candidate.lexically_relative (folder);
 
 	    // a preset is someone else's content, its files are in its own folder: "/" or "../.." must not open the
-	    // user's disk to a web page
-	    if (confineFiles && (pathError || inside.empty () || *inside.begin () == "..")) {
-		sLog.error ("Preset value for ", entry.key (), " is outside the preset's folder, ignored: ", text);
-		continue;
-	    }
-
-	    if (file->isDirectory () ? std::filesystem::is_directory (candidate)
-				     : std::filesystem::is_regular_file (candidate)) {
+	    // user's disk to a web page. WE 2.9 leaves the property empty then, and for a file that is not there
+	    if (confineFiles
+		&& (pathError || inside.empty () || *inside.begin () == ".."
+		    || !std::filesystem::exists (candidate, pathError))) {
+		sLog.error ("Preset value for ", entry.key (), " names no file of the preset, left empty: ", text);
+		text.clear ();
+	    } else if (
+		file->isDirectory () ? std::filesystem::is_directory (candidate, pathError)
+				     : std::filesystem::is_regular_file (candidate, pathError)
+	    ) {
 		text = candidate.string ();
 	    }
+	}
+
+	if (confineFiles && property->second->is<PropertySceneTexture> ()
+	    && WallpaperEngine::Data::Utils::leavesFolder (text)) {
+	    sLog.error ("Preset value for ", entry.key (), " leaves the preset, left empty: ", text);
+	    text.clear ();
 	}
 
 	// a preset is someone else's content, only the user assigns what a shortcut opens
@@ -412,6 +433,10 @@ void WallpaperApplication::applyPreset (
 
 	try {
 	    property->second->update (text, DynamicValue::UpdateSource::User);
+
+	    if (!confineFiles) {
+		project.savedPreset[entry.key ()] = text;
+	    }
 	} catch (const std::exception& e) {
 	    sLog.error ("Cannot apply preset value for ", entry.key (), ": ", e.what ());
 	}
@@ -421,8 +446,12 @@ void WallpaperApplication::applyPreset (
 const WallpaperEngine::Data::JSON::JSON*
 WallpaperApplication::playlistItemPreset (const std::string& screen, const std::filesystem::path& path) const {
     const ApplicationContext::PlaylistDefinition* playlist = nullptr;
+    const auto active = this->m_activePlaylists.find (screen);
 
-    if (screen == "default") {
+    // a day / night playlist may show its other list by now
+    if (active != this->m_activePlaylists.end ()) {
+	playlist = &active->second.definition;
+    } else if (screen == "default") {
 	if (this->m_context.settings.general.defaultPlaylist.has_value ()) {
 	    playlist = &*this->m_context.settings.general.defaultPlaylist;
 	}
@@ -439,7 +468,7 @@ WallpaperApplication::playlistItemPreset (const std::string& screen, const std::
 
     std::optional<std::size_t> shown = playlist->startIndex;
 
-    if (const auto active = this->m_activePlaylists.find (screen); active != this->m_activePlaylists.end ()) {
+    if (active != this->m_activePlaylists.end ()) {
 	if (active->second.scheduledItem.has_value ()) {
 	    shown = active->second.scheduledItem;
 	} else if (active->second.orderIndex < active->second.order.size ()) {
@@ -627,26 +656,66 @@ void WallpaperApplication::initializePlaylists () {
     }
 }
 
-bool WallpaperApplication::makeAnyViewportCurrent () const {
+bool WallpaperApplication::hasViewport () const {
+    return this->m_renderContext && !this->m_renderContext->getOutput ().getViewports ().empty ();
+}
+
+bool WallpaperApplication::hasViewport (const std::string& screen) const {
     if (!this->m_renderContext) {
 	return false;
     }
 
     const auto& viewports = this->m_renderContext->getOutput ().getViewports ();
 
-    if (viewports.empty ()) {
+    if (const auto* spanGroup = this->findSpanGroup (screen)) {
+	return std::ranges::any_of (spanGroup->screens, [&viewports] (const std::string& name) {
+	    return viewports.contains (name);
+	});
+    }
+
+    const auto* split = this->m_context.findSplitScreen (screen);
+
+    return viewports.contains (split != nullptr ? split->screen : screen);
+}
+
+bool WallpaperApplication::makeAnyViewportCurrent () const {
+    if (!this->hasViewport ()) {
 	return false;
     }
 
-    viewports.begin ()->second->makeCurrent ();
+    this->m_renderContext->getOutput ().getViewports ().begin ()->second->makeCurrent ();
     return true;
+}
+
+// a span group's wallpaper is kept under each of its outputs, not under the group's own key
+WallpaperEngine::Render::CWallpaper* WallpaperApplication::shownWallpaper (const std::string& screen) const {
+    if (!this->m_renderContext) {
+	return nullptr;
+    }
+
+    const auto& wallpapers = this->m_renderContext->getWallpapers ();
+    const auto* spanGroup = this->findSpanGroup (screen);
+
+    for (const auto& name : spanGroup != nullptr ? spanGroup->screens : std::vector<std::string> { screen }) {
+	if (const auto it = wallpapers.find (name); it != wallpapers.end ()) {
+	    return it->second.get ();
+	}
+    }
+
+    return nullptr;
 }
 
 bool WallpaperApplication::preflightWallpaper (const std::string& path) {
     try {
 	const auto source = this->openProjectSource (path);
 	const auto& json = source.json;
-	if (!json.contains ("type") || !json.contains ("file")) {
+	const auto file = json.find ("file");
+
+	// WE's own techno and audiophile name no type, the file tells it
+	if (file == json.end () || !file->is_string ()
+	    || (!json.contains ("type")
+		&& !WallpaperEngine::Data::Parsers::ProjectParser::typeOfFile (file->get<std::string> ())
+			.has_value ())) {
 	    sLog.error ("Preflight failed for ", path, ": missing required fields");
 	    return false;
 	}
@@ -683,11 +752,11 @@ bool WallpaperApplication::selectNextCandidate (ActivePlaylist& playlist, std::s
     return false;
 }
 
-void WallpaperApplication::advancePlaylist (
+bool WallpaperApplication::advancePlaylist (
     const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
 ) {
     if (playlist.order.empty ()) {
-	return;
+	return false;
     }
 
     playlist.orderIndex = (playlist.orderIndex + 1) % playlist.order.size ();
@@ -714,7 +783,7 @@ void WallpaperApplication::advancePlaylist (
 	const uint32_t delayMinutes = std::max<uint32_t> (1, playlist.definition.settings.delayMinutes);
 	playlist.nextSwitch = now + std::chrono::minutes (delayMinutes);
 	playlist.failedIndices.clear ();
-	return;
+	return false;
     }
 
     const auto candidateIndex = playlist.order[candidateOrderIndex];
@@ -728,21 +797,24 @@ void WallpaperApplication::advancePlaylist (
 	    const uint32_t delayMinutes = std::max<uint32_t> (1, playlist.definition.settings.delayMinutes);
 	    playlist.nextSwitch = now + std::chrono::minutes (delayMinutes);
 	    playlist.failedIndices.clear ();
-	    return;
+	    return false;
 	}
     }
 
     playlist.orderIndex = candidateOrderIndex;
-    this->loadPlaylistItem (screen, playlist, playlist.order[playlist.orderIndex]);
+    const bool loaded = this->loadPlaylistItem (screen, playlist, playlist.order[playlist.orderIndex]);
 
     const uint32_t delayMinutes = std::max<uint32_t> (1, playlist.definition.settings.delayMinutes);
     playlist.nextSwitch = now + std::chrono::minutes (delayMinutes);
+
+    return loaded;
 }
 
 bool WallpaperApplication::loadPlaylistItem (
     const std::string& screen, ActivePlaylist& playlist, const std::size_t itemIndex
 ) {
     const auto& nextPath = playlist.definition.items[itemIndex];
+    const Overrides running = this->m_overrides;
 
     bool loaded = false;
 
@@ -767,7 +839,10 @@ bool WallpaperApplication::loadPlaylistItem (
 	const auto* userPreset = playlist.definition.presetValues (itemIndex);
 	auto project = this->loadBackground (nextPath.string (), userPreset);
 
-	this->applyProjectSettings (*project);
+	// what the control file changed was meant for the item that goes
+	this->m_overrides[screen] = this->m_context.launchOverrides (screen);
+	this->applyOverrides (screen, *project);
+	this->ensureAudioCapture (*project);
 
 	// the outgoing project must outlive setWallpaper(), the old wallpaper keeps a reference into it
 	auto outgoing = std::move (this->m_backgrounds[screen]);
@@ -826,6 +901,7 @@ bool WallpaperApplication::loadPlaylistItem (
     }
 
     if (!loaded) {
+	this->restoreOverrides (screen, running);
 	playlist.failedIndices.insert (itemIndex);
 
 	sLog.error ("Failed to load wallpaper for ", screen, ", skipping it until the playlist comes round again");
@@ -878,8 +954,78 @@ void WallpaperApplication::updateScheduledPlaylist (
     }
 }
 
+// WE 2.9 looks again whenever the local minute changes and starts the other list at its first item
+void WallpaperApplication::updateDayNightPlaylist (
+    const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
+) {
+    const auto& settings = playlist.definition.settings;
+    const long minute = localMinuteStamp ();
+    bool dark = false;
+
+    if (minute == playlist.dayNightMinute && !playlist.darkTheme.valid ()) {
+	return;
+    }
+
+    // the bus and the portal can take seconds to answer, that is waited for off the render thread
+    if (settings.dayNight->source == DayNightSettings::Source::Theme) {
+	if (!playlist.darkTheme.valid ()) {
+	    playlist.dayNightMinute = minute;
+	    playlist.darkTheme = askPrefersDark ();
+	    return;
+	}
+
+	if (playlist.darkTheme.wait_for (std::chrono::seconds (0)) != std::future_status::ready) {
+	    return;
+	}
+
+	const auto answer = std::exchange (playlist.darkTheme, {}).get ();
+
+	if (!answer.has_value ()) {
+	    return;
+	}
+
+	dark = *answer;
+    }
+
+    playlist.dayNightMinute = minute;
+
+    const bool night = isNightNow (*settings.dayNight, settings.place, dark);
+
+    if (playlist.definition.showingNight == night) {
+	return;
+    }
+
+    auto definition = playlist.definition;
+
+    if (!definition.selectDayNight (night)) {
+	return;
+    }
+
+    sLog.out ("Playlist ", definition.name, ": switches to its ", night ? "night" : "day", " list");
+
+    playlist.definition = std::move (definition);
+    playlist.order = this->buildPlaylistOrder (playlist.definition);
+    playlist.orderIndex = 0;
+    playlist.failedIndices.clear ();
+    playlist.introPlaying = false;
+    playlist.nextSwitch
+	= now + std::chrono::minutes (std::max<uint32_t> (1, playlist.definition.settings.delayMinutes));
+
+    while (playlist.orderIndex < playlist.order.size ()
+	   && !this->loadPlaylistItem (screen, playlist, playlist.order[playlist.orderIndex])) {
+	playlist.orderIndex++;
+    }
+
+    if (playlist.orderIndex >= playlist.order.size ()) {
+	sLog.error ("All playlist items failed for ", screen, ", keeping current wallpaper");
+	playlist.orderIndex = 0;
+	playlist.failedIndices.clear ();
+    }
+}
+
 void WallpaperApplication::updatePlaylists () {
-    if (this->m_activePlaylists.empty ()) {
+    // without a monitor every item would fail, the switches that are due come once there is one again
+    if (this->m_activePlaylists.empty () || !this->hasViewport ()) {
 	return;
     }
 
@@ -887,6 +1033,15 @@ void WallpaperApplication::updatePlaylists () {
 
     for (auto& [screen, playlist] : this->m_activePlaylists) {
 	playlist.lastUpdate = now;
+
+	// the same for one whose own monitor is gone: nobody would see what it loads, only the others would stall
+	if (!this->hasViewport (screen)) {
+	    continue;
+	}
+
+	if (playlist.definition.settings.dayNight.has_value ()) {
+	    this->updateDayNightPlaylist (screen, playlist, now);
+	}
 
 	if (playlist.definition.settings.isScheduled ()) {
 	    if (!playlist.scheduleEnds.empty ()) {
@@ -909,17 +1064,25 @@ void WallpaperApplication::updatePlaylists () {
 	// videosequence: a video of a timer playlist plays once and the playlist moves
 	// on when it ends, the timer never takes it away. The playintro item is treated the same while it is the first
 	// one shown
-	if ((playlist.definition.settings.videoSequence || playlist.introPlaying) && this->m_renderContext) {
-	    const auto& wallpapers = this->m_renderContext->getWallpapers ();
-	    const auto current = wallpapers.find (screen);
+	if (playlist.definition.settings.videoSequence || playlist.introPlaying) {
+	    auto* current = this->shownWallpaper (screen);
 
-	    if (current != wallpapers.end () && current->second->is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
-		const auto video = current->second->as<WallpaperEngine::Render::Wallpapers::CVideo> ();
-
+	    if (auto* video = current != nullptr && current->is<WallpaperEngine::Render::Wallpapers::CVideo> ()
+		    ? current->as<WallpaperEngine::Render::Wallpapers::CVideo> ()
+		    : nullptr;
+		// one that cannot be played has no end, the timer takes it away
+		video != nullptr && !video->hasFailed ()) {
 		video->setLoop (false);
 
-		if (video->hasEnded ()) {
-		    this->advancePlaylist (screen, playlist, now);
+		if (video->hasEnded () && now >= playlist.retryAfter) {
+		    // an ended video asks again with every frame, that has to stop once nothing can be loaded (the disk
+		    // with the wallpapers is gone)
+		    if (this->advancePlaylist (screen, playlist, now)) {
+			playlist.failedInARow = 0;
+		    } else if (++playlist.failedInARow >= playlist.order.size ()) {
+			playlist.failedInARow = 0;
+			playlist.retryAfter = now + SCHEDULE_RETRY_AFTER;
+		    }
 		}
 
 		continue;
@@ -1047,41 +1210,59 @@ void WallpaperApplication::applyAudioPolicy () {
 	return;
     }
 
-    const auto& audioScreen = this->m_context.settings.audio.audioScreen;
-    const auto& ambientVolume = this->m_context.settings.audio.ambientVolume;
-
     std::map<WallpaperEngine::Render::CWallpaper*, bool> wantMuted;
 
     for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-	bool screenMuted = audioScreen.has_value () && screen != *audioScreen;
-
-	if (const auto* split = this->m_context.findSplitScreen (screen); split != nullptr) {
-	    const bool named
-		= audioScreen.has_value () && std::ranges::find (split->slots, *audioScreen) != split->slots.end ();
-	    const std::string& audible = named ? *audioScreen : split->slots.front ();
-
-	    screenMuted = screen != audible || (audioScreen.has_value () && !named && *audioScreen != split->screen);
-	}
-	auto [it, inserted] = wantMuted.try_emplace (wallpaper.get (), screenMuted);
+	const bool muted = this->screenMuted (screen);
+	auto [it, inserted] = wantMuted.try_emplace (wallpaper.get (), muted);
 
 	if (!inserted) {
-	    it->second = it->second && screenMuted;
+	    it->second = it->second && muted;
 	}
     }
 
     for (const auto& [wallpaper, muted] : wantMuted) {
-	wallpaper->setAudioPolicy (muted, ambientVolume);
+	wallpaper->setAudioPolicy (muted, this->ambientVolume ());
     }
 }
 
-void WallpaperApplication::setupPropertiesForProject (const Project& project) {
-    for (const auto& [key, cur] : project.properties) {
-	auto override = this->m_context.settings.general.properties.find (key);
+bool WallpaperApplication::screenMuted (const std::string& screen) const {
+    const auto& audioScreen = this->m_context.settings.audio.audioScreen;
 
-	if (override != this->m_context.settings.general.properties.end ()) {
+    // a span group is heard when one of its monitors is
+    if (const auto* spanGroup = this->findSpanGroup (screen)) {
+	return std::ranges::all_of (spanGroup->screens, [this] (const std::string& name) {
+	    return this->screenMuted (name);
+	});
+    }
+
+    if (const auto* split = this->m_context.findSplitScreen (screen); split != nullptr) {
+	const bool named
+	    = audioScreen.has_value () && std::ranges::find (split->slots, *audioScreen) != split->slots.end ();
+	const std::string& audible = named ? *audioScreen : split->slots.front ();
+
+	return screen != audible || (audioScreen.has_value () && !named && *audioScreen != split->screen);
+    }
+
+    return audioScreen.has_value () && screen != *audioScreen;
+}
+
+std::optional<int> WallpaperApplication::ambientVolume () const {
+    return this->m_mutedVolume.has_value () ? std::optional<int> (0) : this->m_context.settings.audio.ambientVolume;
+}
+
+void WallpaperApplication::setupPropertiesForProject (const Project& project) const {
+    const auto& properties = project.overrides.properties;
+
+    for (const auto& [key, cur] : project.properties) {
+	if (const auto override = properties.find (key); override != properties.end ()) {
 	    sLog.out ("Applying override value for ", key);
 
-	    cur->update (override->second, DynamicValue::UpdateSource::User);
+	    try {
+		cur->update (override->second, DynamicValue::UpdateSource::User);
+	    } catch (const std::exception& e) {
+		sLog.error ("Ignoring invalid value for property ", key, " (", override->second, "): ", e.what ());
+	    }
 	}
 
 	if (this->m_context.settings.general.onlyListProperties) {
@@ -1090,17 +1271,12 @@ void WallpaperApplication::setupPropertiesForProject (const Project& project) {
     }
 }
 
-void WallpaperApplication::applyProjectSettings (const Project& project) {
-    this->setupPropertiesForProject (project);
-    this->setupAudioSensitivityForProject (project);
-    this->setupSoundVolumeForProject (project);
-    this->ensureAudioCapture (project);
-}
+void WallpaperApplication::applyOverrides (const std::string& background, Project& project) {
+    project.overrides = this->overridesOf (background);
 
-void WallpaperApplication::setupProperties () {
-    for (const auto& [background, info] : this->m_backgrounds) {
-	this->setupPropertiesForProject (*info);
-    }
+    this->setupPropertiesForProject (project);
+    setupAudioSensitivityForProject (project);
+    setupSoundVolumeForProject (project);
 }
 
 void WallpaperApplication::listObjectsForProject (const std::string& background, const Project& project) {
@@ -1272,12 +1448,12 @@ std::vector<AudioReactiveProperty> collectAudioReactiveProperties (const Object&
     std::vector<AudioReactiveProperty> result;
 
     considerAudioReactive (result, "origin", object.origin);
+    considerAudioReactive (result, "visible", object.visible);
 
     if (object.is<Image> ()) {
 	const auto* image = object.as<Image> ();
 	considerAudioReactive (result, "scale", image->scale);
 	considerAudioReactive (result, "angles", image->angles);
-	considerAudioReactive (result, "visible", image->visible);
 	considerAudioReactive (result, "alpha", image->alpha);
 	considerAudioReactive (result, "color", image->color);
 	considerAudioReactive (result, "parallaxDepth", image->parallaxDepth);
@@ -1286,7 +1462,6 @@ std::vector<AudioReactiveProperty> collectAudioReactiveProperties (const Object&
 	considerAudioReactive (result, "scale", text->scale);
 	considerAudioReactive (result, "color", text->color);
 	considerAudioReactive (result, "alpha", text->alpha);
-	considerAudioReactive (result, "visible", text->visible);
 	considerAudioReactive (result, "pointSize", text->pointSize);
 	considerAudioReactive (result, "text", text->text);
 	considerAudioReactive (result, "parallaxDepth", text->parallaxDepth);
@@ -1294,12 +1469,10 @@ std::vector<AudioReactiveProperty> collectAudioReactiveProperties (const Object&
 	const auto* particle = object.as<Particle> ();
 	considerAudioReactive (result, "scale", particle->scale);
 	considerAudioReactive (result, "angles", particle->angles);
-	considerAudioReactive (result, "visible", particle->visible);
 	considerAudioReactive (result, "parallaxDepth", particle->parallaxDepth);
     } else {
 	considerAudioReactive (result, "scale", object.groupScale);
 	considerAudioReactive (result, "angles", object.groupAngles);
-	considerAudioReactive (result, "visible", object.groupVisible);
     }
 
     return result;
@@ -1345,7 +1518,7 @@ void WallpaperApplication::listAudioObjects () const {
     }
 }
 
-void WallpaperApplication::setupAudioSensitivityForProject (const Project& project) const {
+void WallpaperApplication::setupAudioSensitivityForProject (const Project& project) {
     if (!project.wallpaper->is<Scene> ()) {
 	return;
     }
@@ -1353,7 +1526,7 @@ void WallpaperApplication::setupAudioSensitivityForProject (const Project& proje
     const auto scene = project.wallpaper->as<Scene> ();
 
     for (const auto& object : scene->objects) {
-	const auto sensitivity = this->m_context.resolveAudioSensitivity (object->id, object->name);
+	const auto sensitivity = project.overrides.objectAudioSensitivity (object->id, object->name);
 
 	if (!sensitivity.has_value ()) {
 	    continue;
@@ -1389,13 +1562,7 @@ void WallpaperApplication::setupAudioSensitivityForProject (const Project& proje
     }
 }
 
-void WallpaperApplication::setupAudioSensitivity () {
-    for (const auto& [background, info] : this->m_backgrounds) {
-	this->setupAudioSensitivityForProject (*info);
-    }
-}
-
-void WallpaperApplication::setupSoundVolumeForProject (const Project& project) const {
+void WallpaperApplication::setupSoundVolumeForProject (const Project& project) {
     if (!project.wallpaper->is<Scene> ()) {
 	return;
     }
@@ -1408,7 +1575,7 @@ void WallpaperApplication::setupSoundVolumeForProject (const Project& project) c
 	}
 
 	const auto* sound = object->as<Sound> ();
-	const auto volume = this->m_context.resolveSoundVolume (object->id, object->name);
+	const auto volume = project.overrides.objectSoundVolume (object->id, object->name);
 
 	if (!volume.has_value () || !sound->volume || !sound->volume->value) {
 	    continue;
@@ -1417,12 +1584,6 @@ void WallpaperApplication::setupSoundVolumeForProject (const Project& project) c
 	sound->volume->value->update (std::clamp (volume.value (), 0.0f, 1.0f), DynamicValue::UpdateSource::User);
 
 	sLog.debug ("Applying sound volume ", volume.value (), " to ", object->id, " - ", object->name);
-    }
-}
-
-void WallpaperApplication::setupSoundVolume () {
-    for (const auto& [background, info] : this->m_backgrounds) {
-	this->setupSoundVolumeForProject (*info);
     }
 }
 
@@ -1555,13 +1716,14 @@ struct OutgoingHush {
 }
 
 std::shared_ptr<WallpaperEngine::Render::CWallpaper> WallpaperApplication::buildScreenWallpaper (
-    const std::string& screen, const Project& project, const std::filesystem::path& path, const bool muted
+    const std::string& screen, const Project& project, const std::filesystem::path& path,
+    const WallpaperEngine::Render::SoundStart& sounds
 ) {
     const BuildInputs inputs = this->buildInputs (screen);
 
     return WallpaperEngine::Render::CWallpaper::fromWallpaper (
 	*project.wallpaper, *this->m_renderContext, *this->m_audioContext, path, this->resolveScreenScaling (screen),
-	inputs.clamp, inputs.renderSize, muted
+	inputs.clamp, inputs.renderSize, sounds
     );
 }
 
@@ -1592,6 +1754,8 @@ void WallpaperApplication::warmWallpaper (WallpaperEngine::Render::CWallpaper& w
     wallpaper.render (glm::ivec4 (0, 0, size.x, size.y), false);
     wallpaper.setDestinationFramebuffer (0);
     WallpaperEngine::Render::DrawStats::bindFramebuffer (GL_FRAMEBUFFER, 0);
+    // the draw took the LED feed if nothing held it, a hidden wallpaper must not keep it from the ones on screen
+    WallpaperEngine::Led::releaseFeed (&wallpaper);
 }
 
 std::optional<std::filesystem::path> WallpaperApplication::prepareReadyFile () const {
@@ -1636,28 +1800,34 @@ void WallpaperApplication::installWallpaper (
 
     const auto configure
 	= [&] (auto& wallpaper, const auto& zoom, const auto& offset, const auto& alignment, const auto& cornerColor) {
+	      wallpaper.setAudioPolicy (this->screenMuted (screen), this->ambientVolume ());
 	      wallpaper.setStorageScreen (this->storageScreen (screen));
 	      wallpaper.setZoom (zoom);
 	      wallpaper.setOffset (offset.x, offset.y);
 	      wallpaper.setAlignment (alignment);
 	      wallpaper.setCornerColor (cornerColor);
-	      wallpaper.setImageAdjustments (this->resolveScreenImageAdjustments (screen, project));
+	      wallpaper.setImageAdjustments (project.overrides.imageAdjustments.over (project.imageAdjustments));
 
 	      if (wallpaper.template is<WallpaperEngine::Render::Wallpapers::CVideo> ()) {
 		  wallpaper.template as<WallpaperEngine::Render::Wallpapers::CVideo> ()->setSegments (
-		      this->resolveScreenVideoSegments (screen)
+		      project.overrides.videoSegments
 		  );
 	      }
 	  };
 
+    // the sounds of a scene start while it still loads, on a screen that has to be silent too
+    const WallpaperEngine::Render::SoundStart sounds {
+	.volume = this->screenMuted (screen) ? std::optional<int> (0) : this->ambientVolume (),
+    };
+
     if (spanGroup == nullptr) {
 	const bool reused = prebuilt != nullptr;
-	auto wallpaper = reused ? std::move (prebuilt) : this->buildScreenWallpaper (screen, project, path);
+	auto wallpaper = reused ? std::move (prebuilt) : this->buildScreenWallpaper (screen, project, path, sounds);
 
 	// built by prepare=: the live settings may have changed since (the build inputs have not, see canShowStaged)
 	if (reused) {
 	    wallpaper->setScalingMode (this->resolveScreenScaling (screen));
-	    wallpaper->setPause (false);
+	    wallpaper->setStaged (false);
 	    wallpaper->applyPlaybackSettings ();
 	}
 
@@ -1686,13 +1856,15 @@ void WallpaperApplication::installWallpaper (
     }
 
     if (high.x <= low.x || high.y <= low.y) {
-	throw std::runtime_error ("none of the span group's screens is there");
+	// built all the same like for a single output that is not there, the bounds follow its first monitor
+	low = glm::ivec2 (0);
+	high = this->resolveScreenRenderSize (screen);
     }
 
     std::shared_ptr<WallpaperEngine::Render::CWallpaper> wallpaper
 	= WallpaperEngine::Render::CWallpaper::fromWallpaper (
 	    *project.wallpaper, *this->m_renderContext, *this->m_audioContext, path, spanGroup->scaling,
-	    spanGroup->clamp, high - low
+	    spanGroup->clamp, high - low, sounds
 	);
     configure (*wallpaper, spanGroup->zoom, spanGroup->offset, spanGroup->alignment, spanGroup->cornerColor);
     wallpaper->setSpanInfo ({ .screens = spanGroup->screens, .totalBounds = { low, high - low } });
@@ -1769,6 +1941,16 @@ void WallpaperApplication::render () {
     LWE_ZONE ("main loop");
 
     if (this->m_isPaused ? !this->updatePausedFrame () : !this->advanceFrame ()) {
+	// a prepare queued in the frame a hotswap woke the engine for would otherwise wait for the pause to end
+	if (this->m_isPaused && this->m_context.state.general.keepRunning) {
+	    this->runPendingPrepare ();
+	}
+
+	return;
+    }
+
+    // nothing is loaded any more on the way out
+    if (!this->m_context.state.general.keepRunning) {
 	return;
     }
 
@@ -1781,6 +1963,12 @@ void WallpaperApplication::render () {
 bool WallpaperApplication::updatePausedFrame () {
     usleep (FULLSCREEN_CHECK_WAIT_TIME);
     m_videoDriver->dispatchWhilePaused ();
+    // a compositor that went away during a pause would leave the engine behind for ever
+    this->stopWithDriver ();
+
+    if (!this->m_context.state.general.keepRunning) {
+	return false;
+    }
 
     // unread messages count against the session bus quota, once it is used up the broker kicks other programs
     m_videoDriver->getInputContext ().drain ();
@@ -1803,13 +1991,16 @@ bool WallpaperApplication::updatePausedFrame () {
     this->logPauseReasons (reasons);
 
     // fullscreen pauses delay a hotswap, battery/idle pauses take it at once (it may lift them) and show one frame
-    const bool takeHotswap = this->m_hotswapRequested && (reasons & PauseWindows) == 0;
+    const bool takeHotswap = this->m_hotswapRequested && (reasons & PauseWindows) == 0 && this->hasViewport ();
+    // a monitor that was plugged in or woke up meanwhile gets its wallpaper from a running engine
+    const bool attachOutput = m_videoDriver->outputWaiting ();
 
-    if (reasons != 0 && !takeHotswap && this->m_context.state.general.keepRunning) {
+    if (reasons != 0 && !takeHotswap && !attachOutput) {
 	return false;
     }
 
-    this->m_showFrameWhilePaused = takeHotswap;
+    this->m_showFrameWhilePaused = takeHotswap || attachOutput;
+    this->m_showTimeLeft = SHOW_WHILE_PAUSED_SECONDS;
     m_renderContext->setPause (false);
 
     const auto pausedNow = std::chrono::steady_clock::now ();
@@ -1833,7 +2024,7 @@ bool WallpaperApplication::updatePausedFrame () {
 }
 
 WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
-    static float rawTimeLast = 0.0f;
+    static std::optional<double> rawTimeLast;
 
     g_Daytime = localDayFraction ();
 
@@ -1842,8 +2033,15 @@ WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
 	return value != nullptr ? std::max (0.0f, std::strtof (value, nullptr)) : 0.0f;
     }();
 
-    const float rawTimeNow = m_videoDriver->getRenderTime ();
-    const float rawDelta = fixedTimestep > 0.0f ? fixedTimestep : rawTimeNow - rawTimeLast;
+    const double rawTimeNow = m_videoDriver->getRenderTime ();
+    // live WE 2.9: the first update's frametime is about 0 (0.0002 s), the time spent loading does not count, and the
+    // second comes a whole frame later: the limiter measures the first frame from here, not from the start of the load
+    if (!rawTimeLast.has_value ()) {
+	this->m_frameEnd = std::chrono::steady_clock::now ();
+    }
+
+    const float rawDelta
+	= fixedTimestep > 0.0f ? fixedTimestep : static_cast<float> (rawTimeNow - rawTimeLast.value_or (rawTimeNow));
     rawTimeLast = rawTimeNow;
 
     g_TimeLast = g_Time;
@@ -1855,6 +2053,12 @@ WallpaperApplication::FrameClock WallpaperApplication::stepClocks () {
 	);
     }
     g_RealTime = fixedTimestep > 0.0f ? g_RealTime + fixedTimestep : rawTimeNow;
+
+    // fixed steps keep the rounding the reference renders were made with
+    if (fixedTimestep > 0.0f) {
+	g_Time = static_cast<float> (g_Time);
+	g_RealTime = static_cast<float> (g_RealTime);
+    }
 
     return { fixedTimestep, rawDelta };
 }
@@ -1884,7 +2088,9 @@ bool WallpaperApplication::advanceFrame () {
 	m_videoDriver->dispatchEventQueue ();
     }
 
+    this->m_renderContext->holdUnplugged ();
     this->m_renderContext->countPlayIn (std::min (rawDelta, MAX_FRAME_STEP));
+    this->m_showTimeLeft -= std::min (rawDelta, MAX_FRAME_STEP);
 
     if (fixedTimestep <= 0.0f && !this->m_context.settings.render.freezeAnimations) {
 	this->waitForSpriteSheets ();
@@ -1892,14 +2098,17 @@ bool WallpaperApplication::advanceFrame () {
 
     this->limitFrameRate ();
 
-    if (m_videoDriver->closeRequested ()) {
-	sLog.out ("Stop requested by driver");
-	this->m_context.state.general.keepRunning = false;
-    }
-
+    this->stopWithDriver ();
     this->recordDemoFrame ();
 
     return !this->enterPauseIfNeeded ();
+}
+
+void WallpaperApplication::stopWithDriver () {
+    if (this->m_context.state.general.keepRunning && m_videoDriver->closeRequested ()) {
+	sLog.out ("Stop requested by driver");
+	this->m_context.state.general.keepRunning = false;
+    }
 }
 
 // spritesheetrefreshsync: sleep until the first image's next sprite frame
@@ -1907,7 +2116,8 @@ void WallpaperApplication::waitForSpriteSheets () {
     std::optional<float> syncDelay;
 
     for (const auto& [screen, wallpaper] : this->m_renderContext->getWallpapers ()) {
-	if (!wallpaper->is<WallpaperEngine::Render::Wallpapers::CScene> ()) {
+	if (!wallpaper->is<WallpaperEngine::Render::Wallpapers::CScene> ()
+	    || this->m_renderContext->isUnplugged (wallpaper)) {
 	    continue;
 	}
 
@@ -2002,6 +2212,17 @@ bool WallpaperApplication::enterPauseIfNeeded () {
 
     const uint32_t reasons = this->pauseReasons ();
 
+    if (reasons != 0 && this->m_showFrameWhilePaused && (reasons & PauseWindows) == 0 && this->m_showTimeLeft > 0.0f
+	&& !this->m_renderContext->settled ()) {
+	return false;
+    }
+
+    // stopped half way, a transition would show both pictures mixed for the whole pause; where nobody looks it can wait
+    if (reasons != 0 && (reasons & (PauseWindows | PauseLocked | PauseDisplayOff)) == 0
+	&& this->m_renderContext->inTransition ()) {
+	return false;
+    }
+
     if (reasons != 0 && !this->m_showFrameWhilePaused && this->m_context.state.general.keepRunning) {
 	this->logPauseReasons (reasons);
 	this->m_isPaused = true;
@@ -2041,7 +2262,22 @@ void WallpaperApplication::writeScreenshotStats (const std::string& target) {
 	<< ", \"particleCapacity\": " << totals.particleCapacity << ", \"particleBytes\": " << totals.particleBytes
 	<< ", \"particleMs\": " << totals.particleMilliseconds
 	<< ", \"scriptMs\": " << totals.scriptMilliseconds / frames
-	<< ", \"clippingPasses\": " << totals.clippingPasses / frames << "}\n";
+	<< ", \"clippingPasses\": " << totals.clippingPasses / frames << ", \"particleBoxes\": [";
+
+    const char* between = "";
+
+    for (const auto& [layer, box] : Render::DrawStats::particleBoxes ()) {
+	out << between << "[" << layer;
+
+	for (const float edge : box) {
+	    out << ", " << edge;
+	}
+
+	out << "]";
+	between = ", ";
+    }
+
+    out << "]}\n";
     WallpaperEngine::Data::Utils::writeFileAtomic (target + ".stats", out.str ());
 }
 
@@ -2059,10 +2295,7 @@ void WallpaperApplication::takeScheduledScreenshot () {
     auto target = shot.path;
 
     if (shot.sequence) {
-	char numbered[4096];
-
-	snprintf (numbered, sizeof (numbered), target.c_str (), this->m_screenshotNumber++);
-	target = numbered;
+	target = screenshotPatternPath (target.string (), this->m_screenshotNumber++);
     }
 
     this->takeScreenshot (target);
@@ -2101,6 +2334,8 @@ void WallpaperApplication::show () {
 		.port = leds.port,
 		.brightness = { .boost = leds.boost, .factor = leds.brightness },
 		.reduceFps = leds.reduceFps,
+		.skipDevices = leds.skipDevices,
+		.offDevices = leds.offDevices,
 	    }
 	);
     }

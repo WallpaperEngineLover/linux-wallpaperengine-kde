@@ -4,7 +4,7 @@ Found 2026-11-18 from the Steam Workshop browse pages (titles and tag filters on
 the keys named here, so treat each entry as a lead: download, run `tools/wecompare/scan.py` and `sweep/inventory.py`, keep what hits.
 Item pages answered HTTP 429 when read in bulk, so no descriptions were read.
 
-The missing features come from the "Wallpapers needed from the workshop" list in TODO.md.
+The missing features are the ones no installed wallpaper used at that time.
 
 ## 3D scenes with fog or volumetric light
 
@@ -87,7 +87,7 @@ For the audio processing panel: `supportsaudioprocessing`, `audioprocessing*` on
 3379612251 and 3379618882 (Foggy Graveyard, Foggy Moonlit Graveyard) are the same scene with one invisible object more or less, and their distance fog is also set by 3777414605 and 3455731656, so neither adds coverage and both can be removed. All 39 were installed and rendered. What they cover: `ropetrail` (2709937703, 2711209308, 2734046775, 3371751955), `turbulentvelocityrandom`
 (9 items), `mapsequencearoundcontrolpoint` (2750419418), particle child events `eventfollow` / `eventspawn` (5 items), `fogdistance`
 (3379612251, 3379618882, 3455731656), `genericimage3` (3410838638). Against live WE under Wine they score 0.1 to 6, the exceptions being
-time and particle phase, the Wine red/blue swap of video textures (3302253601) and 3410838638 (see TODO.md). Still not covered by any
+time and particle phase, the Wine red/blue swap of video textures (3302253601) and 3410838638. Still not covered by any
 installed item: `boids` as a particle operator (the boids items are JavaScript web pages), height fog (`fogheight*`), `rootmotion`,
 `skin`, `reflected`, `localization`, `autosort` / `customsortorder` and the newer particle initializer keys.
 

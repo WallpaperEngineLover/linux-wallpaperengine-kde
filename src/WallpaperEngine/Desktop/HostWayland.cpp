@@ -7,7 +7,6 @@
 
 #include <atomic>
 #include <filesystem>
-#include <poll.h>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -16,7 +15,7 @@
 #include <wayland-client.h>
 
 namespace {
-constexpr int HELPER_TIMEOUT_MS = 5000;
+constexpr std::chrono::milliseconds HELPER_TIMEOUT (5000);
 constexpr const char* HELPER = "gnome-shell-extension/linux-wallpaperengine@wallpaperenginelover.github.io/"
 			       "linux-wallpaperengine-gnome-helper";
 
@@ -124,16 +123,13 @@ int hostConnection () {
 	arguments.push_back (path);
 	spawnDetached (arguments);
 
-	pollfd waiting = { .fd = listener, .events = POLLIN, .revents = 0 };
-	if (poll (&waiting, 1, HELPER_TIMEOUT_MS) == 1) {
-	    const int connection = accept4 (listener, nullptr, nullptr, SOCK_CLOEXEC);
-	    fd = connection >= 0 ? WallpaperEngine::Desktop::receiveDescriptor (connection) : -1;
+	const int connection = WallpaperEngine::Desktop::acceptWithin (listener, HELPER_TIMEOUT);
+	fd = connection >= 0 ? WallpaperEngine::Desktop::receiveDescriptor (connection) : -1;
 
-	    if (fd >= 0) {
-		g_helperConnections.push_back (connection);
-	    } else if (connection >= 0) {
-		close (connection);
-	    }
+	if (fd >= 0) {
+	    g_helperConnections.push_back (connection);
+	} else if (connection >= 0) {
+	    close (connection);
 	}
 
 	close (listener);

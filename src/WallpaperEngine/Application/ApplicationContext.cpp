@@ -1,4 +1,5 @@
 #include "ApplicationContext.h"
+#include "WallpaperEngine/Data/Parsers/Localization.h"
 
 #include "PlaylistSchedule.h"
 #include "Steam/FileSystem/FileSystem.h"
@@ -11,7 +12,6 @@
 #include "WallpaperEngine/Render/Wallpapers/CVideo.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -78,7 +78,9 @@ std::filesystem::path ApplicationContext::resolvePlaylistItemPath (const std::st
 
     std::filesystem::path path = std::filesystem::path (cleaned).lexically_normal ();
 
-    if (std::filesystem::is_regular_file (path)) {
+    std::error_code error;
+
+    if (std::filesystem::is_regular_file (path, error)) {
 	path = path.parent_path ();
     }
 
@@ -153,6 +155,27 @@ ApplicationContext::PlaylistSettings ApplicationContext::parsePlaylistSettings (
 	result.playIntro = result.beginFirst && settingsJson->optional<bool> ("playintro", false);
     }
 
+    // WE 2.9: the day and the night list each run in the daynighttiming mode, timer unless that names logon or never
+    if (settingsJson && result.mode == "daynight") {
+	DayNightSettings dayNight;
+	const auto timing = settingsJson->optional<std::string> ("daynighttiming", "timer");
+	const auto source = settingsJson->optional<std::string> ("daynightsource", "");
+	auto minutes = [&settingsJson] (const char* key) -> std::optional<double> {
+	    const auto value = settingsJson->optional (key);
+
+	    return value.has_value () && value->is_number () ? std::optional<double> (value->get<double> ())
+							     : std::nullopt;
+	};
+
+	result.mode = timing == "logon" || timing == "never" ? timing : "timer";
+	dayNight.source = source == "theme" ? DayNightSettings::Source::Theme
+	    : source == "location"          ? DayNightSettings::Source::Location
+					    : DayNightSettings::Source::Times;
+	dayNight.sunrise = dayNightMinutes (minutes ("sunrise"));
+	dayNight.sunset = dayNightMinutes (minutes ("sunset"));
+	result.dayNight = dayNight;
+    }
+
     // WE's transition ids and its pool of them, drawn by Render/WeTransitions
     if (const auto transition = settingsJson ? settingsJson->optional ("transition") : std::nullopt;
 	transition.has_value ()) {
@@ -163,6 +186,33 @@ ApplicationContext::PlaylistSettings ApplicationContext::parsePlaylistSettings (
     }
 
     return result;
+}
+
+bool ApplicationContext::PlaylistDefinition::selectDayNight (const bool night) {
+    if (this->allItems.empty ()) {
+	this->allItems = this->items;
+	this->allPresets = this->presets;
+    }
+
+    std::vector<std::filesystem::path> shownItems;
+    std::vector<ItemPreset> shownPresets;
+
+    for (std::size_t index = 0; index < this->allItems.size (); index++) {
+	if (this->allPresets[index].night == night) {
+	    shownItems.push_back (this->allItems[index]);
+	    shownPresets.push_back (this->allPresets[index]);
+	}
+    }
+
+    if (shownItems.empty ()) {
+	return false;
+    }
+
+    this->items = std::move (shownItems);
+    this->presets = std::move (shownPresets);
+    this->slots.assign (this->items.size (), { 0.0f, true });
+    this->showingNight = night;
+    return true;
 }
 
 std::vector<float> ApplicationContext::PlaylistDefinition::scheduleEnds () const {
@@ -238,7 +288,9 @@ void ApplicationContext::collectPlaylistItems (
 	    continue;
 	}
 
-	if (!std::filesystem::exists (resolvedPath)) {
+	std::error_code error;
+
+	if (!std::filesystem::exists (resolvedPath, error)) {
 	    sLog.error ("Skipping playlist item not found: ", resolvedPath.string ());
 	    definition.slots.push_back ({ requestedEnd, false });
 	    continue;
@@ -252,6 +304,10 @@ void ApplicationContext::collectPlaylistItems (
 	    details.file = file != rawItem.end () ? file->get<std::string> () : "";
 	    details.name = preset->get<std::string> ();
 	}
+
+	const auto tag = rawItem.is_object () ? rawItem.find ("tag") : rawItem.end ();
+
+	details.night = tag != rawItem.end () && tag->is_string () && tag->get<std::string> () == "night";
 
 	definition.slots.push_back ({ requestedEnd, true });
 	definition.addItem (std::move (resolvedPath), std::move (details));
@@ -322,12 +378,25 @@ void ApplicationContext::loadPlaylistsFromConfig () {
     // general.wpresets.<file>.presets is a list of {"name":..., "properties": {<property>: <value>}}
     const auto general = steamUser->optional ("general");
     const auto savedPresets = general ? general->optional ("wpresets") : std::nullopt;
+    std::optional<GeoLocation> place;
 
-    auto addPlaylist = [this, &savedPresets] (const JSON& playlistJson, const std::string& fallbackName) {
+    if (const auto user = general ? general->optional ("user") : std::nullopt) {
+	const auto where = user->optional ("geolocation");
+	const auto latitude = where ? where->optional ("latitude") : std::nullopt;
+	const auto longitude = where ? where->optional ("longitude") : std::nullopt;
+
+	if (latitude && longitude && latitude->is_number () && longitude->is_number ()) {
+	    place = GeoLocation { latitude->get<double> (), longitude->get<double> () };
+	}
+    }
+
+    auto addPlaylist = [this, &savedPresets, &place] (const JSON& playlistJson, const std::string& fallbackName) {
 	auto definition = this->buildPlaylistDefinition (playlistJson, fallbackName);
 	if (!definition) {
 	    return;
 	}
+
+	definition->settings.place = place;
 
 	for (auto& preset : definition->presets) {
 	    if (preset.name.empty ()) {
@@ -407,20 +476,6 @@ const ApplicationContext::PlaylistDefinition& ApplicationContext::getPlaylistFro
 
 ApplicationContext::ApplicationContext (int argc, char* argv[]) : m_argc (argc), m_argv (argv) { }
 
-namespace {
-bool matchesObjectToken (const std::string& token, int id, const std::string& name) {
-    if (token == name) {
-	return true;
-    }
-
-    int parsed = 0;
-    const auto* end = token.data () + token.size ();
-    const auto result = std::from_chars (token.data (), end, parsed);
-
-    return result.ec == std::errc () && result.ptr == end && parsed == id;
-}
-}
-
 const ApplicationContext::SplitScreen* ApplicationContext::findSplitScreen (const std::string& screenOrSlot) const {
     const auto screen = screenOrSlot.substr (0, screenOrSlot.rfind ('#'));
 
@@ -443,6 +498,30 @@ bool ApplicationContext::isScreenRequested (const std::string& name) const {
     });
 }
 
+WallpaperEngine::Data::Model::WallpaperOverrides
+ApplicationContext::launchOverrides (const std::string& background) const {
+    const auto& general = this->settings.general;
+    const auto& window = this->settings.render.window.imageAdjustments;
+    const auto screen = general.screenImageAdjustments.find (background);
+    const auto span = std::ranges::find_if (general.spanGroups, [&background] (const SpanGroup& group) {
+	return !group.screens.empty () && "span:" + group.screens.front () == background;
+    });
+
+    return {
+	.disabledObjects = general.disabledObjects,
+	.enabledObjects = general.enabledObjects,
+	.disabledEffects = general.disabledEffects,
+	.enabledEffects = general.enabledEffects,
+	.properties = general.properties,
+	.audioSensitivity = general.audioSensitivity,
+	.soundVolume = general.soundVolume,
+	.imageAdjustments = span != general.spanGroups.end () ? span->imageAdjustments.over (window)
+	    : screen != general.screenImageAdjustments.end () ? screen->second.over (window)
+							      : window,
+	.videoSegments = this->settings.render.videoSegments,
+    };
+}
+
 std::vector<std::string> ApplicationContext::describeRequestedScreens () const {
     std::vector<std::string> lines;
 
@@ -463,55 +542,6 @@ std::vector<std::string> ApplicationContext::describeRequestedScreens () const {
     }
 
     return lines;
-}
-
-std::optional<bool> ApplicationContext::resolveObjectVisibility (int id, const std::string& name) const {
-    for (const auto& token : this->settings.general.disabledObjects) {
-	if (matchesObjectToken (token, id, name)) {
-	    return false;
-	}
-    }
-
-    for (const auto& token : this->settings.general.enabledObjects) {
-	if (matchesObjectToken (token, id, name)) {
-	    return true;
-	}
-    }
-
-    return std::nullopt;
-}
-
-std::optional<bool> ApplicationContext::resolveEffectVisibility (int id, const std::string& name) const {
-    for (const auto& token : this->settings.general.disabledEffects) {
-	if (matchesObjectToken (token, id, name)) {
-	    return false;
-	}
-    }
-
-    for (const auto& token : this->settings.general.enabledEffects) {
-	if (matchesObjectToken (token, id, name)) {
-	    return true;
-	}
-    }
-
-    return std::nullopt;
-}
-
-std::optional<float> ApplicationContext::resolveAudioSensitivity (int id, const std::string& name) const {
-    std::optional<float> wildcard;
-
-    for (const auto& [token, multiplier] : this->settings.general.audioSensitivity) {
-	if (token == "*") {
-	    wildcard = multiplier;
-	    continue;
-	}
-
-	if (matchesObjectToken (token, id, name)) {
-	    return multiplier;
-	}
-    }
-
-    return wildcard;
 }
 
 namespace {
@@ -565,23 +595,6 @@ std::optional<ApplicationContext::HRTF_MODE> ApplicationContext::parseHrtfMode (
     return std::nullopt;
 }
 
-std::optional<float> ApplicationContext::resolveSoundVolume (int id, const std::string& name) const {
-    std::optional<float> wildcard;
-
-    for (const auto& [token, volume] : this->settings.general.soundVolume) {
-	if (token == "*") {
-	    wildcard = volume;
-	    continue;
-	}
-
-	if (matchesObjectToken (token, id, name)) {
-	    return volume;
-	}
-    }
-
-    return wildcard;
-}
-
 void ApplicationContext::applyParsedSettings () {
     if (this->settings.general.onlyListAudioInputs) {
 	return;
@@ -595,6 +608,7 @@ void ApplicationContext::applyParsedSettings () {
     if (this->settings.audio.ambientVolume.has_value ()) {
 	this->settings.audio.ambientVolume = std::max (0, std::min (*this->settings.audio.ambientVolume, 128));
     }
+    this->settings.render.maximumFPS = std::max (1, this->settings.render.maximumFPS);
     this->settings.screenshot.delay
 	= std::max<uint32_t> (0, std::min<uint32_t> (this->settings.screenshot.delay, 5000));
 
@@ -648,15 +662,18 @@ void ApplicationContext::validateAssets () {
 		"Using wallpaper engine's assets at ", this->settings.general.assets, " based on --assets-dir parameter"
 	    );
 	}
-
-	return;
+    } else {
+	try {
+	    this->settings.general.assets = Steam::FileSystem::appDirectory (APP_DIRECTORY, "assets");
+	} catch (std::runtime_error&) {
+	    this->settings.general.assets = std::filesystem::canonical ("/proc/self/exe").parent_path () / "assets";
+	}
     }
 
-    try {
-	this->settings.general.assets = Steam::FileSystem::appDirectory (APP_DIRECTORY, "assets");
-    } catch (std::runtime_error&) {
-	this->settings.general.assets = std::filesystem::canonical ("/proc/self/exe").parent_path () / "assets";
-    }
+    // WE's install keeps its interface strings next to the assets (property labels like ui_browse_properties_...)
+    Data::Parsers::Localization::setInterfaceStrings (
+	(std::filesystem::path (this->settings.general.assets) / ".." / "locale").lexically_normal ()
+    );
 }
 
 void ApplicationContext::validateScreenshot () const {
@@ -727,4 +744,34 @@ bool WallpaperEngine::Application::screenshotPatternValid (const std::string& pa
     }
 
     return conversions == 1;
+}
+
+std::string WallpaperEngine::Application::screenshotPatternPath (const std::string& pattern, const uint32_t number) {
+    const size_t at = pattern.find ('%');
+
+    if (at == std::string::npos) {
+	return pattern;
+    }
+
+    size_t end = at + 1;
+    const bool zeroPad = end < pattern.size () && pattern[end] == '0';
+
+    if (zeroPad) {
+	end++;
+    }
+
+    size_t width = 0;
+
+    while (end < pattern.size () && pattern[end] >= '0' && pattern[end] <= '9') {
+	width = width * 10 + static_cast<size_t> (pattern[end] - '0');
+	end++;
+    }
+
+    std::string digits = std::to_string (number);
+
+    if (digits.size () < width) {
+	digits.insert (0, width - digits.size (), zeroPad ? '0' : ' ');
+    }
+
+    return pattern.substr (0, at) + digits + pattern.substr (end + 1);
 }

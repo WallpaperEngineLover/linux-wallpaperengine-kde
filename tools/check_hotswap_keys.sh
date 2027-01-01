@@ -34,6 +34,9 @@ sys.exit(0 if bbox else 1)
 PY
 }
 
+# a key the engine does not know is only a line in its log, the group would pass without it
+unknown () { grep -m1 'ignoring unknown control file key' "$work/$1.log" | sed "s/^/FAIL: $1: /" | grep .; }
+
 mkdir -p "$work/broken"
 echo '{"file":"gone.mp4","title":"broken","type":"video"}' > "$work/broken/project.json"
 
@@ -53,7 +56,7 @@ groups=(
     "objects|no|layers=1;disable-object=423;enable-object=424"
     "effects|no|effects=1;disable-effect=blur;enable-effect=shake"
     "property|no|property=nothing=1;property=other=0.5"
-    "alignment|no|alignment-x=25;alignment-y=75;alignment-zoom=120"
+    "alignment|yes|scaling=free;alignment=50,0,100,150"
     "unknown-screen|no|screen=no-such-output;scaling=fill;zoom=2"
     "garbage|no|zoom=wide;offset=3;brightness=900;nonsense=1;speed=-4;scaling=bogus"
     "misc|no|lock-pause=off;repair-assets=on;sound-volume=*=50;transition=fade;transition-duration=300;flip=off"
@@ -90,6 +93,8 @@ for group in "${groups[@]}"; do
         echo "FAIL: $name: the engine did not survive $keys"
         tail -5 "$work/$name.log"
         failed=1
+    elif [ "$name" != garbage ] && unknown "$name"; then
+        failed=1
     elif [ "$changes" = yes ] && ! differs "$name"; then
         echo "FAIL: $name: the picture did not change"
         failed=1
@@ -122,7 +127,7 @@ if command -v ffmpeg > /dev/null; then
         if LWE_FIXED_TIMESTEP=0.1 LWE_HOTSWAP_AT_FRAME=3 HEADLESS_RENDER_DELAY=40 HEADLESS_RENDER_SIZE=800x450 \
             "$HERE/headless_render.sh" "$BINARY" "$work/$name.png" --assets-dir "$ASSETS" --silent \
             --control-file "$work/$name.ctl" "$work/video" > "$work/$name.log" 2>&1; then
-            echo "PASS: $name"
+            if unknown "$name"; then failed=1; else echo "PASS: $name"; fi
         else
             echo "FAIL: $name: the engine did not survive $keys"
             tail -5 "$work/$name.log"

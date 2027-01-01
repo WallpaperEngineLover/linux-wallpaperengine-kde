@@ -9,6 +9,7 @@
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Maths.h"
 #include "WallpaperEngine/Render/Utils/NoiseUtils.h"
+#include "WallpaperEngine/Render/Utils/RandomSeed.h"
 
 #include <GL/glew.h>
 #include <algorithm>
@@ -20,8 +21,8 @@
 #include <limits>
 #include <numeric>
 
-extern float g_Time;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_RealTime;
 
 using namespace WallpaperEngine::Render::Objects;
 using namespace WallpaperEngine::Render::Utils;
@@ -32,6 +33,11 @@ namespace {
 EmitterClock startClock (const ParticleEmitter& emitter) {
     return { .delay = emitter.delay, .duration = emitter.duration, .pendingBurst = emitter.instantaneous };
 }
+
+bool isKnownEmitter (const ParticleEmitter& emitter) {
+    return emitter.name == "boxrandom" || emitter.name == "sphererandom" || emitter.name == "layerimage"
+	|| emitter.name == "layerpath";
+}
 }
 
 CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
@@ -40,47 +46,38 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
     m_randomFrame = particle.animationMode == "randomframe";
     this->registerProperty ("scale", *particle.scale->value);
     this->registerProperty ("angles", *particle.angles->value);
-    this->registerProperty ("visible", *particle.visible->value);
     this->registerProperty ("parallaxDepth", *particle.parallaxDepth->value);
 
     // scripts on the instance override keys run like on any other property (property table), the
     // particle reads the values live
     for (const auto& [name, value] : instanceOverrideProperties (particle.instanceOverride)) {
-	this->registerProperty (name, *value);
+	this->registerProperty (name, *value, "obj" + std::to_string (this->getId ()), name);
     }
 
-    this->detectTexture ();
+    this->detectTextureOrMissing ();
     m_worldSpace = (particle.flags & 1) != 0;
-    if (std::getenv ("LWE_FIXED_TIMESTEP") != nullptr) {
-	m_rng.seed (static_cast<std::mt19937::result_type> (this->getId ()));
-    } else {
-	std::random_device rd;
-	m_rng.seed (rd ());
+    m_rng.seed (randomSeed (static_cast<uint32_t> (this->getId ())));
+    m_frameRng.seed (randomSeed (static_cast<uint32_t> (this->getId ())));
+
+    m_plan = planRenderers (m_particle.renderers);
+
+    for (const auto& emitter : particle.emitters) {
+	if (m_ropeEmitterRate == 0.0f) {
+	    m_ropeEmitterRate = emitter.rate;
+	}
     }
-
-    const RendererPlan plan = planRenderers (m_particle.renderers);
-
-    m_useRopeRenderer = plan.rope;
-    m_useTrailRenderer = plan.trail;
-    m_ropeSubdivision = plan.ropeSubdivision;
-    m_ropeSegments = plan.ropeSegments;
-    m_ropeUVScale = plan.ropeUVScale;
-    m_ropeUVScrolling = plan.ropeUVScrolling;
-    m_trailLength = plan.trailLength;
-    m_trailMaxLength = plan.trailMaxLength;
-    m_trailMinLength = plan.trailMinLength;
-    m_trailFadeAlpha = plan.fadeAlpha;
-    m_trailFadeSize = plan.fadeSize;
-    m_hasTrailPass = plan.extraTrailPass;
-    m_extraTrailLength = plan.extraTrailLength;
-    m_extraTrailMaxLength = plan.extraTrailMaxLength;
-    m_extraTrailMinLength = plan.extraTrailMinLength;
+    for (const auto& initializer : particle.initializers) {
+	if (m_ropeMeanLifetime == 0.0f && initializer->is<LifetimeRandomInitializer> ()) {
+	    const auto& lifetime = *initializer->as<LifetimeRandomInitializer> ();
+	    m_ropeMeanLifetime = (lifetime.min->value->getFloat () + lifetime.max->value->getFloat ()) * 0.5f;
+	}
+    }
 
     // the pool is maxcount big whatever the count override says, that one only binds emitter rates
     const uint32_t requestedParticles = particle.maxCount > 0 ? particle.maxCount : DEFAULT_MAX_PARTICLES;
-    const size_t floatsPerParticle = m_useRopeRenderer && m_useTrailRenderer
-	? static_cast<size_t> (m_ropeSegments) * 4 * ROPE_FLOATS_PER_VERTEX
-	: (m_useRopeRenderer ? 4 * ROPE_FLOATS_PER_VERTEX : 4 * SPRITE_FLOATS_PER_VERTEX);
+    const size_t floatsPerParticle = static_cast<size_t> (m_plan.trailSegments) * 4 * ROPE_FLOATS_PER_VERTEX
+	+ (m_plan.has (RendererKind::Rope) ? 4 * ROPE_FLOATS_PER_VERTEX : 0)
+	+ (m_plan.hasSprites () ? 4 * SPRITE_FLOATS_PER_VERTEX : 0);
 
     m_maxParticles = poolSize (particle.maxCount, floatsPerParticle);
 
@@ -93,33 +90,30 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
     m_particles.resize (m_maxParticles);
     m_slotUsed.assign (m_maxParticles, 0);
 
-    if (m_useRopeRenderer && m_useTrailRenderer) {
-	const size_t quads = static_cast<size_t> (m_maxParticles) * m_ropeSegments;
-	m_vertices.resize (quads * 4 * ROPE_FLOATS_PER_VERTEX);
-	m_indices.resize (quads * 6);
-	m_trailHistory.resize (static_cast<size_t> (m_maxParticles) * m_ropeSegments);
+    this->allocateGeometry ();
+}
+
+void CParticle::allocateGeometry () {
+    constexpr size_t CORNERS = 4;
+
+    if (m_plan.trailSegments > 0) {
+	const size_t points = static_cast<size_t> (m_maxParticles) * m_plan.trailSegments;
+
+	m_ropeTrail.vertices.resize (points * CORNERS * ROPE_FLOATS_PER_VERTEX);
+	m_trailHistory.resize (points);
 	m_trailCount.resize (m_maxParticles);
 	m_trailScroll.resize (m_maxParticles);
-	m_trailInterval = m_trailLength / static_cast<float> (m_ropeSegments);
-    } else if (m_useRopeRenderer) {
+	m_trailInterval = m_plan.trailLength / static_cast<float> (m_plan.trailSegments);
+    }
+
+    if (m_plan.has (RendererKind::Rope)) {
 	const size_t segments = std::max (1u, m_maxParticles - 1);
-	m_vertices.resize (segments * 4 * ROPE_FLOATS_PER_VERTEX);
-	m_indices.resize (segments * 6);
-    } else {
-	const int verticesPerParticle = 4;
-	const int indicesPerParticle = 6;
 
-	m_vertices.resize (static_cast<size_t> (m_maxParticles) * verticesPerParticle * SPRITE_FLOATS_PER_VERTEX);
-	m_indices.resize (static_cast<size_t> (m_maxParticles) * indicesPerParticle);
+	m_rope.vertices.resize (segments * CORNERS * ROPE_FLOATS_PER_VERTEX);
+    }
 
-	// the alive particles are packed into the first quads, so the indices are the same every frame: filled here and
-	// uploaded once with the buffers
-	for (uint32_t quad = 0; quad < m_maxParticles; quad++) {
-	    const uint32_t first = quad * 4;
-	    const uint32_t corners[6] = { first, first + 1, first + 2, first + 2, first + 3, first };
-
-	    std::copy (std::begin (corners), std::end (corners), m_indices.begin () + static_cast<size_t> (quad) * 6);
-	}
+    if (m_plan.hasSprites ()) {
+	m_sprites.vertices.resize (static_cast<size_t> (m_maxParticles) * CORNERS * SPRITE_FLOATS_PER_VERTEX);
     }
 }
 
@@ -131,31 +125,53 @@ CParticle::CParticle (CParticle& parent, const ParticleChild& child) : CParticle
 
 void CParticle::noteStats (double milliseconds) const {
     WallpaperEngine::Render::DrawStats::particleSystem (
-	this, { m_particleCount, m_particles.size (), m_particles.size () * sizeof (ParticleInstance), milliseconds }
+	this,
+	{ m_particleCount, m_particles.size (), m_particles.size () * sizeof (ParticleInstance), milliseconds,
+	  this->getId (), this->liveBox () }
     );
+}
+
+std::optional<std::array<float, 6>> CParticle::liveBox () const {
+    glm::vec3 low (std::numeric_limits<float>::max ());
+    glm::vec3 high (std::numeric_limits<float>::lowest ());
+
+    float ratio = 0.5f;
+
+    if (const auto texture = this->getTexture (); texture != nullptr && texture->getResolution ()->x > 0.0f) {
+	ratio *= texture->getResolution ()->y / texture->getResolution ()->x;
+    }
+
+    // half a particle's height to every side, in depth too, and only the system's own particles; of a sprite sheet the
+    // proportions of the whole picture count
+    for (uint32_t i = 0; i < m_particleCount; i++) {
+	const glm::vec3 at (m_worldModelMatrix * glm::vec4 (m_particles[i].position, 1.0f));
+	const float half = m_particles[i].size * ratio * glm::length (glm::vec3 (m_worldModelMatrix[0]));
+
+	if (std::isfinite (at.x + at.y + at.z + half)) {
+	    low = glm::min (low, at - half);
+	    high = glm::max (high, at + half);
+	}
+    }
+
+    if (!(low.x <= high.x)) {
+	return std::nullopt;
+    }
+
+    return std::array { low.x, low.y, low.z, high.x, high.y, high.z };
 }
 
 CParticle::~CParticle () {
     WallpaperEngine::Render::DrawStats::forgetParticleSystem (this);
-    delete m_pass;
-    delete m_trailPass;
 
-    if (m_trailVao != 0) {
-	glDeleteVertexArrays (1, &m_trailVao);
+    for (const auto& draw : m_draws) {
+	glDeleteVertexArrays (1, &draw.vao);
     }
 
-    if (m_vao != 0) {
-	glDeleteVertexArrays (1, &m_vao);
-    }
-    if (m_vbo != 0) {
-	glDeleteBuffers (1, &m_vbo);
-    }
-    if (m_ebo != 0) {
-	glDeleteBuffers (1, &m_ebo);
-    }
+    for (const auto* geometry : { &m_sprites, &m_rope, &m_ropeTrail }) {
+	const GLuint buffers[] = { geometry->vbo, geometry->ebo };
 
-    m_vertices.clear ();
-    m_indices.clear ();
+	glDeleteBuffers (2, buffers);
+    }
 }
 
 void CParticle::setup () {
@@ -198,7 +214,7 @@ void CParticle::setup () {
     setupEmitters ();
     setupInitializers ();
     setupOperators ();
-    setupPass ();
+    setupPasses ();
 
     m_controlPoints.resize (8);
     for (const auto& cp : m_particle.controlPoints) {
@@ -231,11 +247,7 @@ void CParticle::setup () {
     this->setupChildren ();
 }
 
-bool CParticle::isShown () const {
-    const auto& appContext = this->getScene ().getContext ().getApp ().getContext ();
-    const auto visibility = appContext.resolveObjectVisibility (this->getId (), this->getObject ().name);
-    return visibility.value_or (m_particle.visible->value->getBool ());
-}
+bool CParticle::isShown () const { return this->getScene ().isVisible (*this); }
 
 void CParticle::simulate () {
     if (!m_initialized) {
@@ -244,12 +256,12 @@ void CParticle::simulate () {
 
     if (!this->isShown ()) {
 	// WE starts the layer's time over while it is hidden
-	m_layerTime = 0.0f;
+	m_layerTime = 0.0;
 	return;
     }
 
     const auto playback = this->getPlayback ();
-    const float currentTime = m_hasMouseControlPoint ? g_RealTime : g_Time;
+    const double currentTime = m_hasMouseControlPoint ? g_RealTime : g_Time;
 
     if (m_time == 0.0) {
 	if (playback == Playback::Playing) {
@@ -259,7 +271,7 @@ void CParticle::simulate () {
 	return;
     }
 
-    float dt = currentTime - static_cast<float> (m_time);
+    auto dt = static_cast<float> (currentTime - m_time);
     m_time = currentTime;
 
     if (dt > 0.0f) {
@@ -275,6 +287,42 @@ void CParticle::render () {
 
     this->copyRefractSources ();
     this->draw (glm::mat4 (1.0f));
+}
+
+void CParticle::updateTextures () const {
+    for (const auto& draw : m_draws) {
+	if (draw.pass != nullptr) {
+	    draw.pass->updatePlaybackTextures ();
+	}
+    }
+
+    for (const auto& child : m_staticChildren) {
+	child->updateTextures ();
+    }
+
+    for (const auto& slot : m_eventChildren) {
+	for (const auto& child : slot.active) {
+	    child->updateTextures ();
+	}
+    }
+}
+
+void CParticle::idleVideoTextures () const {
+    for (const auto& draw : m_draws) {
+	if (draw.pass != nullptr) {
+	    draw.pass->idlePlaybackTextures ();
+	}
+    }
+
+    for (const auto& child : m_staticChildren) {
+	child->idleVideoTextures ();
+    }
+
+    for (const auto& slot : m_eventChildren) {
+	for (const auto& child : slot.active) {
+	    child->idleVideoTextures ();
+	}
+    }
 }
 
 void CParticle::copyRefractSources () const {
@@ -300,11 +348,7 @@ void CParticle::draw (const glm::mat4& base) {
     m_modelMatrix = this->sceneMatrix () * m_worldModelMatrix;
 
     if (m_particleCount > 0 && m_particle.material) {
-	if (m_useRopeRenderer) {
-	    renderRope ();
-	} else {
-	    renderSprites ();
-	}
+	this->renderParticles ();
     }
 
     if (m_staticChildren.empty () && m_eventChildren.empty ()) {
@@ -379,15 +423,17 @@ void CParticle::applyPlayback (Playback playback) {
     this->finishEmitters ();
 }
 
-bool CParticle::emissionPaused () const {
+const CParticle& CParticle::root () const {
     const CParticle* root = this;
 
     while (root->m_parent != nullptr) {
 	root = root->m_parent;
     }
 
-    return root->getPlayback () == Playback::Paused;
+    return *root;
 }
+
+bool CParticle::emissionPaused () const { return this->root ().getPlayback () == Playback::Paused; }
 
 void CParticle::finishEmitters () {
     for (auto& clock : m_emitterClocks) {
@@ -409,8 +455,8 @@ void CParticle::resumeEmitters () {
 }
 
 void CParticle::emitParticles (int count) {
-    // nothing for a negative count. WE with dt 0 then adds it to every emitter's spawn
-    // count, paused or not, as long as the pool has room
+    // nothing for a negative count. WE then runs the emission with dt 0, which adds it to every emitter's spawn count,
+    // paused or not, as long as the pool has room
     if (count < 0) {
 	return;
     }
@@ -445,7 +491,8 @@ void CParticle::registerNewParticles (uint32_t firstNew) {
 	// at the end of WE's step: a new particle's whole trail history starts where it spawned
 	if (!m_trailHistory.empty ()) {
 	    std::fill_n (
-		m_trailHistory.begin () + static_cast<std::ptrdiff_t> (i) * m_ropeSegments, m_ropeSegments, p.position
+		m_trailHistory.begin () + static_cast<std::ptrdiff_t> (i) * m_plan.trailSegments, m_plan.trailSegments,
+		p.position
 	    );
 	    m_trailCount[i] = 1;
 	    m_trailScroll[i] = 0;
@@ -461,7 +508,7 @@ void CParticle::update (float dt) {
     const float childDt = dt;
 
     // instanceoverride "rate" scales the whole simulation's time, not only emission
-    dt *= std::max (0.01f, m_particle.instanceOverride.rate->value->getFloat ());
+    dt *= m_particle.instanceOverride.rate->value->getFloat ();
 
     // prewarming runs the simulation directly, the layer and system clocks only move in real updates
     if (!m_prewarming) {
@@ -476,12 +523,18 @@ void CParticle::update (float dt) {
 
     // ages first, so a new particle is drawn at age 0 on its first frame, then control points,
     // emission and operators
-    this->ageAndCompactParticles (dt);
+    // WE 2.9 (`sub_14020AB60`): a rate of 0 or less freezes the system, 2.8 went on at 0.01
+    const bool running = dt > 0.0f;
+
+    if (running) {
+	this->ageAndCompactParticles (dt);
+    }
+
     this->updateFrame ();
     this->updateControlPoints ();
     this->moveControlPoints (dt);
 
-    if (!this->emissionPaused () && !m_emissionStopped) {
+    if (running && !this->emissionPaused () && !m_emissionStopped) {
 	const uint32_t firstNew = m_particleCount;
 
 	for (auto& emitter : m_emitters) {
@@ -491,14 +544,22 @@ void CParticle::update (float dt) {
 	this->registerNewParticles (firstNew);
     }
 
-    this->resetFromSpawnValues ();
+    const bool halfSteps = ParticleDetail::runsHalfSteps (this->frameRateSetting ());
+    const float stepDt = halfSteps ? dt * 0.5f : dt;
 
-    for (auto& op : m_operators) {
-	op (m_particles, m_particleCount, m_controlPoints, static_cast<float> (m_time), dt);
+    for (int remaining = !running ? 0 : halfSteps ? 2 : 1; remaining > 0; remaining--) {
+	m_firstHalfStep = remaining == 2;
+	this->resetFromSpawnValues ();
+
+	for (auto& op : m_operators) {
+	    op (m_particles, m_particleCount, m_controlPoints, static_cast<float> (m_time), stepDt);
+	}
     }
 
-    this->updateSpriteFrames ();
-    this->pushTrailHistory (dt);
+    if (running) {
+	this->updateSpriteFrames ();
+	this->pushTrailHistory (dt);
+    }
 
     // prewarming leaves children alone, static ones prewarm on their own when created
     if (!m_prewarming) {
@@ -518,9 +579,9 @@ void CParticle::ageAndCompactParticles (float dt) {
 		m_particles[writeIdx] = m_particles[readIdx];
 		if (!m_trailHistory.empty ()) {
 		    std::copy_n (
-			m_trailHistory.begin () + static_cast<std::ptrdiff_t> (readIdx) * m_ropeSegments,
-			m_ropeSegments,
-			m_trailHistory.begin () + static_cast<std::ptrdiff_t> (writeIdx) * m_ropeSegments
+			m_trailHistory.begin () + static_cast<std::ptrdiff_t> (readIdx) * m_plan.trailSegments,
+			m_plan.trailSegments,
+			m_trailHistory.begin () + static_cast<std::ptrdiff_t> (writeIdx) * m_plan.trailSegments
 		    );
 		    m_trailCount[writeIdx] = m_trailCount[readIdx];
 		    m_trailScroll[writeIdx] = m_trailScroll[readIdx];
@@ -590,9 +651,8 @@ void CParticle::updateSpriteFrames () {
 	// knows "randomframe", every other mode is this one, and the texture's own frame times are not used
 	if (m_randomFrame) {
 	    if (p.frame < 0.0f) {
-		std::mt19937 particleRng (static_cast<std::mt19937::result_type> (i + this->getId () * 2654435761u));
-		std::uniform_int_distribution<int> dist (0, m_spritesheetFrames - 1);
-		p.frame = static_cast<float> (dist (particleRng));
+		p.frame
+		    = static_cast<float> (std::uniform_int_distribution<int> (0, m_spritesheetFrames - 1) (m_frameRng));
 	    }
 	} else {
 	    p.frame = p.getLifetimePos () * m_particle.sequenceMultiplier * static_cast<float> (m_spritesheetFrames);
@@ -614,10 +674,10 @@ void CParticle::pushTrailHistory (float dt) {
 
     m_trailTimer = m_trailInterval;
     for (uint32_t i = 0; i < m_particleCount; i++) {
-	const auto history = m_trailHistory.begin () + static_cast<std::ptrdiff_t> (i) * m_ropeSegments;
-	std::copy_backward (history, history + m_ropeSegments - 1, history + m_ropeSegments);
+	const auto history = m_trailHistory.begin () + static_cast<std::ptrdiff_t> (i) * m_plan.trailSegments;
+	std::copy_backward (history, history + m_plan.trailSegments - 1, history + m_plan.trailSegments);
 	*history = m_particles[i].position;
-	m_trailCount[i] = static_cast<uint16_t> (std::min<int> (m_trailCount[i] + 1, m_ropeSegments));
+	m_trailCount[i] = static_cast<uint16_t> (std::min<int> (m_trailCount[i] + 1, m_plan.trailSegments));
 	m_trailScroll[i]++;
     }
 }
@@ -745,8 +805,12 @@ void CParticle::updateControlPoints () {
 
 	if (cp.linkMouse) {
 	    // the cursor through the scene camera replaces the point's translation, its offset plays no part
-	    const glm::vec3 position
-		= glm::vec3 (glm::inverse (this->sceneMatrix ()) * glm::vec4 (getScene ().unprojectCursor (), 1.0f));
+	    glm::vec3 cursor = getScene ().unprojectCursor ();
+	    if (getScene ().getCamera ().isPerspective ()) {
+		// WE keeps x and y of the far plane's point only
+		cursor.z = 0.0f;
+	    }
+	    const glm::vec3 position = glm::vec3 (glm::inverse (this->sceneMatrix ()) * glm::vec4 (cursor, 1.0f));
 
 	    cp.position = m_worldSpace ? glm::vec3 (position.x, position.y, 0.0f)
 				       : glm::vec3 (toLocal * glm::vec4 (position, 1.0f));
@@ -799,7 +863,8 @@ void CParticle::spawnEventChildren (ParticleChildType type, const ParticleInstan
     for (auto& slot : m_eventChildren) {
 	const auto& child = *slot.child;
 
-	if (child.type != type || slot.active.size () >= static_cast<size_t> (std::max (0, child.maxCount))) {
+	if (slot.broken || child.type != type
+	    || slot.active.size () >= static_cast<size_t> (std::max (0, child.maxCount))) {
 	    continue;
 	}
 	if (WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) > child.probability) {
@@ -815,9 +880,18 @@ void CParticle::spawnEventChildren (ParticleChildType type, const ParticleInstan
 	    instance->placeChild (placement);
 	    instance->restart ();
 	} else {
-	    instance.reset (new CParticle (*this, child));
-	    instance->m_placement = placement;
-	    instance->setup ();
+	    // the first one is made in the middle of a frame, a shader that does not compile must not end the wallpaper
+	    try {
+		instance.reset (new CParticle (*this, child));
+		instance->m_placement = placement;
+		instance->setup ();
+	    } catch (const std::exception& e) {
+		sLog.error (
+		    "Particle ", m_particle.name, " goes on without its child ", child.particle->name, ": ", e.what ()
+		);
+		slot.broken = true;
+		continue;
+	    }
 	}
 
 	// the inherit components read the event's particle from the first emission on, prewarm included
@@ -949,7 +1023,7 @@ void CParticle::restart () {
     std::fill (m_slotUsed.begin (), m_slotUsed.end (), 0);
     std::fill (m_ghostUsed.begin (), m_ghostUsed.end (), 0);
     m_slotExtent = 0;
-    m_systemTime = 0.0f;
+    m_systemTime = 0.0;
     m_emitters.clear ();
     setupEmitters ();
     m_emissionStopped = false;
@@ -971,10 +1045,10 @@ void CParticle::restart () {
 }
 
 void CParticle::restartEmission () {
-    m_systemTime = 0.0f;
+    m_systemTime = 0.0;
     m_emitterClocks.clear ();
     for (const auto& emitter : m_particle.emitters) {
-	if (emitter.name == "boxrandom" || emitter.name == "sphererandom" || emitter.name == "layerimage") {
+	if (isKnownEmitter (emitter)) {
 	    m_emitterClocks.push_back (startClock (emitter));
 	}
     }
@@ -1072,6 +1146,8 @@ void CParticle::setupEmitters () {
 	    func = createSphereEmitter (emitter);
 	} else if (emitter.name == "layerimage") {
 	    func = createImageEmitter (emitter);
+	} else if (emitter.name == "layerpath") {
+	    func = createLayerPathEmitter (emitter);
 	} else {
 	    sLog.out ("Unknown emitter type: ", emitter.name);
 	    continue;
@@ -1098,6 +1174,10 @@ void CParticle::advanceEmitterPeriod (EmitterClock& clock, const ParticleEmitter
 	    clock.pendingBurst = emitter.instantaneous;
 	    clock.emittedInPeriod = 0;
 	    this->startEmitterPeriod ();
+	    if (emitter.name == "layerpath" && (emitter.flags & 0x10000) != 0) {
+		clock.sequence = 0.0;
+		clock.sequenceDirection = 1.0f;
+	    }
 	}
     } else {
 	clock.period -= dt;
@@ -1161,7 +1241,7 @@ void CParticle::advanceEmitterLifetime (EmitterClock& clock, const ParticleEmitt
 uint32_t CParticle::emitCount (EmitterClock& clock, const ParticleEmitter& emitter, float dt) {
     // The count override is bound to rate and maxtoemitperperiod at load, not with particle flag 0x20
     DynamicValue* countOverride = this->emitterCountOverride ();
-    const float count = countOverride != nullptr ? countOverride->getFloat () : 1.0f;
+    const float count = factorOf (countOverride);
     const float rate = emitter.rate * count;
     const int maxPerPeriod = countOverride != nullptr
 	? static_cast<int> (static_cast<float> (emitter.maxToEmitPerPeriod) * count)
@@ -1262,15 +1342,22 @@ void CParticle::startSpawn (ParticleInstance& p, const glm::vec3& color, float l
 
     // WE starts the step collisionquad looks at where the emitter put the particle
     p.previousPosition = p.position;
+    p.checkedPosition = p.position;
 }
 
 EmitterFunc CParticle::createBoxEmitter (const ParticleEmitter& emitter) {
+    DynamicValue* speedOverride = this->speedOverride (0);
     const int controlPointIndex = this->emitterControlPoint (emitter);
 
     const size_t clockIndex = m_emitters.size ();
+    const bool moving = emitter.speedMin != 0.0f || emitter.speedMax != 0.0f;
+    const bool flat = !getScene ().getCamera ().isPerspective ();
+    const glm::vec3 directions = emitter.directions.value_or (glm::vec3 (1.0f, 1.0f, flat ? 0.0f : 1.0f));
+    const glm::vec3 distanceMax
+	= emitter.distanceMax.value_or (flat ? glm::vec3 (256.0f, 256.0f, 0.0f) : glm::vec3 (1.0f));
 
-    return [this, emitter, controlPointIndex,
-	    clockIndex] (std::vector<ParticleInstance>& particles, uint32_t& count, float dt) {
+    return [this, emitter, controlPointIndex, speedOverride, clockIndex, moving, directions,
+	    distanceMax] (std::vector<ParticleInstance>& particles, uint32_t& count, float dt) {
 	const uint32_t toEmit = this->emitCount (m_emitterClocks[clockIndex], emitter, dt);
 
 	for (uint32_t i = 0; i < toEmit && count < particles.size (); i++) {
@@ -1282,24 +1369,39 @@ EmitterFunc CParticle::createBoxEmitter (const ParticleEmitter& emitter) {
 	    // pos = sign (u) * (|u| * (distancemax - distancemin) + distancemin)
 	    glm::vec3 randomPos;
 	    for (int axis = 0; axis < 3; axis++) {
-		const float u = (WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * 2.0f - 1.0f)
-		    * emitter.directions[axis];
+		const float u
+		    = (WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * 2.0f - 1.0f) * directions[axis];
 		const float sign = u > 0.0f ? 1.0f : (u < 0.0f ? -1.0f : 0.0f);
 		randomPos[axis] = sign
-		    * (std::abs (u) * (emitter.distanceMax[axis] - emitter.distanceMin[axis])
-		       + emitter.distanceMin[axis]);
+		    * (std::abs (u) * (distanceMax[axis] - emitter.distanceMin[axis]) + emitter.distanceMin[axis]);
 	    }
 
 	    this->placeSpawn (p, cp, controlPointIndex, emitter.origin, randomPos);
 
+	    // WE 2.9: away from the emitter's middle like sphererandom's, a particle in the middle goes anywhere in the
+	    // box
 	    p.velocity = glm::vec3 (0.0f);
+	    if (moving) {
+		glm::vec3 direction = randomPos;
+		if (glm::length (direction) < 0.0001f) {
+		    for (const int axis : { 2, 1, 0 }) {
+			direction[axis] = (WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * 2.0f - 1.0f)
+			    * directions[axis];
+		    }
+		    if (cp != nullptr && (controlPointIndex != 0 || m_worldSpace)) {
+			direction = cp->orientation * direction;
+		    }
+		}
+		const float speed
+		    = (WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * (emitter.speedMax - emitter.speedMin)
+		       + emitter.speedMin)
+		    * factorOf (speedOverride);
+		const float length = glm::length (direction);
+		p.velocity = length > 0.0f ? direction * (speed / length) : glm::vec3 (0.0f);
+	    }
 	    this->startSpawn (p, m_colorOverride.tint, 1.0f);
 
-	    for (auto& init : m_initializers) {
-		init (p);
-	    }
-
-	    count++;
+	    this->finishSpawn (p, count);
 	}
     };
 }
@@ -1315,8 +1417,10 @@ struct ReadbackTexture {
     bool point = false;
 
     explicit ReadbackTexture (const TextureProvider& texture) {
-	width = static_cast<int> (texture.getTextureWidth (0));
-	height = static_cast<int> (texture.getTextureHeight (0));
+	// what GL holds, not what the header says: a file's picture can have another size, a video brings its own
+	glBindTexture (GL_TEXTURE_2D, texture.getTextureID (0));
+	glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+	glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
 	if (width <= 0 || height <= 0) {
 	    return;
 	}
@@ -1326,7 +1430,6 @@ struct ReadbackTexture {
 	clamp = (texture.getFlags () & TextureFlags_ClampUVs) != 0;
 	point = (texture.getFlags () & TextureFlags_NoInterpolation) != 0;
 	data.resize (static_cast<size_t> (width) * height * 4);
-	glBindTexture (GL_TEXTURE_2D, texture.getTextureID (0));
 	glPixelStorei (GL_PACK_ALIGNMENT, 1);
 	glGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data ());
     }
@@ -1437,7 +1540,7 @@ void CParticle::downsampleLayerBuffer (ImageEmitter& state, const CFBO& buffer) 
 }
 
 bool CParticle::readImagePixels (ImageEmitter& state, const CObject& layer) {
-    // the first call only sets the layer's flags 0x1010, ours draw into _a from the start
+    // WE's first call only sets the layer's flags 0x1010, ours draw into _a from the start
     if (!state.flagged) {
 	state.flagged = true;
 	return false;
@@ -1566,34 +1669,6 @@ void assignPixelsToCapsule (Pixels& pixels, PixelBoneState& state, const Capsule
 	}
     }
 }
-
-template <class Pixels> void resolveOverlappedPixels (Pixels& pixels, const std::vector<bool>& overlapped) {
-    for (size_t m = 0; m < pixels.size (); m++) {
-	if (!overlapped[m]) {
-	    continue;
-	}
-
-	float best = std::numeric_limits<float>::max ();
-	uint8_t bone = 0xFF;
-
-	for (size_t n = 0; n < pixels.size (); n++) {
-	    if (overlapped[n]) {
-		continue;
-	    }
-
-	    const float dy = static_cast<float> (pixels[n].y) - static_cast<float> (pixels[m].y);
-	    const float dx = static_cast<float> (pixels[n].x) - static_cast<float> (pixels[m].x);
-	    const float squared = dy * dy + dx * dx;
-
-	    if (best > squared) {
-		bone = pixels[n].bone;
-		best = squared;
-	    }
-	}
-
-	pixels[m].bone = bone;
-    }
-}
 }
 
 void CParticle::assignImagePixelBones (ImageEmitter& state, const PuppetRig& rig) {
@@ -1717,11 +1792,7 @@ void CParticle::emitImagePixels (
 	this->startSpawn (p, color, 1.0f);
 	m_emitOrientation = glm::mat3 (1.0f);
 
-	for (auto& init : m_initializers) {
-	    init (p);
-	}
-
-	count++;
+	this->finishSpawn (p, count);
     }
 }
 
@@ -1731,10 +1802,11 @@ EmitterFunc CParticle::createImageEmitter (const ParticleEmitter& emitter) {
     const size_t stateIndex = m_imageEmitters.size () - 1;
 
     // looked up without loading at setup, only an already loaded texture masks
-    const auto record = std::ranges::find_if (m_particle.componentDependencies, [stateIndex] (const auto& cur) {
+    const auto& connections = this->root ().m_particle.componentDependencies;
+    const auto record = std::ranges::find_if (connections, [stateIndex] (const auto& cur) {
 	return cur.type == "emitterimage" && cur.index == static_cast<int> (stateIndex);
     });
-    if (record != m_particle.componentDependencies.end () && !record->mask.empty ()) {
+    if (record != connections.end () && !record->mask.empty ()) {
 	m_imageEmitters.back ().mask = getContext ().findLoadedTexture (record->mask, getScene ().getScene ().project);
     }
 
@@ -1762,17 +1834,19 @@ EmitterFunc CParticle::createImageEmitter (const ParticleEmitter& emitter) {
 }
 
 EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
-    DynamicValue* speedOverride
-	= (m_particle.flags & 0x10) == 0 ? m_particle.instanceOverride.speed->value.get () : nullptr;
+    DynamicValue* speedOverride = this->speedOverride (0);
     // lifetime 1 unless lifetimerandom sets it
     const float lifetime = 1.0f;
 
     const int controlPointIndex = this->emitterControlPoint (emitter);
 
     const size_t clockIndex = m_emitters.size ();
+    const bool flat = !getScene ().getCamera ().isPerspective ();
+    const glm::vec3 directions = emitter.directions.value_or (glm::vec3 (1.0f, 1.0f, 0.0f));
+    const float distanceMax = emitter.distanceMax.value_or (glm::vec3 (flat ? 256.0f : 1.0f)).x;
 
-    return [this, emitter, controlPointIndex, speedOverride, lifetime,
-	    clockIndex] (std::vector<ParticleInstance>& particles, uint32_t& count, float dt) {
+    return [this, emitter, controlPointIndex, speedOverride, lifetime, clockIndex, directions,
+	    distanceMax] (std::vector<ParticleInstance>& particles, uint32_t& count, float dt) {
 	const uint32_t toEmit = this->emitCount (m_emitterClocks[clockIndex], emitter, dt);
 
 	for (uint32_t i = 0; i < toEmit && count < particles.size (); i++) {
@@ -1787,11 +1861,9 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 	    const float c = WallpaperEngine::Maths::randomFloat (m_rng, 0.0f, 1.0f) * (1.0f - coneMin) + coneMin;
 	    const float r = std::cbrt (WallpaperEngine::Maths::randomFloat (m_rng, 0.00001f, 1.0f));
 	    const float s = std::sqrt (std::max (0.0f, 1.0f - c * c));
-	    const glm::vec3 point
-		= glm::vec3 (r * c, r * s * std::sin (phi), r * s * std::cos (phi)) * emitter.directions;
+	    const glm::vec3 point = glm::vec3 (r * c, r * s * std::sin (phi), r * s * std::cos (phi)) * directions;
 	    const float pointLength = glm::length (point);
-	    const float distance
-		= emitter.distanceMin.x + (emitter.distanceMax.x - emitter.distanceMin.x) * pointLength;
+	    const float distance = emitter.distanceMin.x + (distanceMax - emitter.distanceMin.x) * pointLength;
 	    glm::vec3 randomPos = pointLength > 0.0f ? point / pointLength : glm::vec3 (0.0f);
 
 	    // a nonzero sign component forces that axis to its sign, zero leaves it alone
@@ -1809,7 +1881,7 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 	    // inside directions instead
 	    glm::vec3 direction = randomPos;
 	    if (glm::dot (direction, direction) < 0.0001f) {
-		direction = emitter.directions
+		direction = directions
 		    * glm::vec3 (
 				WallpaperEngine::Maths::randomFloat (m_rng, 0.00001f, 1.0f) * 2.0f - 1.0f,
 				WallpaperEngine::Maths::randomFloat (m_rng, 0.00001f, 1.0f) * 2.0f - 1.0f,
@@ -1820,7 +1892,7 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 		}
 	    }
 	    const float directionLength = glm::length (direction);
-	    const float speedScale = speedOverride != nullptr ? speedOverride->getFloat () : 1.0f;
+	    const float speedScale = factorOf (speedOverride);
 	    const float speed = (emitter.speedMin
 				 + (emitter.speedMax - emitter.speedMin)
 				     * WallpaperEngine::Maths::randomFloat (m_rng, 0.00001f, 1.0f))
@@ -1829,11 +1901,7 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
 
 	    this->startSpawn (p, m_colorOverride.tint, lifetime);
 
-	    for (auto& init : m_initializers) {
-		init (p);
-	    }
-
-	    count++;
+	    this->finishSpawn (p, count);
 	}
     };
 }

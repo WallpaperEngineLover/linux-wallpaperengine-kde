@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <set>
 
+#include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
@@ -19,7 +22,9 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSlider>
 #include <QSpinBox>
@@ -33,16 +38,65 @@
 
 #include "EditorTheme.h"
 #include "PreviewRenderer.h"
+#include "PropertyEditors.h"
 #include "WallpaperEngine/Editor/AssetJson.h"
 #include "WallpaperEngine/Editor/ObjectTemplates.h"
+#include "WallpaperEngine/Editor/PanelSchema.h"
 #include "WallpaperEngine/Editor/ProjectBuilder.h"
 
 using WallpaperEngine::Editor::hasInteger;
 using WallpaperEngine::Editor::hasString;
+using WallpaperEngine::Editor::intField;
+using WallpaperEngine::Editor::listField;
 using WallpaperEngine::Editor::stringField;
 
 namespace Editor {
 using nlohmann::json;
+namespace Schema = WallpaperEngine::Editor::PanelSchema;
+
+namespace {
+    constexpr int MATERIAL_ROLE = Qt::UserRole + 3;
+
+    void addUsedFiles (
+	WallpaperEngine::Editor::ProjectBuilder& project, const json& particle,
+	const std::function<std::vector<uint8_t> (const QString&)>& file, int depth = 0
+    ) {
+	const auto add = [&project, &file] (const std::string& path) {
+	    const std::vector<uint8_t> bytes
+		= path.empty () ? std::vector<uint8_t> {} : file (QString::fromStdString (path));
+
+	    if (!bytes.empty ()) {
+		project.addFile (path, bytes);
+	    }
+
+	    return json::parse (bytes.begin (), bytes.end (), nullptr, false, true);
+	};
+	const json material = add (stringField (particle, "material"));
+
+	if (material.is_object () && material.contains ("passes") && material["passes"].is_array ()) {
+	    for (const json& pass : material["passes"]) {
+		if (!pass.is_object () || !pass.contains ("textures") || !pass["textures"].is_array ()) {
+		    continue;
+		}
+
+		for (const json& texture : pass["textures"]) {
+		    if (texture.is_string ()) {
+			add ("materials/" + texture.get<std::string> () + ".tex");
+			add ("materials/" + texture.get<std::string> () + ".tex-json");
+		    }
+		}
+	    }
+	}
+
+	if (depth < 8 && particle.contains ("children") && particle["children"].is_array ()) {
+	    for (const json& child : particle["children"]) {
+		if (const json system = add (stringField (child, "name")); system.is_object ()) {
+		    addUsedFiles (project, system, file, depth + 1);
+		}
+	    }
+	}
+    }
+}
 
 namespace {
     // the files spell keys as one lowercase word ("maxcount", "velocitymin"): split into these, longest first, or left
@@ -126,6 +180,15 @@ namespace {
 	mutable QHash<QString, QString> m_readable;
     };
 
+    // what a table row stands for, on its first cell; a row without a schema row is a plain key of the file
+    constexpr int ROW_INDEX = Qt::UserRole;
+    // the value is the original's default, the file does not have the key
+    constexpr int ROW_UNSET = Qt::UserRole + 1;
+
+    const QColor UNSET_TEXT (0x8a, 0x8a, 0x8a);
+
+    constexpr int CONTROL_POINTS = 8;
+
     // the groups of the original's Particle Editor, in its order
     const char* const SECTIONS[] = { "renderer", "emitter", "initializer", "operator", "children", "controlpoint" };
     const char* const SECTION_TITLES[]
@@ -138,7 +201,8 @@ namespace {
 		  R"({"name": "sphererandom", "rate": 20, "origin": "0 0 0", "directions": "1 1 0", "distancemin": 0, "distancemax": 256})" },
 		{ "boxrandom",
 		  R"({"name": "boxrandom", "rate": 20, "origin": "0 0 0", "directions": "1 1 0", "distancemin": "0 0 0", "distancemax": "256 256 0"})" },
-		{ "layerimage", R"({"name": "layerimage", "rate": 20})" } } },
+		{ "layerimage", R"({"name": "layerimage", "rate": 20})" },
+		{ "layerpath", R"({"name": "layerpath", "rate": 20})" } } },
 	    { "initializer",
 	      { { "lifetimerandom", R"({"name": "lifetimerandom", "min": 3, "max": 5})" },
 		{ "sizerandom", R"({"name": "sizerandom", "min": 50, "max": 200})" },
@@ -182,7 +246,12 @@ namespace {
 		{ "collisionplane", R"({"name": "collisionplane"})" },
 		{ "collisionbounds", R"({"name": "collisionbounds"})" },
 		{ "collisionquad", R"({"name": "collisionquad"})" },
-		{ "collisionmodel", R"({"name": "collisionmodel"})" } } },
+		{ "collisionmodel", R"({"name": "collisionmodel"})" },
+		{ "collisionmodelstatic", R"({"name": "collisionmodelstatic"})" },
+		{ "collisionbox", R"({"name": "collisionbox"})" },
+		{ "movementpath", R"({"name": "movementpath"})" },
+		{ "forcepath", R"({"name": "forcepath"})" },
+		{ "vortex", R"({"name": "vortex"})" } } },
 	    { "renderer",
 	      { { "sprite", R"({"name": "sprite"})" },
 		{ "spritetrail", R"({"name": "spritetrail"})" },
@@ -217,7 +286,7 @@ namespace {
 	    const QString section = dragged->data (0, Qt::UserRole).toString ();
 	    QTreeWidgetItem* heading = over->parent () != nullptr ? over->parent () : over;
 
-	    if (heading->data (0, Qt::UserRole).toString () != section) {
+	    if (section.isEmpty () || heading->data (0, Qt::UserRole).toString () != section) {
 		return;
 	    }
 
@@ -246,76 +315,6 @@ namespace {
 namespace {
     using Options = std::vector<std::pair<QString, QString>>;
 
-    Options optionsOf (const std::string& element, const std::string& key, const json& strings) {
-	static const std::vector<std::string> remapValues = { "lifetimefraction",
-							      "maxlifetime",
-							      "size",
-							      "opacity",
-							      "speed",
-							      "rotation",
-							      "angularspeed",
-							      "distancetocontrolpoint",
-							      "positionbetweentwocontrolpoints",
-							      "runtime",
-							      "timeofday",
-							      "particlesystemtime",
-							      "layertime",
-							      "color",
-							      "position",
-							      "velocity",
-							      "controlpoint",
-							      "deltatocontrolpoint",
-							      "directiontocontrolpoint",
-							      "layerorigin" };
-	static const std::vector<std::string> eventInputs
-	    = { "setcolor",           "multiplycolor",     "setopacity",
-		"multiplyopacity",    "setcoloropacity",   "multiplycoloropacity",
-		"setvelocity",        "addvelocity",       "setsize",
-		"multiplysize",       "setrotation",       "addrotation",
-		"setangularvelocity", "addangularvelocity" };
-	std::vector<std::string> values;
-	std::string prefix;
-
-	if (element == "remapvalue" || element == "remapinitialvalue") {
-	    if (key == "input" || key == "output") {
-		values = remapValues;
-		prefix = "ui_editor_particle_remap_value_option_";
-	    } else if (key == "operation") {
-		values = { "remap", "multiply", "add", "subtract" };
-		prefix = "ui_editor_particle_remap_value_operation_";
-	    } else if (key == "transformfunction") {
-		values = { "none", "sine", "square", "saw", "triangle", "simplexnoise", "fbmnoise" };
-		prefix = "ui_editor_particle_remap_value_transform_function_";
-	    } else if (key == "inputcomponent" || key == "outputcomponent") {
-		values = { "all", "x", "y", "z", "sum", "average", "max", "min" };
-	    }
-	} else if (
-	    (element == "inheritvaluefromevent" || element == "inheritinitialvaluefromevent") && key == "input"
-	) {
-	    values = eventInputs;
-	    prefix = "ui_editor_particle_inherit_value_from_event_option_";
-	} else if (element == "children" && key == "type") {
-	    values = { "static", "eventfollow", "eventspawn", "eventdeath" };
-	} else if (element.starts_with ("collision") && key == "collisionbehavior") {
-	    values = { "bounce", "slide", "stop", "delete" };
-	}
-
-	Options options;
-
-	for (const std::string& value : values) {
-	    const auto title = strings.find (prefix + value);
-
-	    options.emplace_back (
-		QString::fromStdString (value),
-		!prefix.empty () && title != strings.end () && title->is_string ()
-		    ? QString::fromStdString (title->get<std::string> ())
-		    : QString::fromStdString (value)
-	    );
-	}
-
-	return options;
-    }
-
     class OptionDelegate : public QStyledItemDelegate {
     public:
 	OptionDelegate (
@@ -338,6 +337,15 @@ namespace {
 		layout->addWidget (spin);
 		QObject::connect (slider, &QSlider::valueChanged, spin, &QSpinBox::setValue);
 		QObject::connect (spin, &QSpinBox::valueChanged, slider, &QSlider::setValue);
+		// the table only sees the row lose the focus, not the two in it
+		QObject::connect (
+		    spin, &QSpinBox::valueChanged, this, [row, delegate = const_cast<OptionDelegate*> (this)] {
+			if (row->property ("shown").isValid ()) {
+			    row->setProperty ("moved", true);
+			    emit delegate->commitData (row);
+			}
+		    }
+		);
 		row->setProperty ("slider", QVariant::fromValue (static_cast<QObject*> (spin)));
 
 		return row;
@@ -367,9 +375,21 @@ namespace {
 	    return box;
 	}
 
+	void initStyleOption (QStyleOptionViewItem* option, const QModelIndex& index) const override {
+	    QStyledItemDelegate::initStyleOption (option, index);
+
+	    for (const auto& [value, title] : m_options (index.row ())) {
+		if (value == index.data (Qt::EditRole).toString ()) {
+		    option->text = title;
+		}
+	    }
+	}
+
 	void setEditorData (QWidget* editor, const QModelIndex& index) const override {
-	    if (auto* spin = editor->property ("slider").value<QObject*> ()) {
-		qobject_cast<QSpinBox*> (spin)->setValue (index.data (Qt::EditRole).toString ().toInt ());
+	    if (auto* spin = qobject_cast<QSpinBox*> (editor->property ("slider").value<QObject*> ())) {
+		editor->setProperty ("shown", QVariant ());
+		spin->setValue (index.data (Qt::EditRole).toString ().toInt ());
+		editor->setProperty ("shown", spin->value ());
 	    } else if (auto* box = qobject_cast<QComboBox*> (editor)) {
 		box->setCurrentIndex (std::max (0, box->findData (index.data (Qt::EditRole).toString ())));
 	    } else {
@@ -378,8 +398,11 @@ namespace {
 	}
 
 	void setModelData (QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
-	    if (auto* spin = editor->property ("slider").value<QObject*> ()) {
-		model->setData (index, QString::number (qobject_cast<QSpinBox*> (spin)->value ()), Qt::EditRole);
+	    if (auto* spin = qobject_cast<QSpinBox*> (editor->property ("slider").value<QObject*> ())) {
+		// a number the slider can not show stays in the file until it is moved
+		if (editor->property ("moved").toBool ()) {
+		    model->setData (index, QString::number (spin->value ()), Qt::EditRole);
+		}
 	    } else if (auto* box = qobject_cast<QComboBox*> (editor)) {
 		model->setData (index, box->currentData ().toString (), Qt::EditRole);
 	    } else {
@@ -399,14 +422,6 @@ QStringList ParticleEditorDialog::statsRows (quint64 alive, quint64 capacity, qu
     return { QString::number (alive) + " / " + QString::number (capacity),
 	     QString::number (static_cast<double> (bytes) / (1024.0 * 1024.0), 'f', 2),
 	     QString::number (milliseconds, 'f', 3) };
-}
-
-std::optional<std::pair<int, int>> ParticleEditorDialog::sliderRange (const std::string& key) {
-    if (key == "audioprocessingfrequencystart" || key == "audioprocessingfrequencyend") {
-	return std::pair { 0, 15 };
-    }
-
-    return std::nullopt;
 }
 
 json ParticleEditorDialog::templateOf (const std::string& section, const std::string& name) {
@@ -455,12 +470,19 @@ ParticleEditorDialog::ParticleEditorDialog (const json& particle, const QString&
     QDialog (parent), m_data (particle.is_object () ? particle : json::object ()) {
     setWindowTitle ("Particle - " + title);
     resize (1240, 640);
+    m_saved = m_data;
 
     auto* layout = new QVBoxLayout (this);
 
     buildHeader (layout);
     buildPanes (layout);
     buildFooter (layout);
+
+    // Return in the list would press the first of them, New
+    for (auto* button : findChildren<QPushButton*> ()) {
+	button->setAutoDefault (false);
+    }
+
     rebuildTree ();
 }
 
@@ -512,8 +534,7 @@ void ParticleEditorDialog::buildHeader (QVBoxLayout* layout) {
 	);
 
 	if (ok && !name.trimmed ().isEmpty () && m_host.create) {
-	    commit ();
-	    m_host.save (m_host.current, m_data);
+	    saveCurrent ();
 
 	    const QString made = m_host.create (name.trimmed (), m_host.current);
 
@@ -539,7 +560,8 @@ void ParticleEditorDialog::buildHeader (QVBoxLayout* layout) {
 	    m_host.files.removeAll (gone);
 	    m_host.current.clear ();
 	    m_data = json::object ();
-	    switchTo (m_host.files.isEmpty () ? QString () : m_host.files.first ());
+	    // the layer the window was opened for goes on with its own
+	    switchTo (m_host.files.contains (m_opened) ? m_opened : m_host.files.value (0));
 	}
     });
 }
@@ -585,39 +607,45 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
 	1,
 	new OptionDelegate (
 	    [this] (int row) -> Options {
-		if (m_shownSection.isEmpty () || m_shownIndex < 0 || m_table->item (row, 0) == nullptr) {
-		    return {};
+		Options options;
+
+		if (const Schema::Row* shown = schemaRow (row)) {
+		    for (const auto& [value, label] : shown->options) {
+			options.emplace_back (textOf (value), PropertyEditors::panelLabel (m_strings, label));
+		    }
 		}
 
-		const json& element = m_data[m_shownSection.toStdString ()][static_cast<size_t> (m_shownIndex)];
-
-		return optionsOf (
-		    m_shownSection == "children" ? std::string ("children")
-			: element.is_object ()   ? element.value ("name", std::string ())
-						 : std::string (),
-		    m_table->item (row, 0)->text ().trimmed ().toStdString (), m_strings
-		);
+		return options;
 	    },
 	    [this] (int row) -> std::optional<std::pair<int, int>> {
-		if (m_table->item (row, 0) == nullptr) {
+		const Schema::Row* shown = schemaRow (row);
+
+		if (shown == nullptr || shown->kind != Schema::Kind::IntegerSlider) {
 		    return std::nullopt;
 		}
 
-		return sliderRange (m_table->item (row, 0)->text ().trimmed ().toStdString ());
+		return std::pair { static_cast<int> (shown->low), static_cast<int> (shown->high) };
 	    },
 	    m_table
 	)
     );
     rightLayout->addWidget (m_table, 1);
+    m_materialArea = new QScrollArea;
+    m_materialArea->setWidgetResizable (true);
+    m_materialArea->hide ();
+    rightLayout->addWidget (m_materialArea, 1);
 
-    auto* tableButtons = new QHBoxLayout;
+    m_keyButtons = new QWidget;
+
+    auto* tableButtons = new QHBoxLayout (m_keyButtons);
     auto* addKey = new QPushButton ("Add Key");
     auto* removeKey = new QPushButton ("Remove Key");
 
     tableButtons->addWidget (addKey);
     tableButtons->addWidget (removeKey);
     tableButtons->addStretch (1);
-    rightLayout->addLayout (tableButtons);
+    tableButtons->setContentsMargins (0, 0, 0, 0);
+    rightLayout->addWidget (m_keyButtons);
     split->addWidget (left);
     split->addWidget (right);
 
@@ -625,8 +653,15 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
     m_picture->setMinimumWidth (320);
     m_picture->setAlignment (Qt::AlignCenter);
     m_picture->setStyleSheet ("background-color: #000;");
-    m_picture->hide ();
-    split->addWidget (m_picture);
+    m_pictureColumn = new QWidget;
+
+    auto* pictureLayout = new QVBoxLayout (m_pictureColumn);
+
+    pictureLayout->setContentsMargins (0, 0, 0, 0);
+    pictureLayout->addWidget (m_picture, 1);
+    buildViewportRow (pictureLayout);
+    m_pictureColumn->hide ();
+    split->addWidget (m_pictureColumn);
     split->setStretchFactor (1, 1);
     split->setSizes ({ 280, 440, 320 });
 
@@ -634,8 +669,10 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
     m_previewTimer->setSingleShot (true);
     m_previewTimer->setInterval (600);
     connect (m_previewTimer, &QTimer::timeout, this, &ParticleEditorDialog::renderPreview);
-    connect (m_table, &QTableWidget::itemChanged, this, [this] {
+    connect (m_table, &QTableWidget::itemChanged, this, [this] (QTableWidgetItem* item) {
 	if (!m_filling) {
+	    markEdited (item);
+	    updateShownRows ();
 	    schedulePreview ();
 	}
     });
@@ -651,8 +688,19 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
 	m_table->editItem (m_table->item (m_table->rowCount () - 1, 0));
     });
     connect (removeKey, &QPushButton::clicked, this, [this] {
-	if (m_table->currentRow () >= 0) {
-	    m_table->removeRow (m_table->currentRow ());
+	const int row = m_table->currentRow ();
+
+	if (row < 0) {
+	    return;
+	}
+
+	if (const Schema::Row* shown = schemaRow (row)) {
+	    if (shown->kind != Schema::Kind::Group) {
+		resetKey (shown->key);
+	    }
+	} else {
+	    m_table->removeRow (row);
+	    schedulePreview ();
 	}
     });
     connect (add, &QPushButton::clicked, this, [this] {
@@ -692,6 +740,7 @@ void ParticleEditorDialog::buildPanes (QVBoxLayout* layout) {
 		}
 
 		m_data["children"].push_back (child);
+		remember ();
 		rebuildTree ("children", static_cast<int> (m_data["children"].size ()) - 1);
 	    }
 
@@ -780,7 +829,7 @@ QString ParticleEditorDialog::titleOf (const std::string& section, const json& e
 							    : QString::fromStdString (name);
 }
 
-void ParticleEditorDialog::rebuildTree (const QString& keepSection, int keepIndex) {
+void ParticleEditorDialog::rebuildTree (const QString keepSection, int keepIndex) {
     m_filling = true;
     m_tree->clear ();
     m_shownSection.clear ();
@@ -790,6 +839,13 @@ void ParticleEditorDialog::rebuildTree (const QString& keepSection, int keepInde
     auto* settings = new QTreeWidgetItem (m_tree, QStringList ("General"));
 
     settings->setData (0, Qt::UserRole + 1, true);
+
+    if (m_host.material && hasString (m_data, "material")) {
+	auto* material = new QTreeWidgetItem (settings, QStringList ("Material"));
+
+	material->setData (0, MATERIAL_ROLE, true);
+	settings->setExpanded (true);
+    }
 
     QTreeWidgetItem* keep = nullptr;
 
@@ -834,39 +890,216 @@ void ParticleEditorDialog::showItem (QTreeWidgetItem* item) {
     m_shownSection.clear ();
     m_shownIndex = -1;
     m_shownSettings = false;
+    showTable (true);
 
-    const auto fill = [this] (const json& values, bool skipArrays) {
-	for (const auto& [key, value] : values.items ()) {
-	    if (skipArrays && value.is_array ()) {
-		continue;
-	    }
+    if (item != nullptr && item->data (0, MATERIAL_ROLE).toBool ()) {
+	QWidget* panel = m_host.material (QString::fromStdString (stringField (m_data, "material")));
 
-	    const int row = m_table->rowCount ();
-
-	    m_table->insertRow (row);
-	    auto* keyItem = new QTableWidgetItem (QString::fromStdString (key));
-
-	    keyItem->setToolTip (keyItem->text ());
-	    m_table->setItem (row, 0, keyItem);
-	    m_table->setItem (row, 1, new QTableWidgetItem (textOf (value)));
-	}
-    };
-
-    if (item != nullptr && item->data (0, Qt::UserRole + 1).toBool ()) {
+	m_materialArea->setWidget (panel != nullptr ? panel : new QLabel ("This material is not in the project"));
+	showTable (false);
+    } else if (item != nullptr && item->data (0, Qt::UserRole + 1).toBool ()) {
 	m_shownSettings = true;
-	fill (m_data, true);
+	fillRows ("general", {}, m_data);
     } else if (item != nullptr && item->parent () != nullptr) {
 	m_shownSection = item->data (0, Qt::UserRole).toString ();
 	m_shownIndex = item->data (0, Qt::UserRole + 2).toInt ();
 
-	const json& element = m_data[m_shownSection.toStdString ()][static_cast<size_t> (m_shownIndex)];
+	const std::string section = m_shownSection.toStdString ();
+	const json& element = m_data[section][static_cast<size_t> (m_shownIndex)];
 
 	if (element.is_object ()) {
-	    fill (element, false);
+	    fillRows (section, stringField (element, "name"), element);
 	}
     }
 
     m_filling = false;
+    updateShownRows ();
+}
+
+const Schema::Row* ParticleEditorDialog::schemaRow (int row) const {
+    const QTableWidgetItem* item = m_table->item (row, 0);
+    const QVariant index = item != nullptr ? item->data (ROW_INDEX) : QVariant ();
+
+    return m_rows != nullptr && index.isValid () ? &(*m_rows)[index.toUInt ()] : nullptr;
+}
+
+// the original's rows of an element first (a key the file leaves out shows its default, dimmed), then every other key
+// of the file as it is
+void ParticleEditorDialog::fillRows (const std::string& section, const std::string& name, const json& values) {
+    m_rows = &Schema::rowsOf (section, name);
+    m_defaults = Schema::defaultsOf (section, name, m_host.flatScene);
+
+    std::set<std::string> known;
+
+    const auto add = [this] (const QString& label, const QString& tip) {
+	const int row = m_table->rowCount ();
+	auto* keyItem = new QTableWidgetItem (label);
+
+	keyItem->setToolTip (tip);
+	m_table->insertRow (row);
+	m_table->setItem (row, 0, keyItem);
+
+	return row;
+    };
+
+    for (size_t index = 0; index < m_rows->size (); index++) {
+	const Schema::Row& shown = (*m_rows)[index];
+	const int row = add (PropertyEditors::panelLabel (m_strings, shown.label), QString::fromStdString (shown.key));
+	QTableWidgetItem* keyItem = m_table->item (row, 0);
+
+	keyItem->setData (ROW_INDEX, static_cast<uint> (index));
+	keyItem->setFlags (Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+
+	if (shown.kind == Schema::Kind::Group) {
+	    QFont bold = m_table->font ();
+
+	    bold.setBold (true);
+	    keyItem->setFont (bold);
+	    m_table->setSpan (row, 0, 1, 2);
+	    continue;
+	}
+
+	known.insert (shown.key);
+
+	const bool unset = !values.contains (shown.key);
+	const json value = unset ? m_defaults.value (shown.key, json ()) : values[shown.key];
+	auto* cell = new QTableWidgetItem;
+
+	keyItem->setData (ROW_UNSET, unset);
+
+	if (shown.kind == Schema::Kind::Flag || (shown.kind == Schema::Kind::Bool && (unset || value.is_boolean ()))) {
+	    const bool on = shown.kind == Schema::Kind::Flag
+		? value.is_number () && (static_cast<uint32_t> (value.get<int64_t> ()) & shown.bit) != 0
+		: value.is_boolean () && value.get<bool> ();
+
+	    cell->setFlags (Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+	    cell->setCheckState (on ? Qt::Checked : Qt::Unchecked);
+	} else {
+	    cell->setText (unset && value.is_null () ? QString () : textOf (value));
+	}
+
+	if (unset) {
+	    cell->setForeground (UNSET_TEXT);
+	}
+
+	m_table->setItem (row, 1, cell);
+    }
+
+    for (const auto& [key, value] : values.items ()) {
+	if (known.contains (key) || (m_shownSettings && value.is_array ())) {
+	    continue;
+	}
+
+	const QString text = QString::fromStdString (key);
+
+	m_table->setItem (add (text, text), 1, new QTableWidgetItem (textOf (value)));
+    }
+}
+
+void ParticleEditorDialog::markEdited (QTableWidgetItem* item) {
+    if (item == nullptr || item->column () != 1) {
+	return;
+    }
+
+    const Schema::Row* shown = schemaRow (item->row ());
+
+    if (shown == nullptr) {
+	return;
+    }
+
+    m_filling = true;
+
+    const QString dotted = item->text ().replace (',', '.');
+
+    if (valueOf (dotted).is_number () || PropertyEditors::parseVector (dotted.toStdString ())) {
+	item->setText (dotted);
+    }
+
+    // the rows of one key (the bits of the flags, the number and vector form of a remap range) share whether it is set
+    for (int row = 0; row < m_table->rowCount (); row++) {
+	const Schema::Row* other = schemaRow (row);
+
+	if (other == nullptr || other->kind == Schema::Kind::Group || other->key != shown->key) {
+	    continue;
+	}
+
+	m_table->item (row, 0)->setData (ROW_UNSET, false);
+	m_table->item (row, 1)->setForeground (QBrush ());
+
+	if (other->kind != Schema::Kind::Flag && row != item->row ()) {
+	    m_table->item (row, 1)->setText (item->text ());
+	}
+    }
+
+    m_filling = false;
+}
+
+json ParticleEditorDialog::tableValues (bool withDefaults) const {
+    json values = json::object ();
+
+    for (int row = 0; row < m_table->rowCount (); row++) {
+	const QTableWidgetItem* keyItem = m_table->item (row, 0);
+	const QTableWidgetItem* cell = m_table->item (row, 1);
+
+	if (keyItem == nullptr || cell == nullptr) {
+	    continue;
+	}
+
+	const Schema::Row* shown = schemaRow (row);
+
+	if (shown == nullptr) {
+	    if (const std::string key = keyItem->text ().trimmed ().toStdString (); !key.empty ()) {
+		values[key] = valueOf (cell->text ());
+	    }
+
+	    continue;
+	}
+
+	if (keyItem->data (ROW_UNSET).toBool () && !withDefaults) {
+	    continue;
+	}
+
+	const bool checkable = cell->data (Qt::CheckStateRole).isValid ();
+
+	if (shown->kind == Schema::Kind::Flag) {
+	    const json flags = values.value (shown->key, json (0));
+	    const auto bits = flags.is_number () ? static_cast<uint32_t> (flags.get<int64_t> ()) : 0u;
+
+	    values[shown->key] = cell->checkState () == Qt::Checked ? bits | shown->bit : bits;
+	} else if (checkable) {
+	    values[shown->key] = cell->checkState () == Qt::Checked;
+	} else if (!cell->text ().isEmpty ()) {
+	    values[shown->key] = valueOf (cell->text ());
+	}
+    }
+
+    return values;
+}
+
+void ParticleEditorDialog::resetKey (const std::string& key) {
+    commit ();
+
+    json& values = m_shownSettings ? m_data : m_data[m_shownSection.toStdString ()][static_cast<size_t> (m_shownIndex)];
+
+    values.erase (key);
+    remember ();
+
+    const QString section = m_shownSection;
+    const int index = m_shownIndex;
+
+    m_shownSettings = false;
+    m_shownIndex = -1;
+    rebuildTree (section, index);
+}
+
+void ParticleEditorDialog::updateShownRows () {
+    const json values = tableValues (true);
+
+    for (int row = 0; row < m_table->rowCount (); row++) {
+	const Schema::Row* shown = schemaRow (row);
+
+	m_table->setRowHidden (row, shown != nullptr && !Schema::shown (*shown, values));
+    }
 }
 
 void ParticleEditorDialog::commit () {
@@ -874,19 +1107,39 @@ void ParticleEditorDialog::commit () {
 	return;
     }
 
-    json values = json::object ();
+    const std::string section = m_shownSection.toStdString ();
+    json values = tableValues (false);
+    const auto keepOtherBits = [this, &values] (const json& before) {
+	std::map<std::string, uint32_t> shownBits;
 
-    for (int row = 0; row < m_table->rowCount (); row++) {
-	if (m_table->item (row, 0) == nullptr || m_table->item (row, 1) == nullptr) {
-	    continue;
+	// an empty cell is a key that was taken out, unless the file has an empty text there
+	for (const Schema::Row& row : *m_rows) {
+	    if (row.kind != Schema::Kind::Group && before.is_object () && !values.contains (row.key)
+		&& before.contains (row.key) && before[row.key] == "") {
+		values[row.key] = "";
+	    }
 	}
 
-	const std::string key = m_table->item (row, 0)->text ().trimmed ().toStdString ();
-
-	if (!key.empty ()) {
-	    values[key] = valueOf (m_table->item (row, 1)->text ());
+	for (const Schema::Row& row : *m_rows) {
+	    if (row.kind == Schema::Kind::Flag) {
+		shownBits[row.key] |= row.bit;
+	    }
 	}
-    }
+
+	// bits the window has no row for, and a flags value that is no number (bound to a user property)
+	for (const auto& [key, bits] : shownBits) {
+	    if (!before.is_object () || !before.contains (key) || !values.contains (key)) {
+		continue;
+	    }
+
+	    if (!before[key].is_number ()) {
+		values[key] = before[key];
+	    } else {
+		values[key]
+		    = (static_cast<uint32_t> (before[key].get<int64_t> ()) & ~bits) | values[key].get<uint32_t> ();
+	    }
+	}
+    };
 
     if (m_shownSettings) {
 	json kept = json::object ();
@@ -896,6 +1149,8 @@ void ParticleEditorDialog::commit () {
 		kept[key] = value;
 	    }
 	}
+
+	keepOtherBits (m_data);
 
 	for (const auto& [key, value] : values.items ()) {
 	    kept[key] = value;
@@ -907,13 +1162,22 @@ void ParticleEditorDialog::commit () {
 	return;
     }
 
-    json& list = m_data[m_shownSection.toStdString ()];
+    json& list = m_data[section];
 
     if (list.is_array () && m_shownIndex >= 0 && m_shownIndex < static_cast<int> (list.size ())) {
-	list[static_cast<size_t> (m_shownIndex)] = values;
+	json& element = list[static_cast<size_t> (m_shownIndex)];
 
-	if (QTreeWidgetItem* current = m_tree->currentItem (); current != nullptr && hasString (values, "name")) {
-	    current->setText (0, QString::fromStdString (values["name"].get<std::string> ()));
+	keepOtherBits (element);
+	element = values;
+
+	// not the current item: a click makes the next one current before this one is stored
+	for (int i = 0; hasString (values, "name") && i < m_tree->topLevelItemCount (); i++) {
+	    QTreeWidgetItem* heading = m_tree->topLevelItem (i);
+
+	    if (QTreeWidgetItem* row = heading->child (m_shownIndex);
+		row != nullptr && heading->data (0, Qt::UserRole).toString () == m_shownSection) {
+		row->setText (0, titleOf (section, values, static_cast<size_t> (m_shownIndex)));
+	    }
 	}
 
 	remember ();
@@ -965,6 +1229,8 @@ void ParticleEditorDialog::undo () {
 }
 
 void ParticleEditorDialog::redo () {
+    commit ();
+
     if (canRedo ()) {
 	m_historyAt++;
 	restoreHistory ();
@@ -991,6 +1257,35 @@ int ParticleEditorDialog::nextElementId () const {
     return highest + 1;
 }
 
+// an element names a control point by its number, one without it does nothing
+bool ParticleEditorDialog::giveId (const std::string& section, json& element) {
+    if (section != "controlpoint") {
+	element["id"] = nextElementId ();
+
+	return true;
+    }
+
+    std::set<int> taken;
+
+    for (const json& point : listField (m_data, "controlpoint")) {
+	taken.insert (intField (point, "id", -1));
+    }
+
+    for (int id = 0; id < CONTROL_POINTS; id++) {
+	if (!taken.contains (id)) {
+	    element["id"] = id;
+
+	    return true;
+	}
+    }
+
+    QMessageBox::information (
+	this, "Control Points", QString ("A particle system has at most %1 control points.").arg (CONTROL_POINTS)
+    );
+
+    return false;
+}
+
 void ParticleEditorDialog::addElement (const std::string& section, const std::string& name) {
     commit ();
 
@@ -1000,8 +1295,8 @@ void ParticleEditorDialog::addElement (const std::string& section, const std::st
 	element = { { "name", name } };
     }
 
-    if (element.is_object () && section != "controlpoint" && !element.contains ("id")) {
-	element["id"] = nextElementId ();
+    if (element.is_object () && !element.contains ("id") && !giveId (section, element)) {
+	return;
     }
 
     if (!m_data.contains (section) || !m_data[section].is_array ()) {
@@ -1220,15 +1515,14 @@ void ParticleEditorDialog::setPreview (const QString& engine, const QString& ass
 	return;
     }
 
-    m_picture->show ();
+    m_pictureColumn->show ();
     m_stats = new QLabel (m_picture);
     m_stats->setStyleSheet ("background-color: rgba(255, 255, 255, 80); color: #000; padding: 2px 4px;");
     m_stats->setTextFormat (Qt::RichText);
     m_stats->hide ();
     connect (m_renderer.get (), &PreviewRenderer::rendered, this, [this] (const QImage& image) {
-	m_picture->setPixmap (
-	    QPixmap::fromImage (image).scaled (m_picture->size (), Qt::KeepAspectRatio, Qt::SmoothTransformation)
-	);
+	m_image = image;
+	drawPicture ();
 
 	// the engine's numbers of the picture just drawn, top right like the original's overlay
 	if (const auto stats = m_renderer->engineStats (); stats.valid) {
@@ -1244,17 +1538,118 @@ void ParticleEditorDialog::setPreview (const QString& engine, const QString& ass
 	    m_stats->setText (html + "</table>");
 	    m_stats->adjustSize ();
 	    m_stats->move (std::max (0, m_picture->width () - m_stats->width () - 6), 6);
-	    m_stats->show ();
+	    m_stats->setVisible (m_viewport.stats);
 	}
     });
     schedulePreview ();
 }
+
+QImage ParticleEditorDialog::shownPicture () const { return m_picture->pixmap ().toImage (); }
 
 bool ParticleEditorDialog::hasPicture () const { return m_picture != nullptr && !m_picture->pixmap ().isNull (); }
 
 void ParticleEditorDialog::schedulePreview () {
     if (m_renderer != nullptr) {
 	m_previewTimer->start ();
+    }
+}
+
+void ParticleEditorDialog::buildViewportRow (QVBoxLayout* layout) {
+    auto* row = new QHBoxLayout;
+    auto* reset = new QPushButton ("Reset");
+
+    m_statsBox = new QCheckBox ("Show Stats");
+    m_axisBox = new QCheckBox ("Show Axis");
+    m_colourButton = new QPushButton;
+    m_colourButton->setFixedSize (46, 26);
+    m_colourButton->setToolTip ("Color");
+
+    for (QWidget* one : std::initializer_list<QWidget*> { m_statsBox, m_axisBox, m_colourButton, reset }) {
+	row->addWidget (one);
+    }
+
+    row->addStretch (1);
+    layout->addLayout (row);
+    connect (m_statsBox, &QCheckBox::toggled, this, [this] (bool on) {
+	auto viewport = m_viewport;
+
+	viewport.stats = on;
+	setViewport (viewport);
+    });
+    connect (m_axisBox, &QCheckBox::toggled, this, [this] (bool on) {
+	auto viewport = m_viewport;
+
+	viewport.axis = on;
+	setViewport (viewport);
+    });
+    connect (m_colourButton, &QPushButton::clicked, this, [this] {
+	auto viewport = m_viewport;
+
+	viewport.colour = QColorDialog::getColor (m_viewport.colour, this, "Color");
+
+	if (viewport.colour.isValid ()) {
+	    setViewport (viewport);
+	}
+    });
+    connect (reset, &QPushButton::clicked, this, [this] { setViewport ({}); });
+    setViewport ({});
+}
+
+void ParticleEditorDialog::setViewport (const Viewport& viewport) {
+    const bool repaint = viewport.colour != m_viewport.colour;
+
+    m_viewport = viewport;
+
+    const QSignalBlocker statsBlocker (m_statsBox);
+    const QSignalBlocker axisBlocker (m_axisBox);
+
+    m_statsBox->setChecked (viewport.stats);
+    m_axisBox->setChecked (viewport.axis);
+    m_colourButton->setStyleSheet ("background-color: " + viewport.colour.name () + ";");
+
+    if (m_stats != nullptr) {
+	m_stats->setVisible (viewport.stats && !m_stats->text ().isEmpty ());
+    }
+
+    drawPicture ();
+
+    if (repaint) {
+	schedulePreview ();
+    }
+}
+
+void ParticleEditorDialog::drawPicture () {
+    if (m_image.isNull ()) {
+	return;
+    }
+
+    QPixmap shown
+	= QPixmap::fromImage (m_image).scaled (m_picture->size (), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+    if (m_viewport.axis) {
+	QPainter painter (&shown);
+	const QPointF middle = QRectF (shown.rect ()).center ();
+	const double length = shown.height () / 6.0;
+
+	painter.setRenderHint (QPainter::Antialiasing);
+	painter.setPen (QPen (QColor (230, 60, 60), 2));
+	painter.drawLine (middle, middle + QPointF (length, 0.0));
+	painter.setPen (QPen (QColor (70, 200, 70), 2));
+	painter.drawLine (middle, middle - QPointF (0.0, length));
+    }
+
+    m_picture->setPixmap (shown);
+}
+
+void ParticleEditorDialog::showTable (bool on) {
+    m_table->setVisible (on);
+    m_keyButtons->setVisible (on);
+    m_materialArea->setVisible (!on);
+}
+
+void ParticleEditorDialog::showMaterial () {
+    if (QTreeWidgetItem* general = m_tree->topLevelItem (0); general != nullptr && general->childCount () > 0) {
+	m_tree->setCurrentItem (general->child (0));
     }
 }
 
@@ -1268,7 +1663,19 @@ void ParticleEditorDialog::renderPreview () {
     auto project = WallpaperEngine::Editor::ProjectBuilder::create2D ("particle", 1920, 1080);
     const std::string text = m_data.dump (1, '\t');
 
-    project.scene ().setGeneral ("clearcolor", "0 0 0");
+    const QColor& back = m_viewport.colour;
+
+    project.scene ().setGeneral (
+	"clearcolor",
+	WallpaperEngine::Editor::ObjectTemplates::vector3 (
+	    static_cast<float> (back.redF ()), static_cast<float> (back.greenF ()), static_cast<float> (back.blueF ())
+	)
+    );
+
+    if (m_host.file) {
+	addUsedFiles (project, m_data, m_host.file);
+    }
+
     project.addFile ("particles/preview.json", std::vector<uint8_t> (text.begin (), text.end ()));
     project.scene ().addObject (WallpaperEngine::Editor::ObjectTemplates::particleSystem ("preview", 960.0f, 540.0f));
     m_renderer->render (project, std::nullopt, QSize (640, 360));
@@ -1276,6 +1683,7 @@ void ParticleEditorDialog::renderPreview () {
 
 void ParticleEditorDialog::setHost (const Host& host) {
     m_host = host;
+    m_opened = host.current;
     m_header->setVisible (!host.files.isEmpty ());
     m_files->clear ();
 
@@ -1284,20 +1692,37 @@ void ParticleEditorDialog::setHost (const Host& host) {
     }
 
     m_files->setCurrentIndex (m_files->findData (host.current));
+    rebuildTree ();
+}
+
+bool ParticleEditorDialog::edited () const { return m_data != m_saved; }
+
+// a file that was only looked at, or could not be read, stays as it is
+void ParticleEditorDialog::saveCurrent () {
+    commit ();
+
+    if (!m_host.current.isEmpty () && m_host.save && edited ()) {
+	m_host.save (m_host.current, m_data);
+	m_saved = m_data;
+    }
+}
+
+// Escape and the window's own button do what Close does, like in the original
+void ParticleEditorDialog::reject () {
+    // an open cell gives its value when it loses the focus
+    m_tree->setFocus ();
+    commit ();
+    accept ();
 }
 
 void ParticleEditorDialog::switchTo (const QString& file) {
-    commit ();
-
-    if (!m_host.current.isEmpty () && m_host.save) {
-	m_host.save (m_host.current, m_data);
-    }
-
+    saveCurrent ();
     m_host.current = file;
 
     const json loaded = !file.isEmpty () && m_host.load ? m_host.load (file) : json::object ();
 
     m_data = loaded.is_object () ? loaded : json::object ();
+    m_saved = m_data;
     m_history = { m_data };
     m_historyAt = 0;
     updateHistoryButtons ();
@@ -1331,9 +1756,8 @@ void ParticleEditorDialog::duplicateElement () {
 
     json copy = m_data[section][static_cast<size_t> (index)];
 
-    if (copy.is_object () && section != "controlpoint") {
-	copy.erase ("id");
-	copy["id"] = nextElementId ();
+    if (copy.is_object () && !giveId (section, copy)) {
+	return;
     }
 
     m_data[section].insert (m_data[section].begin () + index + 1, copy);

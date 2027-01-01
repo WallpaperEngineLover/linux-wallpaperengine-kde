@@ -2,11 +2,16 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
+
 namespace WallpaperEngine::Editor {
 std::vector<std::string> attachmentNames (const std::vector<uint8_t>& mdl);
+std::vector<std::pair<int, std::string>> clipNames (const std::vector<uint8_t>& mdl);
+std::optional<glm::mat4> attachmentPlace (const std::vector<uint8_t>& mdl, const std::string& name);
 
 // the collision capsules of a puppet's bones (what Show Collision Capsules draws, what `collisionmodel` particles and
 // hit tests use): each a box with the half sizes of the bone's capsule extents in the capsule's frame, here its four

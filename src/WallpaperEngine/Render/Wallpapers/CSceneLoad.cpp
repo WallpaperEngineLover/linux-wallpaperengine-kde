@@ -33,9 +33,9 @@
 #include <string_view>
 #include <unordered_map>
 
-extern float g_Time;
-extern float g_TimeLast;
-extern float g_RealTime;
+extern double g_Time;
+extern double g_TimeLast;
+extern double g_RealTime;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
@@ -44,7 +44,7 @@ using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Render::Wallpapers;
 
 namespace {
-// general properties go through WE like object ones with the scene as owner, so they run scripts too
+// general properties are registered like object ones with the scene as owner, so they run scripts too
 class SceneSettingsScripts final : public Scripting::ScriptableObject {
 public:
     SceneSettingsScripts (CScene& owner, const Object& object, const Scene& scene) :
@@ -129,11 +129,12 @@ struct ShaderRequest {
 };
 
 // the shaders a scene will build, each combo / texture variant once; the variants carry the combos the renderer adds
-// on its own (PRELIGHTING, HDR, ALPHATOCOVERAGE, SCENE_ORTHO)
+// on its own (PRELIGHTING, HDR, NATIVEBLENDPREP, SCENE_ORTHO)
 class ShaderRequestSet {
 public:
     ShaderRequestSet (const Assets::AssetLocator& locator, const bool orthographic, const bool hdr) :
-	m_locator (locator), m_orthographic (orthographic), m_hdr (hdr) { }
+	m_locator (locator), m_orthographic (orthographic), m_hdr (hdr),
+	m_current (CScene::usesClusteredLighting (locator)) { }
 
     void addMaterial (const Material* material, const ImageEffectPassOverride* override) {
 	if (material == nullptr) {
@@ -176,9 +177,7 @@ public:
 	    request.combos.insert_or_assign ("HDR", 1);
 	}
 
-	if (pass.blending == BlendingMode_AlphaToCoverage) {
-	    request.combos.insert_or_assign ("ALPHATOCOVERAGE", 1);
-	}
+	CScene::addBlendingCombos (request.combos, pass.blending, this->m_current);
 
 	if (this->m_orthographic) {
 	    request.combos.insert_or_assign ("SCENE_ORTHO", 1);
@@ -219,6 +218,7 @@ private:
     const Assets::AssetLocator& m_locator;
     bool m_orthographic;
     bool m_hdr;
+    bool m_current;
     std::map<std::string, ShaderRequest> m_requests;
 };
 
@@ -267,12 +267,11 @@ std::vector<ShaderRequest> sceneShaderRequests (const Scene& scene, const bool o
 
 void warmShader (const ShaderRequest& request) {
     LWE_ZONE_TEXT ("shader warm", request.name);
-    static const ShaderConstantMap noConstants;
 
     try {
 	Shaders::Shader shader (
 	    *request.locator, request.name, request.combos, request.overrideCombos, request.textures,
-	    request.overrideTextures, noConstants
+	    request.overrideTextures
 	);
 
 	const auto glsl = WallpaperEngine::Render::Shaders::GLSLContext::toGlsl (
@@ -322,7 +321,7 @@ std::vector<std::string> sceneTextureNames (const Scene& scene) {
 	} else if (object->is<Light> ()) {
 	    const auto* light = object->as<Light> ();
 
-	    if (light->type == LightType::Spot && !light->cookie.empty ()) {
+	    if (light->type () == LightType::Spot && !light->cookie.empty ()) {
 		names.push_back (light->cookie);
 	    }
 	}
@@ -433,10 +432,10 @@ void CScene::setupCamera (const Scene& scene) {
     auto width = static_cast<float> (scene.camera.projection.width);
     auto height = static_cast<float> (scene.camera.projection.height);
 
-    // "auto" matches the output resolution in 3D scenes; an orthographic one takes the size of its first image layer
-    // as the canvas and moves that layer to the canvas center (run from the scene update; its other
-    // writes are origin z and the cached transform flag WE resets), the window then shows the canvas like
-    // any fixed size one (1151182276: a 500x288 gif that fills the screen in WE)
+    // "auto" matches the output resolution in 3D scenes; an orthographic one takes the size of its first image layer as
+    // the canvas and moves that layer to the canvas center (run from the scene update; WE also writes origin z and
+    // resets a cached transform flag), the window then shows the canvas like any fixed size one (1151182276: a 500x288
+    // gif that fills the screen in WE)
     std::shared_ptr<const TextureProvider> canvasTexture;
 
     if (scene.camera.projection.isAuto) {
@@ -482,24 +481,189 @@ void CScene::setupHdrAndLighting (const Scene& scene) {
     this->setScRGBInput (this->m_hdr);
     this->m_volumetrics = std::make_unique<Volumetrics> (*this);
 
-    // lightconfig as the scene constructor packs it: with WE's shadow setting off spotshadowcookie
-    // folds into spotcookie and the other shadow counts are dropped. Passes read these when they're built
-    const auto& lightConfig = this->getScene ().lightConfig;
     this->m_shadowQuality = this->getContext ().getApp ().getContext ().settings.general.shadowQuality;
-    this->m_lightingV1.points = lightConfig.point;
-    this->m_lightingV1.spots = lightConfig.spot;
-    this->m_lightingV1.tubes = lightConfig.tube;
-    this->m_lightingV1.directionals = lightConfig.directional;
+    const bool shadows = this->m_shadowQuality > 0;
+    const bool clustered = usesClusteredLighting (*scene.project.assetLocator);
 
-    if (this->m_shadowQuality > 0) {
-	this->m_lightingV1.spotCookies = lightConfig.spotCookie;
-	this->m_lightingV1.spotShadowCookies = lightConfig.spotShadowCookie;
-	this->m_lightingV1.spotShadows = lightConfig.spotShadow;
-	this->m_lightingV1.directionalShadows = lightConfig.directionalShadow;
-	this->m_lightingV1.pointShadows = lightConfig.pointShadow;
-    } else {
-	this->m_lightingV1.spotCookies = lightConfig.spotCookie | lightConfig.spotShadowCookie;
+    static_cast<Shaders::LightCounts&> (this->m_lightingV1)
+	= clustered ? lightingV1Counts (scene, shadows) : lightConfigCounts (scene, shadows);
+
+    // WE 2.9's common_pbr_2.h takes its own light loop, older headers keep 2.8.42's (fixed slots per light class)
+    if (clustered) {
+	auto& lighting = this->m_lightingV1;
+
+	lighting.clustered = true;
+
+	int lights = 0;
+	const bool more = scriptsMakeLights (scene);
+
+	for (const auto& object : scene.objects) {
+	    if (object->is<Light> ()) {
+		const auto type = object->as<Light> ()->type ();
+		lights += type == LightType::Point || type == LightType::Spot || type == LightType::Tube ? 1 : 0;
+	    }
+	}
+
+	GLint components = 0;
+	glGetIntegerv (GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &components);
+	lighting.clusterCapacity = Shaders::clusterLightCapacity (more ? Shaders::kClusterLights : lights, components);
+
+	// the version 3 shaders have an array per kind, a new light can be any of them
+	if (more) {
+	    lighting.points = lighting.spots = lighting.tubes = Shaders::kLightsPerKind;
+	}
+
+	lighting.pointShadows = 0;
+	lighting.spotShadowCookies = 0;
+	lighting.spotCookies = 0;
+	lighting.spotShadows = 0;
+	// WE 2.9 has the cascades of one directional light, whatever lightconfig asks for
+	lighting.directionalShadows = std::min ({ lighting.directionalShadows, lighting.directionals, 1 });
+	this->m_pcss = this->getContext ().getApp ().getContext ().settings.general.pcss && this->m_shadowQuality >= 3;
     }
+}
+
+bool CScene::scriptsMakeLights (const SceneData& scene) {
+    const bool anyLight
+	= std::ranges::any_of (scene.objects, [] (const auto& object) { return object->template is<Light> (); });
+
+    return std::ranges::any_of (scene.objects, [anyLight] (const auto& object) {
+	const std::string& config = object->initialConfig;
+
+	if (anyLight && config.find ("duplicateLayer") != std::string::npos) {
+	    return true;
+	}
+
+	// a script names the kind it makes or sets, a light's own key does too
+	return std::ranges::any_of (
+	    std::array<std::string_view, 3> { "lpoint", "lspot", "ltube" }, [&config] (const auto kind) {
+		constexpr std::string_view own = "\"light\":\"";
+
+		for (size_t at = config.find (kind); at != std::string::npos; at = config.find (kind, at + 1)) {
+		    if (at < own.size () || config.compare (at - own.size (), own.size (), own) != 0) {
+			return true;
+		    }
+		}
+
+		return false;
+	    }
+	);
+    });
+}
+
+void CScene::addBlendingCombos (ComboMap& combos, const BlendingMode blending, const bool current) {
+    if (const int prep = nativeBlendPrep (blending); current && prep != 0) {
+	combos.insert_or_assign ("NATIVEBLENDPREP", prep);
+    } else if (!current && blending == BlendingMode_AlphaToCoverage) {
+	combos.insert_or_assign ("ALPHATOCOVERAGE", 1);
+    } else if (!current && blending == BlendingMode_Additive) {
+	combos.insert_or_assign ("ADDITIVE", 1);
+    }
+}
+
+bool CScene::usesClusteredLighting (const Assets::AssetLocator& assets) {
+    try {
+	return assets.includeShader ("common_pbr_2.h").find ("CalculateLastShadowCascadeFade") != std::string::npos;
+    } catch (const std::exception&) {
+	return false;
+    }
+}
+
+// WE 2.9 reads only the directional counts from lightconfig (2.9 editors no longer write the others) and lights
+// every point, spot and tube light of the scene; three of the point and spot lights cast shadows, given out in
+// light order (points before spots, shadow and cookie spots before shadow only ones). A shadowed cookie spot left
+// without a shadow keeps its cookie, cookies need no shadow setting
+Shaders::LightCounts CScene::lightingV1Counts (const Scene& scene, const bool shadows) {
+    const auto& lightConfig = scene.lightConfig;
+    int points = 0;
+    int spots = 0;
+    int tubes = 0;
+    int shadowedPoints = 0;
+    int shadowCookieSpots = 0;
+    int shadowSpots = 0;
+    int cookieSpots = 0;
+    Shaders::LightCounts lighting;
+
+    for (const auto& object : scene.objects) {
+	if (!object->is<Light> ()) {
+	    continue;
+	}
+
+	const auto* light = object->as<Light> ();
+	const bool shadowed = shadows && light->castShadow->value->getBool ();
+	const bool cookie = light->useCookie->value->getBool ();
+
+	switch (light->type ()) {
+	    case LightType::Point:
+		points++;
+		shadowedPoints += shadowed ? 1 : 0;
+		break;
+	    case LightType::Spot:
+		spots++;
+		shadowCookieSpots += shadowed && cookie ? 1 : 0;
+		shadowSpots += shadowed && !cookie ? 1 : 0;
+		cookieSpots += !shadowed && cookie ? 1 : 0;
+		break;
+	    case LightType::Tube:
+		tubes++;
+		break;
+	    default:
+		break;
+	}
+    }
+
+    int shadowBudget = shadows ? 3 : 0;
+    const auto takeShadows = [&shadowBudget] (const int wanted) {
+	const int taken = std::min (wanted, shadowBudget);
+	shadowBudget -= taken;
+	return taken;
+    };
+
+    lighting.points = std::min (points, Shaders::kLightsPerKind);
+    lighting.spots = std::min (spots, Shaders::kLightsPerKind);
+    lighting.tubes = std::min (tubes, Shaders::kLightsPerKind);
+    lighting.directionals = lightConfig.directional;
+    lighting.pointShadows = takeShadows (shadowedPoints);
+    lighting.spotShadowCookies = takeShadows (shadowCookieSpots);
+    lighting.spotShadows = takeShadows (shadowSpots);
+    lighting.directionalShadows = shadows ? lightConfig.directionalShadow : 0;
+
+    // the cookies left over share the spots and the projections with the shadows
+    lighting.spotCookies = std::max (
+	0,
+	std::min (
+	    { cookieSpots + shadowCookieSpots - lighting.spotShadowCookies,
+	      lighting.spots - lighting.spotShadowCookies - lighting.spotShadows,
+	      Shaders::kFeatureProjections - lighting.features () }
+	)
+    );
+    return lighting;
+}
+
+// WE 2.8.42 has a slot for every light its editor counted into lightconfig, also for those a script makes or changes
+// later; with its shadow setting off spotshadowcookie folds into spotcookie. 2.9 editors leave these counts out
+Shaders::LightCounts CScene::lightConfigCounts (const Scene& scene, const bool shadows) {
+    const auto& lightConfig = scene.lightConfig;
+
+    if (lightConfig.point + lightConfig.spot + lightConfig.tube == 0) {
+	return lightingV1Counts (scene, shadows);
+    }
+
+    Shaders::LightCounts lighting;
+    lighting.points = lightConfig.point;
+    lighting.spots = lightConfig.spot;
+    lighting.tubes = lightConfig.tube;
+    lighting.directionals = lightConfig.directional;
+    lighting.spotCookies = shadows ? lightConfig.spotCookie : lightConfig.spotCookie | lightConfig.spotShadowCookie;
+
+    if (shadows) {
+	lighting.spotShadowCookies = lightConfig.spotShadowCookie;
+	lighting.spotShadows = lightConfig.spotShadow;
+	lighting.directionalShadows = lightConfig.directionalShadow;
+	lighting.pointShadows = lightConfig.pointShadow;
+    }
+
+    return lighting;
 }
 
 void CScene::setupSceneTargets (const Scene& scene) {
@@ -524,6 +688,7 @@ void CScene::setupSceneTargets (const Scene& scene) {
 	= this->create ("_rt_shadowAtlas", TextureFormat_D32f, TextureFlags_ClampUVsBorder, 1.0, { 2, 2 }, { 2, 2 });
     this->alias ("_alias_lightCookie", "_rt_shadowAtlas");
     this->m_shadowMapping = std::make_unique<ShadowMapping> (*this, this->_rt_shadowAtlas);
+    this->m_ssao = std::make_unique<Ssao> (*this);
 
     const glm::vec3 clearColor = scene.colors.clear->value->getVec3 ();
 
@@ -684,14 +849,16 @@ void CScene::createBloomBuffers (uint32_t sceneWidth, uint32_t sceneHeight) {
 
 CScene::CScene (
     const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
-    const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, const bool muted
+    const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, const SoundStart& sounds
 ) :
-    CWallpaper (wallpaper, context, audioContext, scalingMode, clampMode),
-    m_soundVolumeOverride (muted ? std::optional<int> (0) : std::nullopt) {
+    CWallpaper (wallpaper, context, audioContext, scalingMode, clampMode), m_soundVolumeOverride (sounds.volume),
+    m_soundsHushed (sounds.held) {
     LWE_ZONE ("scene construct");
     // the caller checks this, std::bad_cast otherwise
     auto scene = wallpaper.as<Scene> ();
     this->m_startTime = g_Time;
+    this->m_deltaTime = static_cast<float> (g_Time - g_TimeLast);
+    this->m_ids = scene->ids;
 
     this->m_scriptEngine = std::make_unique<Scripting::ScriptEngine> (*this, context.getMediaSource ());
     this->m_camera = std::make_unique<Camera> (*this, scene->camera);
@@ -759,6 +926,12 @@ void CScene::destroyObjects () {
     }
 
     this->m_releasableLayers.clear ();
+
+    for (const auto& cookie : this->m_cookies | std::views::values) {
+	cookie.texture->decrementUsageCount ();
+    }
+
+    this->m_cookies.clear ();
     this->m_objectsByRenderOrder.clear ();
     this->m_objects.clear ();
 }
@@ -778,20 +951,14 @@ Render::CObject* CScene::createObject (const Object& object) {
 	return nullptr;
     }
 
-    bool dependenciesReady = false;
-
     try {
-	dependenciesReady = this->createObjectDependencies (object);
+	this->createObjectDependencies (object);
     } catch (...) {
 	this->m_objectsInCreation.erase (object.id);
 	throw;
     }
 
     this->m_objectsInCreation.erase (object.id);
-
-    if (!dependenciesReady) {
-	return nullptr;
-    }
 
     {
 	LWE_ZONE_TEXT ("create object", object.name);
@@ -805,39 +972,34 @@ Render::CObject* CScene::createObject (const Object& object) {
     return renderObject;
 }
 
-bool CScene::createObjectDependencies (const Object& object) {
-    for (const auto& cur : object.dependencies) {
-	if (cur == object.id) {
-	    continue;
-	}
+void CScene::createObjectDependencies (const Object& object) {
+    // a file object missing later on was destroyed by a script and stays gone
+    const auto createFromFile = [this] (const int id) {
+	const auto& objects = this->getScene ().objects;
+	const auto found = std::ranges::find_if (objects, [id] (const auto& o) { return o->id == id; });
 
-	const auto dep
-	    = std::ranges::find_if (this->getScene ().objects, [&cur] (const auto& o) { return o->id == cur; });
-
-	if (dep != this->getScene ().objects.end ()) {
-	    this->createObject (**dep);
-	}
-    }
-
-    if (object.parent.has_value ()) {
-	int parentId = object.parent.value ();
-
-	const auto dep = std::ranges::find_if (this->getScene ().objects, [&parentId] (const auto& o) {
-	    return o->id == parentId;
-	});
-
-	if (dep == this->getScene ().objects.end ()) {
-	    // one object without its parent has nowhere to go, the rest of the scene still loads
-	    sLog.error (
-		"Cannot find parent ", parentId, " for object ", object.id, " (", object.name, "), skipping it"
-	    );
+	if (!this->m_loading || found == objects.end ()) {
 	    return false;
 	}
 
-	this->createObject (**dep);
+	this->createObject (**found);
+	return true;
+    };
+
+    for (const auto& cur : object.dependencies) {
+	if (cur != object.id) {
+	    createFromFile (cur);
+	}
     }
 
-    return true;
+    // WE makes an object whose parent is not there without one
+    if (object.parent.has_value () && !this->m_objects.contains (*object.parent) && !createFromFile (*object.parent)) {
+	sLog.error (
+	    "Cannot find parent ", *object.parent, " for object ", object.id, " (", object.name, "), it has none then"
+	);
+	object.parent.reset ();
+	object.attachment.reset ();
+    }
 }
 
 Render::CObject* CScene::dispatchObjectType (const Object& object) {
@@ -851,6 +1013,7 @@ Render::CObject* CScene::dispatchObjectType (const Object& object) {
 	// the half built object is gone, the scripts its constructor queued still point at it
 	sLog.error ("Failed to create object ", object.id, " (", object.name, "): ", e.what ());
 	this->getScriptEngine ().dropModulesSince (scriptMark);
+	this->getScriptEngine ().getAnimations ().removeObject (object.id);
 
 	return nullptr;
     }
@@ -867,7 +1030,8 @@ Render::CObject* CScene::dispatchObjectType (const Object& object) {
 	if (auto* scriptable = dynamic_cast<Scripting::ScriptableObject*> (renderObject); scriptable != nullptr) {
 	    this->getScriptEngine ().dropObjectScripts (*scriptable);
 	}
-	std::erase (this->m_sceneCameras, renderObject);
+	this->getScriptEngine ().getAnimations ().removeObject (object.id);
+	this->forgetObject (*renderObject);
 	delete renderObject;
 	renderObject = nullptr;
     }

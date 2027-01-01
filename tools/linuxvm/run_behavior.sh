@@ -12,7 +12,9 @@ out=${OUT_DIR:-/tmp/lwe-test}
 "$HERE/linuxvm.sh" ssh "$vm" ". ~/sessenv; BEHAVIOR=1 WALLPAPERS='${WALLPAPERS-}' SETTLE=${SETTLE:-25} LWE_ARGS='--screen-root $screen' SHOT_CMD=host FULLSCREEN_CMD='$fullscreen' MAXIMIZE_CMD='$maximize' ~/lwe/guest_test.sh" </dev/null
 wait
 local=$(mktemp -d)
-scp -q -r -i "$HOME/.local/share/linuxvm/id_ed25519" -P "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" -o StrictHostKeyChecking=no \
+scp -q -r -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" -P "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "lab@127.0.0.1:$out/*.png" "$local/" 2>/dev/null
 python3 -I "$HERE/check_frame.py" --differ "$local/hot-before.png" "$local/hot-after.png"
+status=$?
 echo "pictures in $local"
+exit $status

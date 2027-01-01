@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'regression'))
 import regress  # noqa: E402
 
-REFS = os.environ.get('REFS', os.path.expanduser('~/.local/share/we_live/refs'))
+REFS = os.environ.get('REFS', os.environ.get('WE_LIVE_DIR', os.path.expanduser('~/.local/share/we_live')) + '/refs')
 WORKSHOP = Path(os.environ.get('LWE_WORKSHOP_DIR', '/workspace/SteamLibrary/steamapps/workshop/content/431960'))
 ASSETS = Path(os.environ.get('LWE_ASSETS_DIR', '/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets'))
 FPS = 15
@@ -134,7 +134,7 @@ def main():
     parser.add_argument('--first', type = int, default = 30, help = 'first frame of the coarse scan (1/15 s each)')
     parser.add_argument('--last', type = int, default = 120)
     parser.add_argument('--coarse', type = int, default = 3)
-    parser.add_argument('--jobs', type = int, default = 8)
+    parser.add_argument('--jobs', type = int, default = 3)
     parser.add_argument('--keep', action = 'store_true', help = 'save the best aligned pair as <out>/<id>.png')
     args = parser.parse_args()
     args.out.mkdir(parents = True, exist_ok = True)

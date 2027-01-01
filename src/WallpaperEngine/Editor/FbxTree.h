@@ -9,7 +9,8 @@ namespace WallpaperEngine::Editor::Fbx {
 // The record tree of an FBX file, binary or ASCII (what Assimp's tokeniser and parser make): a Node has a name,
 // properties (numbers, text and number arrays) and children
 struct Property {
-    // 'N' a number (`number` holds it, `integer` the exact value of an integer), 'S' text, 'A' an array of numbers
+    // 'N' a number (`number` holds it, `integer` the exact value of an integer), 'S' text, 'R' raw bytes (binary
+    // files; in `text`), 'A' an array of numbers
     char kind = 'N';
     double number = 0.0;
     int64_t integer = 0;
@@ -35,6 +36,11 @@ struct Node {
 
 std::vector<Node> parseTree (const std::string& data);
 
+// Assimp 5.3.0's fast_atoreal_move<float>: the integer part, then up to 15 digits of the fraction as a double times a
+// table power of ten, both added in float, an exponent by powf; not the correctly rounded value strtod gives, so a text
+// file has its numbers as the importer reads them
+float fastAtof (const char* c);
+
 struct Link {
     int64_t source = 0;
     int64_t destination = 0;
@@ -49,6 +55,14 @@ struct ObjectIndex {
     const Node* settings = nullptr;
     std::map<int64_t, const Node*> byId;
     std::vector<Link> links;
+    std::map<int64_t, std::vector<Link>> linksInto;
+
+    [[nodiscard]] const std::vector<Link>& linksTo (int64_t destination) const {
+	static const std::vector<Link> none;
+	const auto found = linksInto.find (destination);
+
+	return found != linksInto.end () ? found->second : none;
+    }
 };
 
 ObjectIndex indexObjects (const std::vector<Node>& roots);

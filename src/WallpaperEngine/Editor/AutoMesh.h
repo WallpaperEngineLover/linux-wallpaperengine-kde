@@ -17,10 +17,10 @@ using AutoMeshTriangle = std::array<float, 6>;
 
 /**
  * The automatic puppet mesh of resourcecompiler64.exe 2.8.42: triangles that cover the pixels of an
- * alpha plane whose alpha is above 8. `alpha` is width * height bytes, top row first. The compiler works on the
- * vertically flipped plane, so the coordinates come out in that frame (y counted from the bottom row of the picture);
- * the points and their order are what the real compiler writes (checked against it with OpenCV 4.4.0 on a set of
- * shapes).
+ * alpha plane (as sheetAlpha makes it) whose blurred alpha is above 8. `alpha` is width * height bytes, top row first.
+ * The compiler works on the vertically flipped plane, so the coordinates come out in that frame (y counted from the
+ * bottom row of the picture); the points and their order are what the real compiler writes (checked against it with
+ * OpenCV 4.4.0 on a set of shapes).
  *
  * Parts of this are ported from OpenCV 4.4.0 (Apache License 2.0, Copyright (C) 2000-2020 Intel Corporation, Willow
  * Garage, Itseez, and others): the 8 bit Gaussian blur, findContours with the Teh-Chin chain approximation,
@@ -47,12 +47,16 @@ namespace AutoMeshParts {
     // 8 bit Gaussian of size n (odd, 3..401), sigma 0, zero outside: the fixed point arithmetic of cv::GaussianBlur
     std::vector<uint8_t> gaussianBlur (const std::vector<uint8_t>& source, int width, int height, int n);
 
-    // cv::findContours (CHAIN_APPROX_TC89_L1) of a mask (non zero = set), `holes` selects RETR_CCOMP, else
-    // RETR_EXTERNAL
-    std::vector<Contour> findContours (const std::vector<uint8_t>& mask, int width, int height, bool holes);
+    enum class ChainApproximation { Tc89L1, Simple };
 
-    // cv::approxPolyDP (closed contour, int points)
-    std::vector<Point> approxPolyDP (const std::vector<Point>& curve, double epsilon);
+    // cv::findContours of a mask (non zero = set), `holes` selects RETR_CCOMP, else RETR_EXTERNAL
+    std::vector<Contour> findContours (
+	const std::vector<uint8_t>& mask, int width, int height, bool holes,
+	ChainApproximation approximation = ChainApproximation::Tc89L1
+    );
+
+    // cv::approxPolyDP (int points)
+    std::vector<Point> approxPolyDP (const std::vector<Point>& curve, double epsilon, bool closed = true);
 
     // cv::pointPolygonTest (float contour, no distance): 1 inside, 0 on the edge, -1 outside
     double pointPolygonTest (const std::vector<PointF>& contour, PointF pt);

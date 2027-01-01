@@ -18,6 +18,7 @@ argument) and the headless render's requirements.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,10 @@ def main():
         failed |= not ok
         print('%-40s got %s expected (0.8, 0.8, 0.8) %s' % (name, np.round(colour, 3), 'ok' if ok else 'MISMATCH'))
 
+    if failed:
+        print('kept', work)
+    else:
+        shutil.rmtree(work, ignore_errors=True)
     print('scene settings and sorting: %s' % ('FAIL' if failed else 'PASS'))
     sys.exit(1 if failed else 0)
 

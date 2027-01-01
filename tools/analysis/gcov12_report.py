@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Line counts of a coverage build made with GCC 12 (the portable one that ran in the VMs) as a gcovr style JSON report.
 gcovr drops some of those files and the host's gcov cannot read the data, so the Debian 12 rootfs's own gcov runs over every
-.gcda of the folder (tools/analysis/gcov_deb12.sh, text output with preserved paths) and the .gcov files are read here.
+.gcda of the folder (through tools/distro_rootfs.sh, text output with preserved paths) and the .gcov files are read here.
 
 Usage: gcov12_report.py <folder with the .gcno and .gcda files> <out.json> [source prefix, default src/WallpaperEngine/]"""
 import glob, json, os, subprocess, sys, tempfile

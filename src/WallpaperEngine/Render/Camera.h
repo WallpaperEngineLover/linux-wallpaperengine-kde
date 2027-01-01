@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -33,6 +35,8 @@ public:
     [[nodiscard]] const glm::mat4& getFullscreenProjection () const;
     [[nodiscard]] Wallpapers::CScene& getScene () const;
     [[nodiscard]] bool isOrthogonal () const;
+    /** where it looks, straight into the scene for an orthographic one */
+    [[nodiscard]] glm::vec3 getForward () const;
     [[nodiscard]] bool isPerspective () const;
     [[nodiscard]] const glm::mat4& getPerspective () const;
     [[nodiscard]] const glm::mat4& getView () const;
@@ -55,9 +59,26 @@ public:
     // "perspective" layers
     void setVisibleRegion (const glm::vec4& margins, float outputAspect);
     void updatePerspectiveLayers ();
+    struct LayerCamera {
+	glm::mat4 view;
+	glm::mat4 projection;
+	float distance;
+    };
+    [[nodiscard]] LayerCamera layerCamera () const;
     /** View projection of "perspective" layers, same space as getProjection () * getLookAt () in 2D scenes, WE's world
      *  in 3D ones */
     [[nodiscard]] const glm::mat4& getPerspectiveLayerViewProjection () const;
+
+    struct PerspectiveCanvas {
+	glm::vec3 eye;
+	glm::vec3 bottomLeft;
+	glm::vec3 bottomRight;
+	glm::vec3 topLeft;
+	float distance;
+    };
+    /** WE 2.9 thisScene.getPerspectiveCanvas (): 2D scenes only, the corners of the scene's own size
+     * (engine.canvasSize) also when --expand-canvas shows more */
+    [[nodiscard]] std::optional<PerspectiveCanvas> perspectiveCanvas () const;
 
 private:
     float m_width;

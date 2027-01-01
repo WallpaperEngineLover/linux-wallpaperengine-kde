@@ -1,5 +1,5 @@
 # we_window.ps1 - run in the VM through winvm.sh run: hides WE's UI pop-up and prints the wallpaper window's client
-# rectangle in screen pixels ("x y w h"), what decode.py style frame readers need
+# rectangle in screen pixels ("x y w h"), what grab_frames.py needs
 Add-Type @'
 using System;
 using System.Text;

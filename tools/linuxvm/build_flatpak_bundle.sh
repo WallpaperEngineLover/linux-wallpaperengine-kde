@@ -7,7 +7,7 @@
 HERE=$(cd "$(dirname "$0")" && pwd)
 deb=$1 engine=$2 out=$3 VM=${4:-fedora-gnome}
 WEM_DIR=${WEM_DIR:-/workspace/we_manager}
-[ -f "$deb" ] && [ -f "$engine" ] && [ -n "$out" ] || { sed -n '2,7p' "$0"; exit 2; }
+[ -f "$deb" ] && [ -f "$engine" ] && [ -n "$out" ] || { sed -n '2,6p' "$0"; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$WEM_DIR"/packaging/flatpak/{io.github.WallpaperEngineLover.we_manager.yml,we-manager.sh,io.github.WallpaperEngineLover.we_manager.metainfo.xml} "$work/"

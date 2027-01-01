@@ -11,9 +11,11 @@ ASSETS=${2:-/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets}
 CONTENT=${3:-/workspace/SteamLibrary/steamapps/workshop/content/431960}
 SINK="$HERE/wecompare/wine/audio_sink.sh"
 work=$(mktemp -d /tmp/lwe-coverage-audio.XXXXXX)
+# a server of this run: stopping the shared one would cut off whoever else plays into it
+export WE_LIVE_DIR=$work
 trap '"$SINK" stop > /dev/null 2>&1; rm -rf "$work"' EXIT
 
-"$SINK" start || { echo "SKIP: no private PulseAudio"; exit 0; }
+AUDIO_SINK_MODULES=1 "$SINK" start || { echo "SKIP: no private PulseAudio"; exit 0; }
 eval "$("$SINK" env)"
 export HEADLESS_RENDER_PULSE_SERVER=$PULSE_SERVER
 private_pactl () { PULSE_SERVER=$HEADLESS_RENDER_PULSE_SERVER pactl "$@"; }
@@ -39,9 +41,10 @@ for id in $scenes; do
 done
 
 private_pactl load-module module-null-sink sink_name=lwe_headset rate=48000 channels=2 \
-    sink_properties=device.form_factor=headset > /dev/null && private_pactl set-default-sink lwe_headset
+    sink_properties=device.form_factor=headset > /dev/null && private_pactl set-default-sink lwe_headset \
+    && headset=1 || { headset=0; echo "FAIL the private server takes no headset sink"; }
 for id in $scenes; do
-    [ -d "$CONTENT/$id" ] && render "scene $id on a headset sink" --volume 64 --hrtf auto "$CONTENT/$id"
+    [ "$headset" = 1 ] && [ -d "$CONTENT/$id" ] && render "scene $id on a headset sink" --volume 64 --hrtf auto "$CONTENT/$id"
 done
 for id in $scenes; do
     [ -d "$CONTENT/$id" ] && render "scene $id with hrtf off" --volume 64 --hrtf off "$CONTENT/$id" && break

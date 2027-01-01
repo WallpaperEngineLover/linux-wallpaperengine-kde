@@ -17,6 +17,8 @@ public:
     struct PropertyEntry {
 	std::string key;
 	DynamicValue& value;
+	/** a key of the object in scene.json, not a value inside of an effect, a layer or an override */
+	bool sceneKey = true;
     };
 
     ScriptableObject (Wallpapers::CScene& scene, const Object& object);
@@ -32,10 +34,6 @@ public:
     virtual void applyPlayback (Playback playback) { this->m_playback = playback; }
     [[nodiscard]] Playback getPlayback () const { return this->m_playback; }
 
-    /** layer.size = Vec2 writes the object's size field (offset 752, no change callback); what a script
-     * last wrote is what it reads back */
-    void setScriptSize (const glm::vec2& size) { this->m_scriptSize = size; }
-    [[nodiscard]] const std::optional<glm::vec2>& getScriptSize () const { return this->m_scriptSize; }
     [[nodiscard]] virtual bool isPlaying () const { return this->m_playback == Playback::Playing; }
 
     /** thisObject is the IAnimationLayer */
@@ -53,6 +51,7 @@ protected:
     void registerRenderableProperties (
 	const RenderableSettings& renderable, const UserSetting& colorBlendMode, const UserSetting& brightness
     );
+    void registerPathDeformProperties (const Data::Model::PathDeformData& deform);
     /** Effect pass constants (Radius, Area, ...) only matter to the script engine when they carry a script or animation
      */
     void registerEffectConstants (const std::vector<ImageEffectUniquePtr>& effects);
@@ -63,7 +62,6 @@ protected:
 
 private:
     Playback m_playback = Playback::Playing;
-    std::optional<glm::vec2> m_scriptSize;
     std::map<std::string, PropertyEntry> m_properties;
     std::vector<DynamicValue*> m_replacedValues;
 };

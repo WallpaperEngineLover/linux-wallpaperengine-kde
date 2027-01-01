@@ -171,4 +171,8 @@ def main():
     sys.exit(1 if failed else 0)
 
 
-main()
+try:
+    main()
+except (OSError, SyntaxError, ValueError) as error:
+    print(f"FAIL {' '.join(sys.argv[1:])}: {error}")
+    sys.exit(1)

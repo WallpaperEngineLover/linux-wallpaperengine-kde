@@ -11,7 +11,7 @@ sshv() { "$HERE/linuxvm.sh" ssh "$vm" "$@" </dev/null; }
 status=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; status=1; }
-cdp() { sshv ". ~/sessenv; cd ~/wem; timeout ${CDP_TIMEOUT:-90} python3 cdp.py \"$1\" 2>&1 | cut -c1-500"; }
+. "$HERE/wem_lib.sh"
 # gone: waits up to 20 s for the engines and web helpers to end, a stop in a Flatpak goes through flatpak-spawn
 gone() { for _ in $(seq 20); do [ "$(left)" = "0 0" ] && return 0; sleep 1; done; return 1; }
 left() { sshv 'echo $(pgrep -fc "/[l]inux-wallpaperengine(\.bin)? ") $(pgrep -fc "[w]eb-helper")'; }
@@ -30,20 +30,21 @@ sshv ". ~/sessenv; (setsid nohup flatpak run $app --remote-debugging-port=9222 >
 [ "$(sshv 'pgrep -fc "[w]e-manager"')" -gt 0 ] && pass "the Flatpak starts" || { fail "the Flatpak did not start: $(sshv 'tail -3 ~/wem/fp-app.log')"; exit 1; }
 
 out=$(cdp 'window.electronAPI.lwe.prebuiltTarget()'); echo "     prebuilt target: $out" | cut -c1-200
-out=$(cdp 'window.electronAPI.lwe.status ? window.electronAPI.lwe.status() : window.electronAPI.lwe.getStatus()')
+out=$(cdp 'window.electronAPI.lwe.status()')
 echo "$out" | grep -q '"installed": true' && pass "the bundled engine is found: $(echo "$out" | grep -o '"path": "[^"]*"')" || fail "no engine inside the Flatpak: $out"
 out=$(cdp 'window.electronAPI.lwe.listScreens()')
 echo "$out" | grep -q "$screen" && pass "screens found through the host: $out" || fail "screen $screen not found: $out"
+# a stock ~/.local/share/Steam (fedora-kde) would be picked instead
+cdp "window.electronAPI.config.setWorkshopPath('$(sshv 'echo $HOME')/.steam/steam/steamapps/workshop/content/431960')" >/dev/null
 cdp 'window.electronAPI.library.scan()' > /dev/null
-home=$(sshv 'echo $HOME')/.steam/steam/steamapps/workshop/content/431960
 for id in 1120596121 1078208425; do
-    out=$(cdp "window.electronAPI.lwe.launch('$home/$id', {screen: '$screen'})"); sleep 35
+    out=$(wem_apply "$id" "$screen"); sleep 35
     engines=$(sshv 'pgrep -fc "/[l]inux-wallpaperengine(\.bin)? "')
-    if echo "$out" | grep -q '"running": true' && [ "$engines" -gt 0 ]; then pass "$id launched from the Flatpak ($engines engine processes)"; else fail "$id did not launch: $out"; fi
-    cdp 'window.electronAPI.lwe.stop()' >/dev/null
+    if echo "$out" | grep -q '"ok": true' && [ "$engines" -gt 0 ]; then pass "$id launched from the Flatpak ($engines engine processes)"; else fail "$id did not launch: $out"; fi
+    cdp 'window.electronAPI.lwe.killAll()' >/dev/null
     gone && pass "$id: stop leaves nothing behind" || fail "$id: after stop engines/helpers: $(left)"
 done
-cdp "window.electronAPI.lwe.launch('$home/1078208425', {screen: '$screen'})" >/dev/null; sleep 30
+wem_apply 1078208425 "$screen" >/dev/null; sleep 30
 cdp 'window.electronAPI.lwe.killAll()' >/dev/null
 gone && pass "kill all leaves nothing behind" || fail "after kill all engines/helpers: $(left)"
 

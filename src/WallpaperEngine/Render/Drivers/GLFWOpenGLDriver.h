@@ -22,7 +22,7 @@ public:
     ~GLFWOpenGLDriver () override;
 
     [[nodiscard]] Output::Output& getOutput () override;
-    [[nodiscard]] float getRenderTime () const override;
+    [[nodiscard]] double getRenderTime () const override;
     bool closeRequested () override;
     void resizeWindow (glm::ivec2 size) override;
     void resizeWindow (glm::ivec4 sizeandpos) override;
@@ -31,6 +31,8 @@ public:
     [[nodiscard]] glm::ivec2 getFramebufferSize () const override;
     [[nodiscard]] uint32_t getFrameCounter () const override;
     void dispatchEventQueue () override;
+    void dispatchWhilePaused () override;
+    [[nodiscard]] bool outputWaiting () const override;
     [[nodiscard]] void* getProcAddress (const char* name) const override;
     [[nodiscard]] void* getX11Display () const override;
 

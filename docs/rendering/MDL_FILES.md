@@ -146,7 +146,9 @@ The vertex format is a bitmask, and the vertex is the enabled components packed 
 
 Static 3D models are `0xf` (48 bytes), skinned ones and the "wide" puppets `0x180000f` (80 bytes), the narrow puppets
 `0x1800009` (52 bytes). One puppet (3771392318) uses `0x181000e`, no `0x1` but the 16 byte `0x10000` in its place,
-most likely a vec4 position. After the last mesh a version 13+ file names its next section (`MDLS...`), an empty string
+most likely a vec4 position. WE 2.9 adds `0x4000000` (8 bytes after the blend weights, `a_PuppetShadowData`: the
+bone of the vertex's face range and its shadow height) for puppets compiled with `"virtualshadowgeometry": true`, and
+`0x8000000` (a 4 byte vertex colour, last). After the last mesh a version 13+ file names its next section (`MDLS...`), an empty string
 when there is none.
 
 ## Vertex blend indices/weights
@@ -243,6 +245,63 @@ There is a small (a few dozen to ~900 bytes, seen to vary per clip), still-undec
 last bone track and the next clip's name string (or EOF for the last clip). It doesn't matter for playback of a
 single matched clip; a parser reading multiple clips sequentially needs to resynchronize past it (e.g. by
 scanning forward for the next plausible clip header) rather than assuming a fixed size.
+
+### MDLA v7 (WE 2.9): typed blocks per clip, appearance choices
+
+Each v7 clip ends with `DWORD blockCount` and that many `DWORD type, DWORD one, DWORD byteSize, data`. Type 1 (each at
+most once per clip) holds appearance group choices: `DWORD groupCount`, then per group `DWORD group` and a `WORD
+choice` per sample (`0xFFFF` none), type 3 the same for the appearance sets of an image puppet's parts. Type 2 holds
+the parents of a WE 2.9 OpenSpace (`.osmodel`) model whose nodes change them, all in `WORD`s: the table count, a table
+index per sample, then per table each bone's parent (`0xFFFF` none) and the bones in an order that puts parents first
+(`readParentTables`, `puppetParentAt`). Every pose each group starts at its default option with weight 1, then every
+visible, non additive animation layer with weight `w != 0` takes the choice at its current whole sample when `w >=`
+the group's weight times `1 - w` (the group then keeps `w`); a mesh named by any option is drawn only while its option
+is chosen (`PuppetRig::appearanceChoices`, `CMesh::showAppearance`, for puppets `CImage::showPuppetAppearance`).
+
+### MDLV v26 model tail
+
+After the meshes of a v26 file: `DWORD flags, DWORD groupCount`, per group `WORD default option (0xFFFF none), DWORD
+optionCount` and per option `DWORD meshCount, DWORD mesh[]`. Flag 4 adds `DWORD count` billboard records of 140 bytes
+(OpenSpace billboard submeshes, material `<name>_billboard.json`, shader billboard4 without SPRITE): `+0` mesh index,
+`+12` 1 for an axial billboard (`g_RenderVar0.y`), `+24` the bind frame (16 floats, `g_AltModelMatrix`), `+88` the
+rotation offset quaternion, `+104` the up axis (`g_RenderVar1.xyz`), `+120` the lighting factor (`g_RenderVar0.x`),
+`+136` a radius. Flag 8 adds an image puppet's appearances: `DWORD setCount`, per set `QWORD id, CHAR name[], DWORD
+kind (0 uv, 1 mesh), WORD default option, WORD reference option, DWORD optionCount` and per option `QWORD id, CHAR
+name[], FLOAT[5]` (the editor's alignment); then `DWORD partCount` and per part of the first mesh the `set << 16 |
+option` it belongs to (`0xFFFFFFFF` always drawn), and `DWORD count, DWORD vertex[]` with the source vertices of the
+copies at the end of the vertex buffer.
+
+### MDLA v7 (WE 2.9): state machines and blend animations after the clips
+
+After the last clip, version 7 stores what the model editor's state machine and blend animation pages compiled
+(`readAnimationGraph`, `PuppetStateMachine.h`). All counts are checked against the bytes left; ids are u64,
+strings null-terminated, indices point into the lists of the same section, -1 is none.
+
+```
+DWORD machineCount
+  QWORD id; CHAR name[]; INT defaultTarget; DWORD targetCount; DWORD stateCount; WORD transitionCount
+  targets[targetCount]:  QWORD id; CHAR name[]; INT entryState
+  states[stateCount]:    QWORD id; CHAR name[]; INT source (clip, or blend animation with flags & 2); FLOAT playbackrate;
+                         DWORD minRepetitions, maxRepetitions, flags (1 resume interrupted playback, 2 blend source);
+                         WORD firstTransition, transitionCount, firstEvent; BYTE entryEvents, exitEvents
+  transitions[]:         QWORD id; INT target (-1: automatic); DWORD destination; FLOAT blendduration, weight;
+                         DWORD flags; FLOAT destinationoffset, exitoffset; CHAR exitmarker[]
+                         (one copy per source state, grouped per state, sorted by target with -1 last)
+  CHAR events[]          per state its entry then its exit events, JSON {"lifecycle", "name", "state", "statemachine"}
+DWORD parameterCount
+  QWORD id; CHAR name[]; FLOAT default, minimum, maximum
+DWORD blendCount
+  QWORD id; CHAR name[]; INT type (0 1D, 1 2D); INT parameterX, parameterY; DWORD sampleCount, referenceSample,
+  triangleCount, outlineCount; then samples (DWORD clip, FLOAT x or threshold, FLOAT y), triangles (3 DWORD sample
+  indices) and outline edges (2 DWORD), the compiler's triangulation of the 2D samples
+```
+
+Transition flags: `& 0x1F` exit timing (0 immediately, 1 after the current cycle, 2 after all repetitions, 4 at the next
+marker both clips share, 8 at the next marker named `exitmarker`, 16 at `exitoffset`), `& 0xE0` easing (0 linear,
+32 quadratic in, 64 quadratic out, 128 smoothstep), `& 0xF00` where the destination starts (0 beginning, 0x100
+`destinationoffset` seconds, 0x200 that fraction of the clip, 0x400 the source's phase, 0x800 matched markers), 0x1000
+ends the request. A scene's animation layer plays one with `"statemachine": <id>` (`"target"`, `"parameters"`) or
+`"blendanimation": <id>`.
 
 ## MDAT (attachment points)
 

@@ -1,14 +1,21 @@
 #pragma once
 
+#include <limits>
+
 #include "WallpaperEngine/Data/JSON.h"
 #include "WallpaperEngine/Render/Camera.h"
+#include "WallpaperEngine/Render/DepthResolve.h"
 #include "WallpaperEngine/Render/ModelData.h"
+#include "WallpaperEngine/Render/PathCurve.h"
 
 #include "WallpaperEngine/Render/CWallpaper.h"
+#include "WallpaperEngine/Render/EditorDrawPass.h"
 #include "WallpaperEngine/Render/FrameClock.h"
 #include "WallpaperEngine/Render/FrameMaterial.h"
 #include "WallpaperEngine/Render/LedFrameGrabber.h"
+#include "WallpaperEngine/Render/Shaders/ClusteredLighting.h"
 #include "WallpaperEngine/Render/ShadowMapping.h"
+#include "WallpaperEngine/Render/Ssao.h"
 #include "WallpaperEngine/Render/Volumetrics.h"
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
 
@@ -39,13 +46,15 @@ using namespace WallpaperEngine::Data::Model;
 
 class CScene final : public CWallpaper {
 public:
-    // muted: its sounds start silent (a wallpaper built hidden by prepare=)
+    int nextPathEntryId () { return this->m_nextPathEntryId++; }
     CScene (
 	const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
-	const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, bool muted = false
+	const WallpaperState::TextureUVsScaling& scalingMode, const uint32_t& clampMode, const SoundStart& sounds
     );
-    // what a sound made now plays at: 0 while built hidden, then the screen's audio policy
+    // what a sound made now plays at: the screen's audio policy
     [[nodiscard]] std::optional<int> soundVolumeOverride () const { return this->m_soundVolumeOverride; }
+    /** a sound made now waits like the others: the scene is hidden, silenced for a switch or paused */
+    [[nodiscard]] bool soundsHeld () const { return this->m_soundsHushed || this->m_soundsPaused; }
 
     ~CScene () override;
 
@@ -65,6 +74,12 @@ public:
     std::shared_ptr<const CFBO> requireAlphaMaskFrameBuffer (bool intermediate);
     /** An object whose program samples _rt_Reflection, it stays out of the reflection pass (object flag 8) */
     void addReflectionReceiver (int id);
+    /** WE's _rt_FullDepthBuffer: a copy of the scene depth, made once a frame for the objects that sample it (soft
+     *  blending) */
+    [[nodiscard]] std::shared_ptr<const CFBO> requireFullDepthBuffer ();
+    void addDepthReader (int id) { this->m_depthReaders.insert (id); }
+    /** g_DepthLinearizeParams: a depth sample to the distance along the view (common_depth.h) */
+    [[nodiscard]] const glm::vec4& getDepthLinearizeParams () const { return this->m_depthLinearizeParams; }
     [[nodiscard]] bool isRenderingReflection () const { return this->m_renderingReflection; }
     void followOutputSize (const std::shared_ptr<CFBO>& fbo, float divisor);
     void followOutputSize (const std::shared_ptr<CFBO>& fbo, const FBO& base);
@@ -74,11 +89,15 @@ public:
     [[nodiscard]] int getCanvasWidth () const override;
     [[nodiscard]] int getCanvasHeight () const override;
 
-    [[nodiscard]] static float getTime ();
-    [[nodiscard]] static float getDeltaTime ();
-    [[nodiscard]] static float getFps ();
+    /** The time since this scene's last frame, not the main loop's step: outputs draw at their own pace on Wayland */
+    [[nodiscard]] float getDeltaTime () const { return this->m_deltaTime; }
+    [[nodiscard]] float getFps () const;
     /** Seconds since the scene was loaded, what wallpaper64.exe keeps in its renderer (+320) and resets past 432000 */
-    [[nodiscard]] float getSceneClock () const;
+    [[nodiscard]] float getSceneClock () const { return static_cast<float> (this->getSceneSeconds ()); }
+    /** The same without a float's rounding, what steps are measured with */
+    [[nodiscard]] double getSceneSeconds () const;
+    /** The clock of the frame being drawn, for the g_Time uniform */
+    [[nodiscard]] const float* getFrameTime () const { return &this->m_frameTime; }
     [[nodiscard]] Objects::PuppetRopeEnvironment getRopeEnvironment () const;
     [[nodiscard]] uint32_t getFrameCounter () const;
 
@@ -87,7 +106,14 @@ public:
     const glm::vec2* getPointerPositionLast () const;
     /** g_PointerState (renderer +164): (button, button, button pressed this frame, 0) */
     const glm::vec4* getPointerState () const;
+    /** the cursor in clip space, what the objects' matrices project to */
+    [[nodiscard]] glm::vec2 cursorNdc () const;
     [[nodiscard]] glm::vec3 unprojectCursor () const;
+    /**
+     * The ray through the cursor in the space of unprojectCursor, as WE 2.9's cursor attraction takes it: from the eye
+     * in perspective, else from one depth range before the near plane; the direction is normalized
+     */
+    [[nodiscard]] std::pair<glm::vec3, glm::vec3> cursorRay () const;
     /** Script input.cursorWorldPosition: unprojectCursor in WE's world (y up from the bottom left, z 0 in 2D) */
     [[nodiscard]] glm::vec3 getCursorWorldPosition () const;
     /** Script input.cursorScreenPosition: output pixels from the top left, mirrored like the projection when flipped */
@@ -101,9 +127,11 @@ public:
     // the camera applies the zoom and offset
     [[nodiscard]] bool zoomsOutputFrame () const override { return false; }
     [[nodiscard]] glm::ivec2 getOutputSize () const { return this->m_outputSize; }
+    /** What the buffers that follow the output are sized for, 0 before the first frame */
+    [[nodiscard]] glm::ivec2 getOutputBufferSize () const { return this->m_outputBufferSize; }
     [[nodiscard]] int getReductionScale () const { return this->m_reductionScale; }
     [[nodiscard]] const float* getFrameDuration () const { return &this->m_realClock.delta; }
-    /** WE + 1: the setting is 0 full, 1 half, 2 quarter */
+    /** the setting is 0 full, 1 half, 2 quarter */
     [[nodiscard]] static int reductionScale (
 	int resolution, float outputWidth, float outputHeight, bool orthographic, int fixedWidth, int fixedHeight
     );
@@ -116,6 +144,9 @@ public:
     [[nodiscard]] static glm::mat4 objectLocalMatrix (const Data::Model::Object& object);
     /** T * Rz * Ry * Rx * S down the parent chain, WE's object world matrix */
     [[nodiscard]] glm::mat4 objectWorldMatrix (const Data::Model::Object& object) const;
+    /** the same for a layer bent along a path: the path object stands in for its parent (its children don't notice) */
+    [[nodiscard]] glm::mat4
+    bentWorldMatrix (const Data::Model::Object& object, const Data::Model::PathDeformData& deform) const;
     /** Without scale */
     [[nodiscard]] glm::mat4 objectFrameMatrix (const Data::Model::Object& object) const;
     /** ILayer.setParent. False is WE's "Invalid parent configuration.", the object loses its parent */
@@ -125,6 +156,8 @@ public:
     /** removed after this frame's scripts, lookups skip it until then */
     bool queueDestroyLayer (CObject& object);
     [[nodiscard]] bool isPendingDestroy (const CObject& object) const;
+    /** a layer of the scene file a script destroyed in an earlier frame */
+    [[nodiscard]] bool isDestroyed (int id) const;
     [[nodiscard]] size_t getPendingDestroyCount () const { return this->m_pendingDestroy.size (); }
     [[nodiscard]] bool scriptsMayReparent () const;
 
@@ -149,8 +182,12 @@ public:
     };
     /** HDR scene rendering (WE's renderer flag 0x2000): float buffers, HDR define, object brightness, HDR bloom */
     [[nodiscard]] bool isHDR () const { return this->m_hdr; }
+    /** the --msaa sample count the scene draws with, 0 or 1 without */
+    [[nodiscard]] int getMsaaSamples () const { return this->m_msaaSamples; }
+    [[nodiscard]] DepthResolve& getDepthResolve () { return this->m_depthResolve; }
     [[nodiscard]] bool hasDistanceFog () const { return this->m_fogDistance; }
     [[nodiscard]] bool hasHeightFog () const { return this->m_fogHeight; }
+    [[nodiscard]] bool hasFog () const { return this->m_fogDistance || this->m_fogHeight; }
     [[nodiscard]] const FogUniforms& getFog () const { return this->m_fog; }
     [[nodiscard]] glm::ivec2 getOutputResolution () const;
     [[nodiscard]] glm::mat4 getWorldViewProjection (bool perspectiveLayer = false) const;
@@ -159,6 +196,7 @@ public:
     [[nodiscard]] glm::mat4 getCullViewProjection () const;
     [[nodiscard]] const CObject* getObject (int id) const;
     [[nodiscard]] CObject* getObject (int id);
+    [[nodiscard]] CObject* getLayerById (long id) const;
     /** Whether the quad (-half..half, z 0) drawn through mvp covers the clip space point ndc. A planar quad stays
      *  convex under projection, so this is WE's ray test done after projecting */
     [[nodiscard]] static bool quadContainsPoint (const glm::mat4& mvp, const glm::vec2& half, const glm::vec2& ndc);
@@ -177,6 +215,7 @@ public:
     };
     [[nodiscard]] const LayerTarget* getLayerTarget () const;
     [[nodiscard]] GLuint getSceneDrawFramebuffer () const;
+    bool copyMultisampleDepth (GLuint source, GLuint target, glm::ivec2 size);
     /** Resolves the multisampled objects into the scene buffer, for anything about to read it */
     void resolveMultisample () const;
     void executeEffectFunction (const ImageEffect& effect, const std::string& name) const;
@@ -185,6 +224,10 @@ public:
     void renderPassthroughChildren (int layerId, const LayerTarget& target);
     void renderLightVolume (const Objects::CLight& object, const glm::mat4& viewProjection);
     [[nodiscard]] bool isHiddenByAncestor (const CObject& object) const;
+    [[nodiscard]] std::optional<bool> visibilityOverride (const CObject& object) const;
+    /** the visibility an override gives it, else its own */
+    [[nodiscard]] bool isVisible (const CObject& object) const;
+    [[nodiscard]] bool isShown (const CObject& object) const;
 
     [[nodiscard]] const glm::vec3* getLightsPosition () const { return this->m_lightsPosition; }
     [[nodiscard]] const glm::vec4* getLightsColorPremultiplied () const { return this->m_lightsColorPremultiplied; }
@@ -193,50 +236,80 @@ public:
      * LightingV1 uniforms: up to 15 lights per type in the order lit materials index them, and the
      * counts their LIGHTS_* defines get. The shadow counts stay 0 with shadows off (--shadows disabled)
      */
-    struct LightingV1 {
-	int points = 0;
-	int spots = 0;
-	int tubes = 0;
-	int directionals = 0;
-	int spotCookies = 0;
-	int spotShadowCookies = 0;
-	int spotShadows = 0;
-	int directionalShadows = 0;
-	int pointShadows = 0;
-	glm::vec4 pointColor[15] = {};
-	glm::vec4 pointOrigin[15] = {};
-	glm::vec4 spotColor[15] = {};
-	glm::vec4 spotOrigin[15] = {};
-	glm::vec4 spotDirection[15] = {};
-	glm::vec4 spotExponent[15] = {};
-	glm::vec4 tubeColor[15] = {};
-	glm::vec4 tubeOriginA[15] = {};
-	glm::vec4 tubeOriginB[15] = {};
-	glm::vec4 directionalColor[15] = {};
-	glm::vec4 directionalDirection[15] = {};
-	glm::mat4 featureProjection[18] = {};
-	glm::vec4 featureProjectionTransform[18] = {};
+    struct LightLayout : Shaders::LightCounts {
+	// WE 2.9's loop (its common_pbr_2.h in the assets): point and spot lights, then tubes, in one list with their
+	// shadow and cookie flags per light, refilled every frame; the arrays per kind stay as they are
+	bool clustered = false;
+	int clusterCapacity = Shaders::kClusterLightStep;
+    };
+    struct LightingV1 : LightLayout {
+	glm::vec4 pointColor[Shaders::kLightsPerKind] = {};
+	glm::vec4 pointOrigin[Shaders::kLightsPerKind] = {};
+	glm::vec4 spotColor[Shaders::kLightsPerKind] = {};
+	glm::vec4 spotOrigin[Shaders::kLightsPerKind] = {};
+	glm::vec4 spotDirection[Shaders::kLightsPerKind] = {};
+	glm::vec4 spotExponent[Shaders::kLightsPerKind] = {};
+	glm::vec4 tubeColor[Shaders::kLightsPerKind] = {};
+	glm::vec4 tubeOriginA[Shaders::kLightsPerKind] = {};
+	glm::vec4 tubeOriginB[Shaders::kLightsPerKind] = {};
+	glm::vec4 directionalColor[Shaders::kLightsPerKind] = {};
+	glm::vec4 directionalDirection[Shaders::kLightsPerKind] = {};
+	glm::mat4 featureProjection[Shaders::kFeatureProjections] = {};
+	glm::vec4 featureProjectionTransform[Shaders::kFeatureProjections] = {};
 	glm::vec4 pointShadowProjection[3] = {};
 	glm::vec4 pointShadowProjectionTransform[3] = {};
-
-	[[nodiscard]] int features () const {
-	    return spotShadowCookies + spotCookies + spotShadows + 3 * directionalShadows;
-	}
+	glm::vec4 clusterOrigin[Shaders::kClusterLights] = {};
+	glm::vec4 clusterColor[Shaders::kClusterLights] = {};
+	glm::vec4 clusterDirection[Shaders::kClusterLights] = {};
+	glm::vec4 clusterExtra[Shaders::kClusterLights] = {};
+	glm::mat4 clusterProjection[Shaders::kClusterProjections] = {};
+	glm::vec4 clusterProjectionTransform[Shaders::kClusterProjections] = {};
+	glm::vec4 clusterPointProjection[Shaders::kClusterProjections] = {};
+	glm::vec4 clusterCounts = {};
+	glm::vec4 featureShadowParams[Shaders::kFeatureProjections] = {};
     };
     [[nodiscard]] const LightingV1& getLightingV1 () const { return this->m_lightingV1; }
+    /** another number after every change of the light arrays, never one that another scene had */
+    [[nodiscard]] uint64_t getLightingSerial () const { return this->m_lightingSerial; }
+    /** light counts the LightingV1 module is generated for: WE 2.9 rules, see CSceneLoad.cpp */
+    [[nodiscard]] static Shaders::LightCounts lightingV1Counts (const Data::Model::Scene& scene, bool shadows);
+    /** the same with assets from before WE 2.9 */
+    [[nodiscard]] static Shaders::LightCounts lightConfigCounts (const Data::Model::Scene& scene, bool shadows);
+    /** a script may add lights or change their kind while the scene runs, WE 2.9 lights with those as well */
+    [[nodiscard]] static bool scriptsMakeLights (const Data::Model::SceneData& scene);
+    /** whether the assets' common_pbr_2.h is WE 2.9's, which needs its own LightingV1 loop */
+    [[nodiscard]] static bool usesClusteredLighting (const Assets::AssetLocator& assets);
+    /** the combos a pass gets from its blending: NATIVEBLENDPREP, with assets from before 2.9 ADDITIVE /
+     * ALPHATOCOVERAGE */
+    static void addBlendingCombos (Data::Model::ComboMap& combos, Data::Model::BlendingMode blending, bool current);
     /** WE's shadow setting (renderer +428): 0 off, 1 low .. 4 ultra, LIGHTS_SHADOW_MAPPING_QUALITY */
     [[nodiscard]] int getShadowQuality () const { return this->m_shadowQuality; }
+    /** WE 2.9's PCSS: the pcss setting with shadow quality high or ultra (renderer +479, +476 >= 3) */
+    [[nodiscard]] bool usesPcss () const { return this->m_pcss; }
     [[nodiscard]] const std::shared_ptr<const CFBO>& getShadowAtlas () const { return this->_rt_shadowAtlas; }
+    [[nodiscard]] ShadowMapping& getShadowMapping () const { return *this->m_shadowMapping; }
+    [[nodiscard]] const Ssao& getSsao () const { return *this->m_ssao; }
+    /** WE 2.9's SSAO prepass draws it: a visible model that no passthrough layer draws */
+    [[nodiscard]] bool isSsaoOccluder (const CObject& object) const;
     [[nodiscard]] bool isShadowCasterVisible (const CObject& object) const;
     [[nodiscard]] std::shared_ptr<const TextureProvider> getLightCookie () const;
+    /** a light's "cookie" or the stock one, the missing texture for a file that is not there */
+    [[nodiscard]] std::shared_ptr<const TextureProvider> cookieTexture (const std::string& cookie) const;
+    /** the same while a frame is drawn: looked up once per view, until the lights or a script change it */
+    [[nodiscard]] std::shared_ptr<const TextureProvider> getDrawnLightCookie () const;
+    void forgetLightCookie () const { this->m_drawnCookie.reset (); }
     [[nodiscard]] std::shared_ptr<const TextureProvider> getMissingTexture () const;
     [[nodiscard]] GLuint getNullTexture () const;
     [[nodiscard]] bool hasNamedLayerBuffer (int id) const;
     [[nodiscard]] std::vector<CObject*> getLayers () const;
     [[nodiscard]] int getObjectIndex (const CObject* object) const;
+    /** the layer a script means by a number, nullptr past the end */
+    [[nodiscard]] CObject* getLayerAt (uint32_t index) const;
 
     void setAudioPolicy (bool muted, std::optional<int> ambientVolume) override;
     void setAudioHushed (bool hushed) override;
+    void setPause (bool newState) override;
+    void setStaged (bool staged) override;
     [[nodiscard]] bool wantsPointerButtons () const override;
 
     void setSoundPlaying (int id, bool playing);
@@ -248,13 +321,16 @@ public:
     [[nodiscard]] static std::optional<std::pair<std::string, std::string>>
     createLayerKey (const std::string& scriptPath);
     Render::CObject* createLayerFromConfig (Data::JSON::JSON config);
+    /** WE 2.9 IScene.setActiveCamera: a visible camera layer of the scene or null for the automatic one */
+    bool setActiveCamera (CObject* camera);
+    [[nodiscard]] CObject* getActiveCamera () const { return this->m_activeCamera; }
+    /** WE 2.9 IScene.duplicateLayer: the layer and everything under it as they are now, null over WE's object limit */
+    Render::CObject* duplicateLayer (const Render::CObject& layer);
 
     bool sortLayer (CObject* object, uint32_t index);
 
     // WE's static scene camera (scene +280 eye, +292 center, +304 up, +316 zoom): get/setCameraTransforms (engine slots
-    // 13 / 14), used without a camera object or path; the loader runs init  before
-    // setting eye/center/up from scene.json (or the 2D reset camera), so init () sees the defaults and only its zoom
-    // survives
+    // 13 / 14), used without a camera object or path
     struct StaticCamera {
 	glm::vec3 eye { 2.0f };
 	glm::vec3 center { 0.0f };
@@ -292,7 +368,12 @@ private:
     workshopAliased (const Data::JSON::JSON& config, std::initializer_list<const char*> keys) const;
     [[nodiscard]] std::optional<glm::vec2>
     firstImageCanvas (const Scene& scene, std::shared_ptr<const TextureProvider>& texture) const;
-    Render::CObject* buildLayer (Data::JSON::JSON layerJson);
+    Render::CObject* buildLayer (Data::JSON::JSON layerJson, bool keepScriptId = false);
+    [[nodiscard]] int scriptLayerId (const Data::JSON::JSON& layerJson) const;
+    void pointAtCopies (const std::map<int, int>& copies);
+    void markEmitterSources (const Object& object);
+    [[nodiscard]] bool layerLimitReached () const;
+    int allocateLayerId ();
     Render::CObject* createPlaceholderLayer ();
 
     void setupCamera (const Scene& scene);
@@ -309,21 +390,24 @@ private:
 	const Scene& scene, float width, float height, float& canvasWidth, float& canvasHeight
     ) const;
 
-    /** Refreshes the light slots from the light objects after scripts ran, like WE + the 0x5D uniform */
+    /** Refreshes the light slots from the light objects after scripts ran */
     void updateLights ();
     void updateLightingV1 ();
+    [[nodiscard]] bool isDrawn (const CObject& object) const;
     struct LightingSlots {
 	int pointsLeft {};
 	int pointSlot[2] {};
 	int pointShadowsLeft {};
 	int pointShadow = 0;
 	int spotsLeft {};
+	int spotShadowsLeft[2] {};
+	int spotCookiesLeft {};
 	int spotSlot[4] {};
 	int featureSlot[4] {};
 	int featuresLeft {};
 	int tube = 0;
-	int directionalsLeft {};
 	int directionalSlot[2] {};
+	int directionalEnd[2] {};
     };
     struct LightingFrame {
 	glm::vec3 eye;
@@ -343,9 +427,17 @@ private:
 	bool shadowed;
     };
     void placePointLight (const LightInput& input, LightingSlots& slots, const LightingFrame& frame);
+    void addPointShadow (
+	const Light& light, const glm::mat4& projection, const glm::vec3& origin, int tile, glm::vec4& pointProjection,
+	glm::vec4& transform
+    );
+    void addSpotShadow (const Light& light, const glm::mat4& projection, int tile, glm::vec4& transform);
     void placeSpotLight (const LightInput& input, LightingSlots& slots, const LightingFrame& frame);
     void placeTubeLight (const LightInput& input, LightingSlots& slots, const LightingFrame& frame);
     void placeDirectionalLight (const LightInput& input, LightingSlots& slots, const LightingFrame& frame);
+    void updateClusteredLighting (const std::vector<const Light*>& lights, const LightingFrame& frame);
+    [[nodiscard]] glm::mat4 pointShadowProjection (const Light& light, float radius, bool orthographic) const;
+    [[nodiscard]] float pcssPenumbra (const Light& light) const;
     [[nodiscard]] std::vector<const Light*> sortedLightingV1Lights () const;
     void updateCamera ();
     void updateCameraPath (float dt, glm::vec3& eye, glm::vec3& center, glm::vec3& up, float& zoom);
@@ -369,6 +461,22 @@ private:
     void renderPassthroughSubtree (int parentId, int depth);
     void renderPassthroughChild (CObject* object);
     [[nodiscard]] glm::mat4 parentChainMatrix (const Data::Model::Object& object, bool scaled) const;
+    [[nodiscard]] std::optional<glm::mat4>
+    pathFollowMatrix (const Data::Model::Object& follower, const CObject& path) const;
+
+public:
+    [[nodiscard]] const PathCurve* pathCurve (int id) const;
+
+private:
+    void holdSounds () const;
+    void idleVideoTextures () const;
+    void stepClock ();
+    struct SampledPath {
+	std::shared_ptr<const Data::Model::PathData> data;
+	int quality;
+	PathCurve curve;
+    };
+    mutable std::map<int, SampledPath> m_pathCurves;
     [[nodiscard]] int passthroughDepth (const CObject& object, int level = 0) const;
     void walkParents (const CObject& object, const CObject* parent, int& parentDepth, int& steps, bool& loops) const;
     void keepWorldPlace (
@@ -380,7 +488,7 @@ private:
     [[nodiscard]] bool isTransparentSorted (const CObject& object);
 
     Render::CObject* createObject (const Object& object);
-    bool createObjectDependencies (const Object& object);
+    void createObjectDependencies (const Object& object);
     /** Deletes every render object, the constructor does it too when it fails (the destructor doesn't run then) */
     void destroyObjects ();
     Render::CObject* dispatchObjectType (const Object& object);
@@ -405,8 +513,15 @@ private:
     StaticCamera m_staticCamera;
     bool m_staticCameraLoaded = false;
     std::map<std::pair<std::string, uint32_t>, ModelData::Error> m_modelDataMaterialChecks = {};
+    [[nodiscard]] size_t layerSlot (uint32_t index) const;
+
     std::vector<CObject*> m_objectsByRenderOrder = {};
     std::vector<CObject*> m_sceneCameras = {};
+    CObject* m_scriptedCamera = nullptr;
+    mutable std::optional<std::pair<glm::vec3, std::shared_ptr<const TextureProvider>>> m_drawnCookie;
+    /** the camera layer the view came from last frame, for cameraactivated / cameradeactivated */
+    CObject* m_activeCamera = nullptr;
+    [[nodiscard]] bool cameraUsable (const CObject& camera) const;
     glm::vec2 m_cameraEye = {};
     int m_pathIndex = 0;
     int m_pathKey = 0;
@@ -421,7 +536,6 @@ private:
     bool m_fogHeight = false;
     bool m_hdr = false;
     bool m_displayHDR = false;
-    /** loaded on the first frame */
     struct FrameMaterials {
 	std::unique_ptr<FrameMaterial> combine;
 	std::unique_ptr<FrameMaterial> combineWithoutBloom;
@@ -438,9 +552,9 @@ private:
     std::vector<std::shared_ptr<CFBO>> m_hdrBloomLevels;
     // backs createLayer() objects, must outlive them
     std::map<int, ObjectUniquePtr> m_dynamicObjectData = {};
-    // ids of layers scripts create start here, past anything a scene file numbers
-    static constexpr int DYNAMIC_LAYER_ID_BASE = 2000000000;
-    int m_nextDynamicLayerId = DYNAMIC_LAYER_ID_BASE;
+    // WE's id counter after the load, script made layers take the next ones
+    Data::Model::ObjectIds m_ids = {};
+    int m_unreachableLayerId = std::numeric_limits<int>::min ();
     std::map<std::string, std::string> m_createLayerAliases = {};
     glm::vec2 m_mousePosition = {};
     glm::vec2 m_pointerPosition = {};
@@ -457,17 +571,32 @@ private:
     glm::vec2 m_parallaxPosition = { 0.5f, 0.5f };
     glm::vec2 m_parallaxBias = {};
     bool m_cursorLeftDown = false;
-    float m_startTime = 0.0f;
+    double m_startTime = 0.0;
+    std::optional<double> m_drawnAt;
+    float m_deltaTime = 0.0f;
+    bool m_soundsHushed = false;
+    bool m_soundsPaused = false;
+    float m_frameTime = 0.0f;
     uint32_t m_frameCounter { 0 };
+    /** WE 2.9 numbers camera path entries across the scene in load order, from 2 (live probe) */
+    int m_nextPathEntryId = 2;
     FrameClock m_realClock;
     glm::vec3 m_lightsPosition[4] = {};
     glm::vec4 m_lightsColorPremultiplied[3] = {};
     glm::vec4 m_lightsColorRadius[4] = {};
     LightingV1 m_lightingV1;
+    uint64_t m_lightingSerial = 0;
+    /** the light arrays hold lights, or were never filled */
+    bool m_lightsPacked = true;
+    void touchLighting ();
     int m_shadowQuality = 0;
+    bool m_pcss = false;
     std::vector<ShadowMapping::Entry> m_shadowEntries = {};
     std::unordered_map<const Data::Model::Light*, Volumetrics::Shadow> m_volumeShadows = {};
     std::unique_ptr<ShadowMapping> m_shadowMapping;
+    std::unique_ptr<Ssao> m_ssao;
+    std::unique_ptr<EditorDrawPass> m_editorDraw;
+    EditorDrawPass& editorDrawPass ();
     glm::vec2 m_cursorLastScenePosition = {};
     std::set<int> m_cursorInside = {};
     std::set<int> m_cursorPressed = {};
@@ -479,11 +608,19 @@ private:
     std::shared_ptr<CFBO> _rt_FullAlphaMask = nullptr;
     std::shared_ptr<CFBO> _rt_FullAlphaMaskIntermediate = nullptr;
     std::set<int> m_reflectionReceivers = {};
+    std::shared_ptr<CFBO> _rt_FullDepthBuffer = nullptr;
+    std::set<int> m_depthReaders = {};
+    bool m_depthCopied = false;
+    glm::vec4 m_depthLinearizeParams = glm::vec4 (0.0f, 1.0f, 1.0f, 0.0f);
+    void updateDepthLinearizeParams ();
+    void copyFullDepth ();
     int m_msaaSamples = 0;
     bool m_msaaActive = false;
     GLuint m_msaaFramebuffer = GL_NONE;
     GLuint m_msaaColor = GL_NONE;
     GLuint m_msaaDepth = GL_NONE;
+    DepthResolve m_depthResolve;
+    int m_msaaFirstSample = 0;
     glm::ivec2 m_msaaSize = {};
     bool m_renderingReflection = false;
     struct OutputSizedBuffer {
@@ -508,11 +645,20 @@ private:
 	uint32_t frame;
     };
     std::vector<DestroyedLayer> m_releasableLayers = {};
-    [[nodiscard]] static bool isReleasable (const CObject& object);
+    [[nodiscard]] bool isReleasable (const CObject& object) const;
     void releaseDestroyedLayers ();
     void releaseLayerModel (int id);
     void destroyPendingLayers ();
+    /** a layer that goes leaves every list that is read without it */
+    void forgetObject (const CObject& object);
     mutable std::shared_ptr<const TextureProvider> m_missingTexture = nullptr;
+    mutable std::set<std::string> m_missingCookies = {};
+    /** by name, each counted as used: a video or GIF one plays while a light projects it */
+    struct Cookie {
+	std::shared_ptr<const TextureProvider> texture;
+	uint32_t drawnFrame = 0;
+    };
+    mutable std::map<std::string, Cookie> m_cookies = {};
     mutable GLuint m_nullTexture = GL_NONE;
 };
 }

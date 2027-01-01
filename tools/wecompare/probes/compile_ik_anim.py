@@ -118,7 +118,7 @@ def main():
         puppet = {'texture': 'materials/c', 'material': 'c', 'bones': rig_bones, 'vertices': base.quad(),
                   'faces': [[0, 1, 2], [1, 3, 2]], 'facepriorities': [0, 0]}
         puppet.update(extra)
-        doc = {'version': 'PUED0002', 'skinning': True, 'puppet': puppet}
+        doc = {'version': 'PUED0003', 'skinning': True, 'puppet': puppet}
         if animations is not None:
             doc['animations'] = animations
         src = os.path.join(work, 'models', name + '.json')

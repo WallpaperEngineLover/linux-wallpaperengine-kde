@@ -1386,7 +1386,10 @@ glm::vec2 CSplat::followPointer (
 
 	if (!this->m_trailCursor.has_value () || *this->m_trailCursor != mouse) {
 	    this->m_trailCursor = mouse;
-	    this->trackMouseTrail ({ (mouse.x - viewport.x) / viewport.z, (mouse.y - viewport.y) / viewport.w }, now);
+	    // the field's row 0 is the top of the screen, the cursor counts y from the bottom
+	    this->trackMouseTrail (
+		{ (mouse.x - viewport.x) / viewport.z, 1.0 - (mouse.y - viewport.y) / viewport.w }, now
+	    );
 	}
 
 	if (this->m_rippleActive) {
@@ -1472,6 +1475,7 @@ void CSplat::drawSplats (
 ) {
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, this->getWallpaperFramebuffer ());
     glViewport (0, 0, this->m_width, this->m_height);
+    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
     glClear (GL_COLOR_BUFFER_BIT);
 
@@ -1552,7 +1556,7 @@ void CSplat::renderFrame (const glm::ivec4& viewport) {
     this->m_lastFrame = now;
     this->m_hasLastFrame = true;
 
-    const glm::vec2 targetTilt = this->followPointer (viewport, now, depthEnabled);
+    const glm::vec2 targetTilt = this->followPointer (this->cursorViewport (), now, depthEnabled);
 
     this->easeTilt (targetTilt, delta);
 

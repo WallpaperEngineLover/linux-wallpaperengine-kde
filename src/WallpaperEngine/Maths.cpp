@@ -1,6 +1,8 @@
 #include "Maths.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 using namespace WallpaperEngine::Maths;
 
@@ -72,4 +74,24 @@ glm::vec3 WallpaperEngine::Maths::rgbToHsv (const glm::vec3& rgb) {
 	hsv.x += 1.0f;
     }
     return hsv;
+}
+
+std::optional<float>
+WallpaperEngine::Maths::rayHitsBox (const glm::vec3& origin, const glm::vec3& direction, const glm::vec3& halfExtents) {
+    float enter = std::numeric_limits<float>::lowest ();
+    float leave = std::numeric_limits<float>::max ();
+
+    for (int axis = 0; axis < 3; axis++) {
+	const float a = (halfExtents[axis] - origin[axis]) / direction[axis];
+	const float b = (-halfExtents[axis] - origin[axis]) / direction[axis];
+
+	enter = std::max (enter, std::min (a, b));
+	leave = std::min (leave, std::max (a, b));
+    }
+
+    if (leave < enter || leave < 0.0f) {
+	return std::nullopt;
+    }
+
+    return enter < 0.0f ? leave : enter;
 }

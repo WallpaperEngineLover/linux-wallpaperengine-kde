@@ -322,6 +322,10 @@ std::optional<glm::dvec2> WaylandMouseInput::queryX11CursorPosition () {
 #endif
 
 WallpaperEngine::Input::MouseClickStatus WaylandMouseInput::rightClick () const {
+    if (!this->m_waylandDriver.getApp ().getContext ().settings.mouse.enabled) {
+	return MouseClickStatus::Released;
+    }
+
     const auto* viewport = this->getActiveOutputViewport ();
 
     if (viewport) {

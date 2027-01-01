@@ -183,7 +183,7 @@ const std::map<std::string, IconTheme::Candidate>& IconTheme::index (const std::
 		continue;
 	    }
 
-	    const int candidateScore = score (path);
+	    const int candidateScore = score (path.lexically_relative (root));
 	    const auto [entry, inserted]
 		= result.try_emplace (path.stem ().string (), Candidate { path, candidateScore });
 

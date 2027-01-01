@@ -27,7 +27,7 @@ them run before the candidate's smoke tests and the VM matrix, so a pipeline fai
 
 A release prep also runs the engine and the editor under the sanitizer builds. They need no VM and run on the host after the
 static analysis, the unit tests and the Ubuntu CI check (`tools/ci_ubuntu_check.sh`, see above), before the candidate is built; `tools/release_sanitizers.sh [out dir]` does all of it, one step
-after another with `-j 4`, and prints one line per step (every step is its own checkbox in PROGRESS.md):
+after another with `-j 4`, prints one line per step and exits with the number of steps that failed, where a run with a report or a skipped scenario counts (every step is its own checkbox in PROGRESS.md):
 
 - AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`build-asan`): the build (`runtime_analysis.py build asan` reconfigures the
   tree with the editor off, so the script reconfigures it with `-DLWE_DISABLE_EDITOR=OFF` and builds `lwe-editor lwe-editor-tool`; a stale
@@ -159,9 +159,13 @@ Run on every VM of the matrix, each one SKIPs where the guest cannot do it:
   run at other resolutions with `desktop_icons_matrix.sh` (fedora-kde at 1280x800 to 3840x2160 and every other Plasma VM)
 - overlay auto mode (`desktop_icons_auto_check.sh <vm> <we_manager dist/linux-unpacked | .deb>`, Plasma Wayland VMs, needs gtk4-layer-shell):
   the real app with "Only draw the overlay while a wallpaper is running" (on by default): no overlay on a bare desktop, one with
-  the engine, gone after stop, kill all and an engine killed from outside, up without an engine when the mode is off and removed
+  the engine, gone after kill all and an engine killed from outside, up without an engine when the mode is off and removed
   when it is switched on, the master switch off removes it while the engine keeps running. `FRESH=0` keeps the app's profile.
   The release gate runs it after `wem_check.sh` (output in `wem.txt`, once more when a check failed, the first run's lines are prefixed `first run:`), a SKIP outside Plasma Wayland or when gtk4-layer-shell can't be installed
+- overlay after the app is gone (`desktop_icons_quit_check.sh <vm> <we_manager dist/linux-unpacked | .deb> [screen]`, Plasma Wayland VMs,
+  needs gtk4-layer-shell, run by the gate after the auto mode check): with "Keep the icons after quitting" the overlay stays with the
+  engine after a quit and after a crash of the app and still draws the icons, the next start of the app has one overlay, not two, and it
+  ends with the last engine. With the setting off it goes with the app and the engine stays
 - optimize video (`video_optimize_check.sh <vm> <app dir | .deb> [screen]`, every VM, also run by the gate after `wem_check.sh`): a generated
   1920x1080 non-HEVC video in an extra library folder goes through we_manager's Optimize video: H.265 conversion (codec and size
   checked with ffprobe), downscale in fit (1280x720) and fill (640x640) mode, a conversion with nothing to do is refused, a
@@ -212,7 +216,7 @@ Run on every VM of the matrix, each one SKIPs where the guest cannot do it:
   leaves apt with broken dependents, so there the check only starts from a system without `libglut.so.3.12`. The app dir is pushed to the
   guest on every run (golden disks carry an old build), a .deb is installed when `we-manager` is missing; its engine tag is `v98.0.*` so
   `update_check.sh`'s `v99.0.*` is the newer one and the engine must find all its libraries
-- unit test `Cursor y in scene units ...` (tests/MouseCoordinates.cpp): cursor y grows upwards on flipped and unflipped outputs
+- the unit tests of `src/WallpaperEngine/Testing/Cases/MouseCoordinates.cpp`: cursor y grows upwards on flipped and unflipped outputs
 
 ## Desktop lab (outside the VMs)
 
@@ -235,7 +239,7 @@ All of it lives in `tools/linuxvm/`:
   `/etc/modules-load.d/test_power.conf` + `/etc/modprobe.d/test_power.conf` (AC and USB off, battery discharging) before `golden`.
 - `release_check.sh [--vm name]... [--candidate dir] [--app dir|.deb] [--engine-tarball tgz] [--no-overlay]`: loops over the
   profiles (one lane; the gate runs 4 lanes, each its own `--vm` list and `REPORT_DIR`), writes `<REPORT_DIR>/summary.md` (default `reports/<date>/`) with screenshots and logs per VM, retries the
-  failed checks once, powers the VM off (ssh `systemctl poweroff`, ACPI does not reach a locked KDE session) and resets the
+  failed checks once, counts a step that ended early without a FAIL line and a VM without a single PASS as failed, powers the VM off (ssh `systemctl poweroff`, ACPI does not reach a locked KDE session) and resets the
   overlay. `KEEP_VM=1` leaves the VM running, `REPORT_DIR` keeps parallel runs apart (they would share one summary.md).
 - `guest_test.sh` (one PASS/FAIL/SKIP line per check; BEHAVIOR=1 adds hotswap, fullscreen and maximized pause through
   `pause_check`, SIGKILL cleanup), `run_behavior.sh` (the same by hand), `pointer_check.sh` and `hover_check.py` (the pointer
@@ -263,7 +267,7 @@ All of it lives in `tools/linuxvm/`:
   characters under load). `bootstrap_ssh.sh <vm> <port> <us|de>` sets up ssh in an ISO installed VM: it serves a setup script from
   the host and runs it in a terminal already open in the guest (`FETCH='wget -q'` where curl is missing). `<vm>/qemu-extra` holds
   extra QEMU arguments (SteamOS: NVMe disk and Valve SMBIOS, MX Linux: the ISO as USB disk).
-- `update_golden_extension.sh <vm>...` puts the repo's GNOME Shell extension (extension.js, metadata.json) onto the golden disks of GNOME VMs (fresh overlay, write the files, enable the extension if it is not listed, `qemu-img commit` into `golden.qcow2`). GNOME 46-48 also need the helper binary: a golden that lacks it takes it from `LWE_EXTENSION_DIR=<build or tarball extension folder>`, otherwise the VM is refused.
+- `update_golden_extension.sh <vm>...` puts the repo's GNOME Shell extension (extension.js, metadata.json) onto the golden disks of GNOME VMs (fresh overlay, write the files, enable the extension if it is not listed, `qemu-img commit` into `golden.qcow2`). GNOME 45-48 also need the helper binary: a golden that lacks it takes it from `LWE_EXTENSION_DIR=<build or tarball extension folder>`, otherwise the VM is refused.
 - GNOME Shell extension debugging without touching the golden disks: `debug_extension.py <dir>` builds the extension with `LWE_DBG`
   journal lines, `ghost_run.sh <vm> <tag> [extension.js]` runs `release_check.sh` on an overlay that has that extension (needs
   `LWE_CANDIDATE`, `LWE_ENGINE_TARBALL`, `LWE_APP_DEB` or `LWE_APP_DIR`, writes `reports/ghost/<vm>-<tag>/shell-debug.log`),

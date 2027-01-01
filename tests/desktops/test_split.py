@@ -17,7 +17,8 @@ def sway(desktop_factory):
 
 
 def _probe(directory, tag, size, color):
-    """a solid colour scene of the given projection size that logs its cursor and presses with a tag"""
+    """a solid colour scene of the given projection size that logs its cursor and presses with a tag, the colour is its
+    user property "tint\""""
     directory.mkdir(parents=True, exist_ok=True)
     width, height = size
     script = ("'use strict';\n"
@@ -25,18 +26,20 @@ def _probe(directory, tag, size, color):
               " + ' ' + input.cursorScreenPosition.y.toFixed(1)); }\n"
               f"export function cursorDown(event) {{ console.log('LWE-DOWN-{tag}'); }}\n"
               "export function update(value) { return value; }\n")
+    tint = " ".join(str(c / 255) for c in color)
+    properties = {"tint": {"type": "color", "text": "Tint", "value": tint}}
     scene = {
         "version": 3,
         "camera": {"center": "0 0 -1", "eye": "0 0 0", "up": "0 1 0"},
         "general": {"orthogonalprojection": {"width": width, "height": height}, "clearcolor": "0 0 0",
                     "bloom": False, "cameraparallax": False},
         "objects": [{"id": 1, "name": "probe", "image": "models/util/solidlayer.json", "size": f"{width} {height}",
-                     "origin": f"{width / 2} {height / 2} 0", "color": " ".join(str(c / 255) for c in color),
+                     "origin": f"{width / 2} {height / 2} 0", "color": {"user": "tint", "value": tint},
                      "visible": True, "alpha": {"script": script, "value": 1.0}}],
     }
     (directory / "scene.json").write_text(json.dumps(scene))
     (directory / "project.json").write_text(json.dumps({"file": "scene.json", "type": "scene", "title": tag,
-                                                        "general": {"properties": {}}}))
+                                                        "general": {"properties": properties}}))
     return directory
 
 
@@ -178,5 +181,73 @@ def test_hotswap_reaches_only_the_named_slot(sway, engine, tmp_path):
         os.kill(process.pid, signal.SIGUSR1)
         _wait_for_pixel(sway, tmp_path, process, 1500, 540, BLUE, log)
         _wait_for_pixel(sway, tmp_path, process, 400, 540, RED, log)
+    finally:
+        _stop(process)
+
+
+def test_a_property_reaches_only_the_named_slot(sway, engine, tmp_path):
+    output = sway.output_names()[0]
+    first = _probe(tmp_path / "a", "A", (1920, 1080), RED)
+    second = _probe(tmp_path / "b", "B", (1920, 1080), GREEN)
+    log = tmp_path / "engine.log"
+    control = tmp_path / "control"
+    process = _engine(sway, engine, log, first, second, control=control)
+    try:
+        _wait_for_pixel(sway, tmp_path, process, 100, 100, RED, log)
+        control.write_text(f"screen={output}#1\nproperty=tint=0 0 1\n")
+        os.kill(process.pid, signal.SIGUSR1)
+        _wait_for_pixel(sway, tmp_path, process, 100, 100, BLUE, log)
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, GREEN, log)
+
+        # the same value is new to the other slot
+        control.write_text(f"screen={output}#2\nproperty=tint=0 0 1\n")
+        os.kill(process.pid, signal.SIGUSR1)
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, BLUE, log)
+    finally:
+        _stop(process)
+
+
+def test_a_property_for_all_reaches_the_slot_that_missed_it(sway, engine, tmp_path):
+    output = sway.output_names()[0]
+    first = _probe(tmp_path / "a", "A", (1920, 1080), RED)
+    second = _probe(tmp_path / "b", "B", (1920, 1080), GREEN)
+    log = tmp_path / "engine.log"
+    control = tmp_path / "control"
+    process = _engine(sway, engine, log, first, second, control=control)
+    try:
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, GREEN, log)
+        for request in (f"screen={output}#1\nproperty=tint=0 0 1\n", "property=other=1\n", "property=tint=0 0 1\n"):
+            control.write_text(request)
+            os.kill(process.pid, signal.SIGUSR1)
+            time.sleep(1.5)
+
+        _wait_for_pixel(sway, tmp_path, process, 100, 100, BLUE, log)
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, BLUE, log)
+    finally:
+        _stop(process)
+
+
+def test_hidden_layers_stay_with_their_slot(sway, engine, tmp_path):
+    output = sway.output_names()[0]
+    first = _probe(tmp_path / "a", "A", (1920, 1080), RED)
+    second = _probe(tmp_path / "b", "B", (1920, 1080), GREEN)
+    third = _probe(tmp_path / "c", "C", (1920, 1080), BLUE)
+    black = (0, 0, 0)
+    log = tmp_path / "engine.log"
+    control = tmp_path / "control"
+    process = _engine(sway, engine, log, first, second, control=control)
+    try:
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, GREEN, log)
+        # both scenes have a layer 1, only the named slot hides its own
+        control.write_text(f"screen={output}#2\nlayers=1\ndisable-object=1\n")
+        os.kill(process.pid, signal.SIGUSR1)
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, black, log)
+        _wait_for_pixel(sway, tmp_path, process, 100, 100, RED, log)
+
+        # a new wallpaper in the other slot does not bring it back
+        control.write_text(f"screen={output}#1\npath={third}\n")
+        os.kill(process.pid, signal.SIGUSR1)
+        _wait_for_pixel(sway, tmp_path, process, 100, 100, BLUE, log)
+        _wait_for_pixel(sway, tmp_path, process, 1500, 700, black, log)
     finally:
         _stop(process)

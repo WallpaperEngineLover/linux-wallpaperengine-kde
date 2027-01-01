@@ -25,7 +25,7 @@ fi
 tools_dir="$(dirname "$(realpath "$0")")"
 build_dir="$(realpath "$1")"
 name="$2"
-out_dir="$(realpath "$3")"
+out_dir="$(realpath -m "$3")"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -213,7 +213,7 @@ if [ "$portable" = 1 ]; then
 
     command -v patchelf >/dev/null || { echo "--portable needs patchelf" >&2; exit 1; }
     # before patchelf, strip can break what patchelf moved around
-    strip --strip-unneeded "${bundled[@]}" 2>/dev/null || true
+    strip --strip-unneeded "${bundled[@]}" "${plugins[@]}" 2>/dev/null || true
 
     floor="${GLIBC_FLOOR:-2.35}"
     compat=liblwe-glibc-compat.so
@@ -221,7 +221,9 @@ if [ "$portable" = 1 ]; then
     provided=$(nm -D --defined-only "$pkg/lib/$compat" | awk '$2 == "T" { print $3 }' | paste -sd,)
     python3 "$tools_dir/glibc_compat/retarget_glibc_versions.py" "$floor" "$provided" "${bundled[@]}" >/dev/null
     for f in "${bundled[@]}"; do
-        if nm -D --undefined-only "$f" | awk '{ print $2 }' | sed 's/@.*//' | grep -qxF -f <(tr , '\n' <<<"$provided"); then
+        # not piped into grep -q: it closes the pipe at the first match, which pipefail takes for no match
+        undefined="$(nm -D --undefined-only "$f" | awk '{ print $2 }' | sed 's/@.*//')"
+        if grep -qxF -f <(tr , '\n' <<<"$provided") <<<"$undefined"; then
             patchelf --add-needed "$compat" "$f"
         fi
     done
@@ -240,7 +242,6 @@ if [ "$portable" = 1 ]; then
         for f in "${plugins[@]}"; do
             patchelf --set-rpath '$ORIGIN/../../lib' "$f"
         done
-        strip --strip-unneeded "${plugins[@]}" 2>/dev/null || true
     fi
     sort -u "$work/system" | grep -v '^libcef.so$' >"$pkg/lib/SYSTEM_LIBS"
 
@@ -253,12 +254,12 @@ if [ "$portable" = 1 ]; then
         chmod 755 "$pkg/lwe-editor"
     fi
 
-    glibc=$(find "$pkg" -maxdepth 4 -type f \( -name '*.so*' -o -name '*.bin' -o -name '*-helper' \) \
-        -exec objdump -T {} + 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true)
+    binaries=(\( -name '*.so*' -o -name '*.bin' -o -name '*-helper' -o -name '*-janitor' \))
+    glibc=$(find "$pkg" -maxdepth 4 -type f "${binaries[@]}" -exec objdump -T {} + 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true)
     echo "Bundled $(find "$pkg/lib" -name '*.so*' -type f | wc -l) libraries, needs $glibc"
     if [ "$(printf '%s\n' "${glibc#GLIBC_}" "$floor" | sort -V | tail -1)" != "$floor" ]; then
         echo "needs a newer glibc than $floor:" >&2
-        find "$pkg" -maxdepth 4 -type f -name '*.so*' -exec sh -c \
+        find "$pkg" -maxdepth 4 -type f "${binaries[@]}" -exec sh -c \
             'objdump -T "$1" | grep -q "($2)" && echo "  $1"' _ {} "$glibc" \; >&2
         exit 1
     fi

@@ -26,11 +26,13 @@ public:
     };
     Shader (
 	const AssetLocator& assetLocator, std::string filename, const ComboMap& combos, const ComboMap& overrideCombos,
-	const TextureMap& textures, const TextureMap& overrideTextures, const ShaderConstantMap& constants
+	const TextureMap& textures, const TextureMap& overrideTextures
     );
     const std::string& vertex ();
     const std::string& fragment ();
     const std::string& geometry ();
+    /** Marks it as a 3D model's shader, before the first compile */
+    void drawModel ();
     void releaseSources ();
     [[nodiscard]] const ShaderUnit& getVertex () const;
     [[nodiscard]] const ShaderUnit& getFragment () const;

@@ -4,12 +4,12 @@
 # geometry Confirm, skeleton clicks at the given layer coordinates (units from the layer centre, y up; the preview is
 # centred on the layer at 1.383 px per unit for a 512 wide picture, found from the saved bone origins), Confirm, save, and
 # (the tokens @root presses Set Root Bone, @remove Remove Selected Bones (and clicks a possible confirm button), @esc the Escape key, a click on an earlier bone selects it)
-# copies the project's models/<name>_puppet.json and .mdl to $OUT (default ~/.claude/lwe_skinweights_oracle/<name>).
+# copies the project's models/<name>_puppet.json and .mdl to $OUT (default $SKIN_CASES/<name>).
 NAME=$1; shift
-H=/workspace/linux-wallpaperengine-kde/tools/wecompare/winvm
+H=$(cd "$(dirname "$0")" && pwd)
 V=$H/winvm.sh
-VM=$HOME/.claude/lwe_editor_clone/vm.sh
-OUT=${OUT:-$HOME/.claude/lwe_skinweights_oracle/$NAME}
+VM=${VM_HELPER:?set VM_HELPER to the script that drives the VM}
+OUT=${OUT:-${SKIN_CASES:?set SKIN_CASES to the folder for the cases}/$NAME}
 export WINVM_CPUS=${WINVM_CPUS:-4} WINVM_MEM=${WINVM_MEM:-6G}
 SCALE=1.3829
 $VM click 26 39 1.5

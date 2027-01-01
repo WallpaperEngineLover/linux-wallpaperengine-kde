@@ -149,7 +149,7 @@ GLFWOpenGLDriver::~GLFWOpenGLDriver () {
 
 Output::Output& GLFWOpenGLDriver::getOutput () { return *this->m_output; }
 
-float GLFWOpenGLDriver::getRenderTime () const { return static_cast<float> (glfwGetTime ()); }
+double GLFWOpenGLDriver::getRenderTime () const { return glfwGetTime (); }
 
 bool GLFWOpenGLDriver::closeRequested () { return glfwWindowShouldClose (this->m_window); }
 
@@ -221,6 +221,10 @@ void GLFWOpenGLDriver::dispatchEventQueue () {
     }
 
     glBindFramebuffer (GL_FRAMEBUFFER, this->m_targetFramebuffer);
+    // the last scene leaves its clear color and masks behind, and a monitor without a wallpaper shows this
+    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask (GL_TRUE);
+    glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
     glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     this->updateViewports (*this->m_output);
@@ -241,6 +245,14 @@ void GLFWOpenGLDriver::dispatchEventQueue () {
     glfwPollEvents ();
     this->m_frameCounter++;
 }
+
+// a window can be closed while it stands still, and one that answers no ping counts as hung
+void GLFWOpenGLDriver::dispatchWhilePaused () {
+    glfwPollEvents ();
+    this->m_output->dispatchWhilePaused ();
+}
+
+bool GLFWOpenGLDriver::outputWaiting () const { return this->m_output->changePending (); }
 
 void* GLFWOpenGLDriver::getProcAddress (const char* name) const {
     return reinterpret_cast<void*> (glfwGetProcAddress (name));

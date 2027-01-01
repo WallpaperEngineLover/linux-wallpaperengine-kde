@@ -1,61 +1,60 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "TestContext.h"
+#include "WallpaperEngine/Data/Model/WallpaperOverrides.h"
 #include "WallpaperEngine/Data/Utils/AudioSensitivity.h"
 #include "WallpaperEngine/Render/Objects/AudioBandRange.h"
 
-using WallpaperEngine::Application::ApplicationContext;
+using WallpaperEngine::Data::Model::WallpaperOverrides;
 using WallpaperEngine::Data::Utils::scaleAudioRange;
 using WallpaperEngine::Render::Objects::audioBandRange;
-using WallpaperEngine::Testing::makeContext;
 
-TEST_CASE ("resolveAudioSensitivity matches by object id") {
-    auto context = makeContext ();
-    context.settings.general.audioSensitivity["24"] = 0.5f;
+TEST_CASE ("The audio sensitivity override matches by object id") {
+    WallpaperOverrides overrides;
+    overrides.audioSensitivity["24"] = 0.5f;
 
-    const auto result = context.resolveAudioSensitivity (24, "transbig");
-
-    REQUIRE (result.has_value ());
-    CHECK (result.value () == Catch::Approx (0.5f));
-}
-
-TEST_CASE ("resolveAudioSensitivity matches by object name") {
-    auto context = makeContext ();
-    context.settings.general.audioSensitivity["transbig"] = 0.5f;
-
-    const auto result = context.resolveAudioSensitivity (24, "transbig");
+    const auto result = overrides.objectAudioSensitivity (24, "transbig");
 
     REQUIRE (result.has_value ());
     CHECK (result.value () == Catch::Approx (0.5f));
 }
 
-TEST_CASE ("resolveAudioSensitivity falls back to the * wildcard with no specific match") {
-    auto context = makeContext ();
-    context.settings.general.audioSensitivity["*"] = 0.25f;
+TEST_CASE ("The audio sensitivity override matches by object name") {
+    WallpaperOverrides overrides;
+    overrides.audioSensitivity["transbig"] = 0.5f;
 
-    const auto result = context.resolveAudioSensitivity (99, "unrelated-object");
+    const auto result = overrides.objectAudioSensitivity (24, "transbig");
+
+    REQUIRE (result.has_value ());
+    CHECK (result.value () == Catch::Approx (0.5f));
+}
+
+TEST_CASE ("The audio sensitivity override falls back to the * wildcard with no specific match") {
+    WallpaperOverrides overrides;
+    overrides.audioSensitivity["*"] = 0.25f;
+
+    const auto result = overrides.objectAudioSensitivity (99, "unrelated-object");
 
     REQUIRE (result.has_value ());
     CHECK (result.value () == Catch::Approx (0.25f));
 }
 
-TEST_CASE ("resolveAudioSensitivity prefers a specific match over the * wildcard") {
-    auto context = makeContext ();
-    context.settings.general.audioSensitivity["*"] = 0.25f;
-    context.settings.general.audioSensitivity["24"] = 2.0f;
+TEST_CASE ("The audio sensitivity override prefers a specific match over the * wildcard") {
+    WallpaperOverrides overrides;
+    overrides.audioSensitivity["*"] = 0.25f;
+    overrides.audioSensitivity["24"] = 2.0f;
 
-    const auto result = context.resolveAudioSensitivity (24, "transbig");
+    const auto result = overrides.objectAudioSensitivity (24, "transbig");
 
     REQUIRE (result.has_value ());
     CHECK (result.value () == Catch::Approx (2.0f));
 }
 
-TEST_CASE ("resolveAudioSensitivity returns nullopt with no match at all") {
-    auto context = makeContext ();
-    context.settings.general.audioSensitivity["24"] = 0.5f;
+TEST_CASE ("The audio sensitivity override returns nullopt with no match at all") {
+    WallpaperOverrides overrides;
+    overrides.audioSensitivity["24"] = 0.5f;
 
-    CHECK_FALSE (context.resolveAudioSensitivity (99, "unrelated-object").has_value ());
+    CHECK_FALSE (overrides.objectAudioSensitivity (99, "unrelated-object").has_value ());
 }
 
 TEST_CASE ("scaleAudioRange at multiplier 1 leaves the original range untouched") {

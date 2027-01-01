@@ -6,13 +6,15 @@
 
 | Key that selects the type | Object |
 |---|---|
-| `image` | image layer, a quad with a material, effects and optionally a puppet (see IMAGE_OBJECTS.md, MDL_FILES.md); `shape` instead of a texture makes a shape layer |
+| `image` | image layer, a quad with a material, effects and optionally a puppet (see IMAGE_OBJECTS.md, MDL_FILES.md) |
+| `shape` | shape layer |
 | `particle` | particle system, `instanceoverride` rescales it |
 | `text` | text layer (`font`, `pointsize`, `anchor`, ...) |
 | `sound` | sound object, `sound` lists the files |
 | `model` | 3D model or model data layer |
 | `light` | `point`, `lpoint`, `lspot`, `ltube`, `ldirectional` |
 | `camera` | scene camera object |
-| none | group or locator |
+| `sprite` | sprite of a 3D scene, the value is its material (Wallpaper Engine 2.9) |
+| none | group or locator, with a `path` the curve other layers follow or bend along (Wallpaper Engine 2.9) |
 
 `ledsource` marks a layer as the source of the RGB lighting output (`--leds`).

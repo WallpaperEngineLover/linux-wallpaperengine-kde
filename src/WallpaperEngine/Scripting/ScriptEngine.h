@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,6 +42,10 @@ namespace WallpaperEngine::Media {
 class MediaSource;
 }
 
+namespace WallpaperEngine::Render {
+class EditorDrawing;
+}
+
 namespace WallpaperEngine::Render::Wallpapers {
 class CScene;
 }
@@ -55,6 +60,9 @@ class GLPlayer;
 }
 
 namespace WallpaperEngine::Scripting {
+/** The decimal number a float was written as: 0.42353 for 0.42353f, not 0.4235300123691559 */
+double decimalOf (float value);
+
 bool jsToDynamicValue (
     v8::Isolate* isolate, v8::Local<v8::Value> val, WallpaperEngine::Data::Model::DynamicValue& source
 );
@@ -89,6 +97,9 @@ public:
 	// init()/applyUserProperties() wait for the first tick() so every layer of the scene already
 	// exists when a script looks its siblings up with thisScene.getLayer()
 	bool initialized = false;
+	// the user properties, settings and media state of the start went out, or never will: a layer a script makes
+	// later gets no applyUserProperties() / applyGeneralSettings()
+	bool delivered = false;
 	v8::Global<v8::Value> thisObject;
 	std::function<v8::Local<v8::Value> (ScriptEngine&)> thisObjectFactory;
 	std::string propertyName;
@@ -101,6 +112,8 @@ public:
 	bool dropped = false;
 	uint64_t order = 0;
 	std::string key;
+	/** the exports that threw: WE never calls one of them again, the script's others go on */
+	std::set<std::string, std::less<>> failedExports;
     };
     struct JSObjectAdapters {
 	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
@@ -138,6 +151,10 @@ public:
     [[nodiscard]] bool isInButtonCallback () const { return m_inButtonCallback; }
     bool takeUserCommand () { return std::exchange (m_userCommandAvailable, false); }
     v8::Local<v8::Value> dynamicToJs (DynamicValue& value) const;
+
+    // a user property or script setting: live WE hands these over with the project's own decimals (0.42353) and colours
+    // as a Vec3, layer properties as the float they are kept in (0.4235300123691559; probes/vector_digits.py)
+    v8::Local<v8::Value> settingToJs (DynamicValue& value) const;
     v8::Local<v8::Value> userPropertyToJs (Property& property) const;
     // dynamicToJs()/assignJsValue() for a named object property: scripts see "angles" in degrees
     // inDegrees: a float effect constant that is held in radians and read by scripts in degrees
@@ -154,9 +171,33 @@ public:
 
     void retireScript (const std::string& key);
     void dropScript (const std::string& key);
+    /** the script is gone, what it left to be called is not called any more; no key is code without a script */
+    [[nodiscard]] bool isDropped (const std::string& key) const;
 
     void dropObjectScripts (const ScriptableObject& object);
     void destroyObjectScripts (const ScriptableObject& object);
+
+    /**
+     * Around a script's createLayer / duplicateLayer, as live WE 2.9.74 does it (probes/api_cases.py createscript): the
+     * top level of the new layer's scripts still sees the caller's thisLayer, start () runs their init () once the
+     * layer is in its place, afterwards thisLayer is the caller's again. The first update () comes in the same frame.
+     */
+    class LayerCreation {
+    public:
+	explicit LayerCreation (ScriptEngine& engine);
+	~LayerCreation ();
+	LayerCreation (const LayerCreation&) = delete;
+	LayerCreation& operator= (const LayerCreation&) = delete;
+
+	void start ();
+
+    private:
+	ScriptEngine& m_engine;
+	uint64_t m_mark;
+	bool m_outer;
+	v8::Local<v8::Value> m_layer;
+	v8::Local<v8::Value> m_object;
+    };
 
     [[nodiscard]] uint64_t moduleMark () const { return this->m_nextModuleOrder; }
     void dropModulesSince (uint64_t mark);
@@ -166,6 +207,10 @@ public:
     bool rebindScript (const std::string& key, DynamicValue& newValue);
 
     void tick ();
+    /** calls every script's editorDraw, only for the editor's preview; a script that throws draws nothing */
+    void editorDraw (Render::EditorDrawing& drawing);
+    /** where the running editorDraw draws, nullptr outside of one */
+    [[nodiscard]] Render::EditorDrawing* editorDrawing () const { return m_editorDrawing; }
 
     void initializePending ();
 
@@ -200,6 +245,7 @@ public:
     void dispatchAnimationLayerEnded (const ScriptableObject& owner, size_t serial);
     /** Puppet clip event -> animationEvent with the payload JSON parsed, null if invalid */
     void dispatchClipEvent (const ScriptableObject& owner, const std::string& payload);
+    void dispatchObjectEvent (const ScriptableObject& owner, const char* handler, const std::string& payload);
     void dispatchRigEvents (Render::Objects::PuppetRig& rig, ScriptableObject& owner);
     /** Marks a queued property script as possibly one on a rad2deg effect constant (it reads and writes degrees);
      * the probe answers nothing while the pass is not built yet */
@@ -221,6 +267,9 @@ public:
     [[nodiscard]] std::optional<std::string> readScriptAsset (const std::string& path) const;
 
     v8::MaybeLocal<v8::Value> callAsModule (const std::string& key, v8::Local<v8::Function> callback);
+    /** code that calls functions of that script: its thisLayer is in place and the limits of a call apply. What code
+     * answers, false when a call in it came back empty */
+    bool runAsModule (const std::string& key, const char* what, const std::function<bool ()>& code);
 
     /** The module an import names, compiled, instantiated and evaluated once per engine like scenescript64's
      *  resolver */
@@ -243,14 +292,26 @@ private:
 	ScriptEngine& m_engine;
     };
 
+    /** the module whose code runs, with its thisLayer; nullptr leaves the current one */
+    class RunningScope {
+    public:
+	RunningScope (ScriptEngine& engine, LoadedModule* module);
+	~RunningScope () { m_engine.m_runningModule = m_previous; }
+	RunningScope (const RunningScope&) = delete;
+	RunningScope& operator= (const RunningScope&) = delete;
+
+    private:
+	ScriptEngine& m_engine;
+	LoadedModule* m_previous;
+    };
+
     /** After a call into JS came back empty: when V8 was terminating it, say why and switch off its module (nullptr for
      * a call without one, owner then names it in the log) */
     void stopRunaway (const LoadedModule* culprit, const char* what, std::string_view owner = {});
     void restoreHeapLimit ();
     static size_t nearHeapLimit (void* data, size_t currentLimit, size_t initialLimit);
 
-    v8::MaybeLocal<v8::Value>
-    call (const LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]);
+    v8::MaybeLocal<v8::Value> call (LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]);
     void evaluateGlobalScript (const std::string& source, const char* name);
     [[nodiscard]] v8::Local<v8::Value> textLayer (ScriptLayerHandle handle) const;
 
@@ -261,7 +322,14 @@ private:
     enum class MediaChange { Metadata, Thumbnail };
     void
     notifyMediaUpdate (const Media::MediaSource::MediaInfo& media, MediaChange change, LoadedModule* only = nullptr);
+    using ModuleOrder = std::vector<std::pair<uint64_t, std::string>>;
+    using ModuleStep = void (ScriptEngine::*) (const std::string&, LoadedModule&);
+    [[nodiscard]] ModuleOrder modulesWhere (const std::function<bool (const LoadedModule&)>& wanted) const;
+    void forModules (const ModuleOrder& order, ModuleStep step);
     void initializeModule (const std::string& key, LoadedModule& module);
+    void deliverUserProperties (const std::string& key, LoadedModule& module);
+    void deliverGeneralSettings (const std::string& key, LoadedModule& module);
+    void deliverMediaState (const std::string& key, LoadedModule& module);
     [[nodiscard]] static bool moduleInDegrees (LoadedModule& module);
     [[nodiscard]] v8::Local<v8::Value> moduleToJs (LoadedModule& module) const;
     void assignModuleResult (v8::Local<v8::Value> result, LoadedModule& module) const;
@@ -308,6 +376,10 @@ private:
     LoadedModule* m_runningModule = nullptr;
     bool m_evaluatingModuleBody = false;
     bool m_runningUpdate = false;
+    bool m_creatingLayer = false;
+    bool m_startingScene = false;
+    Render::EditorDrawing* m_editorDrawing = nullptr;
+    v8::Global<v8::Object> m_editorDrawObject;
     bool m_inButtonCallback = false;
     bool m_userCommandAvailable = false;
 

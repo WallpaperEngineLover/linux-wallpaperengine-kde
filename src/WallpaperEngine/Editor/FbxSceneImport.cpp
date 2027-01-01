@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -18,6 +19,11 @@ namespace {
     using FbxNode = Fbx::Node;
 
     using Fbx::Link;
+
+    // far more than a rig has, and less than the call stack holds
+    constexpr int MOST_NESTED_MODELS = 1000;
+    constexpr size_t MOST_NODES = 250000;
+    constexpr size_t MOST_ROTATION_KEYS = 1000000;
 
     // an array of numbers of a record (the first property), as floats the way Assimp's ParseVectorDataArray makes them
     std::vector<float> floatsOf (const FbxNode* record) {
@@ -103,7 +109,6 @@ namespace {
 	    }
 
 	    for (size_t i = 0; i < doc.links.size (); i++) {
-		linksByDestination[doc.links[i].destination].push_back (i);
 		linksBySource[doc.links[i].source].push_back (i);
 	    }
 
@@ -127,7 +132,7 @@ namespace {
 
 	    scene.root = std::make_unique<Assimp::Node> ();
 	    scene.root->name = "RootNode";
-	    convertNodes (0, scene.root.get ());
+	    convertNodes (0, scene.root.get (), 0);
 
 	    for (Animation& animation : animations) {
 		scene.animations.push_back (std::move (animation));
@@ -145,15 +150,16 @@ namespace {
     private:
 	std::vector<FbxNode> roots;
 	Fbx::ObjectIndex doc;
-	std::map<int64_t, std::vector<size_t>> linksByDestination;
 	std::map<int64_t, std::vector<size_t>> linksBySource;
 	std::vector<int64_t> stacks;
 	double fps = 0.0;
 	Scene scene;
 	std::vector<Animation> animations;
 	bool animationsDone = false;
+	size_t nodesMade = 0;
 	std::map<int64_t, std::vector<unsigned>> convertedMeshes;
 	std::map<int64_t, unsigned> convertedMaterials;
+	std::set<int64_t> convertedVideos;
 	int defaultMaterial = -1;
 
 	[[nodiscard]] const FbxNode* object (int64_t id) const {
@@ -170,14 +176,8 @@ namespace {
 
 	std::vector<const Link*> byDestination (int64_t id, const char* kind) const {
 	    std::vector<const Link*> out;
-	    const auto found = linksByDestination.find (id);
 
-	    if (found == linksByDestination.end ()) {
-		return out;
-	    }
-
-	    for (const size_t index : found->second) {
-		const Link& link = doc.links[index];
+	    for (const Link& link : doc.linksTo (id)) {
 		const FbxNode* other = object (link.source);
 
 		if (other != nullptr && other->name == kind) {
@@ -207,10 +207,18 @@ namespace {
 	    return out;
 	}
 
-	void convertNodes (int64_t id, Assimp::Node* parent) {
+	void convertNodes (int64_t id, Assimp::Node* parent, int depth) {
+	    if (depth > MOST_NESTED_MODELS) {
+		throw std::runtime_error ("the models of the FBX file hang on each other in a circle or too deep");
+	    }
+
 	    for (const Link* link : byDestination (id, "Model")) {
 		if (!link->property.empty ()) {
 		    continue;
+		}
+
+		if (++nodesMade > MOST_NODES) {
+		    throw std::runtime_error ("the FBX file has too many nodes");
 		}
 
 		const FbxNode* model = object (link->source);
@@ -240,7 +248,7 @@ namespace {
 		}
 
 		convertModel (link->source, *raw);
-		convertNodes (link->source, raw);
+		convertNodes (link->source, raw, depth + 1);
 	    }
 	}
 
@@ -281,6 +289,7 @@ namespace {
 	    std::vector<Vec3> tangents;
 	    std::vector<Vec3> binormals;
 	    std::array<std::vector<Vec3>, 2> uv;
+	    std::vector<std::vector<Color>> colors;
 	    std::vector<unsigned> faceSizes;
 	    std::vector<int> materialIndices;
 	    std::vector<unsigned> controlPoints;
@@ -296,15 +305,20 @@ namespace {
 	    Layer uv0;
 	    Layer uv1;
 	    Layer materials;
+	    std::vector<Layer> colors;
 	};
 
 	static GeometryLayers layersOf (const FbxNode& geometry) {
-	    return { Fbx::layerOf (geometry, "LayerElementNormal", "Normals", "NormalsIndex"),
+	    const Layer uv = Fbx::vertexLayer (geometry, "LayerElementUV", "UV", "UVIndex", 2);
+
+	    return { Fbx::vertexLayer (geometry, "LayerElementNormal", "Normals", "NormalsIndex", 3),
 		     Fbx::tangentLayer (geometry, "LayerElementTangent", "Tangent"),
 		     Fbx::tangentLayer (geometry, "LayerElementBinormal", "Binormal"),
-		     Fbx::layerOf (geometry, "LayerElementUV", "UV", "UVIndex"),
-		     Fbx::layerOf (geometry, "LayerElementUV", "UV", "UVIndex", 1),
-		     Fbx::layerOf (geometry, "LayerElementMaterial", "Materials", nullptr) };
+		     uv,
+		     uv.values != nullptr ? Fbx::vertexLayer (geometry, "LayerElementUV", "UV", "UVIndex", 2, 1)
+					  : Layer {},
+		     Fbx::layerOf (geometry, "LayerElementMaterial", "Materials", nullptr),
+		     Fbx::colorLayers (geometry) };
 	}
 
 	static void appendNormal (Geometry& out, const Layer& normals, long n) {
@@ -330,9 +344,31 @@ namespace {
 	    }
 	}
 
+	// a corner without a colour is black and clear. The converter drops a mesh whose colour index points past the
+	// values, here such a corner is white
+	static void appendColor (std::vector<Color>& out, const Layer& layer, long c) {
+	    if (c < 0) {
+		out.push_back ({ 0.0f, 0.0f, 0.0f, 0.0f });
+		return;
+	    }
+
+	    const size_t at = static_cast<size_t> (c) * 4;
+
+	    if (at + 3 >= layer.values->size ()) {
+		out.push_back ({ 1.0f, 1.0f, 1.0f, 1.0f });
+		return;
+	    }
+
+	    Color& rgba = out.emplace_back ();
+
+	    for (size_t i = 0; i < 4; i++) {
+		rgba[i] = static_cast<float> ((*layer.values)[at + i]);
+	    }
+	}
+
 	static void appendCorner (
 	    Geometry& out, const GeometryLayers& layers, const std::vector<float>& coordinates, size_t vertex,
-	    size_t atCorner, size_t polygon
+	    size_t atCorner
 	) {
 	    out.outputOf[vertex].push_back (static_cast<unsigned> (out.positions.size ()));
 	    out.controlPoints.push_back (static_cast<unsigned> (vertex));
@@ -341,18 +377,18 @@ namespace {
 	    );
 
 	    if (layers.normals.values != nullptr) {
-		appendNormal (out, layers.normals, Fbx::slotOf (layers.normals, atCorner, polygon, vertex));
+		appendNormal (out, layers.normals, Fbx::slotOf (layers.normals, atCorner, vertex));
 	    }
 
 	    if (layers.tangents.values != nullptr) {
 		out.tangents.push_back (
-		    Fbx::vectorAt (layers.tangents, Fbx::slotOf (layers.tangents, atCorner, polygon, vertex))
+		    Fbx::vectorAt (layers.tangents, Fbx::slotOf (layers.tangents, atCorner, vertex))
 		);
 	    }
 
 	    if (layers.binormals.values != nullptr) {
 		out.binormals.push_back (
-		    Fbx::vectorAt (layers.binormals, Fbx::slotOf (layers.binormals, atCorner, polygon, vertex))
+		    Fbx::vectorAt (layers.binormals, Fbx::slotOf (layers.binormals, atCorner, vertex))
 		);
 	    }
 
@@ -360,8 +396,12 @@ namespace {
 
 	    for (size_t set = 0; set < 2; set++) {
 		if (sets[set]->values != nullptr) {
-		    appendUv (out, *sets[set], set, Fbx::slotOf (*sets[set], atCorner, polygon, vertex));
+		    appendUv (out, *sets[set], set, Fbx::slotOf (*sets[set], atCorner, vertex));
 		}
+	    }
+
+	    for (size_t set = 0; set < layers.colors.size (); set++) {
+		appendColor (out.colors[set], layers.colors[set], Fbx::slotOf (layers.colors[set], atCorner, vertex));
 	    }
 	}
 
@@ -370,14 +410,13 @@ namespace {
 		return -1;
 	    }
 
+	    // the converter wants one number here, a longer list means the model's first material
 	    if (materials.mapping == "AllSame" && !materials.values->empty ()) {
-		return materials.index != nullptr && !materials.index->empty ()
-		    ? static_cast<int> ((*materials.index)[0])
-		    : static_cast<int> ((*materials.values)[0]);
+		return materials.values->size () > 1 ? 0 : static_cast<int> ((*materials.values)[0]);
 	    }
 
-	    if (materials.mapping == "ByPolygon" && polygon < materials.values->size ()) {
-		return static_cast<int> ((*materials.values)[polygon]);
+	    if (materials.mapping == "ByPolygon") {
+		return polygon < materials.values->size () ? static_cast<int> ((*materials.values)[polygon]) : 0;
 	    }
 
 	    return -1;
@@ -399,6 +438,7 @@ namespace {
 	    const size_t controlPoints = coordinates.size () / 3;
 
 	    out.outputOf.resize (controlPoints);
+	    out.colors.resize (layers.colors.size ());
 
 	    size_t corner = 0, polygon = 0;
 	    std::vector<size_t> current;
@@ -420,7 +460,7 @@ namespace {
 			throw std::runtime_error ("a polygon of the FBX file names a vertex that is not there");
 		    }
 
-		    appendCorner (out, layers, coordinates, vertex, corner + (k - current.front ()), polygon);
+		    appendCorner (out, layers, coordinates, vertex, corner + (k - current.front ()));
 		}
 
 		out.faceSizes.push_back (static_cast<unsigned> (current.size ()));
@@ -433,6 +473,7 @@ namespace {
 	    return out;
 	}
 
+	// of a mesh with several skins the last one counts
 	[[nodiscard]] std::vector<int64_t> skinClustersOf (int64_t geometryId) const {
 	    std::vector<int64_t> clusters;
 
@@ -440,6 +481,8 @@ namespace {
 		const FbxNode* deformer = object (link->source);
 
 		if (deformer->properties.size () > 2 && deformer->properties[2].text == "Skin") {
+		    clusters.clear ();
+
 		    for (const Link* inner : byDestination (link->source, "Deformer")) {
 			const FbxNode* cluster = object (inner->source);
 
@@ -447,8 +490,6 @@ namespace {
 			    clusters.push_back (inner->source);
 			}
 		    }
-
-		    break;
 		}
 	    }
 
@@ -477,12 +518,10 @@ namespace {
 		}
 	    }
 
-	    const bool materialsGiven = !geometry.materialIndices.empty () && geometry.materialIndices.front () >= 0;
-
-	    if (!multiple || !materialsGiven) {
+	    if (!multiple) {
 		made.push_back (makeMesh (
-		    geometry, record, model, materialIds, materialsGiven ? geometry.materialIndices.front () : -1,
-		    false, clusters, shapeChannels
+		    geometry, record, model, materialIds, geometry.materialIndices.front (), false, clusters,
+		    shapeChannels
 		));
 	    } else {
 		for (const int index : geometry.materialIndices) {
@@ -537,6 +576,12 @@ namespace {
 		    if (!geometry.uv[set].empty ()) {
 			mesh.uv[set].push_back (geometry.uv[set][inputCursor]);
 		    }
+		}
+
+		mesh.colors.resize (geometry.colors.size ());
+
+		for (size_t set = 0; set < geometry.colors.size (); set++) {
+		    mesh.colors[set].push_back (geometry.colors[set][inputCursor]);
 		}
 	    }
 
@@ -643,6 +688,27 @@ namespace {
 	    return channels;
 	}
 
+	// the shapes of a channel; one without its three lists does not exist for the converter
+	[[nodiscard]] std::vector<const FbxNode*> shapesOf (int64_t channelId) const {
+	    std::vector<const FbxNode*> shapes;
+
+	    for (const Link* link : byDestination (channelId, "Geometry")) {
+		const FbxNode* shape = object (link->source);
+		const auto has = [shape] (const char* name) {
+		    const FbxNode* list = shape->child (name);
+
+		    return list != nullptr && !list->properties.empty ();
+		};
+
+		if (shape->properties.size () > 2 && shape->properties[2].text == "Shape" && has ("Indexes")
+		    && has ("Vertices") && has ("Normals")) {
+		    shapes.push_back (shape);
+		}
+	    }
+
+	    return shapes;
+	}
+
 	// FBXConverter::FixAnimMeshName
 	static std::string fixAnimMeshName (const std::string& name) {
 	    if (!name.empty ()) {
@@ -679,32 +745,18 @@ namespace {
 	    }
 
 	    for (const int64_t channelId : channels) {
-		const std::vector<const Link*> shapes = byDestination (channelId, "Geometry");
+		const std::vector<const FbxNode*> shapes = shapesOf (channelId);
 		const FbxNode& channel = *object (channelId);
 		const FbxNode* percent = channel.child ("DeformPercent");
 		const float deformPercent = percent != nullptr && !percent->properties.empty ()
 		    ? static_cast<float> (percent->properties[0].number)
 		    : 0.0f;
 
-		for (const Link* shapeLink : shapes) {
-		    const FbxNode& shape = *object (shapeLink->source);
-
-		    if (shape.properties.size () < 3 || shape.properties[2].text != "Shape") {
-			continue;
-		    }
-
-		    const FbxNode* indexes = shape.child ("Indexes");
-		    const FbxNode* vertices = shape.child ("Vertices");
-		    const FbxNode* normals = shape.child ("Normals");
-
-		    if (indexes == nullptr || vertices == nullptr || normals == nullptr || indexes->properties.empty ()
-			|| vertices->properties.empty () || normals->properties.empty ()) {
-			throw std::runtime_error ("a blend shape of the FBX file has no Indexes, Vertices or Normals");
-		    }
-
-		    const auto& list = indexes->properties[0].array;
-		    const auto& offsets = vertices->properties[0].array;
-		    const auto& deltaNormals = normals->properties[0].array;
+		for (const FbxNode* record : shapes) {
+		    const FbxNode& shape = *record;
+		    const auto& list = shape.child ("Indexes")->properties[0].array;
+		    const auto& offsets = shape.child ("Vertices")->properties[0].array;
+		    const auto& deltaNormals = shape.child ("Normals")->properties[0].array;
 
 		    if (offsets.size () < list.size () * 3 || deltaNormals.size () < list.size () * 3) {
 			throw std::runtime_error ("a blend shape of the FBX file has fewer vertices than indexes");
@@ -719,7 +771,7 @@ namespace {
 			const auto controlPoint = static_cast<size_t> (list[j]);
 
 			if (controlPoint >= geometry.outputOf.size ()) {
-			    throw std::runtime_error ("a blend shape of the FBX file names a vertex that is not there");
+			    continue;
 			}
 
 			const Vec3 delta
@@ -795,16 +847,14 @@ namespace {
 	    for (const int64_t clusterId : clusters) {
 		const FbxNode& cluster = *object (clusterId);
 		const std::vector<float> weights = floatsOf (cluster.child ("Weights"));
-		std::string deformerName;
+		const std::vector<const Link*> targets = byDestination (clusterId, "Model");
 
-		for (const Link* link : byDestination (clusterId, "Model")) {
-		    deformerName = nameOf (link->source);
-		    break;
+		// the converter leaves out a cluster whose bone is not in the file
+		if (targets.empty ()) {
+		    continue;
 		}
 
-		if (deformerName.empty ()) {
-		    throw std::runtime_error ("a cluster of the FBX file has no bone");
-		}
+		const std::string deformerName = nameOf (targets.front ()->source);
 
 		if (boneMap.count (deformerName)) {
 		    continue;
@@ -836,7 +886,7 @@ namespace {
 		    const auto controlPoint = static_cast<size_t> (rawIndexes[i]);
 
 		    if (controlPoint >= geometry.outputOf.size ()) {
-			throw std::runtime_error ("a cluster of the FBX file names a vertex that is not there");
+			continue;
 		    }
 
 		    for (const unsigned out : geometry.outputOf[controlPoint]) {
@@ -857,7 +907,7 @@ namespace {
 	    if (defaultMaterial < 0) {
 		Material material;
 
-		material.name = "DefaultMaterial";
+		material.name = material.content = "DefaultMaterial";
 		scene.materials.push_back (material);
 		defaultMaterial = static_cast<int> (scene.materials.size () - 1);
 	    }
@@ -880,37 +930,180 @@ namespace {
 	    Material material;
 
 	    material.name = nameOf (id);
-	    material.texture = textureOf (id);
+	    material.texture = Fbx::materialTexture (doc, id);
+	    material.normalTexture
+		= Fbx::texturePath (doc, id, { "NormalMap", "Maya|NormalTexture" }).value_or (std::string ());
+	    material.content = Fbx::materialContent (doc, id);
 	    scene.materials.push_back (material);
 	    convertedMaterials[id] = static_cast<unsigned> (scene.materials.size () - 1);
+	    convertEmbeddedTextures (id);
 
 	    return convertedMaterials[id];
 	}
 
-	[[nodiscard]] std::string textureOf (int64_t materialId) const {
-	    for (const Link& link : doc.links) {
-		if (link.destination != materialId || link.property.find ("DiffuseColor") == std::string::npos) {
-		    continue;
-		}
+	// FBXConverter::SetTextureProperties for the material's plain textures: each texture property in this order,
+	// a texture whose Video has content becomes the next scene texture the first time it is met (layered textures
+	// and 3ds Max's glossiness pair are not followed)
+	void convertEmbeddedTextures (int64_t materialId) {
+	    static const char* const order[] = {
+		"DiffuseColor",
+		"AmbientColor",
+		"EmissiveColor",
+		"SpecularColor",
+		"SpecularFactor",
+		"TransparentColor",
+		"ReflectionColor",
+		"DisplacementColor",
+		"NormalMap",
+		"Bump",
+		"ShininessExponent",
+		"TransparencyFactor",
+		"EmissiveFactor",
+		"ReflectionFactor",
+		"Maya|DiffuseTexture",
+		"Maya|NormalTexture",
+		"Maya|SpecularTexture",
+		"Maya|FalloffTexture",
+		"Maya|ReflectionMapTexture",
+		"Maya|baseColor",
+		"Maya|normalCamera",
+		"Maya|emissionColor",
+		"Maya|metalness",
+		"Maya|diffuseRoughness",
+		"Maya|TEX_color_map",
+		"Maya|TEX_normal_map",
+		"Maya|TEX_emissive_map",
+		"Maya|TEX_metallic_map",
+		"Maya|TEX_roughness_map",
+		"Maya|TEX_ao_map",
+		"3dsMax|Parameters|base_color_map",
+		"3dsMax|Parameters|bump_map",
+		"3dsMax|Parameters|emission_map",
+		"3dsMax|Parameters|metalness_map",
+		"3dsMax|Parameters|roughness_map",
+		"3dsMax|main|base_color_map",
+		"3dsMax|main|norm_map",
+		"3dsMax|main|emit_color_map",
+		"3dsMax|main|ao_map",
+		"3dsMax|main|opacity_map",
+		"3dsMax|main|metalness_map",
+		"3dsMax|main|specular_map",
+	    };
+	    std::map<std::string, int64_t> textureOfProperty;
 
-		const FbxNode* texture = object (link.source);
+	    for (const Link& link : doc.linksTo (materialId)) {
+		const FbxNode* source = object (link.source);
 
-		if (texture == nullptr || texture->name != "Texture") {
-		    continue;
-		}
-
-		const FbxNode* file = texture->child ("RelativeFilename");
-
-		if (file == nullptr || file->properties.empty () || file->properties[0].text.empty ()) {
-		    file = texture->child ("FileName");
-		}
-
-		if (file != nullptr && !file->properties.empty ()) {
-		    return file->properties[0].text;
+		if (!link.property.empty () && source != nullptr && source->name == "Texture") {
+		    textureOfProperty[link.property] = link.source;
 		}
 	    }
 
-	    return std::string ();
+	    for (const char* property : order) {
+		const auto found = textureOfProperty.find (property);
+
+		if (found != textureOfProperty.end ()) {
+		    convertVideoOf (found->second);
+		}
+	    }
+	}
+
+	void convertVideoOf (int64_t textureId) {
+	    int64_t videoId = 0;
+	    const FbxNode* video = nullptr;
+
+	    for (const Link& link : doc.linksTo (textureId)) {
+		const FbxNode* source = object (link.source);
+
+		if (source != nullptr && source->name == "Video") {
+		    videoId = link.source;
+		    video = source;
+		}
+	    }
+
+	    if (video == nullptr || convertedVideos.contains (videoId)) {
+		return;
+	    }
+
+	    std::vector<uint8_t> content = videoContent (*video);
+
+	    if (content.empty ()) {
+		return;
+	    }
+
+	    std::string fileName;
+
+	    for (const char* key : { "RelativeFilename", "FileName", "Filename" }) {
+		const FbxNode* file = video->child (key);
+
+		if (file != nullptr && !file->properties.empty () && !file->properties[0].text.empty ()) {
+		    fileName = file->properties[0].text;
+		    break;
+		}
+	    }
+
+	    convertedVideos.insert (videoId);
+	    scene.textures.push_back ({ fileName, std::move (content) });
+	}
+
+	// a binary file's raw bytes, an ASCII file's base64 strings decoded one after the other
+	static std::vector<uint8_t> videoContent (const FbxNode& video) {
+	    const FbxNode* content = video.child ("Content");
+	    std::vector<uint8_t> out;
+
+	    if (content == nullptr) {
+		return out;
+	    }
+
+	    for (const Fbx::Property& property : content->properties) {
+		if (property.kind == 'R') {
+		    return { property.text.begin (), property.text.end () };
+		}
+
+		if (property.kind == 'S') {
+		    const std::vector<uint8_t> decoded = decodeBase64 (property.text);
+
+		    out.insert (out.end (), decoded.begin (), decoded.end ());
+		}
+	    }
+
+	    return out;
+	}
+
+	static std::vector<uint8_t> decodeBase64 (const std::string& text) {
+	    std::vector<uint8_t> out;
+	    uint32_t bits = 0;
+	    int count = 0;
+
+	    for (const char c : text) {
+		int value = -1;
+
+		if (c >= 'A' && c <= 'Z') {
+		    value = c - 'A';
+		} else if (c >= 'a' && c <= 'z') {
+		    value = c - 'a' + 26;
+		} else if (c >= '0' && c <= '9') {
+		    value = c - '0' + 52;
+		} else if (c == '+') {
+		    value = 62;
+		} else if (c == '/') {
+		    value = 63;
+		}
+
+		if (value < 0) {
+		    continue;
+		}
+
+		bits = bits << 6 | static_cast<uint32_t> (value);
+		count += 6;
+
+		if (count >= 8) {
+		    count -= 8;
+		    out.push_back (static_cast<uint8_t> (bits >> count));
+		}
+	    }
+
+	    return out;
 	}
 
 	static bool isTransformProperty (const std::string& property) {
@@ -961,8 +1154,9 @@ namespace {
 		const FbxNode* keyTime = curve.child ("KeyTime");
 		const FbxNode* keyValue = curve.child ("KeyValueFloat");
 
+		// a curve the converter cannot read is as good as not there, the others still play
 		if (keyTime == nullptr || keyValue == nullptr || keyTime->properties.empty ()) {
-		    throw std::runtime_error ("an animation curve of the FBX file has no keys");
+		    continue;
 		}
 
 		Curve c;
@@ -973,8 +1167,9 @@ namespace {
 
 		c.values = floatsOf (keyValue);
 
-		if (c.keys.size () != c.values.size ()) {
-		    throw std::runtime_error ("the number of key times does not match the number of keyframe values");
+		if (c.keys.empty () || c.keys.size () != c.values.size ()
+		    || std::ranges::adjacent_find (c.keys, std::ranges::greater_equal {}) != c.keys.end ()) {
+		    continue;
 		}
 
 		node.curves[link->property] = std::move (c);
@@ -1368,6 +1563,13 @@ namespace {
 				const float vnew = vp + (vc - vp) * float (step / (tc - tp));
 
 				if (tnew >= adjStart && tnew <= adjStop) {
+				    // between keys too close together the turn never gets shorter
+				    if (vnew == vp || list.keys.size () > count + MOST_ROTATION_KEYS) {
+					throw std::runtime_error (
+					    "a rotation of the FBX file turns too far between two keys"
+					);
+				    }
+
 				    list.keys.push_back (tnew);
 				    list.values.push_back (vnew);
 				} else {

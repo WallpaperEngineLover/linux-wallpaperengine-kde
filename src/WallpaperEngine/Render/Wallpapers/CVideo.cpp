@@ -31,25 +31,32 @@ CVideo::CVideo (
     this->setLinearInput (hdr);
 
     this->m_path = this->getVideo ().project.assetLocator->physicalPath (this->getVideo ().filename);
-    this->m_segments = normalizeSegments (this->getContext ().getApp ().getContext ().settings.render.videoSegments);
+    this->m_segments = normalizeSegments (this->getVideo ().project.overrides.videoSegments);
 
     if (const auto it = s_sources.find (this->m_path); it != s_sources.end () && it->second->m_hdr == hdr
 	&& it->second->m_loop && it->second->m_segments == this->m_segments) {
 	this->m_source = it->second;
 	this->m_source->m_sharers.push_back (this);
 	this->m_source->m_player->setRenderOnlyNew (true);
+	// it stands still while the output it was made for is unplugged, or while it is only prepared
+	this->m_source->applyPause ();
 	sLog.out ("Video ", this->m_path.filename ().string (), " shares the decoder of another output");
 	return;
     }
 
     this->createPlayer ();
-    s_sources.emplace (this->m_path, this);
+    // the newest one: an older player that could not be shared goes away once this one is on screen
+    s_sources[this->m_path] = this;
 }
 
 void CVideo::createPlayer () {
-    // starts at a small framebuffer size; resized once mpv starts playback and reports the real resolution
+    // starts at a small framebuffer size; resized once mpv starts playback and reports the real resolution. One that
+    // showed another output's picture so far keeps it until its own decoder has a frame
+    const auto fbo = this->find ("_rt_FullFrameBuffer");
+
     this->m_player = std::make_unique<GLPlayer> (
-	this->getContext (), this->CWallpaper::getWallpaperTexture (), this->m_path, 64, 64,
+	this->getContext (), this->CWallpaper::getWallpaperTexture (), this->m_path,
+	std::max<int64_t> (64, fbo->getRealWidth ()), std::max<int64_t> (64, fbo->getRealHeight ()),
 	this->CWallpaper::getWallpaperFramebuffer ()
     );
     this->applyPlaybackSettings ();
@@ -63,7 +70,9 @@ void CVideo::createPlayer () {
 	this->m_player->setLinearOutput ();
     }
 
-    this->m_muted = false;
+    // silent until the first look at the audio policy, a muted screen or automute would let the start through
+    this->m_muted = true;
+    this->m_player->setMuted ();
     // needs at least one usage marked for the video to actually start playing
     this->m_player->incrementUsageCount ();
     this->applyPause ();
@@ -82,8 +91,11 @@ CVideo::~CVideo () {
 	return;
     }
 
-    if (const auto it = s_sources.find (this->m_path); it != s_sources.end () && it->second == this) {
-	s_sources.erase (it);
+    const auto registered = s_sources.find (this->m_path);
+    const bool shareable = registered != s_sources.end () && registered->second == this;
+
+    if (shareable) {
+	s_sources.erase (registered);
     }
 
     if (!this->m_sharers.empty ()) {
@@ -121,7 +133,11 @@ CVideo::~CVideo () {
 	    }
 
 	    heir->applyPause ();
-	    s_sources[this->m_path] = heir;
+	    heir->updateMuteState ();
+
+	    if (shareable) {
+		s_sources[this->m_path] = heir;
+	    }
 	}
     }
 
@@ -253,8 +269,8 @@ void CVideo::feedLeds () {
 void CVideo::unshare () {
     CVideo& source = *this->m_source;
 
+    // off the source's list first, a decoder that does not start throws
     this->m_source = nullptr;
-    this->createPlayer ();
     std::erase (source.m_sharers, this);
 
     if (source.m_sharers.empty ()) {
@@ -262,6 +278,8 @@ void CVideo::unshare () {
     }
 
     source.applyPause ();
+    this->createPlayer ();
+    this->updateMuteState ();
 }
 
 void CVideo::applyPause () {
@@ -372,8 +390,28 @@ bool CVideo::hasEnded () const {
     return player && player->hasEnded ();
 }
 
+bool CVideo::hasFailed () const {
+    const auto& player = this->root ().m_player;
+    return player && player->hasFailed ();
+}
+
+bool CVideo::hasContent () const {
+    constexpr auto patience = std::chrono::seconds (10);
+    const auto& player = this->root ().m_player;
+
+    return !player || player->hasFrame () || player->hasFailed ()
+	|| std::chrono::steady_clock::now () - this->m_created > patience;
+}
+
 void CVideo::setSegments (const VideoPlayback::VideoSegments& segments) {
-    this->m_segments = normalizeSegments (segments);
+    auto wanted = normalizeSegments (segments);
+
+    // the player drops parts past the end of the file, it would take the same ones for new and start over
+    if (wanted == this->m_segments) {
+	return;
+    }
+
+    this->m_segments = std::move (wanted);
 
     if (this->m_source != nullptr) {
 	if (this->m_source->m_segments != this->m_segments) {

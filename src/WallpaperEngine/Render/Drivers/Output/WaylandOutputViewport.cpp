@@ -31,11 +31,17 @@ using namespace WallpaperEngine::Render::Drivers::Output;
 
 static void handleLSConfigure (void* data, zwlr_layer_surface_v1* surface, uint32_t serial, uint32_t w, uint32_t h) {
     const auto viewport = static_cast<WaylandOutputViewport*> (data);
+
+    zwlr_layer_surface_v1_ack_configure (surface, serial);
+
+    // 0 leaves the size to the client: the one it has stays
+    if (w == 0 || h == 0) {
+	return;
+    }
+
     viewport->size = { w, h };
     viewport->logicalSize = { w, h };
     viewport->updateBufferSize ();
-
-    zwlr_layer_surface_v1_ack_configure (surface, serial);
 }
 
 static void handleLSClosed (void* data, zwlr_layer_surface_v1* surface) {
@@ -280,6 +286,30 @@ void WaylandOutputViewport::setupCursorCapture () {
     ext_image_copy_capture_cursor_session_v1_add_listener (this->cursorSession, &cursorListener, this);
 }
 
+void WaylandOutputViewport::releaseCursorCapture () {
+    if (this->cursorSession != nullptr) {
+	ext_image_copy_capture_cursor_session_v1_destroy (this->cursorSession);
+	this->cursorSession = nullptr;
+    }
+
+    if (this->captureSession != nullptr) {
+	ext_image_copy_capture_session_v1_destroy (this->captureSession);
+	this->captureSession = nullptr;
+    }
+
+    if (this->captureSource != nullptr) {
+	ext_image_capture_source_v1_destroy (this->captureSource);
+	this->captureSource = nullptr;
+    }
+
+    this->captureCursorInside = false;
+}
+
+void WaylandOutputViewport::releaseButtons () {
+    this->leftClick = WallpaperEngine::Input::MouseClickStatus::Released;
+    this->rightClick = WallpaperEngine::Input::MouseClickStatus::Released;
+}
+
 void WaylandOutputViewport::setupXdgOutput (zxdg_output_manager_v1* manager) {
     this->xdgOutput = zxdg_output_manager_v1_get_xdg_output (manager, this->output);
     zxdg_output_v1_add_listener (this->xdgOutput, &xdgOutputListener, this);
@@ -294,6 +324,7 @@ static void descriptionInfoDone (void* data, wp_image_description_info_v1* info)
 	|| (description.referenceLuminance > 0 && peak * 2 > description.referenceLuminance * 3);
 
     wp_image_description_info_v1_destroy (info);
+    viewport->descriptionInfo = nullptr;
     viewport->outputLuminance = glm::vec2 (description.referenceLuminance, peak);
 
     if (hdr != viewport->outputHDR) {
@@ -348,18 +379,21 @@ constexpr wp_image_description_info_v1_listener descriptionInfoListener = {
 };
 
 static void outputDescriptionFailed (void* data, wp_image_description_v1* description, uint32_t, const char* message) {
-    sLog.error ("Cannot tell whether ", static_cast<WaylandOutputViewport*> (data)->name, " runs in HDR: ", message);
+    auto* viewport = static_cast<WaylandOutputViewport*> (data);
+
+    sLog.error ("Cannot tell whether ", viewport->name, " runs in HDR: ", message);
     wp_image_description_v1_destroy (description);
+    viewport->queriedDescription = nullptr;
 }
 
 static void outputDescriptionReady (void* data, wp_image_description_v1* description, uint32_t) {
     auto* viewport = static_cast<WaylandOutputViewport*> (data);
 
     viewport->pendingDescription = {};
-    wp_image_description_info_v1_add_listener (
-	wp_image_description_v1_get_information (description), &descriptionInfoListener, viewport
-    );
+    viewport->descriptionInfo = wp_image_description_v1_get_information (description);
+    wp_image_description_info_v1_add_listener (viewport->descriptionInfo, &descriptionInfoListener, viewport);
     wp_image_description_v1_destroy (description);
+    viewport->queriedDescription = nullptr;
 }
 
 constexpr wp_image_description_v1_listener outputDescriptionListener = {
@@ -386,9 +420,21 @@ void WaylandOutputViewport::setupColorManagement () {
 }
 
 void WaylandOutputViewport::queryOutputDescription () {
-    wp_image_description_v1_add_listener (
-	wp_color_management_output_v1_get_image_description (this->colorOutput), &outputDescriptionListener, this
-    );
+    this->dropOutputDescription ();
+    this->queriedDescription = wp_color_management_output_v1_get_image_description (this->colorOutput);
+    wp_image_description_v1_add_listener (this->queriedDescription, &outputDescriptionListener, this);
+}
+
+void WaylandOutputViewport::dropOutputDescription () {
+    if (this->queriedDescription != nullptr) {
+	wp_image_description_v1_destroy (this->queriedDescription);
+	this->queriedDescription = nullptr;
+    }
+
+    if (this->descriptionInfo != nullptr) {
+	wp_image_description_info_v1_destroy (this->descriptionInfo);
+	this->descriptionInfo = nullptr;
+    }
 }
 
 void WaylandOutputViewport::applyImageDescription () {
@@ -556,6 +602,36 @@ void WaylandOutputViewport::prepareSurface () {
     }
 }
 
+void WaylandOutputViewport::loadCursor () {
+    static const auto XCURSORSIZE = [] {
+	const char* text = getenv ("XCURSOR_SIZE");
+	char* end = nullptr;
+	const long parsed = text != nullptr ? std::strtol (text, &end, 10) : 0;
+
+	return text != nullptr && end != text && parsed > 0 && parsed <= 1024 ? static_cast<int> (parsed) : 24;
+    }();
+    const int32_t wanted = std::max (1, this->scale);
+
+    if (this->cursorTheme != nullptr && this->cursorScale == wanted) {
+	return;
+    }
+
+    auto* theme
+	= wl_cursor_theme_load (getenv ("XCURSOR_THEME"), XCURSORSIZE * wanted, m_driver->getWaylandContext ()->shm);
+
+    if (theme == nullptr) {
+	return;
+    }
+
+    if (this->cursorTheme != nullptr) {
+	wl_cursor_theme_destroy (this->cursorTheme);
+    }
+
+    this->cursorTheme = theme;
+    this->cursorScale = wanted;
+    this->pointer = wl_cursor_theme_get_cursor (theme, "left_ptr");
+}
+
 void WaylandOutputViewport::createEGLSurface () {
     const glm::ivec2 buffer = this->bufferSize ();
 
@@ -577,21 +653,12 @@ void WaylandOutputViewport::createEGLSurface () {
 	return;
     }
 
-    static const auto XCURSORSIZE = [] {
-	const char* text = getenv ("XCURSOR_SIZE");
-	char* end = nullptr;
-	const long parsed = text != nullptr ? std::strtol (text, &end, 10) : 0;
-
-	return text != nullptr && end != text && parsed > 0 && parsed <= 1024 ? static_cast<int> (parsed) : 24;
-    }();
-    cursorTheme
-	= wl_cursor_theme_load (getenv ("XCURSOR_THEME"), XCURSORSIZE * scale, m_driver->getWaylandContext ()->shm);
+    this->loadCursor ();
 
     if (!cursorTheme) {
 	sLog.exception ("Failed to get a cursor theme");
     }
 
-    pointer = wl_cursor_theme_get_cursor (cursorTheme, "left_ptr");
     cursorSurface = wl_compositor_create_surface (m_driver->getWaylandContext ()->compositor);
 
     if (!cursorSurface) {
@@ -658,8 +725,7 @@ void WaylandOutputViewport::setWantsPointerButtons (bool wants) {
     this->setInputRegion (!passthrough);
 
     // the release would go to the desktop now
-    this->leftClick = WallpaperEngine::Input::MouseClickStatus::Released;
-    this->rightClick = WallpaperEngine::Input::MouseClickStatus::Released;
+    this->releaseButtons ();
 
     sLog.out (
 	"Output ", this->name,

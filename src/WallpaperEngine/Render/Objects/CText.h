@@ -10,7 +10,9 @@
 
 #include "WallpaperEngine/Render/Objects/CRenderable.h"
 #include "WallpaperEngine/Render/Objects/Effects/CPass.h"
+#include "WallpaperEngine/Render/Objects/PathRibbonMesh.h"
 #include "WallpaperEngine/Render/Objects/TextLayout.h"
+#include "WallpaperEngine/Render/PathText.h"
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
 #include "WallpaperEngine/Scripting/ScriptableObject.h"
 
@@ -39,6 +41,10 @@ public:
 
     void setup () override;
     void render () override;
+    void updateTextures () const override;
+    void idleVideoTextures () const override;
+    /** another object reads its buffer, which a hidden text fills too then */
+    void markAsDependency () { m_isDependency = true; }
 
     [[nodiscard]] const float& getBrightness () const override;
     [[nodiscard]] const float& getUserAlpha () const override;
@@ -51,6 +57,7 @@ public:
     [[nodiscard]] glm::vec2 cursorLocalPosition (const glm::vec2& ndc);
     /** the layout box, plus padding when buffered, 2 x 2 before layout */
     [[nodiscard]] glm::vec2 measuredSize () const;
+    [[nodiscard]] glm::vec2 hitBoxHalf () const;
     /** WE's text world (vtable slot 16): the object's world moved by the alignment anchor */
     [[nodiscard]] glm::mat4 worldMatrix () const;
 
@@ -67,7 +74,13 @@ private:
 	/** flag 0x10: blend mode, fog or a dependent object */
 	bool passthrough = false;
 	int blendMode = 0;
+	bool onPath = false;
+	/** pathdeform on: the glyphs of a buffered text go through _rt_PathText_ */
+	bool pathTarget = false;
+	/** pathdeform in modes 0..2: the buffer is drawn as a ribbon along the path */
+	bool ribbon = false;
 	glm::ivec2 bufferSize = { 0, 0 };
+	std::vector<bool> effects = {};
 
 	bool operator== (const PassLayout&) const = default;
     };
@@ -79,6 +92,18 @@ private:
     [[nodiscard]] glm::vec2 alignmentAnchor () const;
     void updateTransform ();
     void updateBufferMatrix ();
+    void updatePathRibbon ();
+    /** path deformation modes 3 / 4 with a path to follow: 1 glyph by glyph, 2 word by word, else 0 */
+    [[nodiscard]] int pathMode () const;
+    /** WE flag 0x40000 on a text: pathdeform */
+    [[nodiscard]] bool pathDeformActive () const;
+    [[nodiscard]] bool pathRibbon () const;
+    [[nodiscard]] const PathCurve* pathDeformCurve () const;
+    /** min x, min y, max x, max y of what the text covers in its own space, y up: the laid out box or on a path the
+     * path's extent grown by the glyphs' reach */
+    [[nodiscard]] glm::vec4 textBox () const;
+    [[nodiscard]] glm::vec4 pathBox (bool padded) const;
+    bool updatePath ();
     void relayout (const std::string& text);
     void uploadGeometry ();
     void updateRenderVars ();
@@ -104,6 +129,13 @@ private:
     TextLayout m_layout;
     TextLayoutResult m_result;
     PassLayout m_passLayout;
+    bool m_onPath = false;
+    PathRibbonMesh m_pathRibbon;
+    PathTextSettings m_pathSettings;
+    std::vector<PathTextPlacement> m_pathPlacements;
+    /** the curve the glyphs of this layout were placed on, 0 for none */
+    uint64_t m_placedCurve = 0;
+    glm::vec4 m_pathBounds { 0.0f };
     Scripting::ScriptLayerHandle m_layerHandle = Scripting::kInvalidLayerHandle;
 
     DynamicValue m_font;
@@ -117,6 +149,7 @@ private:
     MaterialUniquePtr m_colorFontMaterial;
     MaterialUniquePtr m_backgroundMaterial;
     MaterialUniquePtr m_clearAlphaMaterial;
+    MaterialUniquePtr m_pathPassthroughMaterial;
     MaterialUniquePtr m_passthroughMaterial;
     ImageEffectPassOverride m_passthroughOverride = { .id = -1 };
     ImageEffectPassOverride m_fontOverride = { .id = -1 };
@@ -158,6 +191,10 @@ private:
     float m_backgroundAlpha = 1.0f;
     glm::vec4 m_backgroundColor4 = { 0.0f, 0.0f, 0.0f, 1.0f };
     const glm::vec4 m_white = { 1.0f, 1.0f, 1.0f, 1.0f };
+    const glm::vec4 m_transparent = { 0.0f, 0.0f, 0.0f, 0.0f };
+    /** on a path WE draws the glyphs opaque and applies the alpha when it copies them into the buffer */
+    glm::vec4 m_pathGlyphColor4 = { 1.0f, 1.0f, 1.0f, 1.0f };
+    glm::vec4 m_pathColor4 = { 1.0f, 1.0f, 1.0f, 1.0f };
 
     mutable glm::vec3 m_colorCache {};
     mutable glm::vec4 m_color4Cache = { 1.0f, 1.0f, 1.0f, 1.0f };

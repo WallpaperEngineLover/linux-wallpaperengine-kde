@@ -1,11 +1,14 @@
 #pragma once
 
+#include "PropertyAnimation.h"
+#include <map>
 #include <memory>
 
 #include <glm/glm.hpp>
 #include <utility>
 
 #include "Object.h"
+#include "ObjectIds.h"
 #include "Types.h"
 #include "WallpaperEngine/Data/Utils/TypeCaster.h"
 
@@ -30,7 +33,6 @@ public:
     ~Video () override = default;
 };
 
-/** A project whose main file is a picture */
 class StillImage final : public Wallpaper {
 public:
     explicit StillImage (WallpaperData data) noexcept : Wallpaper (std::move (data)) { }
@@ -159,7 +161,7 @@ struct SceneData {
 	UserSettingUniquePtr windDirection;
 	UserSettingUniquePtr windStrength;
     } physics;
-    /** Which of WE's own user properties scripts get with the project's (flags WE hands) */
+    /** Which of WE's own user properties scripts get with the project's */
     struct EngineProperties {
 	/** "volume": an object has a "sound" and no "model" */
 	bool volume;
@@ -170,6 +172,10 @@ struct SceneData {
     } engineProperties;
 
     ObjectList objects;
+    /** the ids taken while loading, script made layers continue from here */
+    ObjectIds ids;
+    /** WE 2.9 "globalanimations": shared timelines (options only) that property animations link to by id */
+    std::map<int, std::shared_ptr<const PropertyAnimation>> globalAnimations;
 };
 
 class Scene final : public Wallpaper, public SceneData {

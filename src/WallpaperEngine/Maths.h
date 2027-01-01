@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/vec3.hpp>
+#include <optional>
 #include <random>
 
 namespace WallpaperEngine::Maths {
@@ -13,4 +14,6 @@ float fadeValue (float life, float startTime, float endTime, float startValue, f
 /** wallpaper64.exe's HSV conversions, all channels 0..1 */
 glm::vec3 hsvToRgb (const glm::vec3& hsv);
 glm::vec3 rgbToHsv (const glm::vec3& rgb);
+/** how far along direction a ray meets a box around 0 (WE 2.9: the far side from within, nothing behind the origin) */
+std::optional<float> rayHitsBox (const glm::vec3& origin, const glm::vec3& direction, const glm::vec3& halfExtents);
 }

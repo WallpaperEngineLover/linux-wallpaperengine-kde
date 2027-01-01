@@ -1,25 +1,35 @@
 #include "UnusedAssets.h"
+#include "PackageWriter.h"
 
 #include <algorithm>
 #include <cctype>
 #include <map>
 #include <set>
+#include <unordered_set>
+
+#include <nlohmann/json.hpp>
 
 #include "FileIo.h"
 #include "PathSafety.h"
 
 namespace WallpaperEngine::Editor {
 namespace {
-    bool readsAsText (const std::string& path) {
-	for (const char* extension : { ".json", ".frag", ".vert", ".geom", ".h", ".tex-json", ".mdl" }) {
-	    const std::string tail = extension;
+    constexpr size_t LONGEST_NAME = 400;
 
-	    if (path.size () >= tail.size () && path.ends_with (tail)) {
-		return true;
+    // The names in a shader or a script: what stands between two quotes of a kind, whichever of them open and close (an
+    // apostrophe in a comment turns them round)
+    void addNames (const std::string& code, std::vector<std::string>& out) {
+	for (const char quote : { '"', '\'', '`' }) {
+	    for (size_t from = code.find (quote); from != std::string::npos;) {
+		const size_t to = code.find (quote, from + 1);
+
+		if (to != std::string::npos && to - from > 1 && to - from <= LONGEST_NAME) {
+		    out.push_back (code.substr (from + 1, to - from - 1));
+		}
+
+		from = to;
 	    }
 	}
-
-	return false;
     }
 
     std::vector<std::string> quoted (const std::string& text) {
@@ -43,8 +53,17 @@ namespace {
 		break;
 	    }
 
-	    if (!value.empty () && value.size () < 400) {
-		out.push_back (value);
+	    // some tools write every letter that is not ASCII as \\u and four digits
+	    if (const std::string raw = text.substr (at, end + 1 - at); raw.find ("\\u") != std::string::npos) {
+		const auto decoded = nlohmann::json::parse (raw, nullptr, false);
+
+		value = decoded.is_string () ? decoded.get<std::string> () : value;
+	    }
+
+	    addNames (value, out);
+
+	    if (!value.empty () && value.size () < LONGEST_NAME) {
+		out.push_back (std::move (value));
 	    }
 
 	    at = end + 1;
@@ -61,7 +80,7 @@ namespace {
 	    if (static_cast<unsigned char> (byte) >= 0x20 && static_cast<unsigned char> (byte) != 0x7f) {
 		run += byte;
 	    } else {
-		if (run.size () >= 4 && run.size () < 400) {
+		if (run.size () >= 4 && run.size () < LONGEST_NAME) {
 		    out.push_back (run);
 		}
 
@@ -69,11 +88,55 @@ namespace {
 	    }
 	}
 
-	if (run.size () >= 4 && run.size () < 400) {
+	if (run.size () >= 4 && run.size () < LONGEST_NAME) {
 	    out.push_back (run);
 	}
 
 	return out;
+    }
+
+    // The materials a model names stand right behind numbers, whose last bytes can look like letters
+    std::vector<std::string> namesInModel (const std::string& bytes) {
+	static const std::string FOLDER = "materials/";
+	std::vector<std::string> out = printableRuns (bytes);
+
+	for (size_t at = bytes.find (FOLDER); at != std::string::npos; at = bytes.find (FOLDER, at + 1)) {
+	    if (const size_t end = bytes.find ('\0', at); end != std::string::npos && end - at < LONGEST_NAME) {
+		out.push_back (bytes.substr (at, end - at));
+	    }
+	}
+
+	return out;
+    }
+
+    // the names in a file, by the end of its lower case path; none for a file that names no other
+    std::vector<std::string> namesIn (const std::filesystem::path& file, const std::string& path) {
+	const auto ends = [&path] (const char* extension) { return path.ends_with (extension); };
+
+	if (ends (".mdl")) {
+	    return namesInModel (readText (file));
+	}
+
+	std::vector<std::string> names;
+
+	if (ends (".json") || ends (".tex-json")) {
+	    const std::string text = readText (file);
+
+	    names = quoted (text);
+
+	    // a quote in a comment turns the ones behind it round
+	    if (!nlohmann::json::accept (text)) {
+		addNames (text, names);
+	    }
+
+	    return names;
+	}
+
+	if (ends (".frag") || ends (".vert") || ends (".geom") || ends (".h") || ends (".js")) {
+	    addNames (readText (file), names);
+	}
+
+	return names;
     }
 }
 
@@ -133,7 +196,13 @@ namespace {
 	    }
 	};
 
+	std::unordered_set<std::string> asked;
 	const auto useName = [&] (std::string name) {
+	    // a scene names the same keys in every object
+	    if (!asked.insert (name).second) {
+		return;
+	    }
+
 	    std::replace (name.begin (), name.end (), '\\', '/');
 
 	    while (name.starts_with ("./")) {
@@ -153,6 +222,8 @@ namespace {
 	    }
 
 	    use ("shaders/" + name);
+	    use ("scripts/jsmodules/" + name);
+	    use ("scripts/jsmodules/" + name + ".js");
 	};
 
 	for (const std::string& file : seedFiles) {
@@ -170,18 +241,18 @@ namespace {
 
 	    queue.pop_back ();
 
-	    if (current.size () > 4 && current.ends_with (".tex")) {
-		use (current + "-json");
+	    const std::string path = lowerCase (current);
+
+	    // the puppet of an image layer keeps its source
+	    if (path.ends_with (".mdl")) {
+		use (path.substr (0, path.size () - 4) + ".json");
 	    }
 
-	    if (!readsAsText (current)) {
-		continue;
+	    if (path.ends_with (".tex")) {
+		use (path + "-json");
 	    }
 
-	    const bool binary = current.size () > 4 && current.ends_with (".mdl");
-	    const std::string content = readText (folder / current);
-
-	    for (const std::string& name : binary ? printableRuns (content) : quoted (content)) {
+	    for (const std::string& name : namesIn (folder / current, path)) {
 		useName (name);
 	    }
 	}
@@ -193,11 +264,39 @@ namespace {
 std::vector<std::string> unusedAssets (const std::filesystem::path& folder) {
     const std::set<std::string> files = listFiles (folder);
     const std::set<std::string> used = closure (folder, files, { "scene.json", "project.json" }, {});
+    std::set<std::string> textures, modelSources;
     std::vector<std::string> unused;
+
+    for (const std::string& file : used) {
+	const std::string name = lowerCase (file);
+
+	if (name.ends_with (".tex")) {
+	    textures.insert (name.substr (0, name.size () - 4));
+	} else if (name.ends_with (".mdl")) {
+	    for (const std::string& extension : modelSourceExtensions ()) {
+		modelSources.insert (name.substr (0, name.size () - 4) + extension);
+	    }
+	}
+    }
+
+    // the file with the numbers of an OpenSpace model is named inside it
+    for (const std::string& file : files) {
+	if (const std::string name = lowerCase (file); name.ends_with (".osmodel") && modelSources.contains (name)) {
+	    for (const std::string& other : quoted (readText (folder / file))) {
+		modelSources.insert (name.substr (0, name.rfind ('/') + 1) + lowerCase (other));
+	    }
+	}
+    }
+
+    // what a used texture or model is made from
+    const auto isSource = [&textures, &modelSources] (const std::string& file) {
+	return modelSources.contains (lowerCase (file))
+	    || (isPictureName (file) && textures.contains (lowerCase (file.substr (0, file.rfind ('.')))));
+    };
 
     for (const std::string& file : files) {
 	// the top level (project, scene, previews, notes), the generated shader caches and what is used stay
-	if (used.count (file) > 0 || file.find ('/') == std::string::npos || file.starts_with ("shaders/blobs")) {
+	if (used.count (file) > 0 || file.find ('/') == std::string::npos || isShaderCache (file) || isSource (file)) {
 	    continue;
 	}
 

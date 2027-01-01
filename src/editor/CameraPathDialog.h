@@ -1,6 +1,8 @@
 #pragma once
 
 #include <optional>
+#include <string>
+#include <vector>
 
 #include <QDialog>
 
@@ -32,6 +34,17 @@ public:
     static std::optional<nlohmann::json> ask (QWidget* parent, const nlohmann::json& file);
 
 private:
+    // a row of the key table: its frame now and the one its keys have in the file, -1 for a new row
+    struct Row {
+	int at = 0;
+	int frame = 0;
+	int from = -1;
+    };
+
+    [[nodiscard]] bool keysEdited () const;
+    [[nodiscard]] std::vector<Row> rows () const;
+    [[nodiscard]] nlohmann::json
+    typedCurve (const nlohmann::json* curve, int value, const std::vector<Row>& rows) const;
     void relabelPaths ();
     void addPath ();
     void duplicatePath ();
@@ -44,6 +57,7 @@ private:
 
     nlohmann::json m_file;
     int m_current = -1;
+    int m_shownKeys = 0;
     QListWidget* m_paths = nullptr;
     QLineEdit* m_name = nullptr;
     QCheckBox* m_visible = nullptr;

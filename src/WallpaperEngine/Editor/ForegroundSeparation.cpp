@@ -122,7 +122,7 @@ namespace {
 
 	    for (int r = 0; r < 3; r++) {
 		for (int c = 0; c < 3; c++) {
-		    covariance[static_cast<size_t> (r * 3 + c)] += d[r] * d[c];
+		    covariance[static_cast<size_t> (r) * 3 + c] += d[r] * d[c];
 		}
 	    }
 
@@ -566,6 +566,39 @@ namespace {
 	    }
 	}
     }
+}
+
+TextureImage pictureOfMarks (const std::vector<uint8_t>& marks, int width, int height) {
+    const size_t pixels = static_cast<size_t> (width) * static_cast<size_t> (height);
+    TextureImage picture { width, height, std::vector<uint8_t> (pixels * 4, 0) };
+
+    for (size_t i = 0; i < std::min (marks.size (), pixels); i++) {
+	const auto mark = static_cast<SeparationMark> (marks[i]);
+
+	if (mark != SeparationMark::None) {
+	    std::fill_n (&picture.rgba[i * 4], 3, static_cast<uint8_t> (mark == SeparationMark::Foreground ? 255 : 0));
+	    picture.rgba[i * 4 + 3] = 255;
+	}
+    }
+
+    return picture;
+}
+
+std::vector<uint8_t> marksOfPicture (const TextureImage& picture) {
+    std::vector<uint8_t> marks;
+
+    marks.reserve (picture.rgba.size () / 4);
+
+    for (size_t i = 0; i + 3 < picture.rgba.size (); i += 4) {
+	const uint8_t* pixel = &picture.rgba[i];
+	const auto mark = pixel[3] <= 127                ? SeparationMark::None
+	    : *std::max_element (pixel, pixel + 3) > 127 ? SeparationMark::Foreground
+							 : SeparationMark::Background;
+
+	marks.push_back (static_cast<uint8_t> (mark));
+    }
+
+    return marks;
 }
 
 SeparationMask

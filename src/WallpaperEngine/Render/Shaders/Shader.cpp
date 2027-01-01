@@ -15,15 +15,15 @@ using namespace WallpaperEngine::Assets;
 namespace WallpaperEngine::Render::Shaders {
 Shader::Shader (
     const AssetLocator& assetLocator, std::string filename, const ComboMap& combos, const ComboMap& overrideCombos,
-    const TextureMap& textures, const TextureMap& overrideTextures, const ShaderConstantMap& constants
+    const TextureMap& textures, const TextureMap& overrideTextures
 ) :
     m_vertex (
-	GLSLContext::UnitType_Vertex, filename, assetLocator.vertexShader (filename), assetLocator, constants, textures,
+	GLSLContext::UnitType_Vertex, filename, assetLocator.vertexShader (filename), assetLocator, textures,
 	overrideTextures, combos, overrideCombos
     ),
     m_fragment (
-	GLSLContext::UnitType_Fragment, filename, assetLocator.fragmentShader (filename), assetLocator, constants,
-	textures, overrideTextures, combos, overrideCombos
+	GLSLContext::UnitType_Fragment, filename, assetLocator.fragmentShader (filename), assetLocator, textures,
+	overrideTextures, combos, overrideCombos
     ),
     m_file (std::move (filename)), m_combos (combos), m_passTextures (textures) {
     this->m_vertex.linkToUnit (&this->m_fragment);
@@ -40,7 +40,7 @@ Shader::Shader (
     try {
 	this->m_geometry = std::make_unique<ShaderUnit> (
 	    GLSLContext::UnitType_Geometry, this->m_file, assetLocator.geometryShader (this->m_file), assetLocator,
-	    constants, textures, overrideTextures, combos, overrideCombos
+	    textures, overrideTextures, combos, overrideCombos
 	);
     } catch (AssetLoadException&) {
 	return;
@@ -48,6 +48,8 @@ Shader::Shader (
     this->m_geometry->linkToUnit (&this->m_vertex);
     this->m_vertex.feedGeometryStage ();
 }
+
+void Shader::drawModel () { this->m_vertex.drawModel (); }
 
 const std::string& Shader::vertex () { return this->m_vertex.compile (); }
 

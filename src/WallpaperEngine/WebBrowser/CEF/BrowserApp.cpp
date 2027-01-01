@@ -3,8 +3,13 @@
 #include "TestHookPolicy.h"
 #include "WPSchemeHandlerFactory.h"
 #include "WallpaperEngine/Application/WallpaperApplication.h"
+#include "WallpaperEngine/Data/Model/Wallpaper.h"
+#include "WallpaperEngine/Data/Parsers/ProjectParser.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/GpuVendor.h"
+
+#include "include/cef_request_context.h"
+#include "include/cef_values.h"
 
 #include <cstdlib>
 #include <sstream>
@@ -18,18 +23,77 @@ BrowserApp::BrowserApp (WallpaperEngine::Application::WallpaperApplication& appl
 
 CefRefPtr<CefBrowserProcessHandler> BrowserApp::GetBrowserProcessHandler () { return this; }
 
+bool BrowserApp::localPage () const {
+    for (const auto& [screen, project] : this->m_application.getBackgrounds ()) {
+	if (project != nullptr && project->wallpaper != nullptr
+	    && project->wallpaper->is<WallpaperEngine::Data::Model::Web> ()
+	    && !WallpaperEngine::Data::Parsers::ProjectParser::isWebAddress (project->wallpaper->filename)) {
+	    return true;
+	}
+    }
+
+    return false;
+}
+
+// webwallpaper64 2.9.74 (`sub_18000EA80`): the renderers of a page from the wallpaper's own files get XSLT off by
+// policy
+void BrowserApp::OnBeforeChildProcessLaunch (CefRefPtr<CefCommandLine> command_line) {
+    if (command_line->GetSwitchValue ("type") == "renderer" && this->localPage ()) {
+	command_line->AppendSwitchWithValue ("xslt-enabled-policy", "false");
+    }
+}
+
 void BrowserApp::OnContextInitialized () {
     // nullptr domain matches every host, the factory picks the project by workshop id
     CefRegisterSchemeHandlerFactory (
 	WPENGINE_SCHEME, static_cast<const char*> (nullptr), new WPSchemeHandlerFactory (this->m_application)
     );
+
+    // WE 2.9 sets these on the global context: no printing, clipboard and file system access blocked (2) with any
+    // stored per site exceptions cleared
+    const auto context = CefRequestContext::GetGlobalContext ();
+    const auto setPreference = [&context] (const char* name, const CefRefPtr<CefValue>& value) {
+	CefString error;
+	if (!context->SetPreference (name, value, error)) {
+	    sLog.error ("CEF preference ", name, " not set: ", error.ToString ());
+	}
+    };
+
+    const auto disabled = CefValue::Create ();
+    disabled->SetBool (false);
+    const auto blocked = CefValue::Create ();
+    blocked->SetInt (2);
+    const auto noExceptions = CefValue::Create ();
+    noExceptions->SetDictionary (CefDictionaryValue::Create ());
+
+    setPreference ("printing.enabled", disabled);
+    // 2.9.74 blocks the device, payment, placement and XR permissions the same way
+    for (const char* setting :
+	 { "clipboard", "file_system_read_guard", "file_system_write_guard", "notifications", "window_placement",
+	   "usb_guard", "hid_guard", "serial_guard", "bluetooth_guard", "bluetooth_scanning", "vr", "ar",
+	   "hand_tracking", "payment_handler", "nfc_devices" }) {
+	setPreference ((std::string ("profile.default_content_setting_values.") + setting).c_str (), blocked);
+	setPreference ((std::string ("profile.content_settings.exceptions.") + setting).c_str (), noExceptions);
+    }
 }
 
 void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, CefRefPtr<CefCommandLine> command_line) {
     command_line->AppendSwitchWithValue (
 	"--disable-features",
 	"IsolateOrigins,HardwareMediaKeyHandling,WebContentsOcclusion,RendererCodeIntegrityEnabled,site-per-process,"
-	"Autofill,PrivacySandboxAdsAPIs"
+	"Autofill,PrivacySandboxAdsAPIs,CalculateNativeWinOcclusion,AttributionReportingCrossAppWeb,"
+	"ConversionMeasurement,"
+	"AttributionReporting"
+	    + std::string (this->localPage () ? ",WebPayments" : "")
+    );
+    command_line->AppendSwitch ("--disable-back-forward-cache");
+    // WE 2.9 turns these web APIs off for wallpapers
+    command_line->AppendSwitchWithValue (
+	"--disable-blink-features",
+	"WebAuth,XSLT,Notifications,PushMessaging,BackgroundFetch,WebUSB,WebHID,Serial,WebBluetooth,EyeDropperAPI,"
+	"WebXR,"
+	"Presentation,DocumentPictureInPictureAPI,PaymentRequest,AIPromptAPI,FencedFrames,WebNFC,SmartCard,Database,"
+	"MachineLearningNeuralNetwork,Fledge"
     );
     // the rest of webwallpaper64.exe's own list
     command_line->AppendSwitch ("--disable-extensions");

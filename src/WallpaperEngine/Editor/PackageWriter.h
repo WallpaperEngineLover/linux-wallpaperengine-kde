@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,18 @@ std::vector<uint8_t>
 writePackage (const std::vector<PackedFile>& files, const std::string& version = "PKGV0024", bool dropRepeats = true);
 
 std::string packedName (const std::string& path);
+
+bool isPictureName (const std::string& path);
+
+// what a .tex is compiled from stays out of a wallpaper's package, no published one has any
+bool isTextureSource (const std::string& path);
+
+// what the original keeps next to a model's .mdl and never packs, without the options in its .json
+const std::vector<std::string>& modelSourceExtensions ();
+bool isModelSource (const std::string& path);
+
+// a project's files as scene.pkg: without project.json, other packages and what a .tex or an .mdl is compiled from
+std::vector<uint8_t> writeProjectPackage (std::map<std::string, std::vector<uint8_t>> files);
 
 std::vector<PackedFile> readPackage (const std::vector<uint8_t>& bytes);
 

@@ -19,19 +19,18 @@ wem_steam_lib 1111948150
 wem_engine_fallback
 sshv 'd=$(xdg-user-dir DESKTOP); mkdir -p $d; touch $d/notes.txt $d/data.csv'
 wem_run || exit 1
-HOME_STEAM=$(sshv 'echo $HOME')/.steam/steam/steamapps/workshop/content/431960
 
 screens=$(cdp 'window.electronAPI.lwe.listScreens()'); echo "     screens: $screens"
 mirrored=$(cdp 'window.electronAPI.lwe.mirroredScreens ? window.electronAPI.lwe.mirroredScreens() : "n/a"'); echo "     mirrored: $mirrored"
 cdp 'window.electronAPI.desktopIcons.setEnabled(true)' >/dev/null
-cdp "window.electronAPI.lwe.launch('$HOME_STEAM/1111948150', {screen: '*'})" >/dev/null; sleep 20
+wem_apply 1111948150 '*' >/dev/null; sleep 20
 got=$(overlays); echo "     overlays: $got"
 for s in Virtual-1 Virtual-2; do case $got in *"$s;"*) pass "overlay for $s";; *) fail "no overlay for $s";; esac; done
 case $got in *Virtual-3*) fail "overlay for the mirrored Virtual-3";; *) pass "no overlay for the mirrored Virtual-3";; esac
 
 cdp "window.electronAPI.config.setDisabledScreens(['Virtual-2'])" >/dev/null
-cdp 'window.electronAPI.lwe.stop()' >/dev/null; sleep 5
-cdp "window.electronAPI.lwe.launch('$HOME_STEAM/1111948150', {screen: '*'})" >/dev/null; sleep 20
+cdp 'window.electronAPI.lwe.killAll()' >/dev/null; sleep 5
+wem_apply 1111948150 '*' >/dev/null; sleep 20
 got=$(overlays); echo "     overlays with Virtual-2 switched off: $got"
 case $got in *Virtual-2*|*Virtual-3*) fail "overlay for a switched off or mirrored screen";; *) pass "only Virtual-1 keeps an overlay";; esac
 [ "$(sshv 'pgrep -xc python3')" -ge 1 ] && pass "overlay processes alive" || fail "overlay processes gone"

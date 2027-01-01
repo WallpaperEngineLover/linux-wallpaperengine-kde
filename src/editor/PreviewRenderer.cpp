@@ -23,6 +23,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -79,8 +80,8 @@ namespace {
 	return changed ? scene.dump () : text;
     }
 
-    std::string withViewOffset (const std::string& text, const QVector3D& offset) {
-	if (offset.isNull ()) {
+    std::string withViewShift (const std::string& text, const ViewShift& shift) {
+	if (shift.none ()) {
 	    return text;
 	}
 
@@ -91,8 +92,10 @@ namespace {
 	    return text;
 	}
 
+	auto& camera = scene["camera"];
+
 	for (const char* key : { "eye", "center" }) {
-	    auto& camera = scene["camera"];
+	    const QVector3D& offset = std::string_view (key) == "eye" ? shift.eye : shift.centre;
 
 	    if (!camera.contains (key) || !camera[key].is_string ()) {
 		return text;
@@ -110,6 +113,13 @@ namespace {
 
 	    std::snprintf (moved, sizeof (moved), "%.5f %.5f %.5f", x + offset.x (), y + offset.y (), z + offset.z ());
 	    camera[key] = moved;
+	}
+
+	if (shift.up) {
+	    char up[96];
+
+	    std::snprintf (up, sizeof (up), "%.5f %.5f %.5f", shift.up->x (), shift.up->y (), shift.up->z ());
+	    camera["up"] = up;
 	}
 
 	return scene.dump ();
@@ -197,7 +207,6 @@ void PreviewRenderer::setLive (bool live) {
     }
 
     m_live = live;
-    m_hasPending = false;
     stop ();
 }
 
@@ -234,6 +243,8 @@ void PreviewRenderer::stop () {
     m_mailbox.reset ();
     closeDmabuf ();
     m_runFolder.clear ();
+    m_hasPending = false;
+    m_pendingProject.reset ();
 
     if (m_process != nullptr) {
 	QProcess* process = m_process;
@@ -245,9 +256,16 @@ void PreviewRenderer::stop () {
     }
 }
 
+void PreviewRenderer::forget () {
+    stop ();
+
+    for (const char* output : { "/live.bmp.stats", "/preview.png.stats" }) {
+	QFile::remove (m_runtime.path () + output);
+    }
+}
+
 void PreviewRenderer::renderFolder (const std::filesystem::path& folder, QSize size) {
     stop ();
-    m_hasPending = false;
 
     QString error;
 
@@ -279,7 +297,7 @@ void PreviewRenderer::render (
     m_runFolder.clear ();
 
     if (m_process != nullptr) {
-	m_pendingProject = project;
+	m_pendingProject = project.withoutHistory ();
 	m_pendingFolder = folder;
 	m_pendingSize = size;
 	m_hasPending = true;
@@ -311,49 +329,23 @@ bool PreviewRenderer::stage (
     namespace fs = std::filesystem;
 
     const fs::path root = m_stage.path ().toStdString ();
-    std::error_code failure;
-
-    for (const auto& entry : fs::directory_iterator (root, failure)) {
-	fs::remove_all (entry.path (), failure);
-    }
 
     if (folder) {
-	for (const auto& entry : fs::directory_iterator (*folder, failure)) {
-	    const std::string name = entry.path ().filename ().string ();
+	if (const auto problem = WallpaperEngine::Editor::mirrorFolder (*folder, root, "scene.json")) {
+	    error = "could not stage " + QString::fromStdString (*problem);
 
-	    if (name == "scene.json") {
-		continue;
-	    }
+	    return false;
+	}
+    } else {
+	std::error_code ignored;
 
-	    // links where the same disk allows it, a copy otherwise
-	    if (entry.is_directory ()) {
-		fs::copy (
-		    entry.path (), root / name, fs::copy_options::recursive | fs::copy_options::create_hard_links,
-		    failure
-		);
-
-		if (failure) {
-		    failure.clear ();
-		    fs::copy (
-			entry.path (), root / name, fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-			failure
-		    );
-		}
-	    } else {
-		fs::copy_file (entry.path (), root / name, fs::copy_options::overwrite_existing, failure);
-	    }
-
-	    if (failure) {
-		error = "could not stage " + QString::fromStdString (name) + ": "
-		    + QString::fromStdString (failure.message ());
-
-		return false;
-	    }
+	for (const auto& entry : fs::directory_iterator (root, ignored)) {
+	    fs::remove_all (entry.path (), ignored);
 	}
     }
 
     const std::string original = project.scene ().text ();
-    const std::string scene = throughCamera ? original : withViewOffset (withoutCamera (original), m_viewOffset);
+    const std::string scene = throughCamera ? original : withViewShift (withoutCamera (original), m_viewShift);
 
     if (!writeFile (root / "scene.json", scene.data (), scene.size ())) {
 	error = "could not stage scene.json";
@@ -361,17 +353,14 @@ bool PreviewRenderer::stage (
 	return false;
     }
 
-    const bool staged = project.forEachFile ([&] (const std::string& name, const std::vector<uint8_t>& bytes) {
-	if (name != "scene.json" && !writeFile (root / name, bytes.data (), bytes.size ())) {
-	    error = "could not stage " + QString::fromStdString (name);
+    std::string failed;
+    const auto write = [&root] (const std::string& name, const std::vector<uint8_t>& bytes) {
+	return name == "scene.json" || writeFile (root / name, bytes.data (), bytes.size ());
+    };
 
-	    return false;
-	}
+    if (!project.applyTo (root, failed, write)) {
+	error = "could not stage " + QString::fromStdString (failed);
 
-	return true;
-    });
-
-    if (!staged) {
 	return false;
     }
 
@@ -445,6 +434,8 @@ bool PreviewRenderer::startBus (QString& error) {
 void PreviewRenderer::launch (QSize size) {
     m_output = m_runtime.path () + (running () ? "/live.bmp" : "/preview.png");
     m_gotFrame = false;
+    m_askedSize = {};
+    m_timelineTold.invalidate ();
     QFile::remove (m_output);
     QFile::remove (m_output + ".partial");
 
@@ -492,6 +483,7 @@ void PreviewRenderer::launch (QSize size) {
 	environment.insert ("LWE_FIXED_TIMESTEP", QString::number (1.0 / m_sequence.fps, 'g', 12));
     }
 
+    m_said.clear ();
     m_process = new QProcess (this);
     m_process->setProcessEnvironment (environment);
     m_process->setWorkingDirectory (QFileInfo (m_engine).absolutePath ());
@@ -546,6 +538,18 @@ void PreviewRenderer::launch (QSize size) {
 	}
     }
 
+    if (!page && !m_sequence.active && m_scriptMarks) {
+	arguments << "--editor-draw";
+    }
+
+    if (!page && !m_sequence.active && m_floor) {
+	arguments << "--editor-floor";
+    }
+
+    if (!page && !m_sequence.active && !m_timeline.isEmpty ()) {
+	arguments << "--timeline" << m_timeline;
+    }
+
     // a page's frames come through shared memory: the headless platform cannot make the dma-buf ones, and the engine
     // would wait six seconds before it found that out
     if (page) {
@@ -573,13 +577,44 @@ void PreviewRenderer::launch (QSize size) {
 QString PreviewRenderer::controlFile () const { return m_runtime.path () + "/lwe-control"; }
 
 bool PreviewRenderer::resizeLive (const QSize size) {
-    if (!m_live || !m_gotFrame || !m_runFolder.empty () || m_sequence.active || m_process == nullptr
-	|| m_process->state () != QProcess::Running || !size.isValid ()) {
+    if (!size.isValid ()) {
 	return false;
     }
 
+    m_askedSize = size;
+
+    return tellLive ();
+}
+
+bool PreviewRenderer::setTimeline (const QString& value) {
+    if (value == m_timeline) {
+	return true;
+    }
+
+    m_timeline = value;
+    m_timelineTold.start ();
+
+    return tellLive ();
+}
+
+bool PreviewRenderer::tellLive () {
+    if (!m_live || !m_gotFrame || !m_runFolder.empty () || m_sequence.active || m_process == nullptr
+	|| m_process->state () != QProcess::Running) {
+	return false;
+    }
+
+    constexpr int UNREAD_MS = 250;
     const QString target = controlFile ();
     const QString partial = target + ".partial";
+    QString lines;
+
+    if (m_askedSize.isValid ()) {
+	lines += QString ("window-size=%1x%2\n").arg (m_askedSize.width ()).arg (m_askedSize.height ());
+    }
+
+    if (m_timelineTold.isValid () && m_timelineTold.elapsed () < UNREAD_MS) {
+	lines += "timeline=" + (m_timeline.isEmpty () ? QString ("off") : m_timeline) + "\n";
+    }
 
     {
 	QFile file (partial);
@@ -588,7 +623,7 @@ bool PreviewRenderer::resizeLive (const QSize size) {
 	    return false;
 	}
 
-	file.write (QString ("window-size=%1x%2\n").arg (size.width ()).arg (size.height ()).toUtf8 ());
+	file.write (lines.toUtf8 ());
     }
 
     if (!QFile::remove (target) && QFile::exists (target)) {
@@ -602,8 +637,29 @@ bool PreviewRenderer::resizeLive (const QSize size) {
     return kill (static_cast<pid_t> (m_process->processId ()), SIGUSR1) == 0;
 }
 
+void PreviewRenderer::noteFrame () {
+    if (!std::exchange (m_gotFrame, true)) {
+	emit started ();
+    }
+}
+
+void PreviewRenderer::hear () {
+    if (m_process != nullptr && m_process->bytesAvailable () > 0) {
+	m_said = (m_said + m_process->readAll ()).right (4000);
+    }
+}
+
+QString PreviewRenderer::lastWords () {
+    hear ();
+
+    return QString::fromUtf8 (m_said).right (800);
+}
+
 void PreviewRenderer::poll () {
     m_waited += m_poll.interval ();
+
+    // a live engine prints for hours, what nobody reads is kept in memory
+    hear ();
 
     if (m_sequence.active) {
 	pollSequence ();
@@ -624,7 +680,7 @@ void PreviewRenderer::poll () {
 
 	    if (auto picture
 		= WallpaperEngine::WebBrowser::IPC::receiveLatestDmabufFrame (m_dmabufSocket, 16384, 16384, closed)) {
-		m_gotFrame = true;
+		noteFrame ();
 		emit dmabufFrame (*picture);
 	    }
 	}
@@ -635,17 +691,14 @@ void PreviewRenderer::poll () {
 	    std::memcpy (
 		image.bits (), pixels.data (), std::min (pixels.size (), static_cast<size_t> (image.sizeInBytes ()))
 	    );
-	    m_gotFrame = true;
+	    noteFrame ();
 	    emit rendered (image);
 	}
 
 	if (m_process != nullptr && m_process->state () == QProcess::NotRunning) {
-	    finish ({}, "the engine ended: " + QString::fromUtf8 (m_process->readAll ()).right (800));
+	    finish ({}, "the engine ended: " + lastWords ());
 	} else if (!m_gotFrame && m_waited >= (m_runFolder.empty () ? TIMEOUT_MS : 3 * TIMEOUT_MS)) {
-	    const QString output
-		= m_process != nullptr ? QString::fromUtf8 (m_process->readAll ()).right (800) : QString ();
-
-	    finish ({}, "the live preview timed out:\n" + output);
+	    finish ({}, "the live preview timed out:\n" + lastWords ());
 	}
 
 	return;
@@ -662,9 +715,9 @@ void PreviewRenderer::poll () {
     }
 
     if (m_process->state () == QProcess::NotRunning) {
-	finish ({}, "the engine ended without a picture:\n" + QString::fromUtf8 (m_process->readAll ()).right (800));
+	finish ({}, "the engine ended without a picture:\n" + lastWords ());
     } else if (m_waited >= TIMEOUT_MS) {
-	finish ({}, "the preview timed out:\n" + QString::fromUtf8 (m_process->readAll ()).right (800));
+	finish ({}, "the preview timed out:\n" + lastWords ());
     }
 }
 
@@ -673,8 +726,6 @@ void PreviewRenderer::renderSequence (
     const QString& directory, int count, int fps
 ) {
     stop ();
-    m_hasPending = false;
-    m_runFolder.clear ();
 
     QString error;
 
@@ -724,10 +775,15 @@ void PreviewRenderer::cancelSequence () {
 void PreviewRenderer::pollSequence () {
     bool moved = false;
 
-    while (m_sequence.done < m_sequence.count
-	   && QFileInfo::exists (
-	       QString ("%1/frame_%2.bmp").arg (m_sequence.directory).arg (m_sequence.done, 6, 10, QChar ('0'))
-	   )) {
+    // put together, the folder can have a "%2" in its own name
+    const auto written = [this] {
+	return m_sequence.done < m_sequence.count
+	    && QFileInfo::exists (
+		   m_sequence.directory + "/frame_" + QString::number (m_sequence.done).rightJustified (6, '0') + ".bmp"
+	    );
+    };
+
+    while (written ()) {
 	m_sequence.done++;
 	moved = true;
     }
@@ -740,10 +796,7 @@ void PreviewRenderer::pollSequence () {
     const bool ended = m_process == nullptr || m_process->state () == QProcess::NotRunning;
 
     if (ended) {
-	while (m_sequence.done < m_sequence.count
-	       && QFileInfo::exists (
-		   QString ("%1/frame_%2.bmp").arg (m_sequence.directory).arg (m_sequence.done, 6, 10, QChar ('0'))
-	       )) {
+	while (written ()) {
 	    m_sequence.done++;
 	}
 
@@ -753,7 +806,7 @@ void PreviewRenderer::pollSequence () {
 	    endSequence (
 		false,
 		QString ("the engine ended after %1 of %2 pictures:\n").arg (m_sequence.done).arg (m_sequence.count)
-		    + (m_process != nullptr ? QString::fromUtf8 (m_process->readAll ()).right (800) : QString ())
+		    + lastWords ()
 	    );
 	}
 
@@ -761,10 +814,7 @@ void PreviewRenderer::pollSequence () {
     }
 
     if (m_waited >= 120000) {
-	endSequence (
-	    false,
-	    "the engine made no picture for two minutes:\n" + QString::fromUtf8 (m_process->readAll ()).right (800)
-	);
+	endSequence (false, "the engine made no picture for two minutes:\n" + lastWords ());
     }
 }
 
@@ -786,8 +836,9 @@ void PreviewRenderer::endSequence (bool ok, const QString& message) {
     if (m_hasPending && m_pendingProject) {
 	m_hasPending = false;
 
-	const ProjectBuilder project = *m_pendingProject;
+	const ProjectBuilder project = std::move (*m_pendingProject);
 
+	m_pendingProject.reset ();
 	render (project, m_pendingFolder, m_pendingSize);
     }
 }
@@ -819,6 +870,24 @@ PreviewRenderer::EngineStats PreviewRenderer::engineStats () const {
     stats.scriptMilliseconds = document.object ().value ("scriptMs").toDouble ();
     stats.clippingPasses = static_cast<quint64> (document.object ().value ("clippingPasses").toDouble ());
 
+    for (const auto& entry : document.object ().value ("particleBoxes").toArray ()) {
+	const QJsonArray numbers = entry.toArray ();
+	EngineStats::ParticleBox box;
+
+	if (numbers.size () != 7) {
+	    continue;
+	}
+
+	box.layer = numbers[0].toInt (-1);
+
+	for (int axis = 0; axis < 3; axis++) {
+	    box.low[static_cast<size_t> (axis)] = numbers[1 + axis].toDouble ();
+	    box.high[static_cast<size_t> (axis)] = numbers[4 + axis].toDouble ();
+	}
+
+	stats.particleBoxes.push_back (box);
+    }
+
     return stats;
 }
 
@@ -841,8 +910,9 @@ void PreviewRenderer::finish (const QImage& image, const QString& error) {
     if (m_hasPending && m_pendingProject) {
 	m_hasPending = false;
 
-	const ProjectBuilder project = *m_pendingProject;
+	const ProjectBuilder project = std::move (*m_pendingProject);
 
+	m_pendingProject.reset ();
 	render (project, m_pendingFolder, m_pendingSize);
     }
 }

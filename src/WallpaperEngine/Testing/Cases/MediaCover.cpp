@@ -114,9 +114,13 @@ private:
 	    );
 	    std::string header = "HTTP/1.1 200 OK\r\n";
 	    std::string body;
+	    size_t missing = 0;
 
 	    if (path == "/cover.png") {
 		body.assign (PNG_COVER.begin (), PNG_COVER.end ());
+	    } else if (path == "/cut.png") {
+		body.assign (PNG_COVER.begin (), PNG_COVER.end ());
+		missing = 100;
 	    } else if (path == "/cover.webp") {
 		body.assign (WEBP_COVER.begin (), WEBP_COVER.end ());
 	    } else if (path == "/redirect") {
@@ -128,8 +132,8 @@ private:
 		body = "missing";
 	    }
 
-	    const std::string response
-		= header + "Content-Length: " + std::to_string (body.size ()) + "\r\nConnection: close\r\n\r\n" + body;
+	    const std::string response = header + "Content-Length: " + std::to_string (body.size () + missing)
+		+ "\r\nConnection: close\r\n\r\n" + body;
 	    send (client, response.data (), response.size (), MSG_NOSIGNAL);
 	    close (client);
 	}
@@ -203,7 +207,7 @@ TEST_CASE ("Covers decode by their bytes, not their extension") {
     expectRedWithBlueCorner (decodeCoverImage (PNG_COVER));
     expectRedWithBlueCorner (decodeCoverImage (WEBP_COVER));
 
-    const auto directory = std::filesystem::temp_directory_path () / "lwe-cover-test";
+    const auto directory = std::filesystem::temp_directory_path () / ("lwe-cover-test-" + std::to_string (getpid ()));
     std::filesystem::create_directories (directory);
     const auto file = directory / "cover.jpg";
 
@@ -234,7 +238,7 @@ TEST_CASE ("Anything that is not a usable image is refused") {
 }
 
 TEST_CASE ("Cover art is downloaded in the background and kept in the cache") {
-    const auto cache = std::filesystem::temp_directory_path () / "lwe-cover-cache-test";
+    const auto cache = std::filesystem::temp_directory_path () / ("lwe-cover-cache-test-" + std::to_string (getpid ()));
     std::filesystem::remove_all (cache);
 
     // put the variable and the folder back however the test ends, other tests read the variable too
@@ -292,8 +296,8 @@ TEST_CASE ("Cover art is downloaded in the background and kept in the cache") {
 	expectRedWithBlueCorner (loadCoverImage (*second->path));
     }
 
-    SECTION ("an error page and a missing file leave nothing behind") {
-	for (const auto* path : { "/page.html", "/nothing-here" }) {
+    SECTION ("an error page, a missing file and a connection that broke off leave nothing behind") {
+	for (const auto* path : { "/page.html", "/nothing-here", "/cut.png" }) {
 	    const auto url = server.url (path);
 
 	    CHECK_FALSE (downloader.request (url).has_value ());

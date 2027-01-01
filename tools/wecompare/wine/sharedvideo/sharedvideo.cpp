@@ -48,7 +48,7 @@ static void check (const char* what, HRESULT hr)
     fflush (stdout);
 }
 
-// frame number drawn by tests/videotex/make.py: 7 blocks at y=80, x=20+b*88+36, white=1 black=0
+// frame number drawn into the videotex kit's test video: 7 blocks at y=80, x=20+b*88+36, white=1 black=0
 static int decodeFrame (const std::vector<uint8_t>& px)
 {
     int bits = 0;

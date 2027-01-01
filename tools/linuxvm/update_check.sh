@@ -51,7 +51,7 @@ kill -0 $fake 2>/dev/null || { cat "$work/fake.log"; echo "fake_github did not s
 sshv 'mkdir -p ~/wem'
 if [ -d "$app" ]; then   # always the candidate: a golden disk keeps an older build, and clean_install_check.sh skips read-only systems
     sshv 'pkill -f "[w]e-manager" 2>/dev/null; for _ in $(seq 20); do pgrep -f "[w]e-manager" >/dev/null || break; sleep 1; done; rm -rf ~/wem/'"$(basename "$app")"' ~/wem/.'"$(basename "$app")"'.stamp; true'
-    tar -C "$(dirname "$app")" -cf - "$(basename "$app")" | ssh -i "$HOME/.local/share/linuxvm/id_ed25519" -p "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" \
+    tar -C "$(dirname "$app")" -cf - "$(basename "$app")" | ssh -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" -p "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR lab@127.0.0.1 'mkdir -p ~/wem && tar -C ~/wem -xf -'
 fi
 "$HERE/linuxvm.sh" scp "$vm" "$work/certs/ca.pem" wem/fake-ca.pem

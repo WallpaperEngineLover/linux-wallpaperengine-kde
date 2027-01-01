@@ -4,6 +4,7 @@
 # `eval "$(audio_sink.sh env)"` points a process at it, `record` captures the sink's monitor (float32 stereo 48 kHz
 # WAV). Clients need PULSE_LATENCY_MSEC (set by env), otherwise the monitor delivers in 2 s blocks; parec takes
 # ~0.5 s to connect, so align recordings by onset
+# AUDIO_SINK_MODULES=1 at the start lets clients add sinks of their own (pactl load-module)
 S=${WE_LIVE_DIR:-$HOME/.local/share/we_live}
 R=$S/run/pulse-null
 SOCK=$R/native
@@ -25,10 +26,12 @@ load-module module-null-sink sink_name=lwe_null rate=48000 channels=2 format=flo
 set-default-sink lwe_null
 set-default-source lwe_null.monitor
 EOF
+        lock=--disallow-module-loading
+        [ -n "${AUDIO_SINK_MODULES:-}" ] && lock=
         # own runtime/state dirs and no autospawn, so it never finds the host's server
         env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=$R PULSE_RUNTIME_PATH=$R PULSE_STATE_PATH=$R \
             PULSE_CONFIG_PATH=$R PULSE_COOKIE=$R/cookie \
-            nohup pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-module-loading \
+            nohup pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no $lock \
             --log-target=file:$R/log -F "$R/default.pa" > /dev/null 2>&1 &
         for i in $(seq 50); do running && exit 0; sleep 0.1; done
     else
@@ -68,5 +71,5 @@ record)
     kill $KEEP 2>/dev/null
     [ -s "$2" ] ;;
 *)
-    sed -n 2,5p "$0"; exit 1 ;;
+    sed -n 2,7p "$0"; exit 1 ;;
 esac

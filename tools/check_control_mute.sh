@@ -28,7 +28,7 @@ for line in mute=on volume=32 unmute=1 mute=toggle mute=toggle; do
     sleep 4
 done
 
-seen=$(grep -oE "applied volume [0-9]+ live" "$work/log" | grep -oE "[0-9]+" | tr '\n' ',')
+seen=$(grep -oE "applied volume [0-9]+ live" "$work/log" | grep -oE "[0-9]+" | tr '\n' ',' || true)
 expected="0,32,0,32,"
 
 if [ "$seen" = "$expected" ]; then

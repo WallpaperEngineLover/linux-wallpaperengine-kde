@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -12,7 +13,10 @@
 #include "FileIo.h"
 #include "PackageWriter.h"
 #include "PathSafety.h"
+#include "StyledJsonWriter.h"
+#include "UserProperty.h"
 #include "VideoWallpaper.h"
+#include "WallpaperEngine/Data/Utils/AtomicFile.h"
 #include "WallpaperEngine/Data/Utils/LowerCase.h"
 
 namespace fs = std::filesystem;
@@ -24,6 +28,15 @@ namespace {
 	fs::create_directories (path.parent_path ());
 
 	if (!Editor::writeBytes (path, bytes)) {
+	    throw std::runtime_error ("cannot write " + path.string ());
+	}
+    }
+
+    // an earlier file stays whole when the disk is full
+    void replaceBytes (const fs::path& path, const std::vector<uint8_t>& bytes) {
+	if (!Data::Utils::writeFileAtomic (
+		path, std::string_view (reinterpret_cast<const char*> (bytes.data ()), bytes.size ())
+	    )) {
 	    throw std::runtime_error ("cannot write " + path.string ());
 	}
     }
@@ -41,10 +54,10 @@ namespace {
 
     std::vector<fs::path> rootPackages (const fs::path& folder) {
 	std::vector<fs::path> packages;
-	std::error_code error;
+	std::error_code error, unreadable;
 
 	for (const auto& entry : fs::directory_iterator (folder, error)) {
-	    if (entry.is_regular_file () && Data::Utils::lowerExtension (entry.path ()) == ".pkg") {
+	    if (entry.is_regular_file (unreadable) && Data::Utils::lowerExtension (entry.path ()) == ".pkg") {
 		packages.push_back (entry.path ());
 	    }
 	}
@@ -69,8 +82,11 @@ Item describe (const fs::path& folder) {
     Item item;
     std::error_code error;
 
+    // "library/123/" and "." name the same folder
+    const fs::path place = fs::absolute (folder, error).lexically_normal ();
+
     item.folder = folder;
-    item.id = folder.filename ().string ();
+    item.id = (place.has_filename () ? place : place.parent_path ()).filename ().string ();
 
     if (!fs::is_regular_file (folder / "project.json", error)) {
 	item.id.clear ();
@@ -150,10 +166,10 @@ Item describe (const fs::path& folder) {
 
 std::vector<Item> listWallpapers (const fs::path& root) {
     std::vector<Item> items;
-    std::error_code error;
+    std::error_code error, unreadable;
 
     for (const auto& entry : fs::directory_iterator (root, error)) {
-	if (!entry.is_directory ()) {
+	if (!entry.is_directory (unreadable)) {
 	    continue;
 	}
 
@@ -174,7 +190,31 @@ std::vector<Item> listWallpapers (const fs::path& root) {
     return items;
 }
 
-fs::path workingCopyPath (const Item& item, const fs::path& workspace) { return workspace / item.id; }
+namespace {
+    // a project of the user's own can have the same name
+    bool belongsTo (const fs::path& folder, const Item& item) {
+	std::error_code error;
+
+	if (fs::equivalent (folder, item.folder, error)) {
+	    return true;
+	}
+
+	const json origin = json::parse (readText (folder / ".lwe-origin"), nullptr, false);
+
+	return stringField (origin, "id") == item.id;
+    }
+}
+
+fs::path workingCopyPath (const Item& item, const fs::path& workspace) {
+    fs::path path = workspace / item.id;
+    std::error_code error;
+
+    for (int i = 2; fs::exists (path, error) && !belongsTo (path, item); i++) {
+	path = workspace / (item.id + "-" + std::to_string (i));
+    }
+
+    return path;
+}
 
 fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool replace) {
     if (!item.editable) {
@@ -183,9 +223,8 @@ fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool re
 
     const fs::path target = workingCopyPath (item, workspace);
     std::error_code error;
-    const bool existed = fs::exists (target, error);
 
-    if (existed && !replace) {
+    if (fs::exists (target, error) && !replace) {
 	throw std::runtime_error ("there is already a working copy in " + target.string ());
     }
 
@@ -205,7 +244,7 @@ fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool re
 	    }
 
 	    // the shader cache the real Wallpaper Engine leaves in its folders is not part of the wallpaper
-	    if (relative.generic_string ().starts_with ("shaders/blobs")) {
+	    if (isShaderCache (relative.generic_string ())) {
 		continue;
 	    }
 
@@ -234,8 +273,10 @@ fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool re
 	    const json project = parseAssetJson (projectBytes);
 	    const std::string sceneFile = sceneFileOf (project);
 
+	    // a scene.json next to it is one that the wallpaper does not show
 	    if (item.type == "scene" && sceneFile != "scene.json" && fs::is_regular_file (partial / sceneFile, error)
-		&& !fs::exists (partial / "scene.json", error)) {
+		&& (Data::Utils::lowerExtension (sceneFile) == ".json"
+		    || !fs::exists (partial / "scene.json", error))) {
 		fs::rename (partial / sceneFile, partial / "scene.json");
 
 		std::string text (projectBytes.begin (), projectBytes.end ());
@@ -244,6 +285,15 @@ fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool re
 		text = std::regex_replace (
 		    text, fileKey, R"("file" : "scene.json")", std::regex_constants::format_first_only
 		);
+
+		// that was a "file" of something else, a property's say
+		if (stringField (parseAssetJson (text), "file") != "scene.json") {
+		    json renamed = project;
+
+		    renamed["file"] = "scene.json";
+		    text = writeStyled (renamed);
+		}
+
 		writeBytes (partial / "project.json", std::vector<uint8_t> (text.begin (), text.end ()));
 	    }
 	}
@@ -255,12 +305,7 @@ fs::path createWorkingCopy (const Item& item, const fs::path& workspace, bool re
 	    return std::vector<uint8_t> (text.begin (), text.end ());
 	}());
 
-	// the old copy goes only now that the new one is whole
-	if (existed) {
-	    fs::remove_all (target, error);
-	}
-
-	fs::rename (partial, target);
+	replaceFolder (partial, target);
     } catch (...) {
 	fs::remove_all (partial, error);
 
@@ -281,9 +326,7 @@ fs::path newProjectPath (const std::string& name, const fs::path& workspace) {
 	}
     }
 
-    if (clean.empty ()) {
-	clean = "wallpaper";
-    }
+    clean = clean.empty () ? "wallpaper" : shortName (clean);
 
     std::error_code error;
     fs::path path = workspace / clean;
@@ -293,6 +336,38 @@ fs::path newProjectPath (const std::string& name, const fs::path& workspace) {
     }
 
     return path;
+}
+
+std::set<std::string> propertyPictures (const json& project) {
+    std::set<std::string> pictures;
+
+    if (const json* properties = objectAt (project, { "general", "properties" })) {
+	for (const json& property : *properties) {
+	    const std::string path = packedName (stringField (property, "image"));
+
+	    if (stringField (property, "type") == "image" && UserProperty::isPicturePath (path)) {
+		pictures.insert (path);
+	    }
+	}
+    }
+
+    return pictures;
+}
+
+std::map<std::string, std::vector<uint8_t>> packageFiles (const fs::path& projectFolder) {
+    std::map<std::string, std::vector<uint8_t>> files;
+    std::error_code error;
+
+    for (const auto& entry : fs::recursive_directory_iterator (projectFolder, error)) {
+	const std::string name = entry.path ().lexically_relative (projectFolder).generic_string ();
+
+	if (entry.is_regular_file () && name != "project.json" && !isHiddenPath (name) && !isTextureSource (name)
+	    && Data::Utils::lowerExtension (name) != ".pkg") {
+	    files[name] = readBytes (entry.path ());
+	}
+    }
+
+    return files;
 }
 
 void exportWallpaper (const fs::path& projectFolder, const fs::path& outFolder) {
@@ -311,35 +386,33 @@ void exportWallpaper (const fs::path& projectFolder, const fs::path& outFolder) 
 	preview.clear ();
     }
 
-    std::vector<PackedFile> packed;
+    auto files = packageFiles (projectFolder);
 
-    for (const auto& entry : fs::recursive_directory_iterator (projectFolder, error)) {
-	if (!entry.is_regular_file ()) {
-	    continue;
+    files.erase (preview);
+
+    const bool made = fs::create_directories (outFolder);
+
+    try {
+	replaceBytes (outFolder / "scene.pkg", writeProjectPackage (std::move (files)));
+	// project.json as it is, the package carries the scene
+	replaceBytes (outFolder / "project.json", projectBytes);
+
+	if (!preview.empty () && fs::is_regular_file (projectFolder / preview, error)) {
+	    writeBytes (outFolder / preview, readBytes (projectFolder / preview));
 	}
 
-	const std::string name = entry.path ().lexically_relative (projectFolder).generic_string ();
-
-	if (name == "project.json" || name == preview || isHiddenPath (name)
-	    || Data::Utils::lowerExtension (name) == ".pkg") {
-	    continue;
+	for (const std::string& picture : propertyPictures (project)) {
+	    if (fs::is_regular_file (projectFolder / picture, error)) {
+		writeBytes (outFolder / picture, readBytes (projectFolder / picture));
+	    }
+	}
+    } catch (...) {
+	// half a wallpaper would have the name the next try wants
+	if (made) {
+	    fs::remove_all (outFolder, error);
 	}
 
-	packed.push_back ({ name, readBytes (entry.path ()) });
-    }
-
-    // sorted, so the same project always gives the same package
-    std::sort (packed.begin (), packed.end (), [] (const PackedFile& a, const PackedFile& b) {
-	return a.name < b.name;
-    });
-
-    fs::create_directories (outFolder);
-    writeBytes (outFolder / "scene.pkg", writePackage (packed));
-    // project.json as it is, the package carries the scene
-    writeBytes (outFolder / "project.json", projectBytes);
-
-    if (!preview.empty () && fs::is_regular_file (projectFolder / preview, error)) {
-	writeBytes (outFolder / preview, readBytes (projectFolder / preview));
+	throw;
     }
 }
 }

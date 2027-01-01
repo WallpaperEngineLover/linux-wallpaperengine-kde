@@ -1,3 +1,7 @@
+#include "WallpaperEngine/Render/Wallpapers/CScene.h"
+
+#undef CHECK
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -474,6 +478,37 @@ TEST_CASE ("The alpha initializer reads an exponent like wallpaper64's case 6") 
     CHECK (shaped->exponent->value->getFloat () == 3.0f);
 }
 
+TEST_CASE ("Turbulence and angular movement keep their blend window, a sequence around a point its flags") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([{
+	"id": 1, "name": "p", "origin": "0 0 0",
+	"particle": { "maxcount": 5, "emitter": [ { "name": "boxrandom", "rate": 1 } ],
+	    "initializer": [ { "name": "mapsequencearoundcontrolpoint", "count": 8, "flags": 3 } ],
+	    "operator": [ { "name": "turbulence", "blendinstart": 0.1, "blendinend": 0.5, "blendoutstart": 0.6, "blendoutend": 0.7 },
+			  { "name": "angularmovement", "blendinend": 0.25 } ] } }])");
+
+    REQUIRE (project != nullptr);
+    REQUIRE (sceneOf (project).objects.size () == 1);
+
+    const auto* particle = sceneOf (project).objects[0]->as<Data::Model::Particle> ();
+    REQUIRE (particle != nullptr);
+    REQUIRE (particle->initializers.size () == 1);
+    REQUIRE (particle->operators.size () == 2);
+
+    CHECK (particle->initializers[0]->as<Data::Model::MapSequenceAroundControlPointInitializer> ()->flags == 3);
+
+    const auto& turbulence = particle->operators[0]->as<Data::Model::TurbulenceOperator> ()->blend;
+    const auto& angular = particle->operators[1]->as<Data::Model::AngularMovementOperator> ()->blend;
+
+    CHECK (turbulence.inStart == 0.1f);
+    CHECK (turbulence.inEnd == 0.5f);
+    CHECK (turbulence.outStart == 0.6f);
+    CHECK (turbulence.outEnd == 0.7f);
+    CHECK (angular.inStart == 0.0f);
+    CHECK (angular.inEnd == 0.25f);
+    CHECK (angular.outEnd == 1.0f);
+}
+
 TEST_CASE ("A bind with conditions of its own stays out of the pass when they fail") {
     ProjectDir dir;
     dir.write ("materials/fx.json", R"({ "passes": [ { "shader": "flat" } ] })");
@@ -693,4 +728,239 @@ TEST_CASE ("An image's alignment is matched as a whole name and falls back to ce
     CHECK (ObjectParser::parseAlignment ("top left") == ImageAlignment_Center);
     CHECK (ObjectParser::parseAlignment ("Left") == ImageAlignment_Center);
     CHECK (ObjectParser::parseAlignment ("") == ImageAlignment_Center);
+}
+
+TEST_CASE ("LightingV1 counts the scene's own lights and shadows three of them as WE 2.9 does") {
+    ProjectDir dir;
+    dir.write ("scene.json", R"({
+	"camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0" },
+	"general": {
+	    "orthogonalprojection": { "width": 1920, "height": 1080 },
+	    "lightconfig": { "directional": 2, "directionalshadow": 1, "point": 1 }
+	},
+	"objects": [
+	    { "id": 1, "name": "p1", "light": "lpoint", "castshadow": true },
+	    { "id": 2, "name": "p2", "light": "lpoint", "castshadow": true },
+	    { "id": 3, "name": "p3", "light": "lpoint" },
+	    { "id": 4, "name": "s1", "light": "lspot", "castshadow": true, "usecookie": true },
+	    { "id": 5, "name": "s2", "light": "lspot", "castshadow": true, "usecookie": true },
+	    { "id": 6, "name": "s3", "light": "lspot", "castshadow": true },
+	    { "id": 7, "name": "s4", "light": "lspot", "usecookie": true },
+	    { "id": 8, "name": "t1", "light": "ltube" },
+	    { "id": 9, "name": "d1", "light": "ldirectional", "castshadow": true }
+	]
+    })");
+    const auto project = dir.load (R"({ "file": "scene.json", "workshopid": "7" })");
+    const auto& scene = *static_cast<const Data::Model::Scene*> (project->wallpaper.get ());
+
+    const auto lit = Render::Wallpapers::CScene::lightingV1Counts (scene, true);
+    CHECK (lit.points == 3);
+    CHECK (lit.spots == 4);
+    CHECK (lit.tubes == 1);
+    CHECK (lit.pointShadows == 2);
+    CHECK (lit.spotShadowCookies == 1);
+    CHECK (lit.spotCookies == 2);
+    CHECK (lit.spotShadows == 0);
+    CHECK (lit.directionals == 2);
+    CHECK (lit.directionalShadows == 1);
+
+    const auto unshadowed = Render::Wallpapers::CScene::lightingV1Counts (scene, false);
+    CHECK (unshadowed.points == 3);
+    CHECK (unshadowed.pointShadows == 0);
+    CHECK (unshadowed.spotShadowCookies == 0);
+    CHECK (unshadowed.spotCookies == 3);
+    CHECK (unshadowed.directionalShadows == 0);
+}
+
+TEST_CASE ("Cookie spots past the light and projection slots stay plain spots") {
+    const auto countsOf = [] (const int cookieSpots, const std::string& config) {
+	std::string objects;
+
+	for (int id = 1; id <= cookieSpots; id++) {
+	    objects += (id > 1 ? "," : "") + std::string (R"({ "name": "s", "light": "lspot", "usecookie": true, )")
+		+ (id > cookieSpots - 3 ? R"("castshadow": true, )" : "") + R"("id": )" + std::to_string (id) + " }";
+	}
+
+	ProjectDir dir;
+	dir.write (
+	    "scene.json",
+	    R"({ "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0" },
+		 "general": { "orthogonalprojection": { "width": 1920, "height": 1080 }, "lightconfig": )"
+		+ config + R"( }, "objects": [ )" + objects + " ] }"
+	);
+	const auto project = dir.load (R"({ "file": "scene.json", "workshopid": "7" })");
+
+	return Render::Wallpapers::CScene::lightingV1Counts (
+	    *static_cast<const Data::Model::Scene*> (project->wallpaper.get ()), true
+	);
+    };
+
+    const auto crowded = countsOf (30, R"({ "directional": 3, "directionalshadow": 3 })");
+    const int slots = Render::Shaders::kLightsPerKind;
+
+    CHECK (crowded.spots == slots);
+    CHECK (crowded.spotShadowCookies == 3);
+    CHECK (crowded.directionalShadows == 3);
+    CHECK (crowded.features () == Render::Shaders::kFeatureProjections);
+
+    const auto spotsOnly = countsOf (30, "{}");
+
+    CHECK (spotsOnly.spotShadowCookies == 3);
+    CHECK (spotsOnly.spotCookies == slots - 3);
+    CHECK (countsOf (5, "{}").spotCookies == 2);
+}
+
+TEST_CASE ("Assets from before WE 2.9 light by lightconfig, also what a script adds later") {
+    const auto countsOf = [] (const std::string& config, const bool shadows) {
+	ProjectDir dir;
+	dir.write (
+	    "scene.json",
+	    R"({ "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0" },
+		 "general": { "orthogonalprojection": { "width": 1920, "height": 1080 }, "lightconfig": )"
+		+ config + R"( }, "objects": [ { "id": 1, "name": "s", "light": "lspot" } ] })"
+	);
+	const auto project = dir.load (R"({ "file": "scene.json", "workshopid": "7" })");
+
+	return Render::Wallpapers::CScene::lightConfigCounts (
+	    *static_cast<const Data::Model::Scene*> (project->wallpaper.get ()), shadows
+	);
+    };
+    const std::string config = R"({ "point": 2, "spot": 3, "spotshadow": 1, "spotshadowcookie": 1, "tube": 1 })";
+    const auto lit = countsOf (config, true);
+
+    CHECK (lit.points == 2);
+    CHECK (lit.spots == 3);
+    CHECK (lit.tubes == 1);
+    CHECK (lit.spotShadows == 1);
+    CHECK (lit.spotShadowCookies == 1);
+    CHECK (lit.spotCookies == 0);
+
+    const auto unshadowed = countsOf (config, false);
+
+    CHECK (unshadowed.spotShadows == 0);
+    CHECK (unshadowed.spotShadowCookies == 0);
+    CHECK (unshadowed.spotCookies == 1);
+
+    const auto unlisted = countsOf (R"({ "directional": 1 })", true);
+
+    CHECK (unlisted.points == 0);
+    CHECK (unlisted.spots == 1);
+    CHECK (unlisted.directionals == 1);
+}
+
+TEST_CASE ("A light reads WE 2.9's penumbra and volumetric keys with the light constructor's defaults") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([
+	{ "id": 1, "name": "plain", "light": "ldirectional" },
+	{ "id": 2, "name": "set", "light": "ldirectional", "penumbra": 2.5, "volumetricsscattering": 0.8, "distance": 40 }
+    ])");
+    const auto& objects = sceneOf (project).objects;
+    const auto* plain = objects[0]->as<Data::Model::Light> ();
+    const auto* set = objects[1]->as<Data::Model::Light> ();
+
+    CHECK (plain->penumbra->value->getFloat () == 1.0f);
+    CHECK (plain->volumetricsScattering->value->getFloat () == 0.5f);
+    CHECK (plain->distance->value->getFloat () == 100.0f);
+    CHECK (set->penumbra->value->getFloat () == 2.5f);
+    CHECK (set->volumetricsScattering->value->getFloat () == 0.8f);
+    CHECK (set->distance->value->getFloat () == 40.0f);
+}
+
+TEST_CASE ("What a particle file leaves out waits for the kind of scene, a colour change ends in black") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([ { "id": 1, "name": "p", "particle": {
+	"material": "materials/dot.json",
+	"emitter": [ { "name": "boxrandom" }, { "name": "sphererandom", "directions": "1 0 0", "distancemax": 40 } ],
+	"operator": [ { "name": "colorchange" } ]
+    } } ])");
+    const auto* particle = sceneOf (project).objects[0]->as<Data::Model::Particle> ();
+
+    REQUIRE (particle->emitters.size () == 2);
+    CHECK_FALSE (particle->emitters[0].directions.has_value ());
+    CHECK_FALSE (particle->emitters[0].distanceMax.has_value ());
+    CHECK (particle->emitters[1].directions == glm::vec3 (1.0f, 0.0f, 0.0f));
+    CHECK (particle->emitters[1].distanceMax->x == 40.0f);
+
+    REQUIRE (particle->operators.size () == 1);
+    const auto* change = particle->operators[0]->as<Data::Model::ColorChangeOperator> ();
+    CHECK (change->startValue->value->getVec3 () == glm::vec3 (1.0f));
+    CHECK (change->endValue->value->getVec3 () == glm::vec3 (0.0f));
+}
+
+TEST_CASE ("A light is of the kind its property names at the moment") {
+    ProjectDir dir;
+    const auto project = loadObjects (dir, R"([
+	{ "id": 1, "name": "a", "light": "lpoint" }, { "id": 2, "name": "b", "light": "nonsense" }
+    ])");
+    const auto& objects = sceneOf (project).objects;
+    const auto* light = objects[0]->as<Data::Model::Light> ();
+
+    CHECK (light->type () == Data::Model::LightType::Point);
+    CHECK (objects[1]->as<Data::Model::Light> ()->type () == Data::Model::LightType::Legacy);
+
+    light->typeName->value->update (std::string ("ltube"), Data::Model::DynamicValue::UpdateSource::Script);
+    CHECK (light->type () == Data::Model::LightType::Tube);
+}
+
+TEST_CASE ("Scripts that make lights are told from lights that have a kind") {
+    const auto makes = [] (const std::string& objects) {
+	ProjectDir dir;
+	const auto project = loadObjects (dir, objects);
+
+	return Render::Wallpapers::CScene::scriptsMakeLights (sceneOf (project));
+    };
+    const std::string lamp = R"({ "id": 1, "name": "lamp", "light": "lspot" })";
+    const auto host = [] (const std::string& script) {
+	return R"({ "id": 2, "name": "host", "visible": { "value": true, "script": ")" + script + R"(" } })";
+    };
+
+    CHECK_FALSE (makes ("[" + lamp + "]"));
+    CHECK_FALSE (makes ("[" + lamp + "," + host ("thisScene.createLayer ('models/a.json');") + "]"));
+    CHECK (makes ("[" + lamp + "," + host ("thisScene.getLayer ('lamp').light = 'lpoint';") + "]"));
+    CHECK (makes ("[" + host (R"(thisScene.createLayer ({ \"light\": \"ltube\" });)") + "]"));
+    CHECK (makes ("[" + lamp + "," + host ("thisScene.duplicateLayer ('lamp');") + "]"));
+    CHECK_FALSE (makes ("[" + host ("thisScene.duplicateLayer ('image');") + "]"));
+}
+
+// WE logs a layer whose model it cannot load and keeps the layer; an animation layer only needs its "animation"
+TEST_CASE ("One object that does not load costs neither the wallpaper nor its children") {
+    ProjectDir dir;
+    dir.write ("scene.json", R"({
+	"camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0", "paths": [] },
+	"general": { "orthogonalprojection": { "width": 1920, "height": 1080 } },
+	"objects": [
+	    { "id": 7, "name": "broken", "image": "models/missing.json" },
+	    { "id": 8, "name": "child", "parent": 7 },
+	    { "id": 9, "name": "puppet", "image": "models/puppet.json", "animationlayers": [ { "animation": 3 } ] }
+	],
+	"version": 2
+    })");
+    dir.write ("models/puppet.json", R"({ "material": "materials/puppet.json" })");
+    dir.write ("materials/puppet.json", R"({ "passes": [ { "shader": "genericimage2", "textures": [ "t" ] } ] })");
+
+    const auto project = dir.load (R"({ "title": "scene", "file": "scene.json" })");
+    const auto& objects = project->wallpaper->as<Data::Model::Scene> ()->objects;
+
+    REQUIRE (objects.size () == 3);
+    CHECK (objects[0]->id == 7);
+    CHECK_FALSE (objects[0]->is<Data::Model::Image> ());
+    CHECK (objects[1]->parent == 7);
+    REQUIRE (objects[2]->is<Data::Model::Image> ());
+    REQUIRE (objects[2]->as<Data::Model::Image> ()->animationLayers.size () == 1);
+    CHECK (objects[2]->as<Data::Model::Image> ()->animationLayers[0]->animation->value->getInt () == 3);
+}
+
+TEST_CASE ("A property that does not parse is left out and a workshop id can be longer than an int") {
+    ProjectDir dir;
+    dir.write ("clip.mp4", "");
+
+    const auto project = dir.load (R"({ "title": "clip", "file": "clip.mp4", "workshopid": 3444535389,
+	"general": { "properties": {
+	    "broken": { "type": "combo", "text": "No options", "value": "1" },
+	    "speed": { "type": "slider", "text": "Speed", "value": 2, "min": 0, "max": 4 }
+	} } })");
+
+    CHECK (project->workshopId == "3444535389");
+    CHECK_FALSE (project->properties.contains ("broken"));
+    CHECK (project->properties.contains ("speed"));
 }

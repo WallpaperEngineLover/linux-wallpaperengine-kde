@@ -31,6 +31,10 @@ struct SeparationMask {
     std::vector<uint8_t> alpha;
 };
 
+// marks as the original keeps them in a picture: foreground white, background black, nothing elsewhere
+TextureImage pictureOfMarks (const std::vector<uint8_t>& marks, int width, int height);
+std::vector<uint8_t> marksOfPicture (const TextureImage& picture);
+
 // `marks` has one SeparationMark per pixel of the image (empty = none); without a foreground mark the mask is empty
 SeparationMask separateForeground (
     const TextureImage& image, const std::vector<uint8_t>& marks, const SeparationSettings& settings = {}

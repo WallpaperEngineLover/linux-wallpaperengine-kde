@@ -121,10 +121,8 @@ inline float simplexNoise3D (float x, float y, float z) {
     return 32.0f * total;
 }
 
-/**
- * wallpaper64.exe's 2D noise object (vtable WE slot 1, four lanes at once there): a hashed
- * simplex with the integer seed mixed into every corner hash, roughly -1..1. Same operations in the same order
- */
+/** wallpaper64.exe's 2D noise (four lanes at once there): a hashed simplex with the integer seed mixed into every
+ *  corner hash, roughly -1..1. Same operations in the same order */
 inline float hashedNoise2D (int32_t seed, float x, float y) {
     constexpr float F2 = 0.36602540f;
     constexpr float G2 = 0.21132487f;
@@ -197,7 +195,7 @@ inline float hashedNoiseFbmNormalizer (int octaves) {
     return 1.0f / total;
 }
 
-/** WE slot 4: octaves of hashedNoise2D, frequency x2, seed +1 and amplitude x0.5 each */
+/** octaves of hashedNoise2D, frequency x2, seed +1 and amplitude x0.5 each */
 inline float hashedNoiseFbm (int octaves, float amplitude, int32_t seed, float x, float y) {
     float sum = hashedNoise2D (seed, x, y) * amplitude;
     for (int octave = 1; octave < octaves; octave++) {

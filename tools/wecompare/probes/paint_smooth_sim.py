@@ -1,5 +1,6 @@
+import os
 import json,math,sys
-O='/home/claude/.claude/lwe_skinweights_oracle/paint/'
+O=os.environ['SKIN_CASES']+'/paint/'
 A=json.load(open(O+'ringb_psub2.json'))['puppet']['vertices']; B=json.load(open(O+'ringb_psm.json'))['puppet']['vertices']
 MODE=sys.argv[1] if len(sys.argv)>1 else 'A'
 def setw(ids,ws,bone,target,s,norm):

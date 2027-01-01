@@ -235,11 +235,16 @@ namespace {
 	return protocol;
     }
 
+    bool named (const std::vector<std::string>& names, const std::string& name) {
+	return std::ranges::find (names, name) != names.end ();
+    }
+
     bool listDevices (
 	Socket& socket, OpenRgb::Header& header, std::vector<uint8_t>& payload, std::vector<Target>& targets,
-	std::atomic<size_t>& deviceCount
+	std::atomic<size_t>& deviceCount, const LedOutput::Options& options, bool& outdated
     ) {
 	targets.clear ();
+	outdated = false;
 
 	if (!socket.writeAll (OpenRgb::makePacket (0, OpenRgb::RequestControllerCount))) {
 	    return false;
@@ -249,6 +254,8 @@ namespace {
 	    if (!socket.readPacket (header, payload, 3000)) {
 		return false;
 	    }
+
+	    outdated = outdated || header.id == OpenRgb::DeviceListUpdated;
 	} while (header.id != OpenRgb::RequestControllerCount);
 
 	if (payload.size () < 4) {
@@ -270,6 +277,8 @@ namespace {
 		if (!socket.readPacket (header, payload, 3000)) {
 		    return false;
 		}
+
+		outdated = outdated || header.id == OpenRgb::DeviceListUpdated;
 	    } while (header.id != OpenRgb::RequestControllerData);
 
 	    auto device = OpenRgb::parseController (payload, index);
@@ -278,8 +287,26 @@ namespace {
 		continue;
 	    }
 
-	    sLog.out ("LED output: ", device->name, " with ", device->ledCount, " leds");
+	    if (named (options.skipDevices, device->name)) {
+		sLog.out ("LED output: ", device->name, " is left alone");
+		continue;
+	    }
+
+	    const bool off = named (options.offDevices, device->name);
+
+	    sLog.out ("LED output: ", device->name, " with ", device->ledCount, off ? " leds, off" : " leds");
+
 	    if (!socket.writeAll (OpenRgb::makePacket (index, OpenRgb::SetCustomMode))) {
+		continue;
+	    }
+
+	    if (off) {
+		const std::vector<uint8_t> black (static_cast<size_t> (device->ledCount) * 3);
+
+		if (!socket.writeAll (OpenRgb::makeUpdateLeds (index, black))) {
+		    return false;
+		}
+
 		continue;
 	    }
 
@@ -334,7 +361,17 @@ bool LedOutput::connectAndServe (const Options& options) {
 
     std::vector<Target> targets;
     const auto listDevices = [&] () -> bool {
-	return ::WallpaperEngine::Led::listDevices (socket, header, payload, targets, this->m_devices);
+	bool outdated = false;
+
+	do {
+	    if (!::WallpaperEngine::Led::listDevices (
+		    socket, header, payload, targets, this->m_devices, options, outdated
+		)) {
+		return false;
+	    }
+	} while (outdated && this->m_running.load ());
+
+	return true;
     };
 
     if (!listDevices ()) {
@@ -342,7 +379,7 @@ bool LedOutput::connectAndServe (const Options& options) {
     }
 
     if (targets.empty ()) {
-	sLog.out ("LED output: the OpenRGB server has no devices");
+	sLog.out ("LED output: the OpenRGB server has no devices to send colors to");
     }
 
     std::vector<uint8_t> frame (kFrameBytes);

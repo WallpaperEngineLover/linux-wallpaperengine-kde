@@ -133,7 +133,7 @@ def main():
                                       'hidemaskgeometry': opt.get('hide', False)}],
                       vertexislands=[{'id': 5, 'clippingmaskid': 3, 'clippingmaskblendmode': opt.get('blend', 'normal')}])
         src = '%s/models/%s.json' % (out, name)
-        json.dump({'version': 'PUED0002', 'puppet': puppet}, open(src, 'w'))
+        json.dump({'version': 'PUED0003', 'puppet': puppet}, open(src, 'w'))
         mdl = '%s/out/%s.mdl' % (out, name)
         if os.path.exists(mdl):
             os.unlink(mdl)

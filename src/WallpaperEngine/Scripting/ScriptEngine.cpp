@@ -7,6 +7,7 @@
 #include "WallpaperEngine/Media/ThumbnailPalette.h"
 
 #include "Adapters/ScriptableObjectAdapter.h"
+#include "EditorDrawObject.h"
 #include "JS.h"
 #include "LimitedAllocator.h"
 #include "ScriptPropertiesObject.h"
@@ -15,6 +16,7 @@
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Desktop/UserShortcut.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/EditorDrawing.h"
 #include "WallpaperEngine/Render/Objects/CImage.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Scripting/Builtins.generated.h"
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -46,13 +49,10 @@ class CSound;
 using namespace WallpaperEngine::Scripting;
 using namespace WallpaperEngine::Data::Model;
 
-extern float g_Time;
-extern float g_TimeLast;
-
 std::optional<std::string> ScriptEngine::readScriptAsset (const std::string& path) const {
     try {
 	return this->m_scene.getAssetLocator ().readString (path);
-    } catch (std::filesystem::filesystem_error& e) {
+    } catch (const std::exception& e) {
 	sLog.error ("ScriptEngine: cannot read ", path, ": ", e.what ());
 	return std::nullopt;
     }
@@ -68,9 +68,44 @@ v8::MaybeLocal<v8::Module> resolveModule (
 }
 }
 
-// scenescript64's lookup: the lowercased name under scripts/jsmodules/ plus ".js" ('WEMath' -> wemath.js), one module
-// per name like its resolver
+namespace {
+// WE 2.9.72 (scenescript64 `sub_18136BDD0`): no control character or ':', and no empty, "." or ".." part between the
+// slashes or backslashes
+bool validModulePath (const std::string& path) {
+    size_t start = 0;
+
+    for (size_t at = 0; at <= path.size (); at++) {
+	const auto c = at < path.size () ? static_cast<unsigned char> (path[at]) : '/';
+
+	if (c < 0x20 || c == ':') {
+	    return false;
+	}
+
+	if (c != '/' && c != '\\') {
+	    continue;
+	}
+
+	const std::string_view part (path.data () + start, at - start);
+
+	if (part.empty () || part == "." || part == "..") {
+	    return false;
+	}
+
+	start = at + 1;
+    }
+
+    return true;
+}
+}
+
+// scenescript64's lookup: the lowercased name under scripts/jsmodules/ plus ".js" unless it ends in it ('WEMath' ->
+// wemath.js), one module per name like its resolver
 v8::MaybeLocal<v8::Module> ScriptEngine::importModule (const std::string& specifier) {
+    if (!validModulePath (specifier)) {
+	JS::throwSyntaxError (this->m_isolate, "Invalid SceneScript module path.");
+	return {};
+    }
+
     const std::string name = Data::Utils::lowerCase (specifier);
 
     if (const auto it = this->m_imports.find (name); it != this->m_imports.end ()) {
@@ -79,19 +114,15 @@ v8::MaybeLocal<v8::Module> ScriptEngine::importModule (const std::string& specif
 
     std::string path = "scripts/jsmodules/" + name;
 
-    if (name.find (".js") == std::string::npos) {
+    if (!name.ends_with (".js")) {
 	path += ".js";
     }
 
+    // a module that is not there is an empty one: the import itself works (live WE 2.9.74, probes/module_paths.py)
     const auto source = this->readScriptAsset (path);
 
-    if (!source.has_value ()) {
-	JS::throwReferenceError (this->m_isolate, "could not load module '" + specifier + "'");
-	return {};
-    }
-
     v8::ScriptCompiler::Source compileSource (
-	JS::string (this->m_isolate, *source), JS::origin (this->m_isolate, specifier, true)
+	JS::string (this->m_isolate, source.value_or (std::string ())), JS::origin (this->m_isolate, specifier, true)
     );
     v8::Local<v8::Module> module;
 
@@ -128,6 +159,33 @@ v8::Local<v8::Value> ScriptEngine::dynamicToJs (DynamicValue& value) const {
     }
 }
 
+double WallpaperEngine::Scripting::decimalOf (float value) {
+    std::array<char, 64> text {};
+    double exact = value;
+    const auto written = std::to_chars (text.data (), text.data () + text.size (), value);
+
+    std::from_chars (text.data (), written.ptr, exact);
+
+    return exact;
+}
+
+v8::Local<v8::Value> ScriptEngine::settingToJs (DynamicValue& value) const {
+    const auto decimals = [] (const glm::vec3& from) {
+	return glm::dvec3 (decimalOf (from.x), decimalOf (from.y), decimalOf (from.z));
+    };
+
+    switch (value.getType ()) {
+	case DynamicValue::Float:
+	    return v8::Number::New (this->m_isolate, decimalOf (value.getFloat ()));
+	case DynamicValue::Vec3:
+	    return this->m_adapters.vec3->create (decimals (value.getVec3 ()));
+	case DynamicValue::Vec4:
+	    return this->m_adapters.vec3->create (decimals (glm::vec3 (value.getVec4 ())));
+	default:
+	    return this->dynamicToJs (value);
+    }
+}
+
 bool ScriptEngine::hasScript (const DynamicValue& value) const {
     return std::ranges::any_of (this->m_scriptModules, [&value] (const auto& entry) {
 	return &entry.second.value == &value;
@@ -145,13 +203,7 @@ v8::Local<v8::Value> ScriptEngine::userPropertyToJs (Property& property) const {
 	return result;
     }
 
-    if (property.is<PropertyColor> () && property.getType () == DynamicValue::Vec4) {
-	DynamicValue rgb (glm::vec3 (property.getVec4 ()));
-
-	return this->m_adapters.vec3->instantiate (rgb);
-    }
-
-    return this->dynamicToJs (property);
+    return this->settingToJs (property);
 }
 
 // the property keeps its own vector type and takes as many components as it has
@@ -361,6 +413,7 @@ static const PropertyTraits& propertyTraits (std::string_view name) {
 	{ "colorBlendMode", { .int32 = true } },
 	{ "sortorder", { .int32 = true } },
 	{ "maxrows", { .int32 = true } },
+	{ "pathquality", { .int32 = true } },
 	{ "alignment", { Data::Model::ALIGNMENT_NAMES, "center" } },
 	{ "anchor", { anchor, "none" } },
 	{ "horizontalalign", { horizontal, "left" } },
@@ -436,6 +489,11 @@ static bool matchesPropertyType (v8::Local<v8::Value> val, const DynamicValue& t
 void ScriptEngine::assignPropertyJsValue (
     v8::Local<v8::Value> val, DynamicValue& target, std::string_view name, bool inDegrees
 ) const {
+    if (this->m_editorDrawing != nullptr) {
+	JS::throwSyntaxError (this->m_isolate, "Scene properties cannot be changed from editorDraw.");
+	return;
+    }
+
     if (val.IsEmpty () || !matchesPropertyType (val, target)) {
 	return;
     }
@@ -642,6 +700,7 @@ ScriptEngine::Scope::Scope (const ScriptEngine& engine) :
 // one isolate and context per scene, like scenescript64's engine
 ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& mediaSource) :
     m_scene (scene), m_mediaSource (mediaSource) {
+    this->m_animations.setGlobalAnimations (scene.getScene ().globalAnimations);
     this->m_unregisterMediaUpdateCallback
 	= mediaSource.addMetadataListener ([this] (const Media::MediaSource::MediaInfo& info) {
 	      this->notifyMediaUpdate (info, MediaChange::Metadata);
@@ -719,6 +778,7 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
 		},
 	    .screen = [&scene] { return scene.getStorageScreen (); },
 	    .evaluatingModuleBody = [this] { return this->isEvaluatingModuleBody (); },
+	    .drawingInEditor = [this] { return this->m_editorDrawing != nullptr; },
 	}
     );
     this->m_scriptPropertiesObject = std::make_unique<ScriptPropertiesObject> (*this, scene);
@@ -726,6 +786,16 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
     this->installBuiltins ();
 
     const v8::Local<v8::Object> global = context->Global ();
+
+    // WE 2.9.72 takes these out of the scripts' environment
+    for (const char* name : { "SharedArrayBuffer", "Atomics", "WeakRef", "FinalizationRegistry" }) {
+	global->Delete (context, JS::name (this->m_isolate, name)).Check ();
+    }
+
+    const auto buffer = JS::get (context, JS::get (context, global, "ArrayBuffer"), "prototype").As<v8::Object> ();
+    for (const char* name : { "resize", "transfer", "transferToFixedLength" }) {
+	buffer->Delete (context, JS::name (this->m_isolate, name)).Check ();
+    }
 
     JS::define (context, global, "engine", this->m_engineObject->getInstance ());
     JS::define (context, global, "input", this->m_inputObject->getInstance ());
@@ -753,6 +823,7 @@ ScriptEngine::~ScriptEngine () {
     this->m_imports.clear ();
 
     this->m_consoleObject.reset ();
+    this->m_editorDrawObject.Reset ();
     this->m_localStorageObject.reset ();
     this->m_engineObject.reset ();
     this->m_inputObject.reset ();
@@ -910,7 +981,7 @@ ScriptLayerHandle ScriptEngine::createLayerScript (
     const v8::Local<v8::Object> seedProps = v8::Object::New (this->m_isolate);
 
     for (auto& [name, dynVal] : initialScriptProps) {
-	JS::set (context, seedProps, name, this->dynamicToJs (*dynVal->value));
+	JS::set (context, seedProps, name, this->settingToJs (*dynVal->value));
     }
 
     JS::set (context, global, "__layerSeedProps", seedProps);
@@ -1103,8 +1174,8 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
 }
 
 v8::MaybeLocal<v8::Value>
-ScriptEngine::call (const LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]) {
-    if (module.module.IsEmpty ()) {
+ScriptEngine::call (LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]) {
+    if (module.module.IsEmpty () || module.failedExports.contains (std::string_view (name))) {
 	return v8::Undefined (this->m_isolate);
     }
 
@@ -1124,6 +1195,7 @@ ScriptEngine::call (const LoadedModule& module, const char* name, int argc, v8::
     const auto result = function.As<v8::Function> ()->Call (context, exports, argc, argv);
 
     if (result.IsEmpty ()) {
+	module.failedExports.emplace (name);
 	this->stopRunaway (&module, name);
     }
 
@@ -1137,9 +1209,24 @@ void ScriptEngine::dropScript (const std::string& key) {
 	module->second.dropped = true;
 	module->second.object = nullptr;
 	this->m_scriptPropertiesObject->release (module->second.value);
+
+	// one of them may be running, tick () removes them
+	for (auto& ended : this->m_animationLayerEndedCallbacks) {
+	    if (ended.module == &module->second) {
+		ended.owner = nullptr;
+	    }
+	}
     }
 
+    this->m_engineObject->dropScript (key);
+    this->m_adapters.object->dropVideoEndedCallbacks (key);
     this->retireScript (key);
+}
+
+bool ScriptEngine::isDropped (const std::string& key) const {
+    const auto script = this->m_scriptModules.find (key);
+
+    return !key.empty () && (script == this->m_scriptModules.end () || script->second.dropped);
 }
 
 void ScriptEngine::destroyObjectScripts (const ScriptableObject& object) {
@@ -1166,7 +1253,14 @@ void ScriptEngine::dropObjectScripts (const ScriptableObject& object) {
     const Scope scope (*this);
     const auto context = this->getContext ();
 
+    this->m_engineObject->dropTarget (object);
     this->m_adapters.object->forget (object);
+
+    for (auto& ended : this->m_animationLayerEndedCallbacks) {
+	if (ended.owner == &object) {
+	    ended.owner = nullptr;
+	}
+    }
 
     for (auto& [key, module] : this->m_scriptModules) {
 	if (module.object != &object) {
@@ -1209,6 +1303,7 @@ bool ScriptEngine::rebindScript (const std::string& key, DynamicValue& newValue)
 
     // LoadedModule::value is a reference, so the entry is re-emplaced under the same key (m_runningModule may point at
     // the old one); other owners set their thisObjectFactory again
+    const bool running = this->m_runningModule == &it->second;
     LoadedModule replacement { .value = newValue,
 			       .module = std::move (it->second.module),
 			       .object = it->second.object,
@@ -1218,7 +1313,10 @@ bool ScriptEngine::rebindScript (const std::string& key, DynamicValue& newValue)
     this->m_scriptPropertiesObject->rebind (it->second.value, newValue);
     this->m_scriptModules.erase (it);
     const auto inserted = this->m_scriptModules.emplace (key, std::move (replacement));
-    this->m_runningModule = &inserted.first->second;
+
+    if (running) {
+	this->m_runningModule = &inserted.first->second;
+    }
 
     return true;
 }
@@ -1228,6 +1326,11 @@ void ScriptEngine::eraseModule (const std::string& key) {
 
     if (it == this->m_scriptModules.end ()) {
 	return;
+    }
+
+    // the last one that ran is remembered beyond the frame
+    if (this->m_runningModule == &it->second) {
+	this->m_runningModule = nullptr;
     }
 
     this->m_scriptPropertiesObject->release (it->second.value);
@@ -1262,6 +1365,13 @@ void ScriptEngine::queueScript (
 	return;
     }
 
+    // a layer a script is creating leaves the script its place
+    std::optional<RunningScope> caller;
+
+    if (this->m_creatingLayer) {
+	caller.emplace (*this, nullptr);
+    }
+
     // register and point m_runningModule here before evaluating, top-level `createScriptProperties()...finish()`
     // resolves through getRunningModule()
     auto inserted = this->m_scriptModules.emplace (
@@ -1282,7 +1392,9 @@ void ScriptEngine::queueScript (
     this->m_runningModule = &inserted.first->second;
 
     // module top-level code (class bodies, helpers instantiated on load) can already touch thisLayer
-    this->bindThisLayer (object, this->m_runningModule);
+    if (!caller.has_value ()) {
+	this->bindThisLayer (object, this->m_runningModule);
+    }
 
     const auto fail = [&] (v8::Local<v8::Value> exception) {
 	if (this->m_runawayReported) {
@@ -1335,9 +1447,85 @@ void ScriptEngine::queueScript (
 
     entry->second.module.Reset (this->m_isolate, compiled->GetModuleNamespace ().As<v8::Object> ());
 
-    this->bindThisLayer (object, &entry->second);
+    if (!caller.has_value ()) {
+	this->bindThisLayer (object, &entry->second);
+    }
 
     // init() and the first update() run from tick(), once the whole scene has been constructed
+}
+
+ScriptEngine::LayerCreation::LayerCreation (ScriptEngine& engine) :
+    m_engine (engine), m_mark (engine.moduleMark ()), m_outer (std::exchange (engine.m_creatingLayer, true)),
+    m_layer (JS::get (engine.getContext (), engine.getGlobalThis (), "thisLayer")),
+    m_object (JS::get (engine.getContext (), engine.getGlobalThis (), "thisObject")) { }
+
+ScriptEngine::LayerCreation::~LayerCreation () {
+    const auto context = this->m_engine.getContext ();
+    const auto global = this->m_engine.getGlobalThis ();
+
+    this->m_engine.m_creatingLayer = this->m_outer;
+    JS::set (context, global, "thisLayer", this->m_layer);
+    JS::set (context, global, "thisObject", this->m_object);
+}
+
+void ScriptEngine::LayerCreation::start () {
+    auto& engine = this->m_engine;
+
+    engine.m_creatingLayer = false;
+
+    // the scene is not complete while its scripts load
+    if (engine.m_evaluatingModuleBody) {
+	return;
+    }
+
+    const auto created = engine.modulesWhere ([this] (const LoadedModule& module) {
+	return module.order >= this->m_mark && !module.initialized;
+    });
+    const bool runningUpdate = std::exchange (engine.m_runningUpdate, false);
+
+    engine.forModules (created, &ScriptEngine::initializeModule);
+
+    // at the start of the scene the rest comes with everybody else's
+    if (!engine.m_startingScene) {
+	for (const auto& key : created | std::views::values) {
+	    if (const auto entry = engine.m_scriptModules.find (key); entry != engine.m_scriptModules.end ()) {
+		entry->second.delivered = true;
+	    }
+	}
+
+	engine.forModules (created, &ScriptEngine::deliverMediaState);
+    }
+
+    engine.m_runningUpdate = runningUpdate;
+}
+
+ScriptEngine::ModuleOrder ScriptEngine::modulesWhere (const std::function<bool (const LoadedModule&)>& wanted) const {
+    ModuleOrder order;
+
+    for (const auto& [key, module] : this->m_scriptModules) {
+	if (!module.dropped && wanted (module)) {
+	    order.emplace_back (module.order, key);
+	}
+    }
+
+    std::ranges::sort (order);
+
+    return order;
+}
+
+void ScriptEngine::forModules (const ModuleOrder& order, const ModuleStep step) {
+    for (const auto& key : order | std::views::values) {
+	const auto entry = this->m_scriptModules.find (key);
+
+	if (entry == this->m_scriptModules.end () || entry->second.dropped) {
+	    continue;
+	}
+
+	const v8::HandleScope handleScope (this->m_isolate);
+	const RunningScope running (*this, &entry->second);
+
+	(this->*step) (key, entry->second);
+    }
 }
 
 v8::MaybeLocal<v8::Value> ScriptEngine::findAnimation (const std::string& name, std::optional<int> objectId) {
@@ -1359,6 +1547,19 @@ v8::MaybeLocal<v8::Value> ScriptEngine::findAnimation (const std::string& name, 
     }
 
     return this->m_adapters.object->animation (this->m_animations.getId (), clock->getId ());
+}
+
+ScriptEngine::RunningScope::RunningScope (ScriptEngine& engine, LoadedModule* module) :
+    m_engine (engine), m_previous (engine.m_runningModule) {
+    if (module == nullptr) {
+	return;
+    }
+
+    engine.m_runningModule = module;
+
+    if (module->object != nullptr) {
+	engine.bindThisLayer (*module->object, module);
+    }
 }
 
 void ScriptEngine::bindThisLayer (ScriptableObject& object, LoadedModule* module) {
@@ -1414,8 +1615,8 @@ void ScriptEngine::dispatchAnimationEvents () {
 	    }
 
 	    const v8::Local<v8::Object> eventObject = v8::Object::New (this->m_isolate);
-	    JS::set (context, eventObject, "name", JS::string (this->m_isolate, event.name));
 	    JS::set (context, eventObject, "frame", v8::Number::New (this->m_isolate, event.frame));
+	    JS::set (context, eventObject, "name", JS::string (this->m_isolate, event.name));
 
 	    v8::Local<v8::Value> args[] = { eventObject, this->moduleToJs (module) };
 	    v8::Local<v8::Value> result;
@@ -1452,7 +1653,9 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
 	    this->assignModuleResult (initResult, module);
 	}
     }
+}
 
+void ScriptEngine::deliverUserProperties (const std::string& key, LoadedModule& module) {
     // WE hands every user property to applyUserProperties() once at load, then only changed ones
     {
 	const v8::TryCatch tryCatch (this->m_isolate);
@@ -1462,8 +1665,10 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	}
     }
+}
 
-    // right after, a script that exports applyGeneralSettings() gets WE's general settings, which hold the interface
+void ScriptEngine::deliverGeneralSettings (const std::string& key, LoadedModule& module) {
+    // a script that exports applyGeneralSettings() gets WE's general settings, which hold the interface
     // language only (checked in live WE: one member, `language`, "en-us"; tools/wecompare/probes/general_settings.py)
     {
 	const v8::TryCatch tryCatch (this->m_isolate);
@@ -1481,13 +1686,15 @@ void ScriptEngine::initializeModule (const std::string& key, LoadedModule& modul
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	}
     }
+}
 
+void ScriptEngine::deliverMediaState (const std::string&, LoadedModule& module) {
     this->notifyMediaUpdate (this->m_mediaSource.getMediaInfo (), MediaChange::Metadata, &module);
 }
 
-// the project's properties plus WE's own: WE drops the project's alignment/volume/rate/cameraparallax,
-// WE adds its defaults for the scene's flags (0xD0 plus volume/alignment/cameraparallax)
-// and removes the disabled ones, WE a grey schemecolor. Sorted by name like WE's JSON object
+// the project's properties plus WE's own: WE drops the project's alignment/volume/rate/cameraparallax, adds its
+// defaults for the scene's flags (0xD0 plus volume/alignment/cameraparallax) and removes the disabled ones, and adds a
+// grey schemecolor. Sorted by name like WE's JSON object
 v8::Local<v8::Object> ScriptEngine::initialUserProperties () {
     auto* isolate = this->m_isolate;
     const auto context = this->getContext ();
@@ -1513,6 +1720,8 @@ v8::Local<v8::Object> ScriptEngine::initialUserProperties () {
     const EngineProperty engineProperties[] = {
 	{ "volume", number (volume), flags.volume, true },
 	{ "rate", number (rate), true, true },
+	{ "audioprocessing", boolean (settings.audio.audioprocessing),
+	  scene.getScene ().project.supportsAudioProcessing, true },
 	{ "cameraparallax", boolean (!settings.mouse.disableparallax), flags.cameraParallax, true },
 	{ "alignment", number (0), flags.alignment, true },
 	{ "alignmentposition", number (50), flags.alignment, false },
@@ -1716,17 +1925,12 @@ void ScriptEngine::dispatchAnimationLayerEnded (const ScriptableObject& owner, s
 	const v8::TryCatch tryCatch (this->m_isolate);
 	const v8::Local<v8::Function> callback = entry.callback.Get (this->m_isolate);
 
-	LoadedModule* previous = this->m_runningModule;
-	if (module != nullptr) {
-	    this->m_runningModule = module;
-	    this->bindThisLayer (*module->object, module);
-	}
+	const auto run = [&] {
+	    const RunningScope running (*this, module);
+	    return !callback->Call (context, v8::Undefined (this->m_isolate), 0, nullptr).IsEmpty ();
+	};
 
-	const bool failed = callback->Call (context, v8::Undefined (this->m_isolate), 0, nullptr).IsEmpty ();
-
-	this->m_runningModule = previous;
-
-	if (!failed) {
+	if (run ()) {
 	    continue;
 	}
 
@@ -1752,10 +1956,23 @@ void ScriptEngine::dispatchRigEvents (Render::Objects::PuppetRig& rig, Scriptabl
     rig.finishEndedLayers ([this, &owner] (size_t serial) { this->dispatchAnimationLayerEnded (owner, serial); });
     for (const auto& removed : rig.takeRemovedLayers ()) {
 	owner.unregisterAnimationLayerProperties (removed.serial);
+
+	// a one-shot clip's callbacks end with it, tick () removes them
+	for (auto& ended : this->m_animationLayerEndedCallbacks) {
+	    if (ended.owner == &owner && ended.serial == removed.serial) {
+		ended.owner = nullptr;
+	    }
+	}
     }
 }
 
 void ScriptEngine::dispatchClipEvent (const ScriptableObject& owner, const std::string& payload) {
+    this->dispatchObjectEvent (owner, "animationEvent", payload);
+}
+
+void ScriptEngine::dispatchObjectEvent (
+    const ScriptableObject& owner, const char* handler, const std::string& payload
+) {
     const Scope scope (*this);
     const auto context = this->getContext ();
 
@@ -1767,9 +1984,7 @@ void ScriptEngine::dispatchClipEvent (const ScriptableObject& owner, const std::
 	const v8::HandleScope handleScope (this->m_isolate);
 	v8::Local<v8::Value> function;
 
-	if (!module.module.Get (this->m_isolate)
-		 ->Get (context, JS::name (this->m_isolate, "animationEvent"))
-		 .ToLocal (&function)
+	if (!module.module.Get (this->m_isolate)->Get (context, JS::name (this->m_isolate, handler)).ToLocal (&function)
 	    || !function->IsFunction ()) {
 	    continue;
 	}
@@ -1785,43 +2000,44 @@ void ScriptEngine::dispatchClipEvent (const ScriptableObject& owner, const std::
 	}
 
 	const v8::TryCatch tryCatch (this->m_isolate);
-	LoadedModule* previous = this->m_runningModule;
-	this->m_runningModule = &module;
-	this->bindThisLayer (*module.object, &module);
+	const RunningScope running (*this, &module);
 
 	v8::Local<v8::Value> args[] = { event, this->moduleToJs (module) };
 	v8::Local<v8::Value> result;
 
-	if (!this->call (module, "animationEvent", 2, args).ToLocal (&result)) {
+	if (!this->call (module, handler, 2, args).ToLocal (&result)) {
 	    logJSException (this->m_isolate, tryCatch, key.c_str (), module.value.getScriptSource ());
 	} else {
 	    this->assignModuleResult (result, module);
 	}
-
-	this->m_runningModule = previous;
     }
 }
 
-v8::MaybeLocal<v8::Value> ScriptEngine::callAsModule (const std::string& key, v8::Local<v8::Function> callback) {
+bool ScriptEngine::runAsModule (const std::string& key, const char* what, const std::function<bool ()>& code) {
     const auto it = this->m_scriptModules.find (key);
     LoadedModule* module = it == this->m_scriptModules.end () || it->second.dropped ? nullptr : &it->second;
-    LoadedModule* previous = this->m_runningModule;
-
-    if (module != nullptr) {
-	this->m_runningModule = module;
-
-	if (module->object != nullptr) {
-	    this->bindThisLayer (*module->object, module);
-	}
-    }
-
     const RunLimit limit (*this);
-    const auto result = callback->Call (this->getContext (), v8::Undefined (this->m_isolate), 0, nullptr);
-    this->m_runningModule = previous;
+    bool done = false;
 
-    if (result.IsEmpty ()) {
-	this->stopRunaway (module, "callback");
+    {
+	const RunningScope running (*this, module);
+	done = code ();
     }
+
+    if (!done) {
+	this->stopRunaway (module, what);
+    }
+
+    return done;
+}
+
+v8::MaybeLocal<v8::Value> ScriptEngine::callAsModule (const std::string& key, v8::Local<v8::Function> callback) {
+    v8::MaybeLocal<v8::Value> result;
+
+    this->runAsModule (key, "callback", [&] {
+	result = callback->Call (this->getContext (), v8::Undefined (this->m_isolate), 0, nullptr);
+	return !result.IsEmpty ();
+    });
 
     return result;
 }
@@ -1863,49 +2079,48 @@ void ScriptEngine::setThisObjectFactory (
 }
 
 void ScriptEngine::initializePending () {
-    const Scope scope (*this);
-    LoadedModule* previous = this->m_runningModule;
+    const auto waiting
+	= [this] { return this->modulesWhere ([] (const LoadedModule& module) { return !module.delivered; }); };
 
-    for (bool again = true; again;) {
-	again = false;
-
-	std::vector<std::pair<uint64_t, std::string>> order;
-	for (const auto& [key, module] : this->m_scriptModules) {
-	    if (!module.initialized && !module.dropped) {
-		order.emplace_back (module.order, key);
-	    }
-	}
-	std::ranges::sort (order);
-
-	for (const auto& [unused, key] : order) {
-	    const auto entry = this->m_scriptModules.find (key);
-	    if (entry == this->m_scriptModules.end () || entry->second.dropped || entry->second.initialized) {
-		continue;
-	    }
-	    auto& module = entry->second;
-
-	    const v8::HandleScope handleScope (this->m_isolate);
-
-	    this->m_runningModule = &module;
-
-	    if (module.object != nullptr) {
-		this->bindThisLayer (*module.object, &module);
-	    }
-
-	    this->initializeModule (key, module);
-	    again = true;
-	}
+    if (waiting ().empty ()) {
+	return;
     }
 
-    this->m_runningModule = previous;
+    const Scope scope (*this);
+
+    this->m_startingScene = true;
+
+    // live WE finishes each step for every script before the next one starts (probes/script_start_order.py), the
+    // scripts of layers an init () creates take part in the later ones
+    for (auto started = waiting (); !started.empty (); started = waiting ()) {
+	this->forModules (
+	    this->modulesWhere ([] (const LoadedModule& module) { return !module.initialized; }),
+	    &ScriptEngine::initializeModule
+	);
+
+	started = waiting ();
+
+	for (const auto& key : started | std::views::values) {
+	    this->m_scriptModules.at (key).delivered = true;
+	}
+
+	this->forModules (started, &ScriptEngine::deliverUserProperties);
+	this->forModules (started, &ScriptEngine::deliverGeneralSettings);
+	this->forModules (started, &ScriptEngine::deliverMediaState);
+    }
+
+    this->m_startingScene = false;
 }
 
 void ScriptEngine::tick () {
     const Scope scope (*this);
-    const auto context = this->getContext ();
 
     // tasks V8 posts back to this thread (GC finalization, compile jobs) only run when asked to
     while (v8::platform::PumpMessageLoop (&JS::platform (), this->m_isolate)) { }
+
+    // WE: property animations and their events, timers, engine.animate, updates (probes/api_cases.py animorder29d).
+    this->m_animations.tick (this->m_scene.getDeltaTime ());
+    this->dispatchAnimationEvents ();
 
     this->m_engineObject->tick ();
 
@@ -1913,20 +2128,16 @@ void ScriptEngine::tick () {
     {
 	const v8::HandleScope handleScope (this->m_isolate);
 
-	for (const auto& callback : this->m_adapters.object->takeDueVideoEndedCallbacks ()) {
-	    const RunLimit limit (*this);
+	for (const auto& [owner, callback] : this->m_adapters.object->takeDueVideoEndedCallbacks ()) {
+	    // the callback before may have destroyed this one's layer
+	    if (this->isDropped (owner)) {
+		continue;
+	    }
+
 	    const v8::TryCatch tryCatch (this->m_isolate);
 
-	    if (callback->Call (context, v8::Undefined (this->m_isolate), 0, nullptr).IsEmpty ()) {
-		this->stopRunaway (nullptr, "video ended callback");
-
-		if (!this->m_runawayReported) {
-		    logJSException (this->m_isolate, tryCatch, "video ended callback");
-		    continue;
-		}
-
-		// it would run away again at the next end
-		this->m_adapters.object->dropVideoEndedCallback (callback);
+	    if (this->callAsModule (owner, callback).IsEmpty () && !this->m_runawayReported) {
+		logJSException (this->m_isolate, tryCatch, "video ended callback");
 	    }
 	}
     }
@@ -1936,21 +2147,29 @@ void ScriptEngine::tick () {
 	this->eraseModule (key);
     }
     this->m_retiredScriptKeys.clear ();
+    std::erase_if (this->m_animationLayerEndedCallbacks, [] (const auto& ended) { return ended.owner == nullptr; });
     this->restoreHeapLimit ();
-
-    // long stalls (window dragged, suspend) shouldn't skip whole animations
-    this->m_animations.tick (std::clamp (g_Time - g_TimeLast, 0.0f, 0.25f));
 
     // scene order like WE (3444535389's bee reads values an earlier object's script writes, NaN otherwise); keys looked
     // up per module, update() may rebind
-    std::vector<std::pair<uint64_t, std::string>> order;
-    order.reserve (this->m_scriptModules.size ());
-    for (const auto& [key, module] : this->m_scriptModules) {
-	order.emplace_back (module.order, key);
-    }
-    std::ranges::sort (order);
+    uint64_t known = this->m_nextModuleOrder;
+    ModuleOrder order = this->modulesWhere ([] (const LoadedModule&) { return true; });
 
-    for (const auto& [unused, key] : order) {
+    for (size_t index = 0; index < order.size () || known != this->m_nextModuleOrder; index++) {
+	// the layers this frame's scripts created come last
+	if (index == order.size ()) {
+	    const auto created
+		= this->modulesWhere ([known] (const LoadedModule& module) { return module.order >= known; });
+
+	    known = this->m_nextModuleOrder;
+	    order.insert (order.end (), created.begin (), created.end ());
+
+	    if (created.empty ()) {
+		break;
+	    }
+	}
+
+	const std::string key = order[index].second;
 	const auto entry = this->m_scriptModules.find (key);
 	if (entry == this->m_scriptModules.end () || entry->second.dropped) {
 	    continue;
@@ -1968,7 +2187,11 @@ void ScriptEngine::tick () {
 	}
 
 	if (!module.initialized) {
+	    module.delivered = true;
 	    this->initializeModule (key, module);
+	    this->deliverUserProperties (key, module);
+	    this->deliverGeneralSettings (key, module);
+	    this->deliverMediaState (key, module);
 	}
 
 	const v8::TryCatch tryCatch (this->m_isolate);
@@ -1988,7 +2211,7 @@ void ScriptEngine::tick () {
 	this->assignModuleResult (result, module);
     }
 
-    this->dispatchAnimationEvents ();
+    this->m_engineObject->activateAnimations ();
 }
 
 Media::ThumbnailPalette ScriptEngine::thumbnailPaletteFor (const Media::MediaSource::MediaInfo& media) {
@@ -2008,16 +2231,41 @@ Media::ThumbnailPalette ScriptEngine::thumbnailPaletteFor (const Media::MediaSou
 
 v8::MaybeLocal<v8::Value>
 ScriptEngine::callEvent (LoadedModule& module, const char* name, int argc, v8::Local<v8::Value> argv[]) {
-    LoadedModule* previous = this->m_runningModule;
-    this->m_runningModule = &module;
+    const RunningScope running (*this, &module);
 
-    if (module.object != nullptr) {
-	this->bindThisLayer (*module.object, &module);
+    return this->call (module, name, argc, argv);
+}
+
+void ScriptEngine::editorDraw (Render::EditorDrawing& drawing) {
+    if (this->m_scriptModules.empty ()) {
+	return;
     }
 
-    const auto result = this->call (module, name, argc, argv);
-    this->m_runningModule = previous;
-    return result;
+    const Scope scope (*this);
+
+    if (this->m_editorDrawObject.IsEmpty ()) {
+	this->m_editorDrawObject.Reset (this->m_isolate, makeEditorDrawObject (this->getContext ()));
+    }
+
+    for (auto& module : this->m_scriptModules | std::views::values) {
+	if (module.dropped) {
+	    continue;
+	}
+
+	const v8::HandleScope handleScope (this->m_isolate);
+	const v8::TryCatch tryCatch (this->m_isolate);
+	v8::Local<v8::Value> args[] = { this->m_editorDrawObject.Get (this->m_isolate) };
+
+	drawing.beginScript ();
+	this->m_editorDrawing = &drawing;
+	const bool failed = this->callEvent (module, "editorDraw", 1, args).IsEmpty ();
+	this->m_editorDrawing = nullptr;
+
+	if (failed) {
+	    drawing.discardScript ();
+	    logJSException (this->m_isolate, tryCatch, "editorDraw", module.value.getScriptSource ());
+	}
+    }
 }
 
 void ScriptEngine::notifyResizeScreen (const glm::vec2& size) {
@@ -2103,8 +2351,9 @@ void ScriptEngine::notifyMediaUpdate (
 
     const v8::Local<v8::Object> mediaTimelineEvent = v8::Object::New (isolate);
 
-    JS::set (context, mediaTimelineEvent, "position", v8::Number::New (isolate, media.position));
-    JS::set (context, mediaTimelineEvent, "duration", v8::Number::New (isolate, media.duration));
+    // MPRIS counts in microseconds, scripts and pages in seconds
+    JS::set (context, mediaTimelineEvent, "position", v8::Number::New (isolate, media.position / 1000000.0));
+    JS::set (context, mediaTimelineEvent, "duration", v8::Number::New (isolate, media.duration / 1000000.0));
 
     const v8::Local<v8::Object> mediaThumbnailEvent = v8::Object::New (isolate);
 

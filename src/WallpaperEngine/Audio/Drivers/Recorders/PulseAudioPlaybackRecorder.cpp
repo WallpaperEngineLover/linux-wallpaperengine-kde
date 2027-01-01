@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <pulse/rtclock.h>
 #include <sstream>
+#include <utility>
 
 namespace WallpaperEngine::Audio::Drivers::Recorders {
 namespace {
@@ -17,6 +18,7 @@ namespace {
     constexpr int CAPTURE_CHANNELS = 2;
     constexpr auto CAPTURE_TIMEOUT = std::chrono::milliseconds (1000);
     constexpr auto SILENCE_HOLD = std::chrono::milliseconds (50);
+    constexpr auto RETRY_DELAY = std::chrono::seconds (2);
 
     std::string wallClockTimestamp () {
 	const auto now = std::chrono::system_clock::now ();
@@ -273,9 +275,12 @@ static void pa_context_subscribe_cb (pa_context* ctx, pa_subscription_event_type
 }
 
 static void pa_context_notify_cb (pa_context* ctx, void* userdata) {
+    auto* recorder = static_cast<PulseAudioPlaybackRecorder::PulseAudioData*> (userdata);
+
     switch (pa_context_get_state (ctx)) {
 	case PA_CONTEXT_READY:
 	    {
+		recorder->serverLost = false;
 		pa_context_set_subscribe_callback (ctx, pa_context_subscribe_cb, userdata);
 		pa_operation* o = pa_context_subscribe (
 		    ctx,
@@ -298,7 +303,9 @@ static void pa_context_notify_cb (pa_context* ctx, void* userdata) {
 		break;
 	    }
 	case PA_CONTEXT_FAILED:
-	    sLog.error ("PulseAudio context initialization failed. Audio processing is disabled");
+	    if (!std::exchange (recorder->serverLost, true)) {
+		sLog.error ("PulseAudio connection failed! Audio processing is disabled until the server is back");
+	    }
 	    break;
 	default:
 	    break;
@@ -317,9 +324,32 @@ PulseAudioPlaybackRecorder::PulseAudioPlaybackRecorder (const Input& input) :
     this->m_dataMutex = SDL_CreateMutex ();
     this->m_mainloop = pa_mainloop_new ();
     this->m_mainloopApi = pa_mainloop_get_api (this->m_mainloop);
+}
+
+void PulseAudioPlaybackRecorder::connect (const pa_context_flags_t flags) {
+    this->m_retryAt = std::chrono::steady_clock::now () + RETRY_DELAY;
     this->m_context = pa_context_new (this->m_mainloopApi, "wallpaperengine-audioprocessing");
 
     pa_context_set_state_callback (this->m_context, &pa_context_notify_cb, &this->m_captureData);
+    pa_context_connect (this->m_context, nullptr, flags, nullptr);
+}
+
+void PulseAudioPlaybackRecorder::disconnect () {
+    if (pa_stream* stream = std::exchange (this->m_captureData.captureStream, nullptr)) {
+	pa_stream_set_state_callback (stream, nullptr, nullptr);
+	pa_stream_set_read_callback (stream, nullptr, nullptr);
+	pa_stream_disconnect (stream);
+	pa_stream_unref (stream);
+    }
+
+    this->m_captureData.context = nullptr;
+
+    if (pa_context* context = std::exchange (this->m_context, nullptr)) {
+	pa_context_set_state_callback (context, nullptr, nullptr);
+	pa_context_set_subscribe_callback (context, nullptr, nullptr);
+	pa_context_disconnect (context);
+	pa_context_unref (context);
+    }
 }
 
 void PulseAudioPlaybackRecorder::start () {
@@ -332,20 +362,7 @@ void PulseAudioPlaybackRecorder::start () {
     this->m_captureData.wantedInput = this->wantedInput ();
     this->m_inputChanged.store (false, std::memory_order_relaxed);
 
-    if (pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
-	sLog.error ("PulseAudio connection failed! Audio processing is disabled");
-	return;
-    }
-
-    // wait until the context is ready, a server that goes away mid-handshake would otherwise spin here forever
-    while (pa_context_get_state (this->m_context) != PA_CONTEXT_READY) {
-	if (!PA_CONTEXT_IS_GOOD (pa_context_get_state (this->m_context))) {
-	    sLog.error ("PulseAudio connection failed! Audio processing is disabled");
-	    return;
-	}
-
-	pa_mainloop_iterate (this->m_mainloop, 1, nullptr);
-    }
+    this->connect (PA_CONTEXT_NOFLAGS);
 
     // capture on its own thread: pumped from the render loop a slow frame stalled it and the server force-dropped the
     // backlog
@@ -363,14 +380,7 @@ PulseAudioPlaybackRecorder::~PulseAudioPlaybackRecorder () {
 	this->m_captureThread.join ();
     }
 
-    if (m_captureData.captureStream) {
-	pa_stream_set_state_callback (m_captureData.captureStream, nullptr, nullptr);
-	pa_stream_disconnect (m_captureData.captureStream);
-	pa_stream_unref (m_captureData.captureStream);
-    }
-
-    pa_context_disconnect (this->m_context);
-    pa_context_unref (this->m_context);
+    this->disconnect ();
     pa_mainloop_free (this->m_mainloop);
 
     if (this->m_dataMutex) {
@@ -485,6 +495,12 @@ void PulseAudioPlaybackRecorder::captureLoop () {
 	if (pa_mainloop_prepare (this->m_mainloop, 100 * 1000) < 0 || pa_mainloop_poll (this->m_mainloop) < 0
 	    || pa_mainloop_dispatch (this->m_mainloop) < 0) {
 	    break;
+	}
+
+	if (!PA_CONTEXT_IS_GOOD (pa_context_get_state (this->m_context))
+	    && std::chrono::steady_clock::now () >= this->m_retryAt) {
+	    this->disconnect ();
+	    this->connect (PA_CONTEXT_NOAUTOSPAWN);
 	}
 
 	if (this->m_inputChanged.exchange (false, std::memory_order_acquire)) {

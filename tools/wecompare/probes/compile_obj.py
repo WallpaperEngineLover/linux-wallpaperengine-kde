@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """compile_obj.py [work dir]: Wavefront .obj files through the real resourcecompiler64.exe -mdl (the 3D import of the editor:
-models/<name>/<name>.obj next to its .mtl) and a dump of what came out (MDLV0023 static models). Cases vary the position / size,
+models/<name>/<name>.obj next to its .mtl) and a dump of what came out (MDLV0026 static models since 2.9). Cases vary the position / size,
 missing normals and texture coordinates, materials, polygons.
 """
 import os

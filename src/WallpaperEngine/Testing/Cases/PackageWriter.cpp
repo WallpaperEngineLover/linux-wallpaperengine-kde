@@ -132,3 +132,33 @@ TEST_CASE ("repacking the library's packages gives the same bytes", "[.editorpkg
     REQUIRE (checked > 0);
     REQUIRE (failures.empty ());
 }
+
+TEST_CASE ("a wallpaper's package has the models without what they are compiled from", "[editor]") {
+    const auto bytes = [] (const std::string& text) { return std::vector<uint8_t> (text.begin (), text.end ()); };
+    const auto packed = readPackage (writeProjectPackage (
+	{ { "materials/models/a/a.json", bytes (R"({"passes": []})") },
+	  { "models/a/a.fbx", bytes ("fbx") },
+	  { "models/a/a.json", bytes (R"({"normals": true})") },
+	  { "models/a/a.mdl", bytes ("mdl") },
+	  { "models/b/b.json", bytes (R"({"tangentspace": true})") },
+	  { "models/b/b.mdl", bytes ("mdl") },
+	  { "models/b/b.osmodel", bytes ("{}") },
+	  { "models/b/b.osmodel.bin", bytes ("bin") },
+	  { "models/c.json", bytes (R"({"material": "materials/c.json"})") },
+	  { "models/c.obj", bytes ("obj") },
+	  { "scene.json", bytes ("{}") },
+	  { "scripts/data.bin", bytes ("own") } }
+    ));
+    std::vector<std::string> names;
+
+    names.reserve (packed.size ());
+    for (const auto& file : packed) {
+	names.push_back (file.name);
+    }
+
+    CHECK (
+	names
+	== std::vector<std::string> { "materials/models/a/a.json", "models/a/a.mdl", "models/b/b.mdl", "models/c.json",
+				      "scene.json", "scripts/data.bin" }
+    );
+}

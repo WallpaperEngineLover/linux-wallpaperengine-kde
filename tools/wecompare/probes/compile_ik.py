@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image
@@ -168,13 +169,56 @@ CASES = {
     # bone angles as the real editor saves them (radians "x y z", 5 decimals; Windows VM 2026-11-27: 20, 10, 30 degrees -> 0.34907 0.17453 0.52360)
     'angles': ([dict(b, angles=a) for b, a in zip(bones(4), ['0 0 0', '0.34907 0.17453 0.52360', '0.00000 -0.00000 -0.78540', '0.10000 0.20000 1.50000'])], {}),
     'angles_branch': ([dict(b, angles=a) for b, a in zip(bones(3, branch=True), ['0 0 0', '0.00000 -0.00000 0.52360', '0.00000 0.00000 -0.26180', '0.00000 0.00000 0.78540'])], {}),
+    # the editor's own bone ids: a controller names its bone by id, iksets, parents and joints by the position
+    'controller_ids': ([dict(b, id=[31, 22, 24, 30][i]) for i, b in enumerate(bones(4))],
+                       {'controllers': [{'id': 30, 'type': 0, 'origin': '60 10 0', 'angles': '0 0 0'}, {'id': 24, 'type': 1, 'origin': '10 30 0', 'angles': '0 0 0'}],
+                        'iksets': ik([chain(3, [1, 2])])}),
+    # saved poses are the editor's own, the compiler passes over them
+    'poses': (bones(3), {}, {'poses': [{'id': 1, 'name': 'bent', 'bones': [
+        {'id': i, 'alpha': 0.5, 'transform': '2 0 0 0 0 2 0 0 0 0 1 0 5 6 0 1'} for i in range(3)]}]}),
     'tm_values': ([dict(b, constraints=c) for b, c in zip(chain_bones(['0 0 0', '100 0 0', '100 100 0', '0 100 0'], ikce={}, index=0), [{'tm': -1}, {'tm': 0}, {'tm': 55}, {'tm': 'x'}])], {}),
 }
 
 
-def quad():
+def quad(first=0, second=1):
     pts = [('0 0 0', '0 0'), ('64 0 0', '1 0'), ('0 64 0', '0 1'), ('64 64 0', '1 1')]
-    return [{'id': i, 'position': p, 'offset': '0 0 0', 'uvs': u, 'indices': '1 0 0 0', 'weights': '1 0 0 0'} for i, (p, u) in enumerate(pts)]
+    return [{'id': i, 'position': p, 'offset': '0 0 0', 'uvs': u, 'indices': '%d %d %d %d' % (second, first, first, first), 'weights': '1 0 0 0'} for i, (p, u) in enumerate(pts)]
+
+
+def moved(*positions):
+    return [dict(v, position=p or v['position']) for v, p in zip(quad(), positions)]
+
+
+# faces without area: two corners in one place, all in one place, all on a line (the vertices' normals skip them)
+CASES.update({name: (chain_bones(['10 0 0', '40 0 0'], ikce={}), {'vertices': vertices}) for name, vertices in {
+    'flat_pair': moved(None, None, '64 64 0', None), 'flat_first': moved('64 0 0', None, None, None),
+    'flat_point': moved('0 64 0', '0 64 0', None, None), 'flat_line': moved('0 0 0', '32 32 0', '64 64 0', '96 0 0'),
+    'flat_all': moved('5 5 0', '5 5 0', '5 5 0', '5 5 0'), 'flat_nearly': moved(None, None, '64 0.0001 0', None)}.items()})
+
+
+
+# weights over turned bones: what each vertex is posed with. `cut` opens the middle column of a 3 x 3 grid
+def turned(count):
+    return [{'id': k, 'name': 'b%d' % k, 'parent': k - 1, 'origin': '%d %d 0' % (7 + 21 * k, 11 + 9 * k), 'angles': '0 0 %g' % (0, .5, -1.2)[k % 3]} for k in range(count)]
+
+
+def grid(cut):
+    vertices, faces = [], []
+    for k in range(9):
+        x, y = k % 3, k // 3
+        vertices.append({'id': k + 1, 'position': '%g %g 0' % (x * 23.3333, y * 19.7), 'offset': '0 0 0', 'uvs': '%g %g' % (x / 2, y / 2),
+                         'indices': ('0 1 0 0', '1 2 0 0', '2 1 0 0')[x], 'weights': ('0.7 0.3 0 0', '0.6 0.4 0 0', '1 0 0 0')[(x + y) % 3]})
+        if x < 2 and y < 2:
+            faces += [[k, k + 1, k + 4], [k, k + 4, k + 3]]
+    if cut:
+        for k, beside, copy in ((1, [5, 1], 10), (4, [2, 8], 11), (7, [5, 7], 12)):
+            vertices[k].update(adjacentvertexids=beside, duplicatedvertices=[copy])
+    extra = {'vertices': vertices, 'faces': faces, 'facepriorities': [0] * len(faces)}
+    return {**extra, 'spliceedges': [1, 2]} if cut else extra
+
+
+CASES.update({'turned_grid': (turned(3), grid(False)), 'turned_unskinned': (turned(3), grid(False), {'skinning': False}),
+              'turned_cut': (turned(3), grid(True)), 'turned_cut_four': (turned(4), grid(True))})
 
 
 def main():
@@ -186,29 +230,33 @@ def main():
         png = os.path.join(work, 'c.png')
         Image.fromarray(np.full((64, 64, 4), 255, dtype=np.uint8)).save(png)
         subprocess.run([COMPILE, 'tex', png, tex], check=True, capture_output=True)
-    same = 0
     only = sys.argv[2:]
-    for name, (rig_bones, extra) in CASES.items():
-        if only and name not in only:
-            continue
-        puppet = {'texture': 'materials/c', 'material': 'c', 'bones': rig_bones, 'vertices': quad(), 'faces': [[0, 1, 2], [1, 3, 2]], 'facepriorities': [0, 0]}
+    names = [n for n in CASES if not only or n in only]
+
+    def run(name):
+        rig_bones, extra, *beside = CASES[name]
+        ids = [rig_bones[k].get('id', k) for k in (0, 1)] if name == 'controller_ids' else (0, 1)
+        puppet = {'texture': 'materials/c', 'material': 'c', 'bones': rig_bones, 'vertices': quad(*ids), 'faces': [[0, 1, 2], [1, 3, 2]], 'facepriorities': [0, 0]}
         puppet.update(extra)
         src = os.path.join(work, 'models', name + '.json')
-        json.dump({'version': 'PUED0002', 'skinning': True, 'puppet': puppet}, open(src, 'w'))
         real = os.path.join(work, 'out', name + '.mdl')
         mine = os.path.join(work, 'out', name + '.mine.mdl')
+        json.dump({'version': 'PUED0003', 'skinning': True, 'puppet': puppet, **(beside[0] if beside else {})}, open(src, 'w'))
         for path in (real, mine):
             if os.path.exists(path):
                 os.unlink(path)
         subprocess.run([COMPILE, 'mdl', src, real], capture_output=True)
         subprocess.run([TOOL, 'mdl', src, mine], capture_output=True)
         if not os.path.exists(real) or not os.path.exists(mine):
-            print('%-16s no output (real %s, ours %s)' % (name, os.path.exists(real), os.path.exists(mine)))
-            continue
-        ok = open(real, 'rb').read() == open(mine, 'rb').read()
-        same += ok
-        print('%-16s %s' % (name, 'identical' if ok else 'DIFFERS'))
-    print('%d of %d identical' % (same, len([n for n in CASES if not only or n in only])))
+            return 'no output (real %s, ours %s)' % (os.path.exists(real), os.path.exists(mine))
+        return 'identical' if open(real, 'rb').read() == open(mine, 'rb').read() else 'DIFFERS'
+
+    same = 0
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as pool:
+        for name, result in zip(names, pool.map(run, names)):
+            same += result == 'identical'
+            print('%-16s %s' % (name, result), flush=True)
+    print('%d of %d identical' % (same, len(names)))
 
 
 if __name__ == '__main__':

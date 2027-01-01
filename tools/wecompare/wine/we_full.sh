@@ -31,7 +31,9 @@ fi
 [ -n "$WE_WINED3D" ] && export WINEDLLOVERRIDES="d3d11,d3d10core,dxgi=b"
 [ "$D" != ":97" ] || pgrep -f "Xvfb :97" >/dev/null || { Xvfb :97 -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 & sleep 1; }
 $WINESERVER -k 2>/dev/null; timeout 4 tail -f /dev/null
-cd $S/we28
+set -- "$(realpath -s "$1")" "$(realpath -ms "$2")" "${@:3}"
+[ -n "$WE_AUDIO_REC" ] && WE_AUDIO_REC=$(realpath -ms "$WE_AUDIO_REC")
+cd $S/${WE_INSTALL:-we28} || exit 1
 if [ -n "$WE_HRTF" ]; then printf '[general]\nstereo-mode = headphones\n' > alsoft.ini; else rm -f alsoft.ini; fi
 F=$1; [ -d "$F" ] && F=$F/scene.json
 WIN=$(echo "Z:$F" | tr '/' '\\')

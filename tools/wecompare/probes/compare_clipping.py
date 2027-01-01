@@ -56,7 +56,7 @@ def main():
         return res
 
     def doc(islands, masks, vertexislands, arm=(), skinning=False, facelist=faces):
-        d = {'version': 'PUED0002',
+        d = {'version': 'PUED0003',
              'puppet': dict(texture='materials/c', material='c', bones=bones, vertices=verts(islands, arm),
                             faces=facelist, facepriorities=[0] * len(facelist), clippingmasks=masks,
                             vertexislands=vertexislands)}

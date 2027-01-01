@@ -1,5 +1,7 @@
 #include "CRenderable.h"
+#include "WallpaperEngine/Assets/AssetLoadException.h"
 #include "WallpaperEngine/Render/DrawStats.h"
+#include "WallpaperEngine/Render/RenderTarget.h"
 
 #include "WallpaperEngine/Data/Model/Effect.h"
 #include "WallpaperEngine/Data/Model/Material.h"
@@ -7,7 +9,7 @@
 #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
 #include "WallpaperEngine/Render/TextureNames.h"
 
-extern float g_Time;
+extern double g_Time;
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render::Objects;
@@ -23,10 +25,25 @@ void CRenderable::detectTexture () {
 	std::string textureName = textures->begin ()->second;
 
 	if (isFramebufferName (textureName)) {
-	    this->m_texture = this->getScene ().findFBO (textureName);
+	    this->m_texture = this->getScene ().find (textureName);
+
+	    if (this->m_texture == nullptr) {
+		throw Assets::AssetLoadException (
+		    "Cannot find the buffer " + textureName, std::make_error_code (std::errc::no_such_file_or_directory)
+		);
+	    }
 	} else {
 	    this->m_texture = this->getContext ().resolveTexture (textureName, this->getScene ().getScene ().project);
 	}
+    }
+}
+
+void CRenderable::detectTextureOrMissing () {
+    try {
+	this->detectTexture ();
+    } catch (const std::exception& e) {
+	sLog.error (this->getObject ().name, " (", this->getId (), ") is drawn with the missing texture: ", e.what ());
+	this->m_texture = this->getScene ().getMissingTexture ();
     }
 }
 
@@ -65,18 +82,13 @@ int CRenderable::zeroLengthTextureFrame (int count) const {
 namespace {
 void clearBuffer (const CFBO& buffer, const glm::vec4& color) {
     GLint previousFramebuffer = 0;
-    GLfloat previousClearColor[4] = {};
     GLboolean previousColorMask[4] = {};
     glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
-    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
     glGetBooleanv (GL_COLOR_WRITEMASK, previousColorMask);
 
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, buffer.getFramebuffer ());
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glClearColor (color.r, color.g, color.b, color.a);
-    glClear (GL_COLOR_BUFFER_BIT);
-
-    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+    clearColor (color);
     glColorMask (previousColorMask[0], previousColorMask[1], previousColorMask[2], previousColorMask[3]);
     DrawStats::bindFramebuffer (GL_FRAMEBUFFER, previousFramebuffer);
 }

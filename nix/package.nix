@@ -53,6 +53,9 @@
   version,
   disableKdeFeatures ? false,
   withEditor ? true,
+  # the editor makes the maps of the Quick Effects from a picture with it
+  withOnnxRuntime ? false,
+  onnxruntime,
 }:
 
 let
@@ -94,6 +97,18 @@ let
       libxcb
     ])
   );
+
+  # loaded with dlopen (GL dispatch, Vulkan for CEF, VA-API, the audio backends SDL picks)
+  openedAtRuntime = [
+    libglvnd
+    vulkan-loader
+    libva
+    libpulseaudio
+    pipewire
+    alsa-lib
+    wayland
+    libxkbcommon
+  ];
 
   # the version CMakeLists.txt pins, CMake's DownloadCEF finds the archive already in its folder
   cefVersion = "156.0.14+g4fa4ab5+chromium-156.0.8078.48";
@@ -173,17 +188,9 @@ stdenv.mkDerivation {
     qt6.qtwayland
   ];
 
-  # loaded at runtime with dlopen (GL dispatch, Vulkan for CEF, VA-API, the audio backends SDL picks)
-  runtimeDependencies = map lib.getLib [
-    libglvnd
-    vulkan-loader
-    libva
-    libpulseaudio
-    pipewire
-    alsa-lib
-    wayland
-    libxkbcommon
-  ];
+  runtimeDependencies = map lib.getLib openedAtRuntime;
+  # runtimeDependencies reaches programs only, but in the web helper it is libcef.so that opens libEGL
+  appendRunpaths = [ (lib.makeLibraryPath openedAtRuntime) ];
 
   cmakeFlags = [
     (lib.cmakeBool "DISABLE_KDE_FEATURES" disableKdeFeatures)
@@ -224,7 +231,7 @@ stdenv.mkDerivation {
   dontWrapQtApps = true;
   # the preview's engine gets a private session bus: the editor starts dbus-daemon from its PATH
   postFixup = lib.optionalString withEditor ''
-    wrapQtApp $out/opt/linux-wallpaperengine-kde/lwe-editor --prefix PATH : ${lib.makeBinPath [ dbus ]}
+    wrapQtApp $out/opt/linux-wallpaperengine-kde/lwe-editor --prefix PATH : ${lib.makeBinPath [ dbus ]} ${lib.optionalString withOnnxRuntime "--set-default LWE_ONNXRUNTIME ${lib.getLib onnxruntime}/lib/libonnxruntime.so"}
   '';
 
   dontStrip = true;

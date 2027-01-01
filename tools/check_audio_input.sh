@@ -10,16 +10,19 @@ SCENE=${2:-/workspace/SteamLibrary/steamapps/workshop/content/431960/1509527803}
 ASSETS=${3:-/workspace/SteamLibrary/steamapps/common/wallpaper_engine/assets}
 SINK="$HERE/wecompare/wine/audio_sink.sh"
 work=$(mktemp -d /tmp/lwe-audio-input.XXXXXX)
+# a server of this run: stopping the shared one would cut off whoever else plays into it
+export WE_LIVE_DIR=$work
 trap 'kill $(jobs -p) 2>/dev/null; "$SINK" stop > /dev/null 2>&1; rm -rf "$work"' EXIT
 
 [ -d "$SCENE" ] || { echo "SKIP: $SCENE is not installed"; exit 0; }
-"$SINK" start || { echo "SKIP: no private PulseAudio"; exit 0; }
+AUDIO_SINK_MODULES=1 "$SINK" start || { echo "SKIP: no private PulseAudio"; exit 0; }
 eval "$("$SINK" env)"
 export HEADLESS_RENDER_PULSE_SERVER=$PULSE_SERVER
 unset PULSE_SERVER
 private_pactl () { PULSE_SERVER=$HEADLESS_RENDER_PULSE_SERVER pactl "$@"; }
 
-private_pactl load-module module-null-sink sink_name=lwe_mic rate=44100 channels=2 sink_properties=device.description=lwe_mic > /dev/null || exit 1
+private_pactl load-module module-null-sink sink_name=lwe_mic rate=44100 channels=2 sink_properties=device.description=lwe_mic > /dev/null \
+    || { echo "FAIL the private server takes no second sink"; exit 1; }
 
 failures=0
 fail () { echo "FAIL $1"; failures=$((failures + 1)); }

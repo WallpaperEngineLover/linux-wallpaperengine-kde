@@ -9,8 +9,11 @@ mkdir -p "$OUT"
 for g in "$@"; do rm -rf "${OUT:?}/${g:?}"; python3 probes/api_cases.py make "$OUT/$g" "$g" || exit 1; done
 if [ -z "$OURS_ONLY" ]; then FORCE=1 python3 render_we.py $(for g in "$@"; do echo "$OUT/$g"; done) 2>&1 | tail -n $#; fi
 LWE_WORKSHOP_DIR=$OUT JOBS=1 ./render_ours.sh "$OUT/ours" "$@" 2>&1 | tail -n $#
+REFS=${REFS:-${WE_LIVE_DIR:-$HOME/.local/share/we_live}/refs}
 for g in "$@"; do
   echo "== $g"
-  python3 probes/line_pairs.py ~/.local/share/we_live/refs/$g/f004_4.1.png "$OUT/ours/$g.png" "$OUT/lp_$g" 26 --stacks 2>&1 | tail -1
-  python3 probes/line_diff.py ~/.local/share/we_live/refs/$g/f004_4.1.png "$OUT/ours/$g.png" --write "$OUT/ld_$g" | tail -3
+  we=$(ls "$REFS/$g"/f004_*.png 2>/dev/null | head -1)
+  [ -n "$we" ] || { echo "no WE frame in $REFS/$g"; continue; }
+  python3 probes/line_pairs.py "$we" "$OUT/ours/$g.png" "$OUT/lp_$g" 26 --stacks 2>&1 | tail -1
+  python3 probes/line_diff.py "$we" "$OUT/ours/$g.png" --write "$OUT/ld_$g" | tail -3
 done

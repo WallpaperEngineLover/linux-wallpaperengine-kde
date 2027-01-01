@@ -2,7 +2,6 @@
 # compares the bone matrices of a RenderDoc capture of live WE (rd_cbraw.py output, vertex cb of 48 bytes per bone) with the
 # DBGSKIN lines of a temporary print in CImage::updatePuppetSkinning: skin_compare.py <cb txt> x <bones> <our log>
 import re,sys
-# usage: skincmp2.py <cb txt> <cb block name size> <bones> <ours log>
 L=open(sys.argv[1]).read().split('\n')
 n=int(sys.argv[3])
 start=[i for i,l in enumerate(L) if 'size=%d'%(n*48) in l and 'Vertex' in l][0]+1

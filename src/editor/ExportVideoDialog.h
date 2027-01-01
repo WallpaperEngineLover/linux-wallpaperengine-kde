@@ -31,6 +31,8 @@ public:
     using Starter = std::function<void (QSize, const QString&, int, int)>;
 
     ExportVideoDialog (PreviewRenderer* renderer, Starter start, QSize sceneSize, QWidget* parent = nullptr);
+    // an export that still runs ends with it, and takes its pictures along
+    ~ExportVideoDialog () override;
 
     [[nodiscard]] WallpaperEngine::Editor::VideoExport::Settings settings () const;
     void setSettings (const WallpaperEngine::Editor::VideoExport::Settings& settings);
@@ -76,6 +78,8 @@ private:
     QProcess* m_ffmpeg = nullptr;
     QString m_ffmpegPath;
     QString m_output;
+    QString m_partial;
+    QByteArray m_log;
     QString m_framesDir;
     QString m_message;
     bool m_ok = false;

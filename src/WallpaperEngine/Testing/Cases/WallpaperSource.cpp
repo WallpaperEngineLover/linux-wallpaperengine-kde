@@ -3,9 +3,13 @@
 
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <unistd.h>
 
+#include <nlohmann/json.hpp>
+
 #include "TestSupport.h"
+#include "WallpaperEngine/Editor/FileIo.h"
 #include "WallpaperEngine/Editor/PackageWriter.h"
 #include "WallpaperEngine/Editor/PathSafety.h"
 #include "WallpaperEngine/Editor/WallpaperSource.h"
@@ -167,6 +171,32 @@ TEST_CASE ("a working copy unpacks the package next to the loose files and leave
     );
 }
 
+TEST_CASE ("a project of the user's own is not taken for the working copy of an item with its name", "[editor]") {
+    const Library library;
+    const auto item = WS::describe (library.root / "library/100");
+    const auto own = library.workspace / "100";
+
+    writeFile (own / "scene.json", R"({"objects": [], "mine": true})");
+    writeFile (own / "project.json", R"({"title": "Mine", "type": "scene", "file": "scene.json"})");
+
+    const auto copy = WS::createWorkingCopy (item, library.workspace);
+
+    CHECK (copy == library.workspace / "100-2");
+    CHECK (WS::workingCopyPath (item, library.workspace) == copy);
+    CHECK (WS::createWorkingCopy (item, library.workspace, true) == copy);
+    CHECK (readFile (own / "scene.json").find ("mine") != std::string::npos);
+
+    CHECK (WS::workingCopyPath (WS::describe (own), library.workspace) == own);
+}
+
+TEST_CASE ("a wallpaper folder is named after itself however it is written", "[editor]") {
+    const Library library;
+
+    CHECK (WS::describe (library.root / "library/100/").id == "100");
+    CHECK (WS::describe (library.root / "library/100/.").id == "100");
+    CHECK (WS::describe (library.root / "library/100/shaders/..").id == "100");
+}
+
 TEST_CASE ("a scene file under another name is renamed in the working copy", "[editor]") {
     const Library library;
     const auto copy = WS::createWorkingCopy (WS::describe (library.root / "library/700"), library.workspace);
@@ -179,6 +209,21 @@ TEST_CASE ("a scene file under another name is renamed in the working copy", "[e
     );
     CHECK (WS::describe (copy).editable);
     CHECK (readFile (library.root / "library/700/project.json").find ("gifscene.json") != std::string::npos);
+}
+
+TEST_CASE ("a working copy opens the scene the wallpaper shows, not a scene.json left next to it", "[editor]") {
+    const Library library;
+    const auto item = library.root / "library/800";
+
+    writeFile (item / "project.json", R"({"title": "Two", "type": "scene", "file": "night.json"})");
+    writeFile (item / "night.json", R"({"objects": [2]})");
+    writeFile (item / "scene.json", R"({"objects": []})");
+
+    const auto copy = WS::createWorkingCopy (WS::describe (item), library.workspace);
+
+    CHECK (readFile (copy / "scene.json") == R"({"objects": [2]})");
+    CHECK_FALSE (fs::exists (copy / "night.json"));
+    CHECK (nlohmann::json::parse (readFile (copy / "project.json"))["file"] == "scene.json");
 }
 
 TEST_CASE ("a package that names a file outside its folder makes no working copy", "[editor]") {
@@ -254,6 +299,49 @@ TEST_CASE ("a project folder is exported as a wallpaper folder", "[editor]") {
     );
 }
 
+TEST_CASE ("an exported wallpaper keeps its sources out and its properties' pictures beside project.json", "[editor]") {
+    const Library library;
+    const auto copy = WS::createWorkingCopy (WS::describe (library.root / "library/100"), library.workspace);
+
+    writeFile (
+	copy / "project.json",
+	R"({"file": "scene.json", "type": "scene", "title": "T", "general": {"properties": {
+	    "logo": {"type": "image", "image": "assets/logo.png"}, "gone": {"type": "image", "image": "assets/none.png"},
+	    "out": {"type": "image", "image": "assets/../../logo.png"}, "text": {"type": "text", "image": "assets/text.png"}}}})"
+    );
+
+    for (const char* name : { "assets/logo.png", "assets/text.png", "materials/a.png", "materials/a.ico",
+			      "materials/a.tex", "materials/a.tex-json", "models/a_puppet.mdl" }) {
+	writeFile (copy / name, name);
+    }
+
+    writeFile (copy / "models/a_puppet.json", R"({"version": "PUED0003", "puppet": {"bones": []}})");
+    writeFile (copy / "models/a.json", R"({"puppet": "models/a_puppet.mdl"})");
+
+    const auto out = library.root / "out";
+
+    WS::exportWallpaper (copy, out);
+
+    CHECK (readFile (out / "assets/logo.png") == "assets/logo.png");
+    CHECK (std::distance (fs::directory_iterator (out / "assets"), fs::directory_iterator ()) == 1);
+
+    const auto bytes = readFile (out / "scene.pkg");
+    std::set<std::string> names;
+
+    for (const auto& file : readPackage (std::vector<uint8_t> (bytes.begin (), bytes.end ()))) {
+	names.insert (file.name);
+    }
+
+    CHECK (names.contains ("materials/a.tex"));
+    CHECK (names.contains ("models/a.json"));
+    CHECK (names.contains ("models/a_puppet.mdl"));
+
+    for (const char* name : { "assets/logo.png", "assets/text.png", "materials/a.png", "materials/a.ico",
+			      "materials/a.tex-json", "models/a_puppet.json" }) {
+	CHECK_FALSE (names.contains (name));
+    }
+}
+
 TEST_CASE ("only a path that leaves its folder is refused, not one with two dots in a name", "[editor]") {
     CHECK (staysInside ("sounds/45 Wandering - The Glowing Sea, Pt..mp3"));
     CHECK (staysInside ("a/b/c.json"));
@@ -267,4 +355,80 @@ TEST_CASE ("only a path that leaves its folder is refused, not one with two dots
     CHECK_FALSE (plainName (".."));
     CHECK_FALSE (plainName ("a/b"));
     CHECK_FALSE (plainName (""));
+}
+
+TEST_CASE ("an imported file gets a name that is not hidden and leaves room behind it", "[editor]") {
+    CHECK (assetName ("Sun set. 2") == "Sun set. 2");
+    CHECK (assetName (".logo") == "_logo");
+    CHECK (assetName ("").empty ());
+    CHECK (assetName (std::string (200, 'a')) == std::string (160, 'a'));
+
+    std::string letters = "a";
+
+    for (int i = 0; i < 80; i++) {
+	letters += "\u7d75";
+    }
+
+    CHECK (assetName (letters) == letters.substr (0, 160));
+    CHECK (assetName (letters.substr (1)) == letters.substr (1, 159));
+}
+
+TEST_CASE ("a renamed scene file is named in project.json whatever stands before it", "[editor]") {
+    const Library library;
+
+    writeFile (
+	library.root / "library/800/project.json",
+	R"({"general": {"properties": {"p": {"type": "text", "file": "x.png"}}}, "file": "gif.json", "type": "scene"})"
+    );
+    writeFile (library.root / "library/800/gif.json", R"({"objects": []})");
+
+    const auto copy = WS::createWorkingCopy (WS::describe (library.root / "library/800"), library.workspace);
+    const auto project = nlohmann::json::parse (readFile (copy / "project.json"));
+
+    CHECK (fs::exists (copy / "scene.json"));
+    CHECK (project["file"] == "scene.json");
+    CHECK (project["general"]["properties"]["p"]["file"] == "x.png");
+}
+
+TEST_CASE ("a mirrored folder follows what changes and never writes into the first one", "[editor]") {
+    const WallpaperEngine::Testing::TempDir temp ("lwe-mirror-test");
+    const fs::path from = temp.root / "from";
+    const fs::path to = temp.root / "to";
+
+    writeFile (from / "project.json", "p");
+    writeFile (from / "scene.json", "left out");
+    writeFile (from / ".git/config", "hidden");
+    writeFile (from / "materials/a.tex", "one");
+    writeFile (from / "materials/deep/b.tex", "two");
+    fs::create_directories (to);
+    writeFile (to / "old/c.tex", "gone");
+
+    CHECK (mirrorFolder (from, to, "scene.json") == std::nullopt);
+    CHECK (readFile (to / "materials/deep/b.tex") == "two");
+    CHECK_FALSE (fs::exists (to / "scene.json"));
+    CHECK_FALSE (fs::exists (to / ".git"));
+    CHECK_FALSE (fs::exists (to / "old"));
+    CHECK_FALSE (fs::equivalent (from / "project.json", to / "project.json"));
+
+    // written over in the copy, changed and taken away in the folder
+    fs::remove (to / "materials/a.tex");
+    writeFile (to / "materials/a.tex", "mine");
+    writeFile (to / "materials/extra.tex", "mine");
+    writeFile (from / "project.json", "changed");
+    fs::remove_all (from / "materials/deep");
+    writeFile (from / "materials/deep", "a file now");
+    fs::create_symlink (temp.root / "nowhere.png", from / "materials/broken.png");
+
+    const auto kept = fs::last_write_time (from / "materials/a.tex");
+
+    CHECK (mirrorFolder (from, to, "scene.json") == std::nullopt);
+    CHECK (readFile (from / "materials/a.tex") == "one");
+    CHECK (fs::last_write_time (from / "materials/a.tex") == kept);
+    CHECK (readFile (to / "materials/a.tex") == "one");
+    CHECK (readFile (to / "project.json") == "changed");
+    CHECK (readFile (to / "materials/deep") == "a file now");
+    CHECK_FALSE (fs::exists (to / "materials/extra.tex"));
+
+    CHECK (mirrorFolder (temp.root / "missing", to, "scene.json") != std::nullopt);
+    CHECK (fs::exists (to / "project.json"));
 }

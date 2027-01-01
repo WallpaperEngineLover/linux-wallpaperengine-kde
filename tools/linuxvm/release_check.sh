@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     --quick) quick=1 ;;
     --wem-only) wemonly=1 ;;
     --editor-only) wemonly=1; editoronly=1 ;;
-    *) sed -n '2,20p' "$0"; exit 2 ;;
+    *) sed -n '2,24p' "$0"; exit 2 ;;
     esac
     shift
 done
@@ -65,6 +65,14 @@ once_more() {
     else
         echo "$out"
     fi
+}
+# a step that gives up without a FAIL line of its own (no fake release server, no tarball) must not read as passed
+must_pass() {
+    local out status
+    out=$("$@" 2>&1)
+    status=$?
+    echo "$out"
+    if [ $status != 0 ] && ! grep -q '^FAIL' <<<"$out"; then echo "FAIL $(basename "$1"): exited with status $status"; fi
 }
 sshv() { lv ssh "$VM" "$@" </dev/null; }
 
@@ -100,6 +108,7 @@ run_checks() {
     local shots=""
     if [ "$SHOT_CMD" = host ]; then "$HERE/host_shots.sh" "$VM" "$out" 900 >/dev/null 2>&1 & shots=$!; fi
     sshv ". ~/sessenv; BEHAVIOR=1 AUTOMUTE_IGNORE='${AUTOMUTE_IGNORE:-}' CYCLE_UPTO='${CYCLE_UPTO:-}' ${RETRY_WALLPAPERS:+WALLPAPERS='$RETRY_WALLPAPERS'} ONLY='$ONLY' SETTLE=${SETTLE:-25} LWE_ARGS='--screen-root $SCREEN' SHOT_CMD='$SHOT_CMD' FULLSCREEN_CMD='$FULLSCREEN_CMD' MAXIMIZE_CMD='$MAXIMIZE_CMD' MINIMIZE_CMD='$MINIMIZE_CMD' MULTI_SHOT_CMD='$MULTI_SHOT_CMD' ~/lwe/guest_test.sh"
+    sshv "[ -e $out/done ]" || echo "FAIL guest_test.sh: did not run to its end"
     [ -n "$shots" ] && wait "$shots"
     local local_dir=$report/$VM/shots
     mkdir -p "$local_dir"
@@ -139,7 +148,7 @@ run_checks() {
     runs transition && [ -f "$local_dir/tr-half.ppm" ] && [ -f "$local_dir/tr-half-old.ppm" ] && [ -f "$local_dir/tr-half-new.ppm" ] \
         && python3 -I "$HERE/check_frame.py" --blend "$local_dir/tr-half-old.ppm" "$local_dir/tr-half-new.ppm" "$local_dir/tr-half.ppm" \
         | sed 's/^\(PASS\|FAIL\|SKIP\) /\1 transition: /'
-    runs behavior && [ -f "$local_dir/hot-before.png" ] && python3 -I "$HERE/check_frame.py" --differ "$local_dir/hot-before.png" "$local_dir/hot-after.png"
+    runs behavior && [ -f "$local_dir/hot-before.png" ] && [ -f "$local_dir/hot-after.png" ] && python3 -I "$HERE/check_frame.py" --differ "$local_dir/hot-before.png" "$local_dir/hot-after.png"
     return 0
 }
 
@@ -147,9 +156,15 @@ for VM in "${vms[@]}"; do
     take_slot
     unset AUTOMUTE_IGNORE FULL_ENGINE HIDE POINTER POINTER_DOCK_XY WEM_FLAGS WEM_LAUNCH LOGIN_PASSWORD SCREEN SHOT_CMD FULLSCREEN_CMD MAXIMIZE_CMD MINIMIZE_CMD MULTI MULTI_SHOT_CMD WEM WEM_FLAGS PREP BOOT_PREP EXTRA SETTLE ICONS FLATPAK
     # shellcheck disable=SC1090
-    . "$HERE/profiles/$VM.sh" || { echo "no profile for $VM"; release_slot; continue; }
+    . "$HERE/profiles/$VM.sh" || {
+        echo "no profile for $VM"; printf '\n## %s\n- FAIL no profile of this name\n' "$VM" >> "$summary"; total_status=1
+        release_slot; continue
+    }
     export WEM_FLAGS WEM_LAUNCH   # the we_manager scripts add them to its command line (COSMIC)
     mkdir -p "$report/$VM"
+    # an earlier run of the day may have left results of steps that this one leaves out
+    rm -f "$report/$VM"/{checks,checks-first,checks-retry,pointer,pointer-first,icons,icons-first,wem,flatpak,editor,extra}.txt
+    [ $wemonly = 1 ] || rm -f "$report/$VM"/shots/*
     log=$report/$VM/run.log
     echo "== $VM $(date +%T)"
     : > "$report/$VM/timing.txt"; T_START=$SECONDS; T_LAST=$SECONDS
@@ -251,7 +266,8 @@ for VM in "${vms[@]}"; do
                     cp "$report/$VM/pointer.txt" "$report/$VM/pointer-first.txt"
                     POINTER_DOCK_XY=${POINTER_DOCK_XY:-} "$HERE/pointer_check.sh" "$VM" "$SCREEN" "$report/$VM/shots" > "$report/$VM/pointer.txt" 2>&1
                 fi
-                grep -E '^(PASS|FAIL|SKIP)' "$report/$VM/pointer.txt" >> "$report/$VM/checks.txt"
+                grep -E '^(PASS|FAIL|SKIP)' "$report/$VM/pointer.txt" >> "$report/$VM/checks.txt" \
+                    || echo "FAIL pointer_check.sh: gave no result" >> "$report/$VM/checks.txt"
             fi
             tmark pointer
             if [ $fatal = 0 ] && [ $wemonly = 0 ] && [ "${ICONS:-1}" = 1 ]; then
@@ -261,17 +277,19 @@ for VM in "${vms[@]}"; do
                     cp "$report/$VM/icons.txt" "$report/$VM/icons-first.txt"
                     "$HERE/desktop_icons_check.sh" "$VM" "$SCREEN" > "$report/$VM/icons.txt" 2>&1
                 fi
-                grep -E '^(PASS|FAIL|SKIP)' "$report/$VM/icons.txt" >> "$report/$VM/checks.txt"
+                grep -E '^(PASS|FAIL|SKIP)' "$report/$VM/icons.txt" >> "$report/$VM/checks.txt" \
+                    || echo "FAIL desktop_icons_check.sh: gave no result" >> "$report/$VM/checks.txt"
             fi
             tmark icons
             if [ $fatal = 0 ] && [ $editoronly = 0 ] && [ -n "$app" ] && [ "${WEM:-none}" != none ]; then
                 # with the candidate's engine tarball the update check installs it (as a v99 release), we_manager's own
                 # checks then run on it instead of the last published engine
                 {
-                    [ -n "$tarball" ] && ENGINE_TARBALL=$tarball "$HERE/clean_install_check.sh" "$VM" "$app"
-                    ENGINE_TARBALL=$tarball "$HERE/update_check.sh" "$VM" "$app"
-                    SKIP_ENGINE_INSTALL=${tarball:+1} "$HERE/wem_check.sh" "$VM" "$app" "$SCREEN"
+                    [ -n "$tarball" ] && ENGINE_TARBALL=$tarball must_pass "$HERE/clean_install_check.sh" "$VM" "$app"
+                    ENGINE_TARBALL=$tarball must_pass "$HERE/update_check.sh" "$VM" "$app"
+                    SKIP_ENGINE_INSTALL=${tarball:+1} must_pass "$HERE/wem_check.sh" "$VM" "$app" "$SCREEN"
                     once_more "$HERE/desktop_icons_auto_check.sh" "$VM" "$app"
+                    once_more "$HERE/desktop_icons_quit_check.sh" "$VM" "$app" "$SCREEN"
                     once_more "$HERE/video_optimize_check.sh" "$VM" "$app" "$SCREEN"
                     once_more "$HERE/wem_features_check.sh" "$VM" "$app" "$SCREEN"
                 } > "$report/$VM/wem.txt" 2>&1
@@ -311,6 +329,7 @@ for VM in "${vms[@]}"; do
         tmark shutdown
     } > "$log" 2>&1
     pass=$(cat "$report/$VM"/{checks,wem,flatpak,editor,extra}.txt 2>/dev/null | grep -c '^PASS')
+    [ "$pass" -gt 0 ] || echo "FAIL $VM: not one check passed" >> "$log"
     failed=$(cat "$report/$VM"/{checks,wem,flatpak,editor,extra}.txt 2>/dev/null | grep -E '^(FAIL|FATAL)'; grep -E '^(FAIL|FATAL)' "$log")
     {
         echo; echo "## $VM"

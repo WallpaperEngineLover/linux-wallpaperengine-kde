@@ -53,7 +53,7 @@ kill -0 $fake 2>/dev/null || { cat "$work/fake.log"; echo "fake_github did not s
 
 sshv 'mkdir -p ~/wem'
 if [ -d "$app" ]; then
-    tar -C "$(dirname "$app")" -cf - "$(basename "$app")" | ssh -i "$HOME/.local/share/linuxvm/id_ed25519" -p "$(cat "$HOME/.local/share/linuxvm/vms/$vm/port")" \
+    tar -C "$(dirname "$app")" -cf - "$(basename "$app")" | ssh -i "${LINUXVM:-$HOME/.local/share/linuxvm}/id_ed25519" -p "$(cat "${LINUXVM:-$HOME/.local/share/linuxvm}/vms/$vm/port")" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR lab@127.0.0.1 'mkdir -p ~/wem && tar -C ~/wem -xf -'
 fi
 "$HERE/linuxvm.sh" scp "$vm" "$work/certs/ca.pem" wem/fake-ca.pem

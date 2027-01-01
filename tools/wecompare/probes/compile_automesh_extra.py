@@ -52,7 +52,7 @@ def main():
             shutil.copy('%s/materials/%s.%s' % (shapes, shape, ext), '%s/materials/%s.%s' % (work, shape, ext))
     same = 0
     for name, (shape, puppet, top) in cases().items():
-        doc = {'version': 'PUED0002', 'puppet': dict(puppet, texture='materials/' + shape, material=shape)}
+        doc = {'version': 'PUED0003', 'puppet': dict(puppet, texture='materials/' + shape, material=shape)}
         doc.update(top)
         src = '%s/models/%s.json' % (work, name)
         json.dump(doc, open(src, 'w'))

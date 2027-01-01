@@ -1,9 +1,12 @@
 #include "ExportVideoDialog.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <utility>
 
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -15,6 +18,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -29,7 +33,8 @@ using namespace WallpaperEngine::Editor;
 namespace Editor {
 namespace {
     QString frameName (const QString& directory, int index, const char* extension = "bmp") {
-	return QString ("%1/frame_%2.%3").arg (directory).arg (index, 6, 10, QChar ('0')).arg (extension);
+	// put together, a folder can have a "%2" in its own name
+	return directory + "/frame_" + QString::number (index).rightJustified (6, '0') + "." + extension;
     }
 
     QString cacheRoot () {
@@ -40,6 +45,20 @@ namespace {
 	}
 
 	return root + "/export-frames";
+    }
+
+    // what ffmpeg says without the "key=value" lines of its progress
+    QString messagesIn (const QByteArray& log) {
+	static const QRegularExpression progress ("^[a-z0-9_]+=");
+	QStringList lines;
+
+	for (const QString& line : QString::fromUtf8 (log).split ('\n', Qt::SkipEmptyParts)) {
+	    if (!progress.match (line).hasMatch ()) {
+		lines << line.trimmed ();
+	    }
+	}
+
+	return lines.join ('\n');
     }
 }
 
@@ -193,6 +212,12 @@ ExportVideoDialog::ExportVideoDialog (PreviewRenderer* renderer, Starter start, 
     });
 }
 
+ExportVideoDialog::~ExportVideoDialog () {
+    if (m_busy) {
+	cancel ();
+    }
+}
+
 VideoExport::Settings ExportVideoDialog::settings () const {
     VideoExport::Settings settings;
 
@@ -240,6 +265,9 @@ QString ExportVideoDialog::framesFolder () {
 
 void ExportVideoDialog::exportClicked () {
     const auto current = settings ();
+    const auto mayReplace = [this] (const QString& what) {
+	return QMessageBox::question (this, "Export", what + "\nDo you want to replace it?") == QMessageBox::Yes;
+    };
 
     if (const std::string problem = VideoExport::problem (current); !problem.empty ()) {
 	QMessageBox::warning (this, "Export", QString::fromStdString (problem));
@@ -252,6 +280,11 @@ void ExportVideoDialog::exportClicked () {
 
     if (current.format == "png") {
 	output = QFileDialog::getExistingDirectory (this, "Export the pictures into which folder?");
+
+	if (!output.isEmpty () && QFileInfo::exists (frameName (output, 0, "png"))
+	    && !mayReplace ("This folder has the pictures of an earlier export.")) {
+	    return;
+	}
     } else {
 	const QString extension = QString::fromStdString (format->extension);
 
@@ -262,6 +295,11 @@ void ExportVideoDialog::exportClicked () {
 
 	if (!output.isEmpty () && QFileInfo (output).suffix ().compare (extension, Qt::CaseInsensitive) != 0) {
 	    output += "." + extension;
+
+	    // the file dialog asked for the name without the ending
+	    if (QFileInfo::exists (output) && !mayReplace (QFileInfo (output).fileName () + " already exists.")) {
+		return;
+	    }
 	}
     }
 
@@ -307,6 +345,13 @@ void ExportVideoDialog::run (const QString& output) {
 	    finish (false, "ffmpeg was not found: choose its program once (File > Export), or install it");
 
 	    return;
+	}
+    }
+
+    // what an editor that was killed during its export left behind can be some GB
+    for (const QFileInfo& left : QDir (cacheRoot ()).entryInfoList (QDir::Dirs | QDir::NoDotAndDotDot)) {
+	if (left.lastModified () < QDateTime::currentDateTime ().addDays (-1)) {
+	    QDir (left.filePath ()).removeRecursively ();
 	}
     }
 
@@ -401,6 +446,8 @@ void ExportVideoDialog::encode () {
     const int total = VideoExport::frameCount (m_settings);
 
     if (m_settings.format == "png") {
+	const bool over = QFileInfo::exists (frameName (m_output, 0, "png"));
+
 	QDir (m_output).mkpath (".");
 
 	for (int i = 0; i < total && !m_cancelled; i++) {
@@ -418,6 +465,9 @@ void ExportVideoDialog::encode () {
 	}
 
 	if (!m_cancelled) {
+	    // a longer export that is replaced has more of them
+	    for (int i = total; over && QFile::remove (frameName (m_output, i, "png")); i++) { }
+
 	    finish (true, QString ("%1 pictures were written to %2").arg (total).arg (m_output));
 	}
 
@@ -439,12 +489,16 @@ void ExportVideoDialog::encode () {
 	return;
     }
 
-    QFile::remove (m_output);
+    // an earlier video of this name stays until the new one is done
+    const QFileInfo wanted (m_output);
 
-    std::vector<std::string> arguments = VideoExport::ffmpegArguments (
-	m_settings, encoder, frameName (m_framesDir, 0).replace ("000000", "%06d").toStdString (), total,
-	m_output.toStdString ()
-    );
+    m_partial = wanted.path () + "/." + wanted.completeBaseName () + ".part." + wanted.suffix ();
+    QFile::remove (m_partial);
+
+    // ffmpeg reads a "%" of the folder's own name as another number
+    const QString frames = QString (m_framesDir).replace ('%', "%%") + "/frame_%06d.bmp";
+    std::vector<std::string> arguments
+	= VideoExport::ffmpegArguments (m_settings, encoder, frames.toStdString (), total, m_partial.toStdString ());
     QStringList list { "-progress", "pipe:1", "-nostats" };
 
     for (const std::string& argument : arguments) {
@@ -453,10 +507,14 @@ void ExportVideoDialog::encode () {
 
     m_ffmpeg = new QProcess (this);
     m_ffmpeg->setProcessChannelMode (QProcess::MergedChannels);
+    m_log.clear ();
     connect (m_ffmpeg, &QProcess::readyRead, this, [this, total] {
 	static const QByteArray key = "frame=";
+	const QByteArray read = m_ffmpeg->readAll ();
 
-	for (const QByteArray& line : m_ffmpeg->readAll ().split ('\n')) {
+	m_log = (m_log + read).right (8000);
+
+	for (const QByteArray& line : read.split ('\n')) {
 	    if (line.startsWith (key)) {
 		const int done = line.mid (key.size ()).trimmed ().toInt ();
 
@@ -471,16 +529,24 @@ void ExportVideoDialog::encode () {
 	    return;
 	}
 
-	const QString log = QString::fromUtf8 (m_ffmpeg->readAll ()).trimmed ();
-
+	m_log += m_ffmpeg->readAll ();
 	m_ffmpeg->deleteLater ();
 	m_ffmpeg = nullptr;
 
-	if (status == QProcess::NormalExit && code == 0 && QFileInfo::exists (m_output)) {
-	    finish (true, "The video was written to " + m_output);
-	} else {
-	    finish (false, "Failed encoding video frame.\n" + log.right (600));
+	if (status != QProcess::NormalExit || code != 0 || !QFileInfo::exists (m_partial)) {
+	    finish (false, "Failed encoding video frame.\n" + messagesIn (m_log).right (600));
+
+	    return;
 	}
+
+	std::error_code failure;
+
+	std::filesystem::rename (m_partial.toStdString (), m_output.toStdString (), failure);
+	finish (
+	    !failure,
+	    (failure ? QString ("The video could not be written to ") : QString ("The video was written to "))
+		+ m_output
+	);
     });
     m_ffmpeg->start (m_ffmpegPath, list);
 
@@ -503,6 +569,10 @@ void ExportVideoDialog::finish (bool ok, const QString& message) {
 
     if (!m_framesDir.isEmpty ()) {
 	QDir (m_framesDir).removeRecursively ();
+    }
+
+    if (!m_partial.isEmpty ()) {
+	QFile::remove (std::exchange (m_partial, {}));
     }
 
     m_pages->setCurrentIndex (0);

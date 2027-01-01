@@ -1,12 +1,17 @@
 #include "TexturePreview.h"
+#include "Bc7Encoder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <map>
 #include <sstream>
+#include <stdexcept>
 
 #include "WallpaperEngine/Data/Assets/Texture.h"
 #include "WallpaperEngine/Data/Parsers/TextureParser.h"
 #include "WallpaperEngine/Data/Utils/BinaryReader.h"
+#include "WallpaperEngine/Render/ImageDecoder.h"
 
 namespace WallpaperEngine::Editor {
 namespace {
@@ -54,8 +59,9 @@ namespace {
 
 	for (int i = 2; i < 8; i++) {
 	    alphas[i] = alphas[0] > alphas[1]
-		? static_cast<uint8_t> (((8 - i) * alphas[0] + (i - 1) * alphas[1]) / 7)
-		: (i < 6 ? static_cast<uint8_t> (((6 - i) * alphas[0] + (i - 1) * alphas[1]) / 5) : (i == 6 ? 0 : 255));
+		? static_cast<uint8_t> (((8 - i) * alphas[0] + (i - 1) * alphas[1] + 3) / 7)
+		: (i < 6 ? static_cast<uint8_t> (((6 - i) * alphas[0] + (i - 1) * alphas[1] + 2) / 5)
+			 : (i == 6 ? 0 : 255));
 	}
     }
 
@@ -137,6 +143,34 @@ namespace {
 	return out;
     }
 
+    std::vector<uint8_t> decodeBc7 (const uint8_t* data, size_t size, int width, int height) {
+	const int blocksX = (width + 3) / 4;
+	const int blocksY = (height + 3) / 4;
+
+	if (size < static_cast<size_t> (blocksX) * blocksY * 16) {
+	    return {};
+	}
+
+	std::vector<uint8_t> out (static_cast<size_t> (width) * height * 4);
+	uint8_t pixels[16][4];
+
+	for (int by = 0; by < blocksY; by++) {
+	    for (int bx = 0; bx < blocksX; bx++) {
+		const int columns = std::min (4, width - bx * 4);
+
+		Bc7::decompressBlock (data + (static_cast<size_t> (by) * blocksX + bx) * 16, pixels);
+
+		for (int row = 0; row < std::min (4, height - by * 4); row++) {
+		    std::copy_n (
+			pixels[row * 4], columns * 4, &out[((static_cast<size_t> (by) * 4 + row) * width + bx * 4) * 4]
+		    );
+		}
+	    }
+	}
+
+	return out;
+    }
+
     std::vector<uint8_t> greyToRgba (const uint8_t* data, size_t size, int width, int height, size_t stride) {
 	const size_t pixels = static_cast<size_t> (width) * height;
 	std::vector<uint8_t> rgba;
@@ -155,8 +189,20 @@ namespace {
 	return rgba;
     }
 
-    std::vector<uint8_t>
-    decodeToRgba (Data::Assets::TextureFormat format, const uint8_t* data, size_t size, int width, int height) {
+    std::vector<uint8_t> twoChannels (const uint8_t* data, size_t size, int width, int height) {
+	auto rgba = greyToRgba (data, size, width, height, 2);
+
+	for (size_t i = 0; i * 4 < rgba.size (); i++) {
+	    rgba[i * 4 + 1] = data[i * 2 + 1];
+	    rgba[i * 4 + 2] = 0;
+	}
+
+	return rgba;
+    }
+
+    std::vector<uint8_t> decodeToRgba (
+	Data::Assets::TextureFormat format, const uint8_t* data, size_t size, int width, int height, bool channels
+    ) {
 	switch (format) {
 	    case Data::Assets::TextureFormat_ARGB8888:
 		if (size >= static_cast<size_t> (width) * height * 4) {
@@ -165,7 +211,7 @@ namespace {
 
 		return {};
 	    case Data::Assets::TextureFormat_RG88:
-		return greyToRgba (data, size, width, height, 2);
+		return channels ? twoChannels (data, size, width, height) : greyToRgba (data, size, width, height, 2);
 	    case Data::Assets::TextureFormat_R8:
 		return greyToRgba (data, size, width, height, 1);
 	    case Data::Assets::TextureFormat_DXT1:
@@ -174,25 +220,23 @@ namespace {
 		return decodeDxt (data, size, width, height, 3);
 	    case Data::Assets::TextureFormat_DXT5:
 		return decodeDxt (data, size, width, height, 5);
+	    case Data::Assets::TextureFormat_BC7:
+		return decodeBc7 (data, size, width, height);
 	    default:
 		return {};
 	}
     }
 }
 
-std::optional<TexturePicture> previewTexture (const std::vector<uint8_t>& tex) {
-    using namespace WallpaperEngine::Data;
-
-    try {
+namespace {
+    Data::Assets::TextureUniquePtr parsedTexture (const std::vector<uint8_t>& tex) {
 	auto stream = std::make_shared<std::stringstream> (std::string (tex.begin (), tex.end ()));
-	const auto texture = Parsers::TextureParser::parse (Utils::BinaryReader (stream));
 
-	if (texture == nullptr || texture->images.empty () || texture->images.begin ()->second.empty ()) {
-	    return std::nullopt;
-	}
+	return Data::Parsers::TextureParser::parse (Data::Utils::BinaryReader (stream));
+    }
 
-	const auto& mipmap = *texture->images.begin ()->second.begin ();
-
+    std::optional<TexturePicture>
+    levelPicture (const Data::Assets::Texture& texture, const Data::Assets::Mipmap* mipmap, bool channels = false) {
 	if (mipmap == nullptr || mipmap->uncompressedData == nullptr || mipmap->uncompressedSize <= 0) {
 	    return std::nullopt;
 	}
@@ -201,30 +245,58 @@ std::optional<TexturePicture> previewTexture (const std::vector<uint8_t>& tex) {
 	const auto* data = reinterpret_cast<const uint8_t*> (mipmap->uncompressedData.get ());
 	const auto size = static_cast<size_t> (mipmap->uncompressedSize);
 
-	if (texture->freeImageFormat != Assets::FIF_UNKNOWN) {
-	    picture.width = static_cast<int> (mipmap->width);
-	    picture.height = static_cast<int> (mipmap->height);
-	    picture.encoded.assign (data, data + size);
+	picture.width = static_cast<int> (mipmap->width);
+	picture.height = static_cast<int> (mipmap->height);
+
+	if (texture.freeImageFormat != Data::Assets::FIF_UNKNOWN) {
+	    int width = 0, height = 0;
+
+	    if (stbi_uc* pixels = Render::decodeImageRGBA (data, size, width, height)) {
+		picture.width = width;
+		picture.height = height;
+		picture.rgba.assign (pixels, pixels + static_cast<size_t> (width) * height * 4);
+		stbi_image_free (pixels);
+	    } else {
+		picture.encoded.assign (data, data + size);
+	    }
 
 	    return picture;
 	}
 
-	const int width = static_cast<int> (mipmap->width);
-	const int height = static_cast<int> (mipmap->height);
-
-	if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+	if (picture.width <= 0 || picture.height <= 0 || picture.width > 16384 || picture.height > 16384) {
 	    return std::nullopt;
 	}
 
-	const std::vector<uint8_t> rgba = decodeToRgba (texture->format, data, size, width, height);
+	picture.rgba = decodeToRgba (texture.format, data, size, picture.width, picture.height, channels);
 
-	if (rgba.empty ()) {
+	return picture.rgba.empty () ? std::nullopt : std::optional (std::move (picture));
+    }
+}
+
+std::optional<TexturePicture> previewTexture (const std::vector<uint8_t>& tex, bool channels) {
+    try {
+	const auto texture = parsedTexture (tex);
+
+	if (texture == nullptr || texture->images.empty () || texture->images.begin ()->second.empty ()) {
 	    return std::nullopt;
+	}
+
+	auto level = levelPicture (*texture, texture->images.begin ()->second.begin ()->get (), channels);
+
+	if (!level || texture->freeImageFormat != Data::Assets::FIF_UNKNOWN) {
+	    return level;
 	}
 
 	// the mipmap is the padded size, the picture is the texture's own
+	const int width = level->width, height = level->height;
 	const int shownWidth = std::min (width, static_cast<int> (texture->width > 0 ? texture->width : width));
 	const int shownHeight = std::min (height, static_cast<int> (texture->height > 0 ? texture->height : height));
+
+	if (shownWidth <= 0 || shownHeight <= 0) {
+	    return std::nullopt;
+	}
+
+	TexturePicture picture;
 
 	picture.width = shownWidth;
 	picture.height = shownHeight;
@@ -232,8 +304,8 @@ std::optional<TexturePicture> previewTexture (const std::vector<uint8_t>& tex) {
 
 	for (int y = 0; y < shownHeight; y++) {
 	    std::memcpy (
-		&picture.rgba[static_cast<size_t> (y) * shownWidth * 4], &rgba[static_cast<size_t> (y) * width * 4],
-		static_cast<size_t> (shownWidth) * 4
+		&picture.rgba[static_cast<size_t> (y) * shownWidth * 4],
+		&level->rgba[static_cast<size_t> (y) * width * 4], static_cast<size_t> (shownWidth) * 4
 	    );
 	}
 
@@ -243,12 +315,98 @@ std::optional<TexturePicture> previewTexture (const std::vector<uint8_t>& tex) {
     }
 }
 
+std::optional<TextureImage> mergedFrames (const std::vector<uint8_t>& tex) {
+    const auto texture = parsedTexture (tex);
+
+    if (texture == nullptr || texture->frames.size () < 2) {
+	return std::nullopt;
+    }
+
+    if ((texture->flags & (Data::Assets::TextureFlags_Video | Data::Assets::TextureFlags_Volume)) != 0) {
+	throw std::runtime_error ("puppet compiler: The puppet texture does not contain a supported image sheet.");
+    }
+
+    const auto width = static_cast<int> (texture->gifWidth), height = static_cast<int> (texture->gifHeight);
+
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+	throw std::runtime_error ("puppet compiler: Invalid puppet source-sheet dimensions.");
+    }
+
+    std::map<uint32_t, TexturePicture> sheets;
+
+    for (const auto& [index, levels] : texture->images) {
+	auto level = levels.empty () ? std::nullopt : levelPicture (*texture, levels.front ().get ());
+
+	if (!level || level->rgba.empty ()) {
+	    throw std::runtime_error ("puppet compiler: The puppet texture could not be decoded.");
+	}
+
+	sheets.emplace (index, std::move (*level));
+    }
+
+    TextureImage out { width, height, std::vector<uint8_t> (static_cast<size_t> (width) * height * 4) };
+
+    for (const auto& frame : texture->frames) {
+	const auto sheet = sheets.find (frame->frameNumber);
+
+	if (sheet == sheets.end ()) {
+	    throw std::runtime_error ("puppet compiler: The puppet texture does not contain a supported image sheet.");
+	}
+
+	const TexturePicture& pixels = sheet->second;
+
+	for (int y = 0; y < height; y++) {
+	    const float v = (static_cast<float> (y) + 0.5f) / static_cast<float> (height);
+
+	    for (int x = 0; x < width; x++) {
+		const float u = (static_cast<float> (x) + 0.5f) / static_cast<float> (width);
+		const float fromX = std::floor (u * frame->width1 + frame->x + v * frame->height2);
+		const float fromY = std::floor (u * frame->width2 + frame->y + v * frame->height1);
+
+		if (!(fromX >= 0.0f && fromY >= 0.0f && fromX < static_cast<float> (pixels.width)
+		      && fromY < static_cast<float> (pixels.height))) {
+		    throw std::runtime_error (
+			"puppet compiler: An animation frame extends outside the puppet texture."
+		    );
+		}
+
+		const uint8_t* from
+		    = &pixels.rgba[(static_cast<size_t> (fromY) * pixels.width + static_cast<size_t> (fromX)) * 4];
+		uint8_t* to = &out.rgba[(static_cast<size_t> (y) * width + x) * 4];
+
+		if (from[3] > to[3]) {
+		    std::copy_n (from, 4, to);
+		}
+	    }
+	}
+    }
+
+    return out;
+}
+
+TextureImage compiledPicture (const TextureImage& image, TextureOptions options) {
+    options.mipmaps = false;
+    options.variants.clear ();
+    options.sourceFile = TextureOptions::SourceFile::Other;
+
+    if (options.encoding == TextureEncoding::Rgba8888 && !options.crop && !options.cover) {
+	return image;
+    }
+
+    auto picture = previewTexture (compileTexture (image, options));
+
+    if (!picture || picture->rgba.empty ()) {
+	throw std::runtime_error ("the compiled texture cannot be read back");
+    }
+
+    return { picture->width, picture->height, std::move (picture->rgba) };
+}
+
 std::optional<TextureInfo> describeTexture (const std::vector<uint8_t>& tex) {
     using namespace WallpaperEngine::Data;
 
     try {
-	auto stream = std::make_shared<std::stringstream> (std::string (tex.begin (), tex.end ()));
-	const auto texture = Parsers::TextureParser::parse (Utils::BinaryReader (stream));
+	const auto texture = parsedTexture (tex);
 
 	if (texture == nullptr || texture->images.empty ()) {
 	    return std::nullopt;
@@ -262,9 +420,16 @@ std::optional<TextureInfo> describeTexture (const std::vector<uint8_t>& tex) {
 	info.paddedHeight = static_cast<int> (texture->textureHeight);
 	info.mipmaps = static_cast<int> (texture->images.begin ()->second.size ());
 	info.clampUvs = (texture->flags & Assets::TextureFlags_ClampUVs) != 0;
+	info.clampU = (texture->flags & Assets::TextureFlags_ClampU) != 0;
+	info.clampV = (texture->flags & Assets::TextureFlags_ClampV) != 0;
+	info.mirrorU = (texture->flags & Assets::TextureFlags_MirrorU) != 0;
+	info.mirrorV = (texture->flags & Assets::TextureFlags_MirrorV) != 0;
 	info.pointFilter = (texture->flags & Assets::TextureFlags_NoInterpolation) != 0;
 	info.animated = texture->isAnimated ();
-	info.writable = texture->freeImageFormat == Assets::FIF_UNKNOWN;
+	info.frameWidth = static_cast<int> (texture->gifWidth);
+	info.frameHeight = static_cast<int> (texture->gifHeight);
+	info.writable = texture->freeImageFormat == Assets::FIF_UNKNOWN || texture->freeImageFormat == Assets::FIF_PNG
+	    || texture->freeImageFormat == Assets::FIF_JPEG;
 
 	switch (texture->format) {
 	    case Assets::TextureFormat_ARGB8888:
@@ -297,5 +462,20 @@ std::optional<TextureInfo> describeTexture (const std::vector<uint8_t>& tex) {
     } catch (const std::exception&) {
 	return std::nullopt;
     }
+}
+
+TextureOptions optionsOf (const TextureInfo& info) {
+    TextureOptions options;
+
+    options.encoding = info.encoding;
+    options.mipmaps = info.mipmaps > 1;
+    options.clampUvs = info.clampUvs;
+    options.clampU = info.clampU;
+    options.clampV = info.clampV;
+    options.mirrorU = info.mirrorU;
+    options.mirrorV = info.mirrorV;
+    options.pointFilter = info.pointFilter;
+
+    return options;
 }
 }

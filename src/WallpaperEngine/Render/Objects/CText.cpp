@@ -23,6 +23,7 @@
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/CFBO.h"
 #include "WallpaperEngine/Render/Camera.h"
+#include "WallpaperEngine/Render/ImageDecoder.h"
 #include "WallpaperEngine/Render/TextureProvider.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
@@ -229,6 +230,9 @@ const Material& compositeMaterial () {
     return *material;
 }
 
+// the longest side of a text's buffer: a longer text loses its ends there, without the buffer it would go missing whole
+float bufferLimit () { return static_cast<float> (maxImageSide () > 0 ? maxImageSide () : 16384); }
+
 // the property setter looks the string up in a table that starts with "left" and takes that first entry when nothing
 // matches
 TextAlign parseAlign (const std::string& align) {
@@ -276,7 +280,6 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
     this->registerProperty ("alpha", *text.alpha->value);
     this->registerProperty ("origin", *text.origin->value);
     this->registerProperty ("scale", *text.scale->value);
-    this->registerProperty ("visible", *text.visible->value);
     this->registerProperty ("text", *text.text->value);
     this->registerProperty ("font", m_font);
     this->registerProperty ("parallaxDepth", *text.parallaxDepth->value);
@@ -317,6 +320,8 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
     }
     this->registerProperty ("copybackground", *text.copyBackground->value);
     this->registerRenderableProperties (text.renderable, *text.colorBlendMode, *text.brightness);
+    this->registerPathDeformProperties (text.pathDeform);
+    this->registerProperty ("pathdeformalign", *text.pathDeform.align->value);
     this->registerEffectConstants (text.effects);
 }
 
@@ -348,13 +353,21 @@ void CText::destroyPasses () {
     m_currentSubFBO = nullptr;
 }
 
+void CText::updateTextures () const {
+    for (const auto* pass : m_passes) {
+	pass->updatePlaybackTextures ();
+    }
+}
+
+void CText::idleVideoTextures () const {
+    for (const auto* pass : m_passes) {
+	pass->idlePlaybackTextures ();
+    }
+}
+
 void CText::setup () {
     const bool scripted = m_text.text->value->getScriptSource ().has_value ();
     const auto& text = m_text.text->value->getString ();
-
-    if (text.empty () && !scripted) {
-	return;
-    }
 
     // WE flags a text (object type 4) that another object lists in its dependencies once every object
     // exists, before the first frame
@@ -393,7 +406,8 @@ void CText::setup () {
     glBindBuffer (GL_ARRAY_BUFFER, m_compositeTexcoords);
     glBufferData (GL_ARRAY_BUFFER, sizeof (compositeTexcoords), compositeTexcoords, GL_STATIC_DRAW);
 
-    // scripted text may start out empty, a space keeps the layout alive until the script produces a value
+    // a text may start out empty, a space keeps the layout alive until its own script, another layer's (2955378002's
+    // volume) or a user property fills it
     this->relayout (text.empty () ? std::string (" ") : text);
 
     if (scripted) {
@@ -514,12 +528,102 @@ TextLayoutParams CText::currentParams () const {
 	.maxRows = m_text.limitRows->value->getBool () ? m_text.maxRows->value->getInt () : 0,
 	.ellipsis = m_text.limitUseEllipsis->value->getBool (),
 	.blockAlign = m_text.blockAlign->value->getBool (),
+	.pathGroups = this->pathMode (),
+	.verticalAlign = this->pathMode () == 0                     ? 1
+	    : m_text.verticalAlign->value->getString () == "top"    ? 2
+	    : m_text.verticalAlign->value->getString () == "bottom" ? 0
+								    : 1,
     };
+}
+
+// WE groups the glyphs for a path whenever pathdeform is on in mode 3 or 4, with or without a path object to put them
+// on
+int CText::pathMode () const {
+    if (!this->pathDeformActive ()) {
+	return 0;
+    }
+
+    const int mode = m_text.pathDeform.mode->value->getInt ();
+    return mode == 3 ? 1 : mode == 4 ? 2 : 0;
+}
+
+bool CText::pathDeformActive () const { return m_text.pathDeform.enabled->value->getBool (); }
+
+bool CText::pathRibbon () const { return this->pathDeformActive () && this->pathMode () == 0; }
+
+const PathCurve* CText::pathDeformCurve () const {
+    const auto& source = m_text.pathDeform.source;
+
+    return source.has_value () ? this->getScene ().pathCurve (*source) : nullptr;
+}
+
+glm::vec4 CText::textBox () const {
+    // WE pads the path box for a buffered text and for an opaque background
+    if (m_onPath) {
+	return this->pathBox (m_passLayout.buffered || m_text.opaqueBackground->value->getBool ());
+    }
+
+    return { m_result.minX, m_result.bottom, m_result.maxX, m_result.top };
+}
+
+// WE: the path's extent grown by the farthest glyph corner, then by the padding and what a distance field adds past
+// that; at least 2 wide and high
+glm::vec4 CText::pathBox (bool padded) const {
+    const glm::vec2 padding = padded ? this->currentPadding () : glm::vec2 (0.0f);
+    const float reach = m_result.pathRadius;
+    const glm::vec2 grow = glm::max (glm::vec2 (0.0f), glm::vec2 (m_result.pathFieldRadius - reach) + padding);
+    glm::vec4 box = m_pathBounds + glm::vec4 (-reach - grow.x, -reach - grow.y, reach + grow.x, reach + grow.y);
+
+    box.z = std::max (box.z, box.x + 2.0f);
+    box.w = std::max (box.w, box.y + 2.0f);
+    return box;
+}
+
+bool CText::updatePath () {
+    const auto& deform = m_text.pathDeform;
+    const PathCurve* curve = m_result.valid && m_params.pathGroups != 0 ? this->pathDeformCurve () : nullptr;
+
+    // without a path object the glyphs stay where the layout put them and the box is the text's own
+    if (curve == nullptr) {
+	const bool changed = m_onPath;
+	m_onPath = false;
+	m_placedCurve = 0;
+	m_pathPlacements.clear ();
+	return changed;
+    }
+
+    const PathTextSettings settings {
+	.progress = deform.progress->value->getFloat (),
+	.alignStart = deform.alignStart->value->getBool (),
+	.alignEnd = deform.alignEnd->value->getBool (),
+	.turn = deform.align->value->getBool (),
+    };
+
+    if (m_placedCurve == curve->serial () && settings == m_pathSettings) {
+	return false;
+    }
+
+    m_pathSettings = settings;
+    m_placedCurve = curve->serial ();
+
+    std::vector<PathTextPlacement> placements = placePathText (*curve, m_result, m_pathSettings);
+    const glm::vec4 bounds = pathBounds (*curve);
+    const bool changed = !m_onPath || placements != m_pathPlacements || bounds != m_pathBounds;
+
+    m_onPath = true;
+    m_pathPlacements = std::move (placements);
+    m_pathBounds = bounds;
+    return changed;
 }
 
 glm::vec2 CText::measuredSize () const {
     if (!m_result.valid) {
 	return { 2.0f, 2.0f };
+    }
+
+    if (m_onPath) {
+	const glm::vec4 box = this->textBox ();
+	return glm::ceil (glm::vec2 (box.z - box.x, box.w - box.y));
     }
 
     const glm::vec2 padding = m_passLayout.buffered ? this->currentPadding () : glm::vec2 (0.0f);
@@ -534,6 +638,11 @@ glm::vec2 CText::currentPadding () const {
 // the margins WE computes: how much of the scene the output crops off each edge (negative
 // when it letterboxes), so a text anchored to an edge or corner keeps its distance to what is actually visible there
 glm::vec2 CText::screenAnchorOffset () const {
+    // WE skips the anchor while pathdeform is on
+    if (this->pathDeformActive ()) {
+	return { 0.0f, 0.0f };
+    }
+
     const std::string& name = m_text.anchor->value->getString ();
     const auto flags = Data::Model::alignmentFlags (name);
     const auto& state = this->getScene ().getState ();
@@ -580,24 +689,41 @@ CText::PassLayout CText::currentPassLayout () const {
 	// enum table "disabled" 1 / "enabled" 0, any other string is the first entry)
 	.depth = this->getScene ().getCamera ().isPerspective () && m_text.depthTest->value->getString () == "enabled",
 	.blendMode = m_text.colorBlendMode->value->getInt (),
+	.onPath = m_onPath,
+	.pathTarget = this->pathDeformActive (),
+	.ribbon = this->pathRibbon (),
     };
 
     // a blend mode other than 0 and 31 composites through effectpassthrough like effects do, and so does
     // fog; image flag 0x100 is never set in 2.8.42, dependency texts get 0x1010
-    const bool fog = this->getScene ().hasDistanceFog () || this->getScene ().hasHeightFog ();
+    const bool fog = this->getScene ().hasFog ();
     layout.passthrough = (layout.blendMode != 0 && layout.blendMode != 31) || fog || m_isDependency;
+    // WE needs the buffer for the path deformation modes 0..2 too: the buffer goes onto the scene as a ribbon through
+    // the same composite material, with PATHDEFORMATION
+    layout.passthrough = layout.passthrough || layout.ribbon;
     // buffered for visible effects or flag 0x10
     layout.buffered
 	= (std::ranges::any_of (m_text.effects, [] (const auto& effect) { return effect->visible->value->getBool (); })
 	   || layout.passthrough)
 	&& !debug.baseOnly;
 
+    if (layout.buffered) {
+	for (const auto& effect : m_text.effects) {
+	    layout.effects.push_back (effect->visible->value->getBool ());
+	}
+    }
+
     // text with effects renders into a buffer of its box plus padding on every side
-    if (layout.buffered && m_result.valid) {
+    if (layout.buffered && m_result.valid && m_onPath) {
+	const glm::vec4 box = this->pathBox (true);
+	layout.bufferSize
+	    = glm::min (glm::ivec2 (glm::ceil (glm::vec2 (box.z - box.x, box.w - box.y))), glm::ivec2 (8192));
+    } else if (layout.buffered && m_result.valid) {
 	const glm::vec2 padding = this->currentPadding ();
+
 	layout.bufferSize = {
-	    std::max (1, static_cast<int> (padding.x * 2.0f + (m_result.maxX - m_result.minX))),
-	    std::max (1, static_cast<int> (padding.y * 2.0f + (m_result.top - m_result.bottom))),
+	    static_cast<int> (std::clamp (padding.x * 2.0f + (m_result.maxX - m_result.minX), 1.0f, bufferLimit ())),
+	    static_cast<int> (std::clamp (padding.y * 2.0f + (m_result.top - m_result.bottom), 1.0f, bufferLimit ())),
 	};
     }
 
@@ -607,7 +733,9 @@ CText::PassLayout CText::currentPassLayout () const {
 void CText::relayout (const std::string& text) {
     m_params = this->currentParams ();
     m_result = m_layout.layout (text, m_params);
+    m_placedCurve = 0;
     m_lastRenderedText = text;
+    this->updatePath ();
 
     if (m_layout.takeAtlasChanged ()) {
 	static_cast<TextAtlasTexture*> (m_atlas.get ())
@@ -631,7 +759,7 @@ void CText::relayout (const std::string& text) {
 }
 
 void CText::uploadGeometry () {
-    const auto upload = [] (const std::vector<TextGlyphQuad>& quads, GLuint positionBuffer, GLuint texcoordBuffer) {
+    const auto upload = [this] (const std::vector<TextGlyphQuad>& quads, GLuint positionBuffer, GLuint texcoordBuffer) {
 	std::vector<GLfloat> positions;
 	std::vector<GLfloat> texcoords;
 	positions.reserve (quads.size () * 18);
@@ -641,9 +769,23 @@ void CText::uploadGeometry () {
 	for (const auto& quad : quads) {
 	    const auto [x0, y0, x1, y1] = std::array { quad.rect.x, quad.rect.y, quad.rect.z, quad.rect.w };
 	    const auto [u0, v0, u1, v1] = std::array { quad.uv.x, quad.uv.y, quad.uv.z, quad.uv.w };
+	    std::array corners { glm::vec2 (x0, y1), glm::vec2 (x0, y0), glm::vec2 (x1, y1), glm::vec2 (x1, y0) };
+
+	    // on a path every glyph moves with its group, a hidden group collapses to a point
+	    if (m_onPath && quad.group < m_pathPlacements.size ()) {
+		for (auto& corner : corners) {
+		    corner = pathTextVertex (
+			m_result.pathGroups[quad.group], m_pathPlacements[quad.group], corner, m_result.pathLineOffset
+		    );
+		}
+	    }
+
+	    const auto [tl, bl, tr, br] = corners;
 
 	    positions.insert (
-		positions.end (), { x0, y1, 0.0f, x0, y0, 0.0f, x1, y1, 0.0f, x1, y1, 0.0f, x0, y0, 0.0f, x1, y0, 0.0f }
+		positions.end (),
+		{ tl.x, tl.y, 0.0f, bl.x, bl.y, 0.0f, tr.x, tr.y, 0.0f, tr.x, tr.y, 0.0f, bl.x, bl.y, 0.0f, br.x, br.y,
+		  0.0f }
 	    );
 	    texcoords.insert (texcoords.end (), { u0, v0, u0, v1, u1, v0, u1, v0, u0, v1, u1, v1 });
 	}
@@ -666,11 +808,20 @@ void CText::uploadGeometry () {
     m_colorGlyphVertexCount = upload (m_result.colorQuads, m_colorGlyphPositions, m_colorGlyphTexcoords);
 
     // the opaque background covers the text box plus padding
-    const glm::vec2 padding = this->currentPadding ();
-    const float bx0 = m_result.minX - padding.x;
-    const float by0 = m_result.bottom - padding.y;
-    const float bx1 = m_result.maxX + padding.x;
-    const float by1 = m_result.top + padding.y;
+    const glm::vec2 padding = m_onPath ? glm::vec2 (0.0f) : this->currentPadding ();
+    glm::vec4 box = this->textBox ();
+
+    // on a path WE draws it around the box's middle at the layer's size, which is the box rounded up
+    if (m_onPath) {
+	const glm::vec2 middle ((box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f);
+	const glm::vec2 half = glm::ceil (glm::vec2 (box.z - box.x, box.w - box.y)) * 0.5f;
+	box = glm::vec4 (middle - half, middle + half);
+    }
+
+    const float bx0 = box.x - padding.x;
+    const float by0 = box.y - padding.y;
+    const float bx1 = box.z + padding.x;
+    const float by1 = box.w + padding.y;
     const GLfloat background[]
 	= { bx0, by1, 0.0f, bx0, by0, 0.0f, bx1, by1, 0.0f, bx1, by1, 0.0f, bx0, by0, 0.0f, bx1, by0, 0.0f };
 
@@ -778,12 +929,25 @@ bool CText::loadFontMaterials () {
 	m_backgroundMaterial = layout.background
 	    ? MaterialParser::load (project, "materials/fonts/fontbackground" + depthSuffix + ".json")
 	    : nullptr;
-	m_clearAlphaMaterial = layout.buffered && !layout.background
+	m_clearAlphaMaterial = layout.buffered && !layout.background && !layout.pathTarget
 	    ? MaterialParser::load (project, "materials/util/composelayer_clearalpha.json")
 	    : nullptr;
+	m_pathPassthroughMaterial = layout.buffered && layout.pathTarget
+	    ? MaterialParser::load (project, "materials/util/passthrough.json")
+	    : nullptr;
+
+	if (m_pathPassthroughMaterial != nullptr) {
+	    for (const auto& pass : m_pathPassthroughMaterial->passes) {
+		pass->combos["UNPREMULTIPLY"] = 1;
+		// its _rt_FullFrameBuffer would win over the path target as the input
+		pass->textures.erase (0);
+	    }
+	}
 	// genericimage4 for scene version 3+
-	m_passthroughMaterial
-	    = layout.buffered && layout.passthrough ? MaterialParser::loadPassthrough (project) : nullptr;
+	// with pathdeform on WE takes effectpassthrough_4 whatever the scene version
+	m_passthroughMaterial = !layout.buffered || !layout.passthrough ? nullptr
+	    : layout.pathTarget ? MaterialParser::load (project, "materials/util/effectpassthrough_4.json")
+				: MaterialParser::loadPassthrough (project);
     } catch (const std::exception& e) {
 	sLog.error ("CText: cannot load the font materials for ", m_text.name, ": ", e.what ());
 	return false;
@@ -855,9 +1019,9 @@ void CText::buildBufferedBase (const glm::vec2& fboSize) {
     // same buffers as image layers (shared vtable slot 23): _rt_imageLayerComposite_<id>_a/_b, RGBA16F
     // in HDR, stable across box resizes
     const TextureFormat format = this->getScene ().isHDR () ? TextureFormat_RGBA16161616f : TextureFormat_ARGB8888;
-    const auto sceneBuffer = [this, format, fboSize] (const std::string& suffix) {
+    const std::string id = std::to_string (this->getId ());
+    const auto sceneBuffer = [this, fboSize] (const std::string& name, const TextureFormat format) {
 	auto& scene = this->getScene ();
-	const std::string name = "_rt_imageLayerComposite_" + std::to_string (this->getId ()) + suffix;
 
 	if (auto existing = scene.find (name); existing != nullptr && existing->getFormat () == format) {
 	    existing->resize (static_cast<uint32_t> (fboSize.x), static_cast<uint32_t> (fboSize.y));
@@ -867,8 +1031,55 @@ void CText::buildBufferedBase (const glm::vec2& fboSize) {
 	return scene.create (name, format, TextureFlags_ClampUVs, 1.0f, fboSize, fboSize);
     };
 
-    this->m_currentMainFBO = sceneBuffer ("_a");
-    this->m_currentSubFBO = sceneBuffer ("_b");
+    this->m_currentMainFBO = sceneBuffer ("_rt_imageLayerComposite_" + id + "_a", format);
+    this->m_currentSubFBO = sceneBuffer ("_rt_imageLayerComposite_" + id + "_b", format);
+
+    // on a path WE draws the glyphs into _rt_PathText_ with alpha over blending and copies that through passthrough
+    // UNPREMULTIPLY (with the text's alpha) into the buffer, which has no background then
+    if (m_pathPassthroughMaterial != nullptr) {
+	const auto pathTarget = sceneBuffer ("_rt_PathText_" + id, TextureFormat_ARGB8888);
+
+	for (const bool color : { false, true }) {
+	    if (color && !layout.color) {
+		continue;
+	    }
+
+	    auto* glyphs = this->createFontPass (pathTarget, &m_glyphBufferMatrix, color);
+	    glyphs->setBlendingMode (BlendingMode_AlphaOver);
+	    glyphs->addUniform ("g_Color4", &m_pathGlyphColor4);
+
+	    if (color) {
+		glyphs->setKeepDestination (true);
+	    } else {
+		glyphs->setClearColor (&m_transparent);
+	    }
+
+	    m_passes.push_back (glyphs);
+	}
+
+	auto* copy = new CPass (
+	    *this, std::make_shared<FBOProvider> (this), **m_pathPassthroughMaterial->passes.begin (), std::nullopt,
+	    std::nullopt, std::nullopt
+	);
+
+	// an opaque background stays under the glyphs (live WE 2.9: the same box as drawn directly)
+	if (layout.background) {
+	    copy->setClearColor (&m_backgroundColor4);
+	    copy->setBlendingMode (BlendingMode_AlphaOver);
+	}
+
+	copy->setDestination (m_currentMainFBO);
+	copy->setInput (pathTarget);
+	copy->setPosition (m_passSpacePosition);
+	copy->setTexCoord (m_quadTexcoords);
+	copy->setModelMatrix (&m_modelMatrix);
+	copy->setViewProjectionMatrix (&m_viewProjectionMatrix);
+	copy->setModelViewProjectionMatrix (&m_modelViewProjectionPass);
+	copy->setModelViewProjectionMatrixInverse (&m_modelViewProjectionPass);
+	copy->addUniform ("g_Color4", &m_pathColor4);
+	m_passes.push_back (copy);
+	return;
+    }
 
     // the buffer starts out as the opaque background, or as the scene behind the text with alpha 0
     // (composelayer_clearalpha), so the glyphs' translucent edges blend towards what they will be drawn over
@@ -957,7 +1168,7 @@ void CText::buildEffectPasses (
 		    std::shared_ptr<const CFBO> resolved = fboProvider->find (target->get ());
 
 		    if (resolved == nullptr) {
-			resolved = this->getScene ().findFBO (target->get ());
+			resolved = this->getScene ().find (target->get ());
 		    }
 
 		    if (resolved != nullptr) {
@@ -1026,6 +1237,10 @@ void CText::addCompositePasses (const std::shared_ptr<const TextureProvider>& as
     if (m_passthroughMaterial != nullptr) {
 	m_passthroughOverride.combos.emplace ("BLENDMODE", layout.blendMode == 31 ? 0 : layout.blendMode);
 	m_passthroughOverride.combos.emplace ("FOG_COMPUTED", 1);
+
+	if (layout.ribbon) {
+	    m_passthroughOverride.combos.emplace ("PATHDEFORMATION", 1);
+	}
     }
 
     const Material& finalMaterial = m_passthroughMaterial != nullptr ? *m_passthroughMaterial : compositeMaterial ();
@@ -1054,6 +1269,11 @@ void CText::addCompositePasses (const std::shared_ptr<const TextureProvider>& as
 	cpass->setViewProjectionMatrix (&m_viewProjectionMatrix);
 	cpass->setModelViewProjectionMatrix (&m_compositeMatrix);
 	cpass->setModelViewProjectionMatrixInverse (&m_compositeMatrixInverse);
+
+	if (layout.ribbon && m_passthroughMaterial != nullptr) {
+	    m_pathRibbon.attach (*cpass);
+	}
+
 	m_passes.push_back (cpass);
 	m_compositePassCount++;
     }
@@ -1113,8 +1333,7 @@ void CText::render () {
     if (!m_initialized) {
 	return;
     }
-    const auto& appContext = this->getScene ().getContext ().getApp ().getContext ();
-    const auto visibility = appContext.resolveObjectVisibility (this->getId (), this->getObject ().name);
+    const auto visibility = this->getScene ().visibilityOverride (*this);
     const bool visible = visibility.value_or (m_text.visible->value->getBool ());
 
     // like images, a hidden text other layers depend on still fills its buffer, only the composite is left out
@@ -1126,10 +1345,11 @@ void CText::render () {
     if (m_layerHandle != Scripting::kInvalidLayerHandle) {
 	auto& se = this->getScene ().getScriptEngine ();
 	se.tickLayer (
-	    m_layerHandle, static_cast<double> (WallpaperEngine::Render::Wallpapers::CScene::getTime ()),
-	    static_cast<double> (WallpaperEngine::Render::Wallpapers::CScene::getDeltaTime ()),
-	    static_cast<double> (WallpaperEngine::Render::Wallpapers::CScene::getFps ())
+	    m_layerHandle, this->getScene ().getSceneSeconds (),
+	    static_cast<double> (this->getScene ().getDeltaTime ()), static_cast<double> (this->getScene ().getFps ())
 	);
+	// a script in the middle of the drawing
+	this->getScene ().forgetLightCookie ();
 	const std::string current = se.layerText (m_layerHandle);
 	renderedText = current.empty () ? std::string (" ") : current;
     } else {
@@ -1154,13 +1374,22 @@ void CText::render () {
 
     if (fontChanged || renderedText != m_lastRenderedText || this->currentParams () != m_params) {
 	this->relayout (renderedText);
+    } else if (this->updatePath ()) {
+	this->uploadGeometry ();
     }
 
     const PassLayout passLayout = this->currentPassLayout ();
     if (passLayout != m_passLayout) {
 	m_passLayout = passLayout;
 	this->uploadGeometry ();
-	this->buildPasses ();
+
+	// a script or a user property can turn on an effect that does not work, that must not end the wallpaper
+	try {
+	    this->buildPasses ();
+	} catch (const std::exception& e) {
+	    sLog.error ("Cannot draw text ", m_text.name, " (", this->getId (), "): ", e.what ());
+	    this->destroyPasses ();
+	}
     }
 
     if (!m_result.valid || m_passes.empty ()) {
@@ -1170,13 +1399,21 @@ void CText::render () {
     this->updateRenderVars ();
 
     const float alpha = m_text.alpha->value->getFloat ();
+    m_pathGlyphColor4 = glm::vec4 (this->getColor (), 1.0f);
+    m_pathColor4 = glm::vec4 (1.0f, 1.0f, 1.0f, alpha);
     // backgroundbrightness only counts in WE's HDR scene rendering
     m_backgroundColor = m_text.backgroundColor->value->getVec3 ()
 	* (this->getScene ().isHDR () ? m_text.backgroundBrightness->value->getFloat () : 1.0f);
     m_backgroundAlpha = alpha;
     m_backgroundColor4 = glm::vec4 (m_backgroundColor, alpha);
 
+    // live WE 2.9 draws nothing of a text laid out for a path (modes 3 and 4) that has no path object to follow
+    if (m_params.pathGroups != 0 && !m_onPath) {
+	return;
+    }
+
     this->updateTransform ();
+    this->updatePathRibbon ();
 
     glColorMask (true, true, true, true);
     glDisable (GL_DEPTH_TEST);
@@ -1203,6 +1440,12 @@ void CText::render () {
 }
 
 glm::vec2 CText::alignmentAnchor () const {
+    // on a path the world matrix moves to the middle of the box instead, the glyphs keep the path's coordinates
+    if (m_onPath) {
+	const glm::vec4 box = this->textBox ();
+	return { (box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f };
+    }
+
     // the box is centered on the object, then moved by an anchor offset from the alignment
     // (y up): left/right put that edge on the origin, top puts the first line's ascender there, bottom the last
     // line's descender, center the middle between the first ascender and the last baseline
@@ -1232,7 +1475,11 @@ glm::vec2 CText::alignmentAnchor () const {
 }
 
 glm::mat4 CText::worldMatrix () const {
-    return glm::translate (getScene ().objectWorldMatrix (m_text), glm::vec3 (this->alignmentAnchor (), 0.0f));
+    const glm::mat4 world = this->pathDeformActive () ? getScene ().bentWorldMatrix (m_text, m_text.pathDeform)
+						      : getScene ().objectWorldMatrix (m_text);
+
+    // a ribbon has no alignment
+    return this->pathRibbon () ? world : glm::translate (world, glm::vec3 (this->alignmentAnchor (), 0.0f));
 }
 
 void CText::updateTransform () {
@@ -1243,13 +1490,15 @@ void CText::updateTransform () {
     // in scene units
     const glm::vec2 screenAnchor = this->screenAnchorOffset ();
     const glm::mat4 world = glm::translate (glm::mat4 (1.0f), glm::vec3 (screenAnchor, 0.0f)) * this->worldMatrix ();
-    const float boxWidth = m_result.maxX - m_result.minX;
-    const float boxHeight = m_result.top - m_result.bottom;
+    const glm::vec4 box = this->textBox ();
+    const float boxWidth = box.z - box.x;
+    const float boxHeight = box.w - box.y;
 
     const auto& camera = getScene ().getCamera ();
     // layout space is y up, first baseline at 0; WE centers the box: x - w/2 - min(minX, 0), y + h/2 - top
-    const glm::vec3 center
-	= { -boxWidth * 0.5f - std::min (m_result.minX, 0.0f), boxHeight * 0.5f - m_result.top, 0.0f };
+    const glm::vec3 center = m_onPath
+	? glm::vec3 (-this->alignmentAnchor (), 0.0f)
+	: glm::vec3 (-boxWidth * 0.5f - std::min (m_result.minX, 0.0f), boxHeight * 0.5f - m_result.top, 0.0f);
     const glm::mat4 flipY = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
 
     // 3D scenes: the world matrix goes through the scene camera like models and image layers,
@@ -1310,6 +1559,25 @@ void CText::updateTransform () {
     this->updateBufferMatrix ();
 }
 
+// path deformation modes 0..2: the buffer goes onto the scene as a ribbon along the path in the text's own space, a
+// width or length of 0 takes the buffer's size; nothing is drawn without a path object
+void CText::updatePathRibbon () {
+    if (!m_passLayout.ribbon) {
+	return;
+    }
+
+    const auto& deform = m_text.pathDeform;
+    const PathCurve* curve = this->pathDeformCurve ();
+    const Camera& camera = this->getScene ().getCamera ();
+    const glm::mat4 flipY = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
+    const auto settings = pathRibbonSettings (deform, camera, [this] { return this->worldMatrix (); });
+
+    m_pathRibbon.mvp = m_compositeMatrix * flipY;
+    m_pathRibbon.model = this->worldMatrix ();
+    m_pathRibbon.uvScale = glm::vec2 (1.0f);
+    m_pathRibbon.update (curve, settings, glm::vec2 (m_passLayout.bufferSize));
+}
+
 void CText::updateBufferMatrix () {
     if (m_passLayout.buffered) {
 	// inside the buffer the box starts at the padding, its top on the buffer's first row like any
@@ -1317,11 +1585,31 @@ void CText::updateBufferMatrix () {
 	const glm::vec2 padding = this->currentPadding ();
 	const glm::vec2 size = m_passLayout.bufferSize;
 
-	m_glyphBufferMatrix = glm::translate (
-	    DepthRange::toClip (glm::ortho<float> (0.0f, size.x, size.y, 0.0f)),
-	    glm::vec3 (padding.x - std::min (m_result.minX, 0.0f), padding.y - m_result.bottom, 0.0f)
-	);
+	// what does not fit is cut off at both ends, the middle stays where it belongs
+	const glm::vec2 wanted
+	    = padding * 2.0f + glm::vec2 (m_result.maxX - m_result.minX, m_result.top - m_result.bottom);
+	const glm::vec2 cut = glm::max (wanted - bufferLimit (), glm::vec2 (0.0f)) * 0.5f;
+
+	// on a path WE puts the box's middle on the buffer's
+	const glm::vec3 offset = m_onPath
+	    ? glm::vec3 (size * 0.5f - this->alignmentAnchor (), 0.0f)
+	    : glm::vec3 (padding.x - std::min (m_result.minX, 0.0f) - cut.x, padding.y - m_result.bottom - cut.y, 0.0f);
+
+	m_glyphBufferMatrix
+	    = glm::translate (DepthRange::toClip (glm::ortho<float> (0.0f, size.x, size.y, 0.0f)), offset);
     }
+}
+
+// WE's hit box in the text's own space (size +752): the layout box, plus the padding on every side when the text
+// goes through its buffer
+glm::vec2 CText::hitBoxHalf () const {
+    if (m_onPath) {
+	return this->measuredSize () * 0.5f;
+    }
+
+    const glm::vec2 half = { (m_result.maxX - m_result.minX) * 0.5f, (m_result.top - m_result.bottom) * 0.5f };
+
+    return m_passLayout.buffered ? half + this->currentPadding () : half;
 }
 
 bool CText::hitTest (const glm::vec2& ndc) {
@@ -1331,15 +1619,12 @@ bool CText::hitTest (const glm::vec2& ndc) {
 
     this->updateTransform ();
 
-    // WE over the text's world matrix, size +752: the layout box, plus the padding on every
-    // side when the text goes through its buffer
-    glm::vec2 half = { (m_result.maxX - m_result.minX) * 0.5f, (m_result.top - m_result.bottom) * 0.5f };
-
-    if (m_passLayout.buffered) {
-	half += this->currentPadding ();
+    if (m_passLayout.ribbon) {
+	this->updatePathRibbon ();
+	return m_pathRibbon.pick (ndc).has_value ();
     }
 
-    return Wallpapers::CScene::quadContainsPoint (m_compositeMatrix, half, ndc);
+    return Wallpapers::CScene::quadContainsPoint (m_compositeMatrix, this->hitBoxHalf (), ndc);
 }
 
 glm::vec2 CText::cursorLocalPosition (const glm::vec2& ndc) {
@@ -1349,15 +1634,14 @@ glm::vec2 CText::cursorLocalPosition (const glm::vec2& ndc) {
 
     this->updateTransform ();
 
-    glm::vec2 half = { (m_result.maxX - m_result.minX) * 0.5f, (m_result.top - m_result.bottom) * 0.5f };
-
-    if (m_passLayout.buffered) {
-	half += this->currentPadding ();
+    if (m_passLayout.ribbon) {
+	this->updatePathRibbon ();
+	return m_pathRibbon.pick (ndc).value_or (glm::vec2 (0.0f)) * glm::vec2 (m_passLayout.bufferSize);
     }
 
     const auto point = Wallpapers::CScene::quadPlanePoint (m_compositeMatrix, ndc);
 
-    return point.has_value () ? point.value () + half : glm::vec2 (0.0f);
+    return point.has_value () ? point.value () + this->hitBoxHalf () : glm::vec2 (0.0f);
 }
 
 const float& CText::getBrightness () const {

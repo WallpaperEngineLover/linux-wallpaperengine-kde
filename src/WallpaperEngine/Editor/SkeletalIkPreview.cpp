@@ -31,9 +31,17 @@ IkPoses ikPoses (const SkeletalModel& model) {
 	    return result;
 	}
 
+	const auto clips = std::exchange (loaded.clips, {});
+
 	for (const auto& clip : model.clips) {
 	    // every clip starts from the rig as loaded, with no physics or rope state left from the one before
 	    PuppetRig rig = loaded;
+
+	    if (const auto own
+		= std::ranges::find (clips, static_cast<uint64_t> (clip.id), &Render::Objects::PuppetAnimationClip::id);
+		own != clips.end ()) {
+		rig.clips = { *own };
+	    }
 
 	    const Data::JSON::JSON layerJson { { "id", 1 }, { "animation", clip.id } };
 	    auto layer = Data::Parsers::ObjectParser::parseAnimationLayer (layerJson, project);
@@ -74,5 +82,38 @@ IkPoses ikPoses (const SkeletalModel& model) {
     }
 
     return result;
+}
+
+std::vector<BoneBox> boneBoxes (const SkeletalModel& model) {
+    using namespace WallpaperEngine::Render::Objects;
+
+    std::vector<BoneBox> boxes;
+    const std::vector<char> bytes (model.mdl.begin (), model.mdl.end ());
+
+    try {
+	const auto mesh = readPuppetMeshFile (bytes);
+	PuppetRig rig;
+
+	if (!mesh.has_value ()) {
+	    return boxes;
+	}
+
+	rig.load (bytes, mesh->sections, mesh->meshCount, "preview");
+
+	if (rig.bones.empty () || !rig.bones.front ().hasCapsule) {
+	    return boxes;
+	}
+
+	for (const auto& bone : rig.bones) {
+	    BoneBox& box = boxes.emplace_back ();
+
+	    box.extents = { bone.capsuleExtents.x, bone.capsuleExtents.y, bone.capsuleExtents.z };
+	    std::copy_n (glm::value_ptr (bone.capsule), 16, box.frame.begin ());
+	}
+    } catch (const std::exception&) {
+	boxes.clear ();
+    }
+
+    return boxes;
 }
 }

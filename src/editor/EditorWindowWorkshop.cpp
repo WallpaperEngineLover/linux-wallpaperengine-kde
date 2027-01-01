@@ -35,7 +35,6 @@
 #include <QColor>
 #include <QImage>
 
-using WallpaperEngine::Editor::hasInteger;
 using WallpaperEngine::Editor::readText;
 using WallpaperEngine::Editor::stringField;
 
@@ -48,25 +47,7 @@ namespace {
     QString settingsKey (const char* name) { return QString ("workshop/") + name; }
 }
 
-bool EditorWindow::cameraPreviewOn () const {
-    if (m_project == nullptr) {
-	return false;
-    }
-
-    const json& root = m_project->scene ().root ();
-
-    if (!root.contains ("general") || !root["general"].is_object () || !root["general"].contains ("camerapreview")) {
-	return false;
-    }
-
-    const json& value = root["general"]["camerapreview"];
-
-    if (value.is_object () && value.contains ("value")) {
-	return value["value"].is_boolean () && value["value"].get<bool> ();
-    }
-
-    return value.is_boolean () && value.get<bool> ();
-}
+bool EditorWindow::cameraPreviewOn () const { return sceneFlag ("camerapreview"); }
 
 bool EditorWindow::setCameraPreview (bool on) {
     if (m_project == nullptr) {
@@ -94,17 +75,63 @@ void EditorWindow::updateViewportMode () {
 
 void EditorWindow::applyPreviewMode () {
     m_preview->setCameraPreview (previewThroughCamera ());
+    useLocalStorage (*m_preview);
+    m_preview->setMarks (true, m_project != nullptr && scenePerspective () && m_gridAction->isChecked ());
+    updateViewportMode ();
+}
 
+void EditorWindow::useLocalStorage (PreviewRenderer& renderer) const {
     if (m_folder) {
-	m_preview->setLocalStorage (
+	renderer.setLocalStorage (
 	    localStorageFolder (),
 	    QString::fromStdString (WallpaperEngine::Editor::ProjectStorage::identityFor (*m_folder))
 	);
     } else {
-	m_preview->setLocalStorage ({}, {});
+	renderer.setLocalStorage ({}, {});
+    }
+}
+
+QImage EditorWindow::wallpaperPicture () {
+    const bool marked = m_project != nullptr && !isWebProject ()
+	&& ((scenePerspective () && m_gridAction->isChecked ())
+	    || m_project->scene ().root ().dump ().find ("editorDraw") != std::string::npos);
+
+    if (!marked || previewPicture ().isNull ()) {
+	return previewPicture ();
     }
 
-    updateViewportMode ();
+    // one picture by an engine of its own, the preview goes on
+    PreviewRenderer renderer;
+    QEventLoop loop;
+    QTimer limit;
+    QImage taken;
+
+    renderer.setEngine (m_preview->engine ());
+    renderer.setAssets (m_assets);
+    renderer.setDelayFrames (std::max (30, m_preview->delayFrames ()));
+    renderer.setProperties (m_preview->properties ());
+    renderer.setCameraPreview (previewThroughCamera ());
+    renderer.setViewShift (m_preview->viewShift ());
+    renderer.setMarks (false, false);
+    useLocalStorage (renderer);
+    connect (&renderer, &PreviewRenderer::rendered, &loop, [&] (const QImage& picture) {
+	taken = picture;
+	loop.quit ();
+    });
+    connect (&renderer, &PreviewRenderer::failed, &loop, &QEventLoop::quit);
+    connect (&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
+    limit.setSingleShot (true);
+    limit.start (30000);
+    renderer.render (*m_project, m_folder, previewSize ());
+
+    // the project must not be closed or changed below the caller
+    if (renderer.busy ()) {
+	loop.exec (QEventLoop::ExcludeUserInputEvents);
+    }
+
+    renderer.stop ();
+
+    return taken;
 }
 
 QString EditorWindow::localStorageFolder () const {
@@ -359,17 +386,22 @@ bool EditorWindow::stageProject (const fs::path& folder, QString* error) {
 	}
     }
 
-    const std::string scene = m_project->scene ().text ();
+    std::string failed;
+    const auto write = [&folder] (const std::string& name, const std::vector<uint8_t>& bytes) {
+	std::error_code ignored;
 
-    WallpaperEngine::Editor::writeText (folder / "scene.json", scene);
+	fs::create_directories ((folder / name).parent_path (), ignored);
 
-    m_project->forEachFile ([&] (const std::string& name, const std::vector<uint8_t>& bytes) {
-	fs::create_directories ((folder / name).parent_path (), failure);
+	return WallpaperEngine::Editor::writeBytes (folder / name, bytes);
+    };
 
-	WallpaperEngine::Editor::writeBytes (folder / name, bytes);
+    if (!m_project->applyTo (folder, failed, write)) {
+	if (error != nullptr) {
+	    *error = "cannot write " + QString::fromStdString (failed);
+	}
 
-	return true;
-    });
+	return false;
+    }
 
     return true;
 }
@@ -473,6 +505,35 @@ static QString previewFor (
 	: QString ();
 }
 
+// the folders of the effects the project carries that are not Wallpaper Engine's own, saved or not
+std::set<std::string> EditorWindow::ownEffects () const {
+    std::set<std::string> names;
+
+    for (const std::string& path : m_project->filePaths ()) {
+	if (path.starts_with ("effects/") && path.ends_with ("/effect.json")) {
+	    names.insert (fs::path (path).parent_path ().filename ().string ());
+	}
+    }
+
+    if (m_folder) {
+	std::error_code ignored;
+
+	for (const auto& entry : fs::directory_iterator (*m_folder / "effects", ignored)) {
+	    names.insert (entry.path ().filename ().string ());
+	}
+    }
+
+    std::erase_if (names, [this] (const std::string& name) { return !hasFile ("effects/" + name + "/effect.json"); });
+
+    if (!m_assets.isEmpty ()) {
+	for (const std::string& name : WallpaperEngine::Editor::EffectPackager::listEffects (m_assets.toStdString ())) {
+	    names.erase (name);
+	}
+    }
+
+    return names;
+}
+
 void EditorWindow::shareAssets () {
     if (m_project == nullptr || m_video) {
 	return;
@@ -490,29 +551,12 @@ void EditorWindow::shareAssets () {
 	}
     }
 
-    // the effects the project carries that are not Wallpaper Engine's own
     std::vector<ShareAssetsDialog::Effect> effects;
-    std::set<std::string> installed;
 
-    if (!m_assets.isEmpty ()) {
-	for (const std::string& name : WallpaperEngine::Editor::EffectPackager::listEffects (m_assets.toStdString ())) {
-	    installed.insert (name);
-	}
-    }
-
-    if (m_folder) {
-	std::error_code ignored;
-
-	for (const auto& entry : fs::directory_iterator (*m_folder / "effects", ignored)) {
-	    const std::string name = entry.path ().filename ().string ();
-
-	    if (entry.is_directory (ignored) && installed.count (name) == 0
-		&& fs::exists (entry.path () / "effect.json", ignored)) {
-		effects.push_back (
-		    { QString::fromStdString (name), QString::fromStdString ("effects/" + name + "/effect.json") }
-		);
-	    }
-	}
+    for (const std::string& name : ownEffects ()) {
+	effects.push_back (
+	    { QString::fromStdString (name), QString::fromStdString ("effects/" + name + "/effect.json") }
+	);
     }
 
     const auto choice = ShareAssetsDialog::ask (this, layers, effects, projectTitle ());
@@ -528,8 +572,6 @@ void EditorWindow::shareAssets () {
     }
 
     AssetPack::Request request;
-    const fs::path scratch
-	= fs::temp_directory_path () / ("lwe-editor-preview-" + std::to_string (QCoreApplication::applicationPid ()));
 
     request.title = choice->title.toStdString ();
     request.description = choice->description.toStdString ();
@@ -542,7 +584,17 @@ void EditorWindow::shareAssets () {
 	request.effect = choice->effect.toStdString ();
     }
 
-    request.preview = previewFor (m_folder, &m_project->project (), m_image, scratch).toStdString ();
+    handOverPack (std::move (request), "Share Assets", "The asset item is ready:");
+}
+
+void EditorWindow::handOverPack (AssetPack::Request request, const QString& title, const QString& ready) {
+    const fs::path scratch
+	= fs::temp_directory_path () / ("lwe-editor-preview-" + std::to_string (QCoreApplication::applicationPid ()));
+
+    const QImage picture = wallpaperPicture ();
+
+    request.preview = previewFor (m_folder, m_project != nullptr ? &m_project->project () : nullptr, picture, scratch)
+			  .toStdString ();
 
     QString error;
     fs::path folder;
@@ -552,7 +604,7 @@ void EditorWindow::shareAssets () {
     fs::remove_all (scratch, ignored);
 
     if (!written) {
-	QMessageBox::warning (this, "Share Assets", error);
+	QMessageBox::warning (this, title, error);
 
 	return;
     }
@@ -560,8 +612,8 @@ void EditorWindow::shareAssets () {
     const QString shown = QString::fromStdString (folder.string ());
 
     if (startManager (
-	    { "--publish", shown }, "Share Assets",
-	    "The asset item is ready:\n\n" + shown
+	    { "--publish", shown }, title,
+	    ready + "\n\n" + shown
 		+ "\n\nOpen we_manager, go to Workshop, press \"Publish a wallpaper...\" and choose this folder."
 	)) {
 	statusBar ()->showMessage ("handed " + shown + " to we_manager", 8000);
@@ -587,37 +639,11 @@ void EditorWindow::shareScript (const QString& source, const QString& type) {
     }
 
     AssetPack::Request request;
-    const fs::path scratch
-	= fs::temp_directory_path () / ("lwe-editor-preview-" + std::to_string (QCoreApplication::applicationPid ()));
 
     request.title = title.toStdString ();
     request.script = source.toStdString ();
     request.scriptType = type.toStdString ();
-    request.preview = previewFor (m_folder, m_project != nullptr ? &m_project->project () : nullptr, m_image, scratch)
-			  .toStdString ();
-
-    QString error;
-    fs::path folder;
-    const bool written = writeAssetPack (request, &folder, &error);
-    std::error_code ignored;
-
-    fs::remove_all (scratch, ignored);
-
-    if (!written) {
-	QMessageBox::warning (this, "Share Script", error);
-
-	return;
-    }
-
-    const QString shown = QString::fromStdString (folder.string ());
-
-    if (startManager (
-	    { "--publish", shown }, "Share Script",
-	    "The script item is ready:\n\n" + shown
-		+ "\n\nOpen we_manager, go to Workshop, press \"Publish a wallpaper...\" and choose this folder."
-	)) {
-	statusBar ()->showMessage ("handed " + shown + " to we_manager", 8000);
-    }
+    handOverPack (std::move (request), "Share Script", "The script item is ready:");
 }
 
 std::vector<AssetPack::Pack> EditorWindow::assetPacks () const {
@@ -686,6 +712,25 @@ void EditorWindow::addAssetPackById (const QString& id) {
     }
 }
 
+// the timeline an asset's animations were on stays in the scene it came from, a link to none leaves them still
+void EditorWindow::linkToTimeline (const std::vector<int>& ids) {
+    namespace Edit = WallpaperEngine::Editor::TimelineEdit;
+
+    std::set<std::string> cameraPaths;
+
+    for (const Edit::Track& track : allTracks ()) {
+	if (std::ranges::find (ids, track.object) == ids.end () || !Edit::isGlobal (track.animation)) {
+	    continue;
+	}
+
+	if (track.file.empty ()) {
+	    setTrackAnimation (track.object, track.pointer, Edit::toGlobal (track.animation, ensureGlobalTimeline ()));
+	} else if (cameraPaths.insert (track.file + track.pointer.substr (0, track.pointer.rfind ('/'))).second) {
+	    setCameraPathScope (track, true);
+	}
+    }
+}
+
 std::vector<int>
 EditorWindow::addAssetPack (const AssetPack::Pack& pack, const std::vector<int>& roots, QString* error) {
     if (m_project == nullptr) {
@@ -702,6 +747,7 @@ EditorWindow::addAssetPack (const AssetPack::Pack& pack, const std::vector<int>&
 	return {};
     }
 
+    const WallpaperEngine::Editor::UndoStep step (m_project->scene ());
     std::vector<int> ids;
     std::map<int, int> made;
     int kept = 0;
@@ -709,8 +755,9 @@ EditorWindow::addAssetPack (const AssetPack::Pack& pack, const std::vector<int>&
     for (size_t i = 0; i < taken.objects.size (); i++) {
 	json object = taken.objects[i];
 
+	// the pack's own ids, `linkCopies` gives them all their new ones at once
 	if (taken.parents[i] >= 0) {
-	    object["parent"] = ids[static_cast<size_t> (taken.parents[i])];
+	    object["parent"] = taken.oldIds[static_cast<size_t> (taken.parents[i])];
 	}
 
 	const int id = m_project->scene ().addObject (std::move (object));
@@ -720,45 +767,27 @@ EditorWindow::addAssetPack (const AssetPack::Pack& pack, const std::vector<int>&
 
 	if (i == 0) {
 	    for (const auto& [name, source] : taken.files) {
-		const auto bytes = WallpaperEngine::Editor::tryReadBytes (source).value_or (std::vector<uint8_t> ());
+		const auto bytes = WallpaperEngine::Editor::tryReadBytes (source);
 
-		if (const auto current = currentFile (name); current && *current != bytes) {
+		if (!bytes) {
+		    continue;
+		}
+
+		if (const auto current = currentFile (name); current && *current != *bytes) {
 		    kept++;
 
 		    continue;
 		}
 
-		addCompanionFile (name, bytes);
+		addCompanionFile (name, *bytes);
 	    }
-	} else {
-	    m_project->scene ().joinLast ();
 	}
     }
 
-    for (int id : ids) {
-	const json* object = m_project->scene ().object (id);
-
-	if (object == nullptr || !object->contains ("dependencies") || !(*object)["dependencies"].is_array ()) {
-	    continue;
-	}
-
-	json dependencies = (*object)["dependencies"];
-	bool changed = false;
-
-	for (json& record : dependencies) {
-	    if (hasInteger (record, "id") && made.count (record["id"].get<int> ()) > 0) {
-		record["id"] = made[record["id"].get<int> ()];
-		changed = true;
-	    }
-	}
-
-	if (changed) {
-	    m_project->scene ().setProperty (id, "dependencies", dependencies);
-	    m_project->scene ().joinLast ();
-	}
-    }
-
-    m_selected = ids.front ();
+    m_project->scene ().linkCopies (made, true);
+    linkToTimeline (ids);
+    // a layer can come before the one it hangs on
+    m_selected = ids[static_cast<size_t> (std::ranges::find (taken.parents, -1) - taken.parents.begin ())];
     rebuildObjects ();
 
     if (kept > 0) {
@@ -930,6 +959,66 @@ namespace {
 	return true;
     }
 
+    bool checkPathItem (EditorWindow& window) {
+	QString error;
+	fs::path folder;
+	AssetPack::Request request;
+
+	const int group = window.addTransform ();
+	const int path = window.addObject ({ { "name", "Way" }, { "parent", group }, { "path", json::object () } });
+	const int follower = window.addObject (
+	    { { "name", "Walker" }, { "parent", group }, { "pathfollow", true }, { "pathsource", path } }
+	);
+
+	window.selectObject (follower);
+
+	if (!window.animateGlobally ({ .key = "alpha", .fallback = 1.0 })) {
+	    return smokeFail ("the layer of the path item has no animation");
+	}
+
+	request.title = "Shop path";
+	request.layers = { group };
+
+	if (follower < 0 || !window.writeAssetPack (request, &folder, &error)) {
+	    return smokeFail ("the path item was not written: " + error.toStdString ());
+	}
+
+	const auto pack = AssetPack::read (folder);
+	const auto ids = pack ? window.addAssetPack (*pack, {}, &error) : std::vector<int> {};
+
+	if (ids.size () != 3) {
+	    return smokeFail ("the path item was not added: " + error.toStdString ());
+	}
+
+	const auto& scene = window.project ()->scene ();
+
+	for (const int id : { ids[1], ids[2] }) {
+	    const json& layer = *scene.object (id);
+
+	    if (layer["parent"] != ids[0]
+		|| (layer.contains ("pathsource") && !scene.object (layer["pathsource"].get<int> ())->contains ("path"))
+		|| layer.value ("pathsource", ids[1]) == path) {
+		return smokeFail ("a layer of the asset item follows the path of another one: " + layer.dump ());
+	    }
+	}
+
+	EditorWindow other;
+
+	other.setAssets (window.assetsFolder ());
+	other.newProject (640, 360);
+
+	const auto there = other.addAssetPack (*pack, {}, &error);
+	const json& root = other.project ()->scene ().root ();
+	const json* linked = there.size () == 3 ? other.project ()->scene ().object (there[2]) : nullptr;
+
+	if (linked == nullptr || !root.contains ("globalanimations")
+	    || (*linked)["alpha"]["animation"]["globalanimation"] != root["globalanimations"][0]["id"]) {
+	    return smokeFail ("the animation of an asset item is on no timeline of its new scene");
+	}
+
+	return true;
+    }
+
     bool checkScriptItem (EditorWindow& window) {
 	QString error;
 	fs::path folder;
@@ -956,7 +1045,7 @@ namespace {
 	fs::path folder;
 
 	return checkAssetItemWrite (window, parent, folder) && checkAssetItemAdd (window, folder)
-	    && checkScriptItem (window);
+	    && checkPathItem (window) && checkScriptItem (window);
     }
 
     bool startedWith (const fs::path& note, const std::string& expected) {
@@ -1093,7 +1182,15 @@ namespace {
 	    return smokeFail ("leaving Edit Camera POV did not bring the free view back");
 	}
 
-	return true;
+	window.setPointOfView (camera);
+	window.selectObject (camera);
+	window.removeSelected ();
+
+	const bool left = window.pointOfView () < 0 && !window.viewport ()->pointOfView ();
+
+	window.undo ();
+
+	return left || smokeFail ("Edit Camera POV goes on without its camera");
     }
 
     bool checkVideoExport (EditorWindow& window, const fs::path& root) {
@@ -1146,9 +1243,28 @@ namespace {
 	return true;
     }
 
+    bool checkClosedWhileExporting (EditorWindow& window, const fs::path& root) {
+	QString error;
+	QImage picture;
+
+	if (!window.newWallpaper ("Shop Room", 320, 180, &error, true) || !window.renderPreviewNow (&picture, &error)) {
+	    return smokeFail ("no 3D preview: " + error.toStdString ());
+	}
+
+	QTimer::singleShot (50, &window, [&window] { window.closeProject (); });
+
+	return !window.exportWallpaperFolder (root / "gone", &error) && window.project () == nullptr
+	    ? true
+	    : smokeFail ("a project that was closed is exported");
+    }
+
     bool checkEngineParts (EditorWindow& window, const fs::path& root) {
 	QString error;
 	int camera = -1;
+
+	if (!checkClosedWhileExporting (window, root)) {
+	    return false;
+	}
 
 	if (!window.newWallpaper ("Shop View", 640, 360, &error)) {
 	    return smokeFail ("no project for the view");

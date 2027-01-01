@@ -40,6 +40,9 @@ def main():
     root, out = sys.argv[1:]
     count = 0
 
+    if os.path.realpath(root) == os.path.realpath(out):
+        sys.exit('the out dir must not be the workshop content dir')
+
     for name in sorted(os.listdir(root)):
         item = os.path.join(root, name)
 
@@ -47,10 +50,12 @@ def main():
             continue
 
         dest = os.path.join(out, name)
+        known = os.path.isdir(dest)
         collect(item, dest)
 
         if os.path.isdir(dest) and not os.path.isdir(os.path.join(dest, 'shaders')):
-            shutil.rmtree(dest)
+            if not known:
+                shutil.rmtree(dest)
         elif os.path.isdir(dest):
             count += 1
 

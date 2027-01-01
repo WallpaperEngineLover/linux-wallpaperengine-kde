@@ -47,7 +47,7 @@ void scriptproperty_get (const v8::FunctionCallbackInfo<v8::Value>& info) {
     try {
 	const auto& properties = instance->value->getProperties ();
 	if (const auto it = properties.find (name); it != properties.end ()) {
-	    info.GetReturnValue ().Set (ScriptEngine::from (isolate).dynamicToJs (*it->second->value));
+	    info.GetReturnValue ().Set (ScriptEngine::from (isolate).settingToJs (*it->second->value));
 	}
     } catch (const std::exception& e) {
 	JS::throwTypeError (isolate, "scriptProperties." + name + ": " + e.what ());

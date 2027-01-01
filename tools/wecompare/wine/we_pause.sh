@@ -30,6 +30,7 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS; export XDG_RUNTIM
 mkdir -p $P/run && chmod 700 $P/run
 export PULSE_SERVER=unix:$P/run/no-pulse PIPEWIRE_REMOTE=$P/run/no-pipewire ALSA_CONFIG_PATH=/dev/null
 $WINESERVER -k 2>/dev/null; timeout 3 tail -f /dev/null
+set -- "$(realpath -s "$1")" "$(realpath -ms "$2")" "${@:3}"
 F=$1; [ -d "$F" ] && F=$F/scene.json
 WIN=$(echo "Z:$F" | tr '/' '\\' | tr '\\' '/')
 python3 - "$P/we28/config.json" "$WIN" "${WE_SPAN_LAYOUT:-0}" "$WE_SPAN_GROUP" <<'PY'
@@ -54,7 +55,7 @@ else:
 general['wallpaperconfig'] = wc
 json.dump(config, open(path, 'w'), indent='\t')
 PY
-cd $P/we28
+cd $P/we28 || exit 1
 : > log.txt
 EXE=$S/wedesktop.exe
 if [ ! -f "$EXE" ] || [ "$HERE/wedesktop.c" -nt "$EXE" ]; then

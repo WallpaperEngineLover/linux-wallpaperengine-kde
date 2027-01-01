@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 
 LWE_FRAME_STATS=1 HEADLESS_RENDER_DELAY=150 "$HERE/headless_render.sh" "$BINARY" "$work/shot.png" \
     --assets-dir "$ASSETS" --fps 60 --silent "$CONTENT/$VIDEO_ID" > "$work/run.log" 2>&1 || { cat "$work/run.log"; exit 1; }
-gap=$(grep -m1 '^FRAME-STATS' "$work/run.log" | sed -n 's/.*worst gap \([0-9.]*\)ms.*/\1/p')
+gap=$(grep -m1 '^FRAME-STATS' "$work/run.log" | sed -n 's/.* worst \([0-9.e+-]*\) jitter .*/\1/p')
 [ -n "$gap" ] || { echo "FAIL: no FRAME-STATS line"; cat "$work/run.log"; exit 1; }
 if awk -v g="$gap" -v m="$MAX_GAP_MS" 'BEGIN { exit !(g > m) }'; then
     echo "FAIL: the render thread stalled for ${gap}ms while the video started (limit ${MAX_GAP_MS}ms)"

@@ -1,9 +1,13 @@
 #include "AudioStream.h"
+#include "WallpaperEngine/Audio/Spatializer.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Logging/ThreadGuard.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <numeric>
+#include <string_view>
+#include <utility>
 
 using namespace WallpaperEngine::Audio;
 
@@ -21,6 +25,7 @@ static int audio_read_thread (void* arg) {
     auto* stream = static_cast<AudioStream*> (arg);
     AVPacket* packet = av_packet_alloc ();
     int ret = 0;
+    bool anyAudio = false;
 
     if (waitMutex == nullptr) {
 	sLog.exception ("Cannot create mutex for audio playback waiting");
@@ -40,7 +45,8 @@ static int audio_read_thread (void* arg) {
 	ret = av_read_frame (stream->getFormatContext (), packet);
 
 	if (ret == AVERROR_EOF) {
-	    if (!stream->isRepeat ()) {
+	    // a file without any audio would be started over forever
+	    if (!stream->isRepeat () || !std::exchange (anyAudio, false)) {
 		break;
 	    }
 
@@ -52,6 +58,7 @@ static int audio_read_thread (void* arg) {
 	}
 
 	if (packet->stream_index == stream->getAudioStream ()) {
+	    anyAudio = true;
 	    stream->queuePacket (packet);
 	} else {
 	    av_packet_unref (packet);
@@ -78,7 +85,9 @@ static int audio_read_data_callback (void* streamarg, uint8_t* buffer, int buffe
 	return AVERROR_INVALIDDATA;
     }
 
-    return static_cast<int> (stream->getBuffer ()->gcount ());
+    const auto count = static_cast<int> (stream->getBuffer ()->gcount ());
+
+    return count > 0 ? count : AVERROR_EOF;
 }
 
 static int64_t audio_seek_data_callback (void* streamarg, int64_t offset, int whence) {
@@ -110,7 +119,12 @@ static int64_t audio_seek_data_callback (void* streamarg, int64_t offset, int wh
 }
 
 AudioStream::AudioStream (AudioContext& context, const std::string& filename) : m_audioContext (context) {
-    this->loadCustomContent (filename.c_str ());
+    try {
+	this->loadCustomContent (filename.c_str ());
+    } catch (...) {
+	this->release ();
+	throw;
+    }
 }
 
 AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buffer, bool repeat) :
@@ -137,23 +151,29 @@ AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buff
     try {
 	this->loadCustomContent ();
     } catch (...) {
-	// a constructor that throws never runs the destructor: the reader's IO context (a failed avformat_open_input
-	// leaves it alone) and what is left of the format context go here
-	if (this->m_formatContext != nullptr) {
-	    this->m_formatContext->pb = nullptr;
-	    avformat_free_context (this->m_formatContext);
-	    this->m_formatContext = nullptr;
+	// a constructor that throws never runs the destructor; a failed avformat_open_input frees the format context
+	// and leaves the reader's IO context alone
+	const bool opened = this->m_formatContext != nullptr;
+
+	this->release ();
+
+	if (!opened) {
+	    av_freep (&reader->buffer);
+	    avio_context_free (&reader);
 	}
 
-	av_freep (&reader->buffer);
-	avio_context_free (&reader);
 	throw;
     }
 }
 
 AudioStream::AudioStream (AudioContext& audioContext, AVCodecContext* context) :
     m_audioContext (audioContext), m_context (context), m_queue (new PacketQueue) {
-    this->initialize ();
+    try {
+	this->initialize ();
+    } catch (...) {
+	this->release ();
+	throw;
+    }
 }
 
 AudioStream::~AudioStream () {
@@ -163,6 +183,10 @@ AudioStream::~AudioStream () {
 	this->m_audioThread.join ();
     }
 
+    this->release ();
+}
+
+void AudioStream::release () {
     if (this->m_swrctx != nullptr && swr_is_initialized (this->m_swrctx) == true) {
 	swr_close (this->m_swrctx);
     }
@@ -201,15 +225,18 @@ AudioStream::~AudioStream () {
     }
 
     delete this->m_queue;
+    this->m_queue = nullptr;
 
     if (this->m_formatContext != nullptr) {
-	// avformat_free_context leaves the IO context made for the reader's stream
-	if (this->m_buffer != nullptr && this->m_formatContext->pb != nullptr) {
-	    av_freep (&this->m_formatContext->pb->buffer);
-	    avio_context_free (&this->m_formatContext->pb);
-	}
+	// the demuxer's own memory only goes with a close, which leaves the IO context made for the reader's stream
+	AVIOContext* reader = this->m_buffer != nullptr ? this->m_formatContext->pb : nullptr;
 
-	avformat_free_context (this->m_formatContext);
+	avformat_close_input (&this->m_formatContext);
+
+	if (reader != nullptr) {
+	    av_freep (&reader->buffer);
+	    avio_context_free (&reader);
+	}
     }
 
     if (this->m_context != nullptr) {
@@ -245,26 +272,17 @@ void AudioStream::loadCustomContent (const char* filename) {
 
     AVCodecContext* avCodecContext = avcodec_alloc_context3 (aCodec);
 
+    this->m_context = avCodecContext;
+
     if (avcodec_parameters_to_context (avCodecContext, this->m_formatContext->streams[this->m_audioStream]->codecpar)
-	!= 0) {
+	< 0) {
 	sLog.exception ("Cannot initialize audio decoder parameters");
     }
 
-    // WE's mp3 reader (minimp3) plays from the first frame, so the encoder delay (1105 samples) stays at the start and
-    // is missing at the end; ffmpeg's own cut of both is skipped and the pass capped at the header's length
-    if (const AVStream* stream = this->m_formatContext->streams[this->m_audioStream];
-	stream->codecpar->codec_id == AV_CODEC_ID_MP3 && stream->start_time > 0 && stream->duration > 0
-	&& stream->codecpar->sample_rate > 0) {
-	avCodecContext->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
-	this->m_passFrames = static_cast<int64_t> (std::llround (
-	    static_cast<double> (stream->duration) * av_q2d (stream->time_base) * stream->codecpar->sample_rate
-	));
-	this->m_passRemaining = this->m_passFrames;
-    }
-
+    // WE 2.9's mp3 reader (SFML 3, minimp3_ex) cuts the encoder delay and padding the LAME header names, like ffmpeg
+    // does, so a looping mp3 has no gap (2.8's reader kept the delay)
     avcodec_open2 (avCodecContext, aCodec, nullptr);
 
-    this->m_context = avCodecContext;
     this->m_queue = new PacketQueue;
 
     this->initialize ();
@@ -285,7 +303,7 @@ void AudioStream::initialize () {
     av_fifo_auto_grow_limit (this->m_queue->packetList, MAX_QUEUE_SIZE / sizeof (MyAVPacketList) + 1);
 #endif
 
-#if FF_API_OLD_CHANNEL_LAYOUT
+#if LIBAVUTIL_VERSION_INT < AV_VERSION_INT(57, 28, 100)
     // the mixer reads frames of the device's width, so swr has to write that many channels
     const int64_t out_channel_layout = av_get_default_channel_layout (this->m_audioContext.getChannels ());
 
@@ -299,14 +317,20 @@ void AudioStream::initialize () {
 	this->getContext ()->sample_fmt, this->getContext ()->sample_rate, 0, nullptr
     );
 #else
-    // the mixer reads frames of the device's width, so swr has to write that many channels
+    // FFmpeg 5.1 still has the calls above, but refuses a matrix after them
     AVChannelLayout out_channel_layout;
     av_channel_layout_default (&out_channel_layout, this->m_audioContext.getChannels ());
 
+    AVChannelLayout in_channel_layout = this->m_context->ch_layout;
+
+    if (in_channel_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+	av_channel_layout_default (&in_channel_layout, this->getSourceChannels ());
+    }
+
     // only the sample format and the layout change here, the rate is converted in read () like OpenAL does
     swr_alloc_set_opts2 (
-	&this->m_swrctx, &out_channel_layout, AV_SAMPLE_FMT_FLT, this->m_context->sample_rate,
-	&this->m_context->ch_layout, this->m_context->sample_fmt, this->m_context->sample_rate, 0, nullptr
+	&this->m_swrctx, &out_channel_layout, AV_SAMPLE_FMT_FLT, this->m_context->sample_rate, &in_channel_layout,
+	this->m_context->sample_fmt, this->m_context->sample_rate, 0, nullptr
     );
 #endif
 
@@ -314,11 +338,25 @@ void AudioStream::initialize () {
 	sLog.exception ("Cannot initialize swrctx for audio resampling");
     }
 
+    int matrixSet = 0;
+
     // mono goes to both channels unchanged, the mixer pans it with per channel gains like OpenAL does for WE
     if (this->getSourceChannels () == 1 && this->m_audioContext.getChannels () == 2) {
 	constexpr double duplicate[2] = { 1.0, 1.0 };
 
-	swr_set_matrix (this->m_swrctx, duplicate, 1);
+	matrixSet = swr_set_matrix (this->m_swrctx, duplicate, 1);
+    } else if (
+	this->getSourceChannels () > 2 && this->m_audioContext.getChannels () == 2
+	&& this->m_audioContext.getHrtf () == nullptr
+    ) {
+	const bool wav = std::string_view (this->m_formatContext->iformat->name) == "wav";
+	const auto matrix = downmixMatrix (this->getSourceChannels (), wav);
+
+	matrixSet = swr_set_matrix (this->m_swrctx, matrix.data (), this->getSourceChannels ());
+    }
+
+    if (matrixSet < 0) {
+	sLog.error ("Cannot set the channel levels of a sound, FFmpeg's own are used");
     }
 
     if (swr_init (this->m_swrctx) < 0) {
@@ -326,6 +364,21 @@ void AudioStream::initialize () {
     }
 
     this->m_channels = this->m_audioContext.getChannels ();
+
+    // WE 2.9 resamples every sound with miniaudio's linear resampler (engine node, low pass order 0, pitch and doppler
+    // stay 1 so the rates stay exact); it starts with zeroed history and loads one frame first, so the output begins
+    // with one zero frame. HRTF voices still follow OpenAL
+    if (this->m_audioContext.getHrtf () == nullptr) {
+	const auto rateIn = static_cast<uint32_t> (this->m_context->sample_rate);
+	const auto rateOut = static_cast<uint32_t> (this->m_audioContext.getSampleRate ());
+	const uint32_t common = std::gcd (rateIn, rateOut);
+
+	this->m_miniaudio = true;
+	this->m_rateOut = rateOut / common;
+	this->m_advanceInt = (rateIn / common) / this->m_rateOut;
+	this->m_advanceFrac = (rateIn / common) % this->m_rateOut;
+	this->m_source.assign (static_cast<size_t> (this->m_channels), 0.0f);
+    }
 
     // CalcNonAttnSourceParams/CalcAttnSourceParams: pitch 1 times buffer rate / device rate, rounded to the 12 bit
     // fixed point step (fastf2u is cvtss2si in the DLL), at most 10x
@@ -487,6 +540,11 @@ int AudioStream::getSourceChannels () const {
 #endif
 }
 
+bool AudioStream::isSideStereo () const {
+    // SFML 3's readers place an mp3's channels at the side speakers, those of every other stereo file at the front
+    return this->getSourceChannels () == 2 && this->m_context->codec_id == AV_CODEC_ID_MP3;
+}
+
 void AudioStream::setRepeat (const bool newRepeat) { this->m_repeat = newRepeat; }
 
 bool AudioStream::isRepeat () const { return this->m_repeat; }
@@ -551,11 +609,6 @@ int AudioStream::convertInto (const int capacity, const uint8_t** input, const i
 bool AudioStream::convertFrame () {
     int samples = this->m_decodeFrame->nb_samples;
 
-    if (this->m_passRemaining >= 0) {
-	samples = static_cast<int> (std::min<int64_t> (samples, this->m_passRemaining));
-	this->m_passRemaining -= samples;
-    }
-
     if (samples <= 0) {
 	return false;
     }
@@ -596,7 +649,6 @@ int AudioStream::decodeSource () {
 	    if (this->m_loopDrain) {
 		avcodec_flush_buffers (this->getContext ());
 		this->m_loopDrain = false;
-		this->m_passRemaining = this->m_passFrames;
 		continue;
 	    }
 
@@ -656,7 +708,12 @@ int AudioStream::read (float* out, const int frames) {
     }
 
     // the frames this update reads, plus the next one the last of them interpolates towards
-    const uint64_t last = (static_cast<uint64_t> (frames - 1) * this->m_step + this->m_sourceFrac) >> MixerFracBits;
+    const uint64_t last = this->m_miniaudio
+	? (static_cast<uint64_t> (frames - 1)
+	       * (static_cast<uint64_t> (this->m_advanceInt) * this->m_rateOut + this->m_advanceFrac)
+	   + this->m_sourceFrac)
+	    / this->m_rateOut
+	: (static_cast<uint64_t> (frames - 1) * this->m_step + this->m_sourceFrac) >> MixerFracBits;
 
     this->fillSource (static_cast<size_t> (last) + 2);
 
@@ -674,32 +731,48 @@ int AudioStream::read (float* out, const int frames) {
     int written = 0;
 
     for (; written < frames; written++) {
-	// a voice whose file is over keeps mixing the held last frame until its update is done
+	// a voice whose file is over keeps mixing the held last frame until its update is done (OpenAL); miniaudio's
+	// sound ends once no frame is left to load
 	const bool past = this->m_sourcePos + 1 >= available;
 
-	if (past && !this->m_sourceEnded) {
+	if (past && (!this->m_sourceEnded || this->m_miniaudio)) {
 	    break;
 	}
 
 	const float* first = this->sourceFrame (this->m_sourcePos);
 	const float* second = this->sourceFrame (this->m_sourcePos + 1);
-	const float mu = static_cast<float> (this->m_sourceFrac) * (1.0f / MixerFracOne);
+	const float mu = this->m_miniaudio
+	    ? static_cast<float> (this->m_sourceFrac) / static_cast<float> (this->m_rateOut)
+	    : static_cast<float> (this->m_sourceFrac) * (1.0f / MixerFracOne);
 
 	for (int channel = 0; channel < this->m_channels; channel++) {
 	    out[written * this->m_channels + channel] = first[channel] + (second[channel] - first[channel]) * mu;
 	}
 
-	this->m_sourceFrac += this->m_step;
-	this->m_sourcePos += this->m_sourceFrac >> MixerFracBits;
-	this->m_sourceFrac &= MixerFracMask;
+	if (this->m_miniaudio) {
+	    this->m_sourcePos += this->m_advanceInt;
+	    this->m_sourceFrac += this->m_advanceFrac;
+
+	    if (this->m_sourceFrac >= this->m_rateOut) {
+		this->m_sourceFrac -= this->m_rateOut;
+		this->m_sourcePos++;
+	    }
+	} else {
+	    this->m_sourceFrac += this->m_step;
+	    this->m_sourcePos += this->m_sourceFrac >> MixerFracBits;
+	    this->m_sourceFrac &= MixerFracMask;
+	}
     }
 
-    // OpenAL knows where its queue ends: a file running out right at the end of an update ends the voice there too
-    if (this->m_sourcePos >= available) {
-	this->fillSource (1);
+    // the frame the next output loads: OpenAL knows where its queue ends, so a file running out right at the end of
+    // an update ends the voice there too
+    const size_t needed = this->m_sourcePos + (this->m_miniaudio ? 1 : 0);
+
+    if (needed >= available) {
+	this->fillSource (1 + (this->m_miniaudio ? 1 : 0));
     }
 
-    if (this->m_sourceEnded && this->m_sourcePos >= this->m_source.size () / this->m_channels) {
+    if (this->m_sourceEnded && needed >= this->m_source.size () / this->m_channels) {
 	this->m_ended = true;
     }
 

@@ -84,7 +84,7 @@ def main():
             bones[1]['id'] = 1
         verts = [{'id': i, 'position': '%g %g 0' % p, 'offset': '0 0 0', 'uvs': '%g %g' % (p[0] / 40 * .9 + .05, p[1] / 40 * .9 + .05),
                   'indices': '%d 0 0 0' % bone_of(i), 'weights': '1 0 0 0'} for i, p in enumerate(grid)]
-        d = {'version': 'PUED0002', 'puppet': dict(texture='materials/c', material='c', bones=bones, vertices=verts,
+        d = {'version': 'PUED0003', 'puppet': dict(texture='materials/c', material='c', bones=bones, vertices=verts,
                                                     faces=faces, facepriorities=[0] * len(faces))}
         if skinning:
             d['skinning'] = True

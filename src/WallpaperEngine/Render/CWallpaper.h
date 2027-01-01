@@ -20,6 +20,7 @@
 
 #include "FBOProvider.h"
 #include "OutputWrap.h"
+#include "SoundStart.h"
 #include "WallpaperState.h"
 
 namespace WallpaperEngine::Application {
@@ -61,13 +62,15 @@ public:
     );
 
     [[nodiscard]] virtual bool hasContent () const { return true; }
+    [[nodiscard]] bool wasDrawn () const { return this->m_lastRenderedFrame != UINT32_MAX; }
 
     virtual void setPause (bool newState);
+    /** Built ahead by prepare= and not on screen: nothing it plays may move on until it's shown */
+    virtual void setStaged (bool staged) { this->setPause (staged); }
 
     virtual void setAudioPolicy (bool muted, std::optional<int> ambientVolume);
 
     virtual void setAudioHushed (bool hushed);
-    // volume and speed from the current settings, for what plays media
     virtual void applyPlaybackSettings () { }
 
     [[nodiscard]] const AssetLocator& getAssetLocator () const;
@@ -144,7 +147,7 @@ public:
     static std::unique_ptr<CWallpaper> fromWallpaper (
 	const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
 	const std::filesystem::path& resolvedBackgroundPath, const WallpaperState::TextureUVsScaling& scalingMode,
-	const uint32_t& clampMode, const glm::ivec2& maxRenderSize, bool muted = false
+	const uint32_t& clampMode, const glm::ivec2& maxRenderSize, const SoundStart& sounds
     );
 
 protected:

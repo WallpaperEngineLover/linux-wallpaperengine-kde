@@ -17,7 +17,7 @@ the last four digits of a tag are the section's version; reading stops at the fi
 | Field | Size | Meaning |
 |---|---|---|
 | format | 4 | 0 ARGB8888, 1 RGB888, 2 RGB565, 4 DXT5, 6 DXT3, 7 DXT1, 8 RG88, 9 R8, 10 RG1616f, 11 R16f, 12 BC7, 13 RGBA1010102, 14 RGBA16161616f, 15 RGB161616f; anything else uploads as RGBA8 |
-| flags | 4 | 1 no interpolation, 2 clamp UVs, 4 is animated (sprite sheet), 8 clamp to border, 32 video payload, 64 volume texture (3D, adds a depth), 0x80000 alpha in the G/R channel of RG88/R8, 0xF00000 mask component bits (a painted PBR component each) |
+| flags | 4 | 1 no interpolation, 2 clamp UVs, 4 is animated (sprite sheet), 8 clamp to border, 32 video payload, 64 volume texture (3D, adds a depth), 0x80 / 0x100 clamp U / V and 0x200 / 0x400 mirror U / V (Wallpaper Engine 2.9), 0x80000 alpha in the G/R channel of RG88/R8, 0xF00000 mask component bits (a painted PBR component each) |
 | texture width, height | 4 + 4 | storage size (power of two padded unless the payload is an encoded image) |
 | image width, height | 4 + 4 | the picture's size |
 | depth | 4 | only with the volume flag |
@@ -45,4 +45,4 @@ Then per image: a mipmap count, then per mipmap:
 
 ## TEXS (`sub_14015E1D0`)
 Frame count, from version 3 the sprite sheet's frame size (width, height), then per frame: frame number, frame time (float), x, y, width1, width2, height2, height1
-(integers in version 1, floats after). Used for animated textures (`TextureFlags_IsGif`).
+(signed integers in version 1, floats after; a frame packed on its side has a negative width2 or height2). Used for animated textures (`TextureFlags_IsGif`).

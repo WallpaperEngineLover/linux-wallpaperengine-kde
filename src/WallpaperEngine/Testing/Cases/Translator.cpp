@@ -70,3 +70,11 @@ TEST_CASE ("the languages of a locale folder are listed", "[editor][translator]"
     CHECK (translator.load (folder, "de-de"));
     CHECK (translator.translate ("Save") == "Speichern");
 }
+
+TEST_CASE ("a shown & stays one in the translation", "[editor][translator]") {
+    Translator translator;
+
+    translator.load (json { { "a", "Save & Load" } }, json { { "a", "Speichern & Laden" } });
+    CHECK (translator.translate ("Save && Load") == "Speichern && Laden");
+    CHECK (translator.translate ("Save && Load...") == "Speichern && Laden...");
+}

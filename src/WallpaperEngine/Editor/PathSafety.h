@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace WallpaperEngine::Editor {
 // A relative path from a package, a project.json or a dependency list that stays inside the folder it is joined to: not
@@ -35,6 +38,13 @@ inline bool isHiddenPath (const std::string& path) {
     return path.starts_with ('.') || path.find ("/.") != std::string::npos;
 }
 
+// The shader cache the original keeps in a project ("shaders/blobsSM40/..."), not a shader whose name starts like it
+inline bool isShaderCache (const std::string& path) {
+    static constexpr std::string_view CACHE = "shaders/blobs";
+
+    return path.starts_with (CACHE) && path.find ('/', CACHE.size ()) != std::string::npos;
+}
+
 inline std::string fileNameChars (const std::string& text) {
     std::string name;
 
@@ -43,6 +53,68 @@ inline std::string fileNameChars (const std::string& text) {
     }
 
     return name;
+}
+
+// Short enough for all that is put behind it ("_normal.tex-json", what a save adds while it writes) in the 255 bytes a
+// file system has for a name
+inline std::string shortName (std::string name) {
+    constexpr size_t LONGEST = 160;
+
+    if (name.size () > LONGEST) {
+	size_t end = LONGEST;
+
+	// not in the middle of a letter
+	while (end > 0 && (static_cast<unsigned char> (name[end]) & 0xC0) == 0x80) {
+	    end--;
+	}
+
+	name.resize (end);
+    }
+
+    return name;
+}
+
+// The name of an imported file without its ending: a hidden one would stay out of the preview and of every export
+inline std::string assetName (std::string name) {
+    if (name.starts_with ('.')) {
+	name.front () = '_';
+    }
+
+    return shortName (std::move (name));
+}
+
+// The name WE's editor gives a file made from a title: no blanks or characters Windows refuses, no dot at the end and
+// none of its device names
+inline std::string windowsFileName (const std::string& text) {
+    std::string name;
+
+    for (const char c : text) {
+	const bool refused = static_cast<unsigned char> (c) <= 0x20
+	    || std::string_view ("\\/:<>*?|'\"").find (c) != std::string_view::npos;
+
+	name += refused ? '_' : c;
+    }
+
+    if (name.ends_with ('.')) {
+	name.back () = '_';
+    }
+
+    const size_t dot = std::min (name.find ('.'), name.size ());
+    std::string device = name.substr (0, dot);
+
+    for (char& c : device) {
+	c = c >= 'A' && c <= 'Z' ? static_cast<char> (c - 'A' + 'a') : c;
+    }
+
+    const bool numbered = device.size () == 4 && (device.starts_with ("com") || device.starts_with ("lpt"))
+	&& device[3] >= '1' && device[3] <= '9';
+
+    if (numbered || device == "con" || device == "prn" || device == "aux" || device == "nul" || device == "clock$"
+	|| device == "conin$" || device == "conout$") {
+	name.insert (dot, "_");
+    }
+
+    return name.empty () ? "_" : name;
 }
 
 inline std::string fileStem (const std::string& file) {

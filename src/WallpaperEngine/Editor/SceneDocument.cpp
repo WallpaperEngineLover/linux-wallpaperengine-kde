@@ -1,22 +1,60 @@
 #include "SceneDocument.h"
 
+#include <algorithm>
+#include <climits>
+#include <cstdlib>
 #include <map>
 #include <regex>
 #include <stdexcept>
+
+#include "AssetJson.h"
+#include "WallpaperEngine/Data/Utils/JsonDepth.h"
 
 namespace WallpaperEngine::Editor {
 using nlohmann::json;
 
 namespace {
-    void highestId (const json& value, int& highest) {
-	if (value.is_object ()) {
-	    const auto id = value.find ("id");
+    std::optional<int> idOf (const json& object) {
+	const auto found = object.find ("id");
 
-	    if (id != value.end () && id->is_number_integer ()) {
-		highest = std::max (highest, id->get<int> ());
+	return found != object.end () && found->is_number_integer () ? std::optional (found->get<int> ())
+								     : std::nullopt;
+    }
+
+    // another layer's picture as a texture ("_rt_imageLayerComposite_12_a")
+    const std::string LAYER_PICTURE = "_rt_imageLayerComposite_";
+
+    std::string digitsOf (const std::string& picture) {
+	const std::string rest = picture.substr (LAYER_PICTURE.size ());
+
+	return rest.substr (0, rest.find_first_not_of ("0123456789"));
+    }
+
+    void highestId (const json& value, int& highest) {
+	const auto count = [&highest] (const json& id) {
+	    // there is not enough to count on to behind a number near the last one
+	    if (id.is_number_integer () && id.get<int> () < INT_MAX / 2) {
+		highest = std::max (highest, id.get<int> ());
+	    }
+	};
+
+	if (value.is_string ()) {
+	    if (const auto& text = value.get_ref<const std::string&> (); text.starts_with (LAYER_PICTURE)) {
+		count (std::strtol (digitsOf (text).c_str (), nullptr, 10));
 	    }
 
-	    for (const auto& member : value) {
+	    return;
+	}
+
+	if (value.is_object ()) {
+	    for (const auto& [key, member] : value.items ()) {
+		// what still names a layer that is gone must not get the next new one instead
+		if (key == "id" || key == "parent" || key == "pathsource" || key == "pathdeformsource") {
+		    count (member);
+		} else if (key == "dependencies") {
+		    std::ranges::for_each (member, count);
+		}
+
 		highestId (member, highest);
 	    }
 	} else if (value.is_array ()) {
@@ -24,6 +62,30 @@ namespace {
 		highestId (element, highest);
 	    }
 	}
+    }
+
+    template <typename Visit> void eachIn (json& holder, const char* key, const Visit& visit) {
+	if (holder.is_object () && holder.contains (key) && holder[key].is_array ()) {
+	    std::ranges::for_each (holder[key], visit);
+	}
+    }
+
+    void renameLayerPictures (json& holder, const std::function<int (int)>& renamed) {
+	eachIn (holder, "textures", [&renamed] (json& texture) {
+	    if (!texture.is_string () || !texture.get<std::string> ().starts_with (LAYER_PICTURE)) {
+		return;
+	    }
+
+	    const auto name = texture.get<std::string> ();
+	    const std::string number = digitsOf (name);
+
+	    if (!number.empty ()) {
+		const int id = static_cast<int> (std::strtol (number.c_str (), nullptr, 10));
+
+		texture = LAYER_PICTURE + std::to_string (renamed (id))
+		    + name.substr (LAYER_PICTURE.size () + number.size ());
+	    }
+	});
     }
 }
 
@@ -102,6 +164,10 @@ SceneDocument SceneDocument::blank3D () {
 
 SceneDocument SceneDocument::parse (const std::string& text) {
     SceneDocument document;
+
+    if (Data::Utils::nestsTooDeep (text)) {
+	throw std::runtime_error ("the scene nests too deep");
+    }
 
     document.m_root = json::parse (text);
 
@@ -186,7 +252,7 @@ json SceneDocument::lightConfig (const json& objects) {
 }
 
 std::string SceneDocument::text (std::optional<DoubleStyle> doubles) const {
-    if (!m_lightsTouched) {
+    if (m_lightEdits == 0) {
 	return writeStyled (m_root, doubles.value_or (m_doubleStyle));
     }
 
@@ -194,12 +260,14 @@ std::string SceneDocument::text (std::optional<DoubleStyle> doubles) const {
     json root = m_root;
     const json config = lightConfig (root["objects"]);
 
-    if (config.empty ()) {
-	if (root.contains ("general")) {
-	    root["general"].erase ("lightconfig");
-	}
-    } else {
+    if (objectAt (root, { "general" }) == nullptr && !config.empty ()) {
+	root["general"] = json::object ();
+    }
+
+    if (!config.empty ()) {
 	root["general"]["lightconfig"] = config;
+    } else if (objectAt (root, { "general" }) != nullptr) {
+	root["general"].erase ("lightconfig");
     }
 
     return writeStyled (root, doubles.value_or (m_doubleStyle));
@@ -208,15 +276,25 @@ std::string SceneDocument::text (std::optional<DoubleStyle> doubles) const {
 size_t SceneDocument::objectCount () const { return m_root["objects"].size (); }
 
 const json* SceneDocument::object (int id) const {
-    for (const auto& candidate : m_root["objects"]) {
-	const auto found = candidate.find ("id");
+    const auto& objects = m_root["objects"];
+    const auto holds = [&objects, id] (size_t at) { return at < objects.size () && idOf (objects[at]) == id; };
 
-	if (found != candidate.end () && found->is_number_integer () && found->get<int> () == id) {
-	    return &candidate;
+    // where it was the last time, unless its id was changed since
+    if (const auto known = m_places.find (id); known != m_places.end () && holds (known->second)) {
+	return &objects[known->second];
+    }
+
+    m_places.clear ();
+
+    for (size_t at = 0; at < objects.size (); at++) {
+	if (const auto own = idOf (objects[at])) {
+	    m_places.emplace (*own, at);
 	}
     }
 
-    return nullptr;
+    const auto found = m_places.find (id);
+
+    return found != m_places.end () ? &objects[found->second] : nullptr;
 }
 
 json* SceneDocument::find (int id) { return const_cast<json*> (static_cast<const SceneDocument*> (this)->object (id)); }
@@ -263,11 +341,11 @@ void SceneDocument::record (Edit edit) {
     const auto isLight = [] (const json& object) { return object.is_object () && object.contains ("light"); };
 
     if (edit.kind == Kind::Insert || edit.kind == Kind::Remove) {
-	m_lightsTouched = m_lightsTouched || (edit.before && isLight (*edit.before));
+	edit.lights = edit.before && isLight (*edit.before);
     } else if (edit.kind == Kind::Set) {
 	const json* target = object (edit.id);
 
-	m_lightsTouched = m_lightsTouched || (target != nullptr && isLight (*target));
+	edit.lights = target != nullptr && isLight (*target);
     }
 
     apply (edit, true);
@@ -313,10 +391,16 @@ void SceneDocument::recordProjectValue (const std::string& key, json before, jso
 void SceneDocument::apply (const Edit& edit, bool forward) {
     auto& objects = m_root["objects"];
 
+    if (edit.lights) {
+	m_lightEdits = forward ? m_lightEdits + 1 : m_lightEdits - 1;
+    }
+
     switch (edit.kind) {
 	case Kind::Insert:
 	case Kind::Remove:
 	    {
+		m_places.clear ();
+
 		const bool insert = (edit.kind == Kind::Insert) == forward;
 
 		if (insert) {
@@ -334,10 +418,27 @@ void SceneDocument::apply (const Edit& edit, bool forward) {
 	    {
 		const auto& value = forward ? edit.after : edit.before;
 
+		// no section: the key is one of the scene's own
+		if (edit.section.empty ()) {
+		    m_places.clear ();
+
+		    if (value) {
+			m_root[edit.key] = *value;
+		    } else {
+			m_root.erase (edit.key);
+		    }
+
+		    break;
+		}
+
 		if (value) {
 		    m_root[edit.section][edit.key] = *value;
 		} else if (m_root.contains (edit.section)) {
 		    m_root[edit.section].erase (edit.key);
+
+		    if (!forward && edit.madeSection && m_root[edit.section].empty ()) {
+			m_root.erase (edit.section);
+		    }
 		}
 
 		break;
@@ -350,12 +451,14 @@ void SceneDocument::apply (const Edit& edit, bool forward) {
 	    break;
 	case Kind::ProjectValue:
 	    if (m_projectSink) {
-		m_projectSink (edit.key, forward ? *edit.after : *edit.before);
+		m_projectSink (edit.key, forward ? *edit.after : *edit.before, forward ? *edit.before : *edit.after);
 	    }
 
 	    break;
 	case Kind::Move:
 	    {
+		m_places.clear ();
+
 		const size_t from = forward ? edit.index : edit.to;
 		const size_t to = forward ? edit.to : edit.index;
 		json moved = std::move (objects[from]);
@@ -484,7 +587,7 @@ void SceneDocument::removeEffect (int objectId, int effectId) {
 
     json effects = target->value ("effects", json::array ());
     const auto found = std::find_if (effects.begin (), effects.end (), [effectId] (const json& effect) {
-	return effect.value ("id", -1) == effectId;
+	return intField (effect, "id", -1) == effectId;
     });
 
     if (found == effects.end ()) {
@@ -515,6 +618,28 @@ void SceneDocument::setProperty (int id, const std::string& key, json value) {
     record (std::move (edit));
 }
 
+bool SceneDocument::setValue (int id, const std::string& key, json value) {
+    const json* target = object (id);
+    const auto old = target != nullptr ? target->find (key) : json::const_iterator ();
+
+    if (target != nullptr && old != target->end () && old->is_object () && !value.is_object ()) {
+	if (old->contains ("script") || old->contains ("user")) {
+	    return false;
+	}
+
+	if (old->contains ("animation")) {
+	    json changed = *old;
+
+	    changed["value"] = std::move (value);
+	    value = std::move (changed);
+	}
+    }
+
+    setProperty (id, key, std::move (value));
+
+    return true;
+}
+
 void SceneDocument::eraseProperty (int id, const std::string& key) {
     const json* target = object (id);
 
@@ -537,9 +662,17 @@ void SceneDocument::eraseProperty (int id, const std::string& key) {
 }
 
 void SceneDocument::setSection (const std::string& section, const std::string& key, std::optional<json> value) {
+    // a damaged section goes as a whole, so that Undo has it again
+    if (m_root.contains (section) && !m_root[section].is_object ()) {
+	setRoot (section, value ? json { { key, std::move (*value) } } : json::object ());
+
+	return;
+    }
+
     Edit edit { Kind::SetSection };
 
     edit.section = section;
+    edit.madeSection = !m_root.contains (section);
     edit.key = key;
 
     if (m_root.contains (section) && m_root[section].contains (key)) {
@@ -553,6 +686,19 @@ void SceneDocument::setSection (const std::string& section, const std::string& k
 void SceneDocument::setGeneral (const std::string& key, json value) { setSection ("general", key, std::move (value)); }
 
 void SceneDocument::setCamera (const std::string& key, json value) { setSection ("camera", key, std::move (value)); }
+
+void SceneDocument::setRoot (const std::string& key, json value) {
+    Edit edit { Kind::SetSection };
+
+    edit.key = key;
+
+    if (m_root.contains (key)) {
+	edit.before = m_root[key];
+    }
+
+    edit.after = std::move (value);
+    record (std::move (edit));
+}
 
 void SceneDocument::undo () {
     bool more = true;
@@ -580,10 +726,117 @@ void SceneDocument::redo () {
     }
 }
 
+void SceneDocument::rollBackTo (size_t depth) {
+    if (m_undo.size () <= depth) {
+	return;
+    }
+
+    while (m_undo.size () > depth) {
+	const Edit edit = std::move (m_undo.back ());
+
+	m_undo.pop_back ();
+	apply (edit, false);
+    }
+
+    m_redo.clear ();
+}
+
 void SceneDocument::joinLast () {
     if (m_undo.size () > 1) {
 	m_undo.back ().joined = true;
     }
+}
+
+void SceneDocument::linkCopies (const std::map<int, int>& copies, bool foreign) {
+    const size_t depth = m_undo.size ();
+    std::map<int, int> strangers;
+    int next = foreign ? nextId () : 0;
+    const auto numberOf = [&] (int id) {
+	if (const auto found = copies.find (id); found != copies.end ()) {
+	    return found->second;
+	}
+
+	// a layer that did not come along is none of this scene's
+	const auto [stranger, fresh]
+	    = foreign && id > 0 ? strangers.emplace (id, next) : std::pair { strangers.end (), false };
+
+	next += fresh ? 1 : 0;
+
+	return stranger != strangers.end () ? stranger->second : id;
+    };
+    const auto copyOf
+	= [&numberOf] (const json& id) { return id.is_number_integer () ? json (numberOf (id.get<int> ())) : id; };
+
+    for (const auto& [from, id] : copies) {
+	const json* const copy = object (id);
+
+	if (copy == nullptr) {
+	    continue;
+	}
+
+	const json before = *copy;
+
+	for (const char* key : { "parent", "pathsource", "pathdeformsource" }) {
+	    if (before.contains (key) && copyOf (before[key]) != before[key]) {
+		setProperty (id, key, copyOf (before[key]));
+	    }
+	}
+
+	if (before.contains ("dependencies") && before["dependencies"].is_array ()) {
+	    json records = before["dependencies"];
+
+	    for (auto& record : records) {
+		if (record.is_object () && record.contains ("id")) {
+		    record["id"] = copyOf (record["id"]);
+		} else if (foreign) {
+		    record = copyOf (record);
+		}
+	    }
+
+	    if (records != before["dependencies"]) {
+		setProperty (id, "dependencies", std::move (records));
+	    }
+	}
+
+	// the original's Duplicate goes on with the pictures of the layers it copied, its asset import does not
+	if (!foreign) {
+	    continue;
+	}
+
+	json pictured = before;
+
+	eachIn (pictured, "effects", [&] (json& effect) {
+	    eachIn (effect, "passes", [&] (json& pass) { renameLayerPictures (pass, numberOf); });
+	});
+
+	if (pictured.contains ("instance")) {
+	    renameLayerPictures (pictured["instance"], numberOf);
+	}
+
+	for (const char* key : { "effects", "instance" }) {
+	    if (pictured.contains (key) && pictured[key] != before[key]) {
+		setProperty (id, key, pictured[key]);
+	    }
+	}
+    }
+
+    joinSince (depth);
+}
+
+void SceneDocument::joinSince (size_t depth) {
+    for (size_t i = std::max<size_t> (depth, 1); i < m_undo.size (); i++) {
+	m_undo[i].joined = true;
+    }
+}
+
+SceneDocument SceneDocument::withoutHistory () const {
+    SceneDocument copy;
+
+    copy.m_root = m_root;
+    copy.m_lightEdits = m_lightEdits;
+    copy.m_doubleStyle = m_doubleStyle;
+
+    return copy;
 }
 
 void SceneDocument::markSaved () {

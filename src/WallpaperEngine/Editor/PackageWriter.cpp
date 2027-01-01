@@ -2,10 +2,15 @@
 
 #include "ByteOut.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <set>
 #include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+#include "WallpaperEngine/Data/Utils/LowerCase.h"
 
 namespace WallpaperEngine::Editor {
 std::string packedName (const std::string& path) {
@@ -22,6 +27,75 @@ std::string packedName (const std::string& path) {
     }
 
     return name;
+}
+
+bool isPictureName (const std::string& path) {
+    static const std::set<std::string> PICTURES = { ".png",  ".jpg", ".jpeg", ".jfif", ".bmp",  ".gif", ".tga",
+						    ".webp", ".ico", ".psd",  ".tif",  ".tiff", ".dds" };
+
+    return PICTURES.contains (Data::Utils::lowerExtension (path));
+}
+
+bool isTextureSource (const std::string& path) {
+    const std::string extension = Data::Utils::lowerExtension (path);
+
+    return isPictureName (path) || extension == ".exr" || extension == ".tex-json";
+}
+
+const std::vector<std::string>& modelSourceExtensions () {
+    static const std::vector<std::string> SOURCES
+	= { ".obj", ".mtl", ".fbx", ".blend", ".dae", ".3ds", ".x", ".lxo", ".gltf", ".osmodel", ".osmodel.bin" };
+
+    return SOURCES;
+}
+
+bool isModelSource (const std::string& path) {
+    const std::string extension = Data::Utils::lowerExtension (path);
+
+    return path.starts_with ("models/")
+	&& (extension == ".bin"
+	    || std::ranges::find (modelSourceExtensions (), extension) != modelSourceExtensions ().end ());
+}
+
+namespace {
+    // models/<name>_puppet.json, what the .mdl next to it is compiled from
+    bool isPuppetSource (const std::string& path, const std::vector<uint8_t>& bytes) {
+	if (!path.starts_with ("models/") || !path.ends_with (".json")) {
+	    return false;
+	}
+
+	const auto source = nlohmann::json::parse (bytes.begin (), bytes.end (), nullptr, false, true);
+
+	return source.is_object () && source.contains ("puppet") && source["puppet"].is_object ();
+    }
+
+    // the import's options of a 3D model. An image layer's model can have the same name, that one has a material
+    bool isModelOptions (const std::vector<uint8_t>& bytes) {
+	const auto options = nlohmann::json::parse (bytes.begin (), bytes.end (), nullptr, false, true);
+
+	return options.is_object () && !options.contains ("material");
+    }
+}
+
+std::vector<uint8_t> writeProjectPackage (std::map<std::string, std::vector<uint8_t>> files) {
+    std::vector<PackedFile> packed;
+    std::set<std::string> options;
+
+    for (const auto& [name, bytes] : files) {
+	if (isModelSource (name)) {
+	    options.insert (name.substr (0, name.rfind ('.')) + ".json");
+	}
+    }
+
+    for (auto& [name, bytes] : files) {
+	if (name != "project.json" && Data::Utils::lowerExtension (name) != ".pkg" && !isTextureSource (name)
+	    && !isModelSource (name) && !(options.contains (name) && isModelOptions (bytes))
+	    && !isPuppetSource (name, bytes)) {
+	    packed.push_back ({ name, std::move (bytes) });
+	}
+    }
+
+    return writePackage (packed);
 }
 
 std::vector<uint8_t> writePackage (const std::vector<PackedFile>& files, const std::string& version, bool dropRepeats) {
@@ -42,15 +116,21 @@ std::vector<uint8_t> writePackage (const std::vector<PackedFile>& files, const s
 	throw std::runtime_error ("Pkg file list empty");
     }
 
-    size_t total = version.size () + 8;
+    size_t header = version.size () + 8;
+    uint64_t data = 0;
 
     for (size_t i = 0; i < kept.size (); i++) {
-	total += names[i].size () + 12 + kept[i]->data.size ();
+	header += names[i].size () + 12;
+	data += kept[i]->data.size ();
+    }
+
+    if (data > UINT32_MAX) {
+	throw std::runtime_error ("The files do not fit one package, it holds 4 GB");
     }
 
     std::vector<uint8_t> out;
 
-    out.reserve (total);
+    out.reserve (header + data);
     put32 (out, static_cast<uint32_t> (version.size ()));
     out.insert (out.end (), version.begin (), version.end ());
     put32 (out, static_cast<uint32_t> (kept.size ()));

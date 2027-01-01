@@ -10,6 +10,11 @@ template <int components> VectorAdapter<components>::VectorAdapter (ScriptEngine
 
 template <int components>
 v8::Local<v8::Object> VectorAdapter<components>::create (const glm::vec<components, float>& value) const {
+    return this->create (glm::vec<components, double> (value));
+}
+
+template <int components>
+v8::Local<v8::Object> VectorAdapter<components>::create (const glm::vec<components, double>& value) const {
     static constexpr const char* names[] = { "x", "y", "z", "w" };
 
     auto* isolate = this->m_engine.getIsolate ();

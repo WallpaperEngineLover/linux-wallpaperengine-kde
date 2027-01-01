@@ -36,7 +36,7 @@ public:
     virtual ~VideoDriver () = default;
 
     [[nodiscard]] virtual Output::Output& getOutput () = 0;
-    [[nodiscard]] virtual float getRenderTime () const = 0;
+    [[nodiscard]] virtual double getRenderTime () const = 0;
     virtual bool closeRequested () = 0;
     virtual void resizeWindow (glm::ivec2 size) = 0;
     virtual void resizeWindow (glm::ivec4 positionAndSize) = 0;
@@ -52,6 +52,8 @@ public:
     [[nodiscard]] virtual std::unique_ptr<SharedContext> createSharedContext () const { return nullptr; }
     virtual void dispatchEventQueue () = 0;
     virtual void dispatchWhilePaused () { }
+    /** a monitor of ours came or changed and only the next dispatchEventQueue gives it its wallpaper */
+    [[nodiscard]] virtual bool outputWaiting () const { return false; }
     [[nodiscard]] WallpaperApplication& getApp () const;
     [[nodiscard]] Input::InputContext& getInputContext ();
 
