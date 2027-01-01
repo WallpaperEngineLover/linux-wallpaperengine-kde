@@ -1,64 +1,53 @@
 # linux-wallpaperengine-kde
 
-A fork of [Almamu/linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine). It plays Wallpaper Engine (Steam app 431960) live wallpapers on Linux: scene/parallax backgrounds, video (via mpv), and web/HTML backgrounds (via CEF), rendered with a from-scratch OpenGL reimplementation of Wallpaper Engine's renderer.
+Run [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine/) live wallpapers on Linux: scene, video and web wallpapers from the Steam Workshop, on KDE Plasma, GNOME, Hyprland, COSMIC, XFCE, Cinnamon and more, on Wayland and X11.
 
-It started with KDE, but meanwhile supports most desktop environments, on Wayland and X11.
+![A Wallpaper Engine scene on KDE Plasma, with WE Manager in front of it](docs/images/desktop.webp)
 
-The engine itself is a command-line tool driven entirely by flags, see Usage below. For a GUI (Workshop browsing, library, playlists, per-monitor wallpapers, backups) use [WE Manager](https://github.com/WallpaperEngineLover/we_manager), which also downloads and updates the engine for you.
+- **Looks like the original**: the renderer follows Wallpaper Engine 2.9 and was compared with the real one on close to 300 Workshop wallpapers.
+- **Made for the desktop**: a real desktop surface on Plasma, mouse-reactive wallpapers, several monitors, HDR, pause behind fullscreen windows.
+- **With a GUI**: [WE Manager](https://github.com/WallpaperEngineLover/we_manager) has Workshop browsing, a library, playlists and per-monitor wallpapers.
+- **With an editor**: `lwe-editor` opens and writes the same projects as Wallpaper Engine's own editor.
+
+It is a fork of [Almamu/linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine). It started with KDE, but meanwhile supports most desktop environments.
+
+## Quick start
+
+You need Wallpaper Engine installed through Steam, the wallpapers and shared assets come from there (see [Assets](#assets)).
+
+**With a GUI:** install [WE Manager](https://github.com/WallpaperEngineLover/we_manager/releases) (AppImage, .deb or Flatpak). It downloads and updates the engine for you.
+
+**On the command line:** take the portable build, it runs on any x86_64 distribution with glibc 2.35 or newer:
+
+```bash
+curl -LO https://github.com/WallpaperEngineLover/linux-wallpaperengine-kde/releases/latest/download/linux-wallpaperengine-kde-portable-x86_64.tar.gz
+tar xzf linux-wallpaperengine-kde-portable-x86_64.tar.gz
+./linux-wallpaperengine-kde-portable-x86_64/linux-wallpaperengine 1845706469
+```
+
+The number is the Workshop ID of a wallpaper you are subscribed to. Other packages are under [Installing](#installing), all flags under [Usage](#usage).
+
+## Supported desktops
+
+| Desktop | Session | Status |
+|---------|---------|--------|
+| KDE Plasma 6 | Wayland | Supported, nothing to set up |
+| GNOME | Wayland | Supported, needs the included [GNOME Shell extension](#wayland-and-x11) |
+| Hyprland | Wayland | Supported |
+| COSMIC | Wayland | Supported |
+| XFCE | X11 | Supported, desktop icons stay visible |
+| Cinnamon | X11 | Supported |
+| Pantheon (elementary OS) | Wayland, through XWayland | Supported, with [limits](#limitations) |
+| sway, niri | Wayland | Covered by automated headless tests only |
+| KDE Plasma | X11 | Covered by automated headless tests only |
+
+The distributions every release is tried on are under [Tested distributions](#tested-distributions).
 
 ## Identical to Wallpaper Engine
 
-The goal of this fork is that a wallpaper looks and behaves here like it does in Wallpaper Engine 2.9. Where the engine has
-a counterpart in `wallpaper64.exe` (2.9.74), the code is a port of that function and not a guess, and the results were
-compared with the real Wallpaper Engine running under Wine (and on a real Windows VM) on close to 300 Workshop wallpapers.
-These parts follow Wallpaper Engine one to one:
+The goal of this fork is that a wallpaper looks and behaves here like it does in Wallpaper Engine 2.9: scenes, effects, particles, text, puppets, 3D models, lighting, sound, SceneScript, user properties, playlists and pause rules. Where the engine has a counterpart in `wallpaper64.exe`, the code is a port of that function and not a guess.
 
-Scene layout and camera:
-
-- Draw order is the `scene.json` array order, groups and locators only nest (a child shows only while every group above it shows), layers under a compose or passthrough layer are drawn into its buffer.
-- Object transforms (parent chain, Euler order, alignment anchors, auto size, crop offset), the quad a layer draws and its half texel inset.
-- Scaling modes (default fill, fit, stretch, center), alignment, zoom and offset, and rendering at each monitor's own pixel size like Wallpaper Engine's per monitor DPI awareness.
-- Camera objects and camera paths, camera shake, camera fade, zoom, the scene camera that scripts can read and set, perspective cameras (3D scenes and perspective layers), fullscreen layers, fog by distance and height.
-- Path objects: layers and particles that follow a path, and images and text bent along one.
-- Mouse parallax (formula, smoothing, per layer depth, wallpaper position), including that it only exists in orthographic scenes, and the cursor as Wallpaper Engine hands it to scenes, scripts and shaders (per monitor, unclamped).
-
-Rendering:
-
-- Effects: pass and buffer setup, buffer sizes and sharing, conditions, blend and depth state rules (translucent and additive never write depth, `normal` replaces, alpha only written into layer buffers), the composite buffers of layers, the 6x6 yellow and black checker for textures it cannot load.
-- Shaders: Wallpaper Engine's shader dialect and its `#require` modules, combos and their defaults, constants, material overrides and uniform layout, translated to GLSL, with the texture slot, format and mask component combos it sets.
-- Textures: `.tex` containers and formats (TEXV 4 and 5, TEXI, TEXB 3 and 4 with their conditions, sprite sheets, LUT volumes, video payloads) and how each is uploaded.
-- Post processing: LDR and HDR bloom with Wallpaper Engine's own `util` materials, the combine passes (including its HDR scRGB output), color options, image filters, LUTs, flip, and the camera fade, in its order.
-- Lighting: the old four slot point lights, the LightingV1 modules (point, spot, tube, directional) with cookies and shadow maps, volumetric light, planar reflections and the mip mapped frame buffer, plus 2.9's lighting for many lights, soft shadows (`--pcss`) and ambient occlusion (`--ssao`).
-- Particles: emitters, initializers, operators and forces up to 2.9 (boids, collisions with shapes and 3D models, remap, turbulence, vortex, control point attraction, ...), child systems and their inheritance, control points, prewarm, ropes and trails, sprite sheets, orientation and culling, emitters that read an image layer.
-- Text: sizing (`pointsize * 300 / 72`), HarfBuzz shaping with Wallpaper Engine's font fallback list, MSDF outline, blur and shadow, wrapping and ellipsis, anchors and backgrounds, colour glyphs, blend modes and effects on text.
-- 3D models: skinning and morphs on the GPU, vertex colours, root motion, frustum culling and shadow casting, and sprites that face the camera.
-- Puppets (2D characters): `.mdl` parsing, animation layers with their blending and fades, additive layers, bone physics, IK and rope chains, constraint blend rules, bone alpha, morph targets, clipping masks, hit boxes, draw order tracks, appearances, animation state machines and blend animations, and the script bone API.
-- Video wallpapers and video textures: when a texture video plays, pauses and loops, and the `IVideoTexture` object of scripts.
-- Depth: scenes draw with a reversed 0 to 1 depth range like Wallpaper Engine's float depth buffer (needs `ARB_clip_control` or GL 4.5, `LWE_FORWARD_DEPTH=1` switches it off), and the jitter of volumetric light matches Wallpaper Engine's bit for bit on most pixels.
-
-Sound:
-
-- Sound objects: play modes (single, random, loop) and their timers, gain, spatialization, distance model, and what a volume change starts or stops.
-- The sound mixer: the levels, panning, gain smoothing, gapless loops and linear resampling of 2.9's miniaudio, the resampler and the gain smoothing bit identical to miniaudio 0.11.22. The headphone (HRTF) renderer is the one of Wallpaper Engine 2.8 (OpenAL Soft 1.21.1), which 2.9 dropped; `--hrtf off` turns it off.
-- The audio spectrum that visualizers read: the same capture, FFT, band folding and smoothing, and the raw 128 band feed web wallpapers get.
-
-SceneScript and properties:
-
-- Scripts run on V8 with Wallpaper Engine's own `baseclasses.js` and `jsmodules`, so `Vec3`, `WEMath` and friends behave like the originals, and every script API object (layers, effects and materials, animations and animation layers, text, particle instances, model data, camera, `engine`, `input`, `thisScene`) has the members of the real thing in the same order.
-- Script semantics: `init()` timing, `applyUserProperties()` with the same first call and keys, angles in degrees, timers, cursor events with propagation, hit boxes and local positions, `createLayer` and `destroyLayer`, `localStorage` in the same file format and location logic.
-- User properties apply live without a reload, and scripts, animations and bindings on scene settings, object properties and effect constants work like Wallpaper Engine's.
-- Wallpaper files with values of the wrong type are read the way Wallpaper Engine's JSON loader reads them where it ignores them (the default applies), and where it would abort the engine just doesn't crash.
-- Presets and wallpapers that depend on another Workshop item.
-
-Desktop behavior:
-
-- Pause rules: fullscreen, maximized and focused windows pause per monitor by Wallpaper Engine's rules (minimized and other desktop windows do not count), with its defaults.
-- Frame pacing: the FPS limit shares a one second budget between the frames of that second like Wallpaper Engine's main loop (`--frame-limiter fixed` brings back a fixed sleep per frame).
-- Playlists: with `videosequence` a video plays once and its end advances the playlist, `playintro` plays the first item once at startup, and an item that fails to load is skipped for that round only. Besides `timer`, playlists in `daytime` mode (each item has an end time of day), `dayofweek` mode (items share the days of the week, starting with the locale's first day) and `logon` mode (the next item once per login session) are followed, 2.9's day and night playlists switch between their two lists by fixed times, by the sun at a stored place or by the desktop's light or dark theme, and a playlist setting `transition` to `random` picks one of the transitions below for each switch.
-- Stretch (span) groups: one wallpaper over the bounding box of several monitors, cursor included, pixel identical to Wallpaper Engine's stretch layout.
-- Web wallpapers run on CEF 156 with its property, audio and file API.
-
-Everything not listed here, or listed under Limitations, is either specific to this fork (see below) or not a copy yet.
+[docs/PARITY.md](docs/PARITY.md) lists part by part what follows the original, [Limitations](#limitations) what is missing.
 
 ## What this fork adds
 
@@ -89,64 +78,14 @@ Wallpaper editor:
 
 - `lwe-editor`, a Qt 6 editor that opens and writes the same scene projects and `scene.pkg` files as Wallpaper Engine's own editor: layers, effects, particles, text, puppets, 3D models, paths, timelines and scripts, with a live preview drawn by this engine. It also makes video and web wallpapers. [docs/EDITOR.md](docs/EDITOR.md) describes it.
 
-## Requirements
-
-- OpenGL 3.3
-- CMake
-- LZ4, Zlib
-- SDL2
-- FFmpeg
-- X11 or Wayland (Xrandr on X11; wayland-client, wayland-protocols and EGL for Wayland)
-- GLFW3, GLEW, GLUT, GLM
-- MPV
-- PulseAudio
-- FreeType, HarfBuzz
-- D-Bus (needed by every build, the one without the KDE integration too)
-- V8 10.2 or newer, as shipped in Node.js's shared library (`libnode`): scene scripts run on it like in Wallpaper Engine. CMake looks for `v8.h` under `include/node` and `libnode`; point `-DV8_INCLUDE_DIR`/`-DV8_LIBRARY` at another V8 build if yours lives elsewhere
-
-### Ubuntu 22.04
-Its `libnode-dev` (Node.js 12) is too old for the scripting and its FFmpeg 4.4 too old for the audio code, use the portable build (see Installing) or 24.04.
-```bash
-sudo apt-get update
-sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv1 libpulse-dev libpulse0 libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev qt6-base-dev libqt6opengl6-dev
-```
-
-### Ubuntu 26.04
-```bash
-sudo apt-get update
-sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev qt6-base-dev libqt6opengl6-dev
-```
-
-### Ubuntu 24.04
-```bash
-sudo apt-get update
-sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev libnode-dev qt6-base-dev libqt6opengl6-dev
-```
-
-### Fedora 44
-```bash
-sudo dnf install gcc g++ cmake pkg-config libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel mesa-libGL-devel mesa-libEGL-devel glew-devel freeglut-devel SDL2-devel lz4-devel ffmpeg-free-devel libXxf86vm-devel glm-devel glfw-devel mpv-devel pulseaudio-libs-devel freetype-devel harfbuzz-devel gmp-devel dbus-devel wayland-devel wayland-protocols-devel nodejs24-devel qt6-qtbase-devel
-```
-If you already have Node.js 22, use `nodejs22-devel` instead, Fedora's nodejs -devel packages can't be installed side by side. `ffmpeg` and `ffmpeg-free` conflict, with RPM Fusion's full ffmpeg install its `ffmpeg-devel` instead.
-
-### Arch Linux
-```bash
-sudo pacman -S --needed git base-devel cmake pkg-config glew freeglut sdl2 lz4 ffmpeg glm glfw mpv libpulse freetype2 harfbuzz dbus libxrandr libxinerama libxcomposite libxdamage libxcursor libxi libxxf86vm wayland wayland-protocols mesa gmp nss at-spi2-core libcups libxcomposite libxdamage libxkbcommon pango cairo alsa-lib libdrm libxshmfence qt6-base
-```
-The second half of that list is what the bundled CEF links against, a desktop install usually has it already. Arch's `nodejs` package has the headers but no `libnode`, the AUR's `libnode` package (a Node.js built with `--shared`) provides it, e.g. `paru -S libnode`.
-
-### ALT Linux
-```bash
-sudo epm update
-sudo epm install gcc-c++ make cmake libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel libGL-devel libGLEW-devel freeglut-devel libSDL2-devel liblz4-devel libavcodec-devel libavformat-devel libavutil-devel libswscale-devel libXxf86vm-devel libglm-devel libglfw3-devel libmpv-devel mpv libpulseaudio-devel libpulseaudio libpng-devel libffi-devel libswresample-devel libgmpxx-devel libfreetype-devel libharfbuzz-devel libdbus-devel qt6-base-devel
-```
+![A scene wallpaper opened in lwe-editor](docs/images/editor.webp)
 
 ## Installing
 
 Tagged releases on the [releases page](https://github.com/WallpaperEngineLover/linux-wallpaperengine-kde/releases) have ready-to-run builds, each with (`kde`) and without (`generic`) the KDE Plasma integration:
 
 - **Portable** (`linux-wallpaperengine-kde-portable-x86_64.tar.gz`): runs on any x86_64 distribution with glibc 2.35 or newer (Ubuntu 22.04 and newer, Debian 12+, Fedora, openSUSE, Arch, SteamOS, Bazzite, Silverblue/Kinoite and other image-based systems) without installing anything: it carries FFmpeg, mpv, V8 and the rest, and only uses what every desktop has (Mesa, the display server's and audio server's libraries, the GTK stack CEF needs). A few libraries it brings are only used where the system has no library of that name (`lib/fallback`), the `linux-wallpaperengine` script in the folder takes care of that.
-- **Distribution builds** for Ubuntu 26.04, Fedora 44 and Arch Linux use the distribution's own FFmpeg, mpv and so on: install the runtime packages from the list above (the non `-dev`/`-devel` ones). The Arch build also needs `libnode`, from the AUR or prebuilt from the `libnode-arch` release (see Limitations).
+- **Distribution builds** for Ubuntu 26.04, Fedora 44 and Arch Linux use the distribution's own FFmpeg, mpv and so on: install the runtime packages from the lists under [Requirements](#requirements) (the non `-dev`/`-devel` ones). The Arch build also needs `libnode`, from the AUR or prebuilt from the `libnode-arch` release (see Limitations).
 
 ```bash
 tar xzf linux-wallpaperengine-kde-portable-x86_64.tar.gz
@@ -204,6 +143,58 @@ fullscreen window and automute.
 
 Other distributions and desktops that are not listed (other Ubuntu flavours, ...; sway, niri, KDE on X11 and more are covered by the headless desktop lab, not by real sessions) may well work,
 they are just not part of the release test.
+
+## Requirements
+
+- OpenGL 3.3
+- CMake
+- LZ4, Zlib
+- SDL2
+- FFmpeg
+- X11 or Wayland (Xrandr on X11; wayland-client, wayland-protocols and EGL for Wayland)
+- GLFW3, GLEW, GLUT, GLM
+- MPV
+- PulseAudio
+- FreeType, HarfBuzz
+- D-Bus (needed by every build, the one without the KDE integration too)
+- V8 10.2 or newer, as shipped in Node.js's shared library (`libnode`): scene scripts run on it like in Wallpaper Engine. CMake looks for `v8.h` under `include/node` and `libnode`; point `-DV8_INCLUDE_DIR`/`-DV8_LIBRARY` at another V8 build if yours lives elsewhere
+
+### Ubuntu 22.04
+Its `libnode-dev` (Node.js 12) is too old for the scripting and its FFmpeg 4.4 too old for the audio code, use the portable build (see Installing) or 24.04.
+```bash
+sudo apt-get update
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv1 libpulse-dev libpulse0 libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev qt6-base-dev libqt6opengl6-dev
+```
+
+### Ubuntu 26.04
+```bash
+sudo apt-get update
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfreetype-dev libdbus-1-dev libnode-dev wayland-scanner++ wayland-protocols libwayland-dev qt6-base-dev libqt6opengl6-dev
+```
+
+### Ubuntu 24.04
+```bash
+sudo apt-get update
+sudo apt-get install build-essential cmake libxrandr-dev libxinerama-dev libxcomposite-dev libxdamage-dev libxcursor-dev libxi-dev libgl-dev libglew-dev freeglut3-dev libsdl2-dev liblz4-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev mpv libmpv2 libpulse-dev libpulse0 libfreetype-dev libharfbuzz-dev libdbus-1-dev libwayland-dev wayland-protocols libegl1-mesa-dev libnode-dev qt6-base-dev libqt6opengl6-dev
+```
+
+### Fedora 44
+```bash
+sudo dnf install gcc g++ cmake pkg-config libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel mesa-libGL-devel mesa-libEGL-devel glew-devel freeglut-devel SDL2-devel lz4-devel ffmpeg-free-devel libXxf86vm-devel glm-devel glfw-devel mpv-devel pulseaudio-libs-devel freetype-devel harfbuzz-devel gmp-devel dbus-devel wayland-devel wayland-protocols-devel nodejs24-devel qt6-qtbase-devel
+```
+If you already have Node.js 22, use `nodejs22-devel` instead, Fedora's nodejs -devel packages can't be installed side by side. `ffmpeg` and `ffmpeg-free` conflict, with RPM Fusion's full ffmpeg install its `ffmpeg-devel` instead.
+
+### Arch Linux
+```bash
+sudo pacman -S --needed git base-devel cmake pkg-config glew freeglut sdl2 lz4 ffmpeg glm glfw mpv libpulse freetype2 harfbuzz dbus libxrandr libxinerama libxcomposite libxdamage libxcursor libxi libxxf86vm wayland wayland-protocols mesa gmp nss at-spi2-core libcups libxcomposite libxdamage libxkbcommon pango cairo alsa-lib libdrm libxshmfence qt6-base
+```
+The second half of that list is what the bundled CEF links against, a desktop install usually has it already. Arch's `nodejs` package has the headers but no `libnode`, the AUR's `libnode` package (a Node.js built with `--shared`) provides it, e.g. `paru -S libnode`.
+
+### ALT Linux
+```bash
+sudo epm update
+sudo epm install gcc-c++ make cmake libXrandr-devel libXinerama-devel libXcomposite-devel libXdamage-devel libXcursor-devel libXi-devel libGL-devel libGLEW-devel freeglut-devel libSDL2-devel liblz4-devel libavcodec-devel libavformat-devel libavutil-devel libswscale-devel libXxf86vm-devel libglm-devel libglfw3-devel libmpv-devel mpv libpulseaudio-devel libpulseaudio libpng-devel libffi-devel libswresample-devel libgmpxx-devel libfreetype-devel libharfbuzz-devel libdbus-devel qt6-base-devel
+```
 
 ## Build
 
