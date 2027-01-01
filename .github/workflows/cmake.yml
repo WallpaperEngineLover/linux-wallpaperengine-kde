@@ -245,6 +245,8 @@ jobs:
         run: cmake --build build --parallel $(nproc)
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        # a failed build keeps what it compiled
+        if: always()
         with:
           path: /tmp/ccache
           key: ccache-${{ matrix.distro }}-${{ matrix.variant }}-${{ github.run_id }}-${{ github.run_attempt }}
