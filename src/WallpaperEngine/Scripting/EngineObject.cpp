@@ -486,7 +486,7 @@ const char* readAnimationValue (
     // globals
     for (int count = 2; count <= 4 && components == 0 && value->IsObject (); count++) {
 	const auto prototype = JS::get (context, context->Global (), "_Vec" + std::to_string (count));
-	v8::Local<v8::Value> link = value.As<v8::Object> ()->GetPrototype ();
+	v8::Local<v8::Value> link = JS::prototypeOf (value);
 
 	for (int depth = 0; depth < 64 && prototype->IsObject () && link->IsObject (); depth++) {
 	    if (link->StrictEquals (prototype)) {
@@ -494,7 +494,7 @@ const char* readAnimationValue (
 		break;
 	    }
 
-	    link = link.As<v8::Object> ()->GetPrototype ();
+	    link = JS::prototypeOf (link);
 	}
     }
 
@@ -603,7 +603,7 @@ void engine_animate (const v8::FunctionCallbackInfo<v8::Value>& info) { engineOf
 // a data property marked read only, or a read only accessor of the API (getter with JS::readOnlyMark setter), found on
 // the object or its prototypes; WE asks V8 for the property's attributes the same way
 bool writable (v8::Local<v8::Context> context, v8::Local<v8::Object> target, v8::Local<v8::Name> name) {
-    auto* isolate = context->GetIsolate ();
+    auto* isolate = v8::Isolate::GetCurrent ();
     v8::Local<v8::Value> at = target;
 
     for (int depth = 0; depth < 64 && at->IsObject (); depth++) {
@@ -620,7 +620,7 @@ bool writable (v8::Local<v8::Context> context, v8::Local<v8::Object> target, v8:
 		|| !setter.As<v8::Function> ()->HasPrivate (context, JS::readOnlyMark (isolate)).FromMaybe (false);
 	}
 
-	at = at.As<v8::Object> ()->GetPrototype ();
+	at = JS::prototypeOf (at);
     }
 
     return true;

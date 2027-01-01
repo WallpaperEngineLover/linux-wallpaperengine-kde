@@ -146,6 +146,14 @@ setPrototype (v8::Local<v8::Context> context, v8::Local<v8::Object> object, v8::
 #endif
 }
 
+inline v8::Local<v8::Value> prototypeOf (const v8::Local<v8::Value> object) {
+#if V8_MAJOR_VERSION > 13 || (V8_MAJOR_VERSION == 13 && V8_MINOR_VERSION >= 6)
+    return object.As<v8::Object> ()->GetPrototypeV2 ();
+#else
+    return object.As<v8::Object> ()->GetPrototype ();
+#endif
+}
+
 inline void throwTypeError (v8::Isolate* isolate, std::string_view message) {
     isolate->ThrowException (v8::Exception::TypeError (string (isolate, message)));
 }

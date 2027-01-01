@@ -27,7 +27,7 @@ struct Script : BareIsolate {
 	    JS::set (local, local->Global (), "other", JS::function (local, throwsOther));
 	    JS::set (
 		local, local->Global (), "echo",
-		JS::function (local, echoesData, JS::string (local->GetIsolate (), "kept"))
+		JS::function (local, echoesData, JS::string (v8::Isolate::GetCurrent (), "kept"))
 	    );
 	    JS::set (local, local->Global (), "plusOne", JS::function (local, addsOne, {}, 1));
 	});
